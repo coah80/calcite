@@ -28,6 +28,7 @@ impl Execution<'_> {
 
     pub(super) fn resolve_class(&mut self,owner:usize,name:&str,initialize:bool,parents:bool)->Result<Value>{
         if std::env::var_os("CALCITE_TRACE_JAR").is_some()&&name.starts_with("org/mvplugins/multiverse/")&&name.contains("InventoriesConfig"){eprintln!("TRACE_CLASS {name} owner={owner} source={} requesting={}",self.owner,self.principal);}
+        if name.starts_with("<hidden>/"){return Err(Fault::new("java/lang/ClassNotFoundException",name));}
         let owner=if let Some(class)=self.vm.classes.find(owner,name)?{
             if initialize{self.initialize(&class)?;}
             class.owner

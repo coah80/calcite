@@ -1,4 +1,4 @@
-use crate::{Plugins,Server,PacketChannel};
+use crate::{Plugins,Server,PacketChannel,channel::Inbound};
 use crate::vm::{Execution,Value,Result,Data,Fault};
 use super::{Handler,WRITE,PROMISE,codecs};
 use calcite_protocol::MAX_UNCOMPRESSED;
@@ -55,7 +55,8 @@ impl Plugins{
         let Some(channel)=self.bindings.channels.active.get(&endpoint.token)else{return Some(packets)};
         let mut handlers=channel.wire_entries(inbound).cloned().collect::<Vec<_>>();
         if !inbound{handlers.reverse();}
-        let decoded=if inbound&&endpoint.playing(){channel.decoded_entries().cloned().collect()}else{Vec::new()};
+        let phase=endpoint.inbound();
+        let decoded=if inbound&&phase!=Inbound::Other{channel.decoded_entries().cloned().collect()}else{Vec::new()};
         let Some(owner)=handlers.iter().chain(&decoded).find_map(|e|e.owner)else{return Some(packets)};
         let mut output=Vec::with_capacity(packets.len());
         let mut remaining=packets.iter().map(Vec::len).sum::<usize>().saturating_add(8<<20);
@@ -67,7 +68,7 @@ impl Plugins{
                 for frame in frames{
                     let bytes=exec.packet_contents(frame)?.to_vec();
                     exec.release_packet(frame)?;
-                    for bytes in exec.route_decoded(&decoded,bytes)?{
+                    for bytes in exec.route_decoded(endpoint,phase,&decoded,bytes)?{
                         if bytes.is_empty()||bytes.len()>MAX_UNCOMPRESSED||bytes.len()>remaining||output.len()>=65536{
                             return Err(Fault::invalid("invalid transformed packet size"));
                         }
@@ -98,6 +99,17 @@ impl Execution<'_>{
             self.vm.heap.append_element(target,packet)?;
             return Ok(());
         }
+        if inbound&&matches!(self.vm.heap.class(packet)?,super::INTENTION|super::HELLO){
+            let id=self.id(context)?;
+            let channel=self.vm.bindings.channels.channel(id)?;
+            let endpoint=channel.endpoint.clone().ok_or_else(super::closed)?;
+            let following=channel.decoded_entries().skip_while(|h|h.context!=context).skip(1).cloned().collect::<Vec<_>>();
+            for message in self.route_bytes(&following,true,packet)?{
+                let bytes=self.initial_bytes(id,message)?.ok_or_else(||Fault::invalid("unexpected initial packet"))?;
+                if !endpoint.emit(true,bytes){return Err(super::closed());}
+            }
+            return Ok(());
+        }
         if !matches!(self.object(packet)?.data,Data::Buffer(_))&&self.field(packet,"byteBuf")==Value::Null{
             return self.put(context,"forwarded",packet);
         }
@@ -122,11 +134,18 @@ impl Execution<'_>{
         Ok(())
     }
 
-    fn route_decoded(&mut self,handlers:&[Handler],bytes:Vec<u8>)->Result<Vec<Vec<u8>>>{
+    fn route_decoded(&mut self,endpoint:&PacketChannel,phase:Inbound,handlers:&[Handler],bytes:Vec<u8>)->Result<Vec<Vec<u8>>>{
         if handlers.is_empty(){return Ok(vec![bytes]);}
-        let Ok(packet)=self.serverbound_packet(bytes.clone())else{return Ok(vec![bytes])};
+        let packet=if phase==Inbound::Play{
+            let Ok(packet)=self.serverbound_packet(bytes.clone())else{return Ok(vec![bytes])};
+            packet
+        }else{
+            let Some(packet)=self.initial_packet(endpoint,phase,&bytes)?else{return Ok(vec![bytes])};
+            packet
+        };
         let mut output=Vec::new();
         for message in self.route_bytes(handlers,true,packet)?{
+            if let Some(bytes)=self.initial_bytes(endpoint.token,message)?{output.push(bytes);continue;}
             if let Some(bytes)=self.serverbound_bytes(message)?{output.push(bytes);continue;}
             output.push(self.packet_contents(message)?.to_vec());
             self.release_packet(message)?;

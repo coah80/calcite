@@ -143,7 +143,7 @@ impl Execution<'_>{
         Ok(Some(value))
     }
 
-    fn random_fill(&mut self,rng:Value,bytes:&mut [u8])->Result<()>{
+    pub(super) fn random_fill(&mut self,rng:Value,bytes:&mut [u8])->Result<()>{
         if let Data::Random(generator)=&mut self.object_mut(rng)?.data{
             generator.fill(bytes)
         }else{
@@ -177,9 +177,15 @@ impl Execution<'_>{
                 let algorithm=if m.name=="getInstance"{self.text(first()?)?}else{"NativePRNG"};
                 if algorithm.eq_ignore_ascii_case("SHA1PRNG"){
                     self.allocate(RANDOM,Data::Random(Box::default()))?
-                }else if algorithm.eq_ignore_ascii_case("NativePRNG"){self.new_object(RANDOM)?}
+                }else if ["NativePRNG","NativePRNGNonBlocking","Windows-PRNG"].iter().any(|s|algorithm.eq_ignore_ascii_case(s)){
+                    let algorithm=self.string(algorithm.to_owned())?;
+                    let rng=self.new_object(RANDOM)?;
+                    self.put(rng,"algorithm",algorithm)?;
+                    rng
+                }
                 else{return Err(Fault::new("java/security/NoSuchAlgorithmException",algorithm))}
             }
+            "getAlgorithm" if self.field(this,"algorithm")!=Null=>self.field(this,"algorithm"),
             "getAlgorithm"=>self.string(if matches!(self.object(this)?.data,Data::Random(_)){"SHA1PRNG"}else{"NativePRNG"})?,
             "getSeed"|"generateSeed"|"nextBytes"=>{
                 let target=if m.name=="nextBytes"{first()?}else{self.array("[B",&[first()?])?};

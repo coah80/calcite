@@ -291,13 +291,25 @@ impl Classes {
     }
 
     pub fn define(&mut self,source:usize,name:&str,bytes:&[u8])->Result<Arc<Class>>{
+        self.define_in(source,name,bytes,None)
+    }
+
+    pub fn define_in(&mut self,source:usize,name:&str,bytes:&[u8],hidden_host:Option<&str>)->Result<Arc<Class>>{
         if bytes.len()>8<<20||self.bytes.saturating_add(bytes.len()) > 64 << 20 {
             return Err(Fault::invalid("loaded plugin classes exceed 64 MiB"));
         }
-        let class = Arc::new(Class::parse(self.runtime.len(), source, name, bytes)?);
-        if Self::platform(&class.name){
+        let mut class = Class::parse(self.runtime.len(), source, name, bytes)?;
+        if let Some(host)=hidden_host{
+            if host.rsplit_once('/').map(|p|p.0)!=class.name.rsplit_once('/').map(|p|p.0){
+                return Err(Fault::new("java/lang/IllegalArgumentException","hidden class must be in lookup package"));
+            }
+            class.name=format!("<hidden>/{:016x}/{}",class.slot,class.name);
+            let index=class.file.constant_pool.add_utf8(&class.name)?;
+            class.file.constant_pool.set(class.file.this_class,Constant::Class(index))?;
+        }else if Self::platform(&class.name)||class.name.starts_with("<hidden>/"){
             return Err(Fault::new("java/lang/SecurityException","reserved class name"));
         }
+        let class=Arc::new(class);
         let loader=&mut self.loaders[source];
         if loader.loaded.contains_key(&class.name){
             return Err(Fault::new("java/lang/LinkageError",format!("duplicate class {}",class.name)));

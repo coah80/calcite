@@ -1,4 +1,5 @@
 use super::profiles::storage;
+use super::packets::channel::{HELLO,INTENTION,LISTENER,NETWORK};
 use super::inventory::{NMS_PLAYER,HUMAN as PLAYER_HANDLE,MAIN,SLOT,ABSTRACT};
 use super::{CRAFT_SERVER, JAVA_PLUGIN, MINECRAFT_SERVER, SIMPLE_MANAGER,brigadier,permissions};
 use crate::vm::{Execution,Fault,Member,Result,Value};
@@ -25,7 +26,7 @@ pub(crate) fn interfaces(class: &str) -> Option<&'static [&'static str]> {
         HUMAN => &[HUMAN_API],
         LIVING => &[LIVING_API],
         ENTITY => &[ENTITY_API],
-        PLAYER => &[HUMAN_API, "org/bukkit/conversations/Conversable", super::profiles::OFFLINE,
+        PLAYER => &[HUMAN_API, "org/bukkit/conversations/Conversable", super::profiles::OFFLINE_API,
             "org/bukkit/plugin/messaging/PluginMessageRecipient", "net/kyori/adventure/identity/Identified",
             "net/kyori/adventure/bossbar/BossBarViewer", "com/destroystokyo/paper/network/NetworkClient"],
         HUMAN_API => &[LIVING_API, "org/bukkit/entity/AnimalTamer", "org/bukkit/inventory/InventoryHolder"],
@@ -36,7 +37,8 @@ pub(crate) fn interfaces(class: &str) -> Option<&'static [&'static str]> {
             "org/bukkit/persistence/PersistentDataHolder",
             "net/kyori/adventure/text/event/HoverEventSource<Lnet/kyori/adventure/text/event/HoverEvent$ShowEntity;>",
             "net/kyori/adventure/sound/Sound$Emitter", "io/papermc/paper/datacomponent/DataComponentView"],
-        super::profiles::OFFLINE => &[OPERATOR, "org/bukkit/entity/AnimalTamer", super::serialization::SERIALIZABLE,
+        super::profiles::OFFLINE => &[super::profiles::OFFLINE_API],
+        super::profiles::OFFLINE_API => &[OPERATOR, "org/bukkit/entity/AnimalTamer", super::serialization::SERIALIZABLE,
             "io/papermc/paper/persistence/PersistentDataViewHolder",
             "net/kyori/adventure/text/object/PlayerHeadObjectContents$SkinSource"],
         SENDER => &[super::audience::AUDIENCE, PERMISSIBLE],
@@ -50,7 +52,7 @@ pub(crate) fn interfaces(class: &str) -> Option<&'static [&'static str]> {
 }
 
 pub(crate) fn interface(class: &str) -> bool {
-    !matches!(class, super::PLAYER | HUMAN | LIVING | ENTITY | super::worlds::WORLD) && interfaces(class).is_some()
+    !matches!(class, super::profiles::OFFLINE | super::PLAYER | HUMAN | LIVING | ENTITY | super::worlds::WORLD) && interfaces(class).is_some()
 }
 
 fn inherits(class: &str, target: &str) -> bool {
@@ -125,6 +127,11 @@ pub(crate) fn fields(class:&str)->&'static [(&'static str,&'static str,u16)]{
         super::inventory::CRAFT_STACK=>&[("handle","Lnet/minecraft/world/item/ItemStack;",1)],
         crate::java::loaders::URL_LOADER=>&[("ucp","Ljdk/internal/loader/URLClassPath;",18)],
         crate::java::loaders::URL_PATH=>&[("path","Ljava/util/ArrayList;",18),("unopenedUrls","Ljava/util/ArrayDeque;",18)],
+        "java/lang/invoke/MethodHandles$Lookup"=>&[("IMPL_LOOKUP","Ljava/lang/invoke/MethodHandles$Lookup;",24)],
+        super::profiles::auth::GAME_PROFILE=>&[
+            ("id","Ljava/util/UUID;",18),("name","Ljava/lang/String;",18),
+            ("properties","Lcom/mojang/authlib/properties/PropertyMap;",18),
+        ],
         "sun/misc/Unsafe"=>&[("theUnsafe","Lsun/misc/Unsafe;",26)],
         "java/io/FilterReader"=>&[("in","Ljava/io/Reader;",4)],
         "java/io/FilterInputStream"=>&[("in","Ljava/io/InputStream;",68)],
@@ -135,11 +142,17 @@ pub(crate) fn fields(class:&str)->&'static [(&'static str,&'static str,u16)]{
         super::help::TOPIC=>&[("name","Ljava/lang/String;",4),("shortText","Ljava/lang/String;",4),("fullText","Ljava/lang/String;",4),("amendedPermission","Ljava/lang/String;",4)],
         super::help::INDEX=>&[("allTopics","Ljava/util/Collection;",4),("preamble","Ljava/lang/String;",4)],
         super::packets::channel::COMMON=>&[("connection","Lnet/minecraft/network/Connection;",20)],
-        super::packets::channel::NETWORK=>&[("channel","Lio/netty/channel/Channel;",1)],
+        NETWORK=>&[("channel","Lio/netty/channel/Channel;",1),("address","Ljava/net/SocketAddress;",1),("spoofedUUID","Ljava/util/UUID;",1)],
+        LISTENER=>&[("iKnowThisMayNotBeTheBestIdeaButPleaseDisableUsernameValidation","Z",1)],
         super::packets::SYNC=>&[("itemsById","[Lnet/minecraft/network/syncher/SynchedEntityData$DataItem;",18)],
         crate::java::vectors::VECTOR=>&[("x","F",1),("y","F",1),("z","F",1)],
         crate::java::vectors::QUATERNION=>&[("x","F",1),("y","F",1),("z","F",1),("w","F",1)],
-        super::settings::PAPER|super::settings::SPIGOT=>&[("config","Lorg/bukkit/configuration/file/YamlConfiguration;",9)],
+        super::settings::GLOBAL=>&[("proxies","Lio/papermc/paper/configuration/GlobalConfiguration$Proxies;",1)],
+        super::settings::PROXIES=>&[("velocity","Lio/papermc/paper/configuration/GlobalConfiguration$Proxies$Velocity;",1),("bungeeCord","Lio/papermc/paper/configuration/GlobalConfiguration$Proxies$BungeeCord;",1)],
+        super::settings::VELOCITY_CONFIG=>&[("enabled","Z",1),("onlineMode","Z",1),("secret","Ljava/lang/String;",1)],
+        super::settings::BUNGEE_CONFIG=>&[("enabled","Z",1),("onlineMode","Z",1)],
+        super::settings::PAPER=>&[("config","Lorg/bukkit/configuration/file/YamlConfiguration;",9),("velocitySupport","Z",9)],
+        super::settings::SPIGOT=>&[("config","Lorg/bukkit/configuration/file/YamlConfiguration;",9),("bungee","Z",9)],
         super::commands::FORMATTED=>&[("formatStrings","[Ljava/lang/String;",18)],
         storage::LIST=>&[
             ("playerIo","Lnet/minecraft/world/level/storage/PlayerDataStorage;",17),
@@ -259,7 +272,8 @@ impl Execution<'_>{
                 if write.is_some(){return Err(readonly());}
                 if m.name=="ucp"{self.loader_path(this)?}else{self.field(this,m.name)}
             }
-            ("java/io/FilterReader"|"java/io/FilterInputStream","in")|("java/io/FilterWriter","out")|("java/io/Reader"|"java/io/Writer","lock")=>{
+            (super::settings::GLOBAL|super::settings::PROXIES|super::settings::VELOCITY_CONFIG|super::settings::BUNGEE_CONFIG,_)
+            |("java/io/FilterReader"|"java/io/FilterInputStream","in")|("java/io/FilterWriter","out")|("java/io/Reader"|"java/io/Writer","lock")=>{
                 if let Some(value)=write{self.put(this,m.name,value)?;}
                 self.field(this,m.name)
             }
@@ -308,11 +322,21 @@ impl Execution<'_>{
                 if let Some(value)=write{self.put(this,m.name,value)?;}
                 self.field(this,m.name)
             }
+            (super::profiles::auth::GAME_PROFILE,"id"|"name"|"properties")=>{
+                if write.is_some(){return Err(readonly());}
+                self.field(this,m.name)
+            }
             (super::packets::channel::COMMON,"connection")=>{
                 if write.is_some(){return Err(readonly());}
                 self.network_connection(self.id(this)?)?
             }
-            (super::packets::channel::NETWORK,"channel")=>{
+            (NETWORK,"address")=>self.connection_address(this,write)?,
+            (NETWORK,"packetListener"|"spoofedUUID")|(INTENTION,"hostName"|"port"|"protocolVersion"|"intention")
+            |(HELLO,"name"|"profileId")|(LISTENER,"connection"|"resolvedUserProfile"|"iKnowThisMayNotBeTheBestIdeaButPleaseDisableUsernameValidation")=>{
+                if let Some(value)=write{self.put(this,m.name,value)?;}
+                self.object(this)?.get(m.name).unwrap_or_else(||Value::zero(m.descriptor))
+            }
+            (NETWORK,"channel")=>{
                 if write.is_some(){return Err(readonly());}
                 self.field(this,"channel")
             }

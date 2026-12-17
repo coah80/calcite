@@ -67,18 +67,33 @@ impl Connection<'_> {
         }
     }
 
+    pub(super) fn plugin_login(&mut self, action: calcite_plugins::LoginAction) -> Flow {
+        match action {
+            calcite_plugins::LoginAction::Disconnect(reason) => self.disconnect(&Component::Text(reason)),
+            calcite_plugins::LoginAction::Verify { id, name, properties } => {
+                if name.is_empty() || login::login_finished(id,&name,&properties,0,0).is_err() {
+                    return self.fail(&illegal_state("Invalid login profile"));
+                }
+                if self.request_profile(&name) == Flow::Close { return Flow::Close; }
+                self.verify_profile(Profile { id, name, properties })
+            }
+        }
+    }
+
+    fn request_profile(&mut self, name: &str) -> Flow {
+        self.link.channel.end_initial_packet();
+        if !valid_player_name(name) {
+            return self.fail(&illegal_state("Invalid characters in username"));
+        }
+        self.requested_name = Some(name.to_owned());
+        self.notify(Event::Hello { id: self.id, name: name.to_owned() })
+    }
+
     fn hello(&mut self, name: String, state: LoginState) -> Flow {
         if state != LoginState::Hello {
             return self.fail(&illegal_state("Unexpected hello packet"));
         }
-        if !valid_player_name(&name) {
-            return self.fail(&illegal_state("Invalid characters in username"));
-        }
-        self.requested_name = Some(name.clone());
-        if self.notify(Event::Hello {
-            id: self.id,
-            name: name.clone(),
-        }) == Flow::Close
+        if self.request_profile(&name) == Flow::Close
         {
             return Flow::Close;
         }
@@ -90,11 +105,12 @@ impl Connection<'_> {
             self.send(&request);
             return Flow::Continue;
         }
+        self.verify_profile(Profile::offline(name))
+    }
+
+    fn verify_profile(&mut self, profile: Profile) -> Flow {
         self.phase = Phase::Login(LoginState::Verifying);
-        self.notify(Event::Verified {
-            id: self.id,
-            profile: Profile::offline(name),
-        })
+        self.notify(Event::Verified { id: self.id, profile })
     }
 
     fn key(&mut self, key: &PeerKey, signature: &[u8; SIGNATURE_BYTES]) -> Flow {
@@ -145,8 +161,7 @@ impl Connection<'_> {
             &keys.outbound_key(SERVER_SIDE),
             &ivs.server_to_client,
         ));
-        self.phase = Phase::Login(LoginState::Verifying);
-        self.notify(Event::Verified { id: self.id, profile })
+        self.verify_profile(profile)
     }
 
     fn start_configuration(&mut self) -> Flow {

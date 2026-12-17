@@ -57,6 +57,7 @@ impl Connection<'_> {
                     port:intention.port,
                     protocol:intention.protocol_version,
                 }));
+                self.link.channel.end_initial_packet();
                 self.phase = Phase::Status { requested: false, query };
                 Flow::Continue
             }
@@ -80,6 +81,8 @@ impl Connection<'_> {
     }
 
     fn start_login(&mut self, intention: &Intention) -> Flow {
+        self.link.channel.enter_hello();
+        self.address = self.link.channel.address();
         self.phase = Phase::Login(LoginState::Hello);
         let Some(commands) = self.commands.clone() else {
             return Flow::Close;

@@ -7,7 +7,7 @@ use super::members::{descriptor, FIELD, CONSTRUCTOR, METHOD};
 use crate::vm::{Data, Execution, Fault, Handle, Member, Result, Value};
 
 const HANDLES: &str = "java/lang/invoke/MethodHandles";
-const LOOKUP: &str = "java/lang/invoke/MethodHandles$Lookup";
+pub(super) const LOOKUP: &str = "java/lang/invoke/MethodHandles$Lookup";
 pub(super) const TYPE: &str = "java/lang/invoke/MethodType";
 pub(super) const HANDLE: &str = "java/lang/invoke/MethodHandle";
 const WALKER: &str = "java/lang/StackWalker";
@@ -137,14 +137,25 @@ impl Execution<'_> {
                 let name=self.text(class)?.to_owned();
                 self.resolve_class(owner,&name,true,true)?
             }
-            (LOOKUP,"defineClass")=>{
+            (LOOKUP,"defineClass"|"defineHiddenClass")=>{
                 let lookup=self.field(this,"class");
-                let owner=self.object(lookup)?.owner;
+                let host=self.text(lookup)?.to_owned();
+                let hidden=m.name=="defineHiddenClass";
+                let owner=if hidden&&crate::vm::Classes::platform(&host){self.owner}else{self.object(lookup)?.owner};
                 if self.owner!=owner{return Err(Fault::new("java/lang/IllegalAccessException","class loader mismatch"));}
                 let bytes=self.bytes(first()?)?.to_vec();
                 self.charge(bytes.len()/8+1)?;
-                let class=self.vm.classes.define(owner,"",&bytes)?;
-                self.vm.heap.class_object(owner,&class.name)?
+                let class=self.vm.classes.define_in(owner,"",&bytes,hidden.then_some(host.as_str()))?;
+                let mirror=self.vm.heap.class_object(owner,&class.name)?;
+                if !hidden{mirror}else{
+                    let options=self.vm.heap.values(arg(args,2)?)?;
+                    let nestmate=options.iter().any(|&option|self.text(option).ok()==Some("NESTMATE"));
+                    let hidden=self.new_object(LOOKUP)?;
+                    self.put(hidden,"class",mirror)?;
+                    if nestmate{self.put(mirror,"nestHost",lookup)?;}
+                    if arg(args,1)?.int()?!=0{self.initialize(&class)?;}
+                    hidden
+                }
             }
             (LOOKUP, "lookupClass") => self.field(this, "class"),
             (LOOKUP, "unreflect" | "unreflectGetter" | "unreflectSetter" | "unreflectConstructor" | "unreflectSpecial") =>

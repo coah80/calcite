@@ -115,7 +115,7 @@ impl Execution<'_>{
         Ok(value)
     }
 
-    fn declared_type(&mut self,owner:usize,sig:&str,declaration:Value)->Result<Value>{
+    pub(super) fn declared_type(&mut self,owner:usize,sig:&str,declaration:Value)->Result<Value>{
         let v=self.generic_type(owner,sig)?;
         if declaration!=Value::Null&&self.vm.heap.class(v)?==GENERIC{self.put(v,"declaration",declaration)?;}
         Ok(v)
@@ -224,7 +224,7 @@ impl Execution<'_>{
         let length=member.arguments().count();
         for (i,ty) in member.arguments().enumerate(){
             let signature=generics.get(i).copied().filter(|_|generics.len()==length).unwrap_or(ty);
-            let generic=self.generic_type(owner,signature)?;
+            let generic=self.declared_type(owner,signature,class)?;
             let value=match kind{
                 "getGenericParameterTypes"=>generic,
                 "getAnnotatedParameterTypes"=>self.annotated_type(generic)?,

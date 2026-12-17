@@ -44,6 +44,13 @@ impl Execution<'_> {
         let owner = self.object(this)?.owner;
         let class = self.text(this)?.to_owned();
         let value = match m.name {
+            "getName" | "getTypeName" if class.starts_with("<hidden>/")=>{
+                let (_,rest)=class.split_once('/').ok_or_else(Fault::null)?;
+                let (suffix,name)=rest.split_once('/').ok_or_else(Fault::null)?;
+                self.string(format!("{}/0x{suffix}",name.replace('/',".")))?
+            }
+            "getCanonicalName" if class.starts_with("<hidden>/")=>Value::Null,
+            "getNestHost" if self.field(this,"nestHost")!=Value::Null=>self.field(this,"nestHost"),
             "getName" | "getTypeName" => self.string(class.replace('/', "."))?,
             "getSimpleName" => self.string(class.rsplit(['/', '$']).next().unwrap_or_default())?,
             "getCanonicalName" => self.string(class.replace(['/', '$'], "."))?,
@@ -58,6 +65,7 @@ impl Execution<'_> {
             "isRecord" => self.vm.classes.metadata(owner,&class)?.is_some_and(|info|
                 info.parent.as_deref()==Some("java/lang/Record") && info.file.attributes.iter().any(|attribute|matches!(attribute,Attribute::Record{..}))
             ).into(),
+            "isHidden"=>class.starts_with("<hidden>/").into(),
             "isArray" => class.starts_with('[').into(),
             "isPrimitive" => super::members::PRIMITIVES.iter().any(|(n,_,_)|class==*n).into(),
             "getClassLoader" if class.starts_with("java/")||class.trim_start_matches('[').starts_with("Ljava/")||class.starts_with('[')&&class.trim_start_matches('[').len()==1=>Value::Null,
@@ -186,7 +194,7 @@ impl Execution<'_> {
                     "java/lang/Runnable"|"java/lang/reflect/Type"|"java/lang/reflect/Member"|"java/lang/reflect/GenericDeclaration"|
                     "java/lang/reflect/AnnotatedElement"|"java/io/Serializable"|"java/io/Closeable"|"java/util/List"|"java/util/Map"|
                     "java/util/Map$Entry"|"java/util/Set"|"java/util/Iterator"|"java/util/Collection"|"java/util/Comparator"|
-                    "org/bukkit/entity/Entity"|"org/bukkit/entity/Player"|"org/bukkit/Server"|"org/bukkit/plugin/Plugin"|
+                    "org/bukkit/event/Listener"|"org/bukkit/entity/Entity"|"org/bukkit/entity/Player"|"org/bukkit/Server"|"org/bukkit/plugin/Plugin"|
                     "org/bukkit/World"|"org/bukkit/command/CommandSender"|"org/bukkit/permissions/Permissible"){0x601}
                 else if matches!(class.as_str(),"java/lang/String"|"java/lang/Class"|"java/lang/StringBuilder"|"java/lang/StringBuffer")
                     ||super::members::PRIMITIVES.iter().any(|(_,_,name)|class==*name){17}

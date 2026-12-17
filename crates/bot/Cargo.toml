@@ -6,6 +6,9 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+aes-gcm.workspace = true
+getrandom.workspace = true
+calcite-java-core.workspace = true
 ristretto_classfile.workspace = true
 zip.workspace = true
 calcite-protocol.workspace = true

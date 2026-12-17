@@ -30,6 +30,10 @@ fn api_method(class: &str, name: &str) -> Option<(&'static str, u16)> {
     use crate::api::{MINECRAFT_SERVER,CRAFT_SERVER};
     let server=matches!(class,CRAFT_SERVER|"org/bukkit/Server"|"org/bukkit/Bukkit");
     let desc = match (class, name) {
+        (crate::api::settings::GLOBAL,"get")=>return Some(("()Lio/papermc/paper/configuration/GlobalConfiguration;",9)),
+        ("net/minecraft/server/network/ServerLoginPacketListenerImpl","disconnect")=>"(Ljava/lang/String;)V",
+        ("net/minecraft/server/network/ServerLoginPacketListenerImpl","callPlayerPreLoginEvents")=>
+            "(Lcom/mojang/authlib/GameProfile;)Lcom/mojang/authlib/GameProfile;",
         ("net/minecraft/network/syncher/SynchedEntityData","markDirty")=>return Some(("(Lnet/minecraft/network/syncher/EntityDataAccessor;)V",1)),
         (crate::api::worldedit::ADAPTER,"<init>")=>return Some(("()V",1)),
         ("net/minecraft/world/entity/Entity","getBukkitEntity")=>return Some(("()Lorg/bukkit/craftbukkit/entity/CraftEntity;",1)),
@@ -44,15 +48,13 @@ fn api_method(class: &str, name: &str) -> Option<(&'static str, u16)> {
         (_,"getTPS") if server=>"()[D",
         (_,"getAverageTickTime") if server=>"()D",
         (_,"getTickTimes") if server=>"()[J",
-        ("java/util/function/Consumer", "accept") => "(Ljava/lang/Object;)V",
-        ("java/util/function/Function", "apply") => "(Ljava/lang/Object;)Ljava/lang/Object;",
-        ("java/util/function/Supplier", "get") => "()Ljava/lang/Object;",
         ("java/lang/invoke/MethodHandles","lookup"|"publicLookup")=>return Some(("()Ljava/lang/invoke/MethodHandles$Lookup;",9)),
         ("java/lang/invoke/MethodHandles","privateLookupIn")=>return Some(("(Ljava/lang/Class;Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/invoke/MethodHandles$Lookup;",9)),
+        ("java/lang/invoke/MethodHandles$Lookup","defineHiddenClass")=>return Some((
+            "([BZ[Ljava/lang/invoke/MethodHandles$Lookup$ClassOption;)Ljava/lang/invoke/MethodHandles$Lookup;",0x81)),
         ("java/lang/invoke/MethodHandles$Lookup","defineClass")=>return Some(("([B)Ljava/lang/Class;",1)),
         ("java/lang/invoke/MethodHandles$Lookup","lookupClass")=>return Some(("()Ljava/lang/Class;",1)),
         ("com/google/common/reflect/TypeToken","isSupertypeOf"|"isSubtypeOf")=>return Some(("(Lcom/google/common/reflect/TypeToken;)Z",17)),
-        ("java/lang/Runnable", "run") => "()V",
         (_, "getCommandMap") if server => "()Lorg/bukkit/command/CommandMap;",
         (_, "getMinecraftVersion" | "getBukkitVersion" | "getVersion" | "getName") if server =>
             "()Ljava/lang/String;",
@@ -114,7 +116,12 @@ impl Execution<'_> {
             if let Some(info)=info{
                 if kind==FIELD{
                     for field in &info.file.fields{
-                        if include(self,info.utf8(field.name_index)?,info.utf8(field.descriptor_index)?,field.access_flags.bits())?{return Ok(members);}
+                        let name=info.utf8(field.name_index)?;
+                        let desc=info.utf8(field.descriptor_index)?;
+                        let flags=crate::api::internals::fields(&ty).iter()
+                            .find(|&&(key,descriptor,_)|key==name&&descriptor==desc)
+                            .map_or(field.access_flags.bits(),|&(_,_,flags)|flags);
+                        if include(self,name,desc,flags)?{return Ok(members);}
                     }
                 }else{
                     for method in &info.file.methods{
@@ -239,7 +246,10 @@ impl Execution<'_> {
             return Ok(Some(match m.name{
                 "getRawType"=>self.raw_type(this)?,
                 "getTypeName"=>self.string(self.text(this)?.replace('/',"."))?,
-                "getOwnerType"=>Null,
+                "getOwnerType"=>{
+                    let raw=self.raw_type(this)?;
+                    self.virtual_call(raw,"getDeclaringClass","()Ljava/lang/Class;",&[])?
+                }
                 "getActualTypeArguments"=>{
                     let args=self.generic_arguments(this)?;
                     self.allocate("[Ljava/lang/reflect/Type;",Data::Values(args))?
@@ -339,7 +349,7 @@ impl Execution<'_> {
                         class.generic_signature(types::method_attributes(class,&name,&desc))?.split_once(')').map(|pair| pair.1)
                     }
                 });
-                let value=self.generic_type(owner, signature.unwrap_or(member.result()))?;
+                let value=self.declared_type(owner, signature.unwrap_or(member.result()), class)?;
                 if m.name.starts_with("getAnnotated"){self.annotated_type(value)?}else{value}
             }
             "getType" | "getReturnType" => self.class_for_descriptor(owner, member.result())?,

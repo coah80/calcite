@@ -140,9 +140,12 @@ pub(super) fn methods(class:&str)->Vec<Signature>{
             add("execute","(Lorg/bukkit/command/CommandSender;Ljava/lang/String;[Ljava/lang/String;)Z",1);
         }
         "org/bukkit/command/CommandMap" | "org/bukkit/command/SimpleCommandMap"=>add("getKnownCommands","()Ljava/util/Map;",1),
+        "org/bukkit/craftbukkit/CraftOfflinePlayer"=>add("<init>",
+            "(Lorg/bukkit/craftbukkit/CraftServer;Lnet/minecraft/server/players/NameAndId;)V",0),
         "org/bukkit/craftbukkit/CraftWorld"=>add("getHandle","()Lnet/minecraft/server/level/ServerLevel;",1),
         "org/bukkit/craftbukkit/entity/CraftPlayer"=>{
             add("getHandle","()Lnet/minecraft/server/level/ServerPlayer;",1);
+            add("getProfile","()Lcom/mojang/authlib/GameProfile;",1);
             add("addChannel","(Ljava/lang/String;)V",1);
             add("removeChannel","(Ljava/lang/String;)V",1);
         }
@@ -151,6 +154,9 @@ pub(super) fn methods(class:&str)->Vec<Signature>{
         "org/bukkit/craftbukkit/entity/CraftLivingEntity"=>add("getHandle","()Lnet/minecraft/world/entity/LivingEntity;",1),
         "org/bukkit/craftbukkit/entity/CraftEntity"=>add("getHandle","()Lnet/minecraft/world/entity/Entity;",1),
         "java/lang/reflect/InvocationHandler"=>add("invokeDefault","(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;",0x89),
+        "org/bukkit/entity/Player$Spigot"=>add("getLocale","()Ljava/lang/String;",1),
+        "com/mojang/authlib/properties/PropertyMap"=>add("<init>","(Lcom/google/common/collect/Multimap;)V",1),
+        "com/google/common/collect/Multimaps"=>add("forMap","(Ljava/util/Map;)Lcom/google/common/collect/SetMultimap;",9),
         "com/mojang/authlib/GameProfile"=>{
             add("name","()Ljava/lang/String;",1);
             add("id","()Ljava/util/UUID;",1);
@@ -242,6 +248,10 @@ pub(super) fn methods(class:&str)->Vec<Signature>{
             add("teleportAsync","(Lorg/bukkit/Location;)Ljava/util/concurrent/CompletableFuture;",1);
             if class=="org/bukkit/entity/Player"{
                 add("getLocale","()Ljava/lang/String;",1025);
+                add("spigot","()Lorg/bukkit/entity/Player$Spigot;",1025);
+                for op in ["hidePlayer","showPlayer"]{
+                    add(op,"(Lorg/bukkit/plugin/Plugin;Lorg/bukkit/entity/Player;)V",1025);
+                }
                 add("locale","()Ljava/util/Locale;",1025);
             }
         }
@@ -288,6 +298,13 @@ pub(super) fn methods(class:&str)->Vec<Signature>{
             add("setLength","(I)V",1);
             add("reverse",&format!("()L{class};"),1);
         }
+        "java/lang/Runnable"=>add("run","()V",1025),
+        "java/util/concurrent/Callable"=>add("call","()Ljava/lang/Object;",1025),
+        ty if let Some(kind)=ty.strip_prefix("java/util/function/")=>{
+            if let Some((method,desc))=super::super::functions::abstract_method(kind){
+                add(method,&desc,1025);
+            }
+        }
         "java/util/Arrays"=>{
             for arg in ["Z","B","C","S","I","J","F","D","Ljava/lang/Object;"]{
                 add("toString",&format!("([{arg})Ljava/lang/String;"),9);
@@ -320,6 +337,18 @@ pub(super) fn methods(class:&str)->Vec<Signature>{
                     if name=="char"&&param!=code{continue;}
                     add("<init>",&format!("({param})V"),1);
                     add("valueOf",&format!("({param})L{class};"),9);
+                }
+                let parse=match code{
+                    "B"=>"parseByte","S"=>"parseShort","I"=>"parseInt","J"=>"parseLong",
+                    "F"=>"parseFloat","D"=>"parseDouble","Z"=>"parseBoolean",_=>"",
+                };
+                if !parse.is_empty(){
+                    add(parse,&format!("(Ljava/lang/String;){code}"),9);
+                }
+                if matches!(code,"B"|"S"|"I"|"J"){
+                    add(parse,&format!("(Ljava/lang/String;I){code}"),9);
+                    add("valueOf",&format!("(Ljava/lang/String;I)L{class};"),9);
+                    add("decode",&format!("(Ljava/lang/String;)L{class};"),9);
                 }
                 if name!="boolean"&&name!="char"{
                     for (method,ty) in [("byteValue","B"),("shortValue","S"),("intValue","I"),("floatValue","F"),("doubleValue","D"),("longValue","J")]{

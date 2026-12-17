@@ -22,9 +22,9 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn login(address: SocketAddr, name: &str,protocol:i32) -> Result<Self, String> {
+    pub fn login(address: SocketAddr, name: &str,protocol:i32,host:String) -> Result<Self, String> {
         let mut player = Self {
-            session: Session::login_protocol(address,name,2,25.0,protocol)?,
+            session: Session::login_host(address,name,2,25.0,protocol,host)?,
             position: None,
             messages: Vec::new(),
             entities: Default::default(),
@@ -40,8 +40,13 @@ impl Player {
             if Instant::now() > deadline { return Err(format!("{name} login timed out")); }
             player.poll(Duration::from_millis(50))?;
         }
+        let (uuid,assigned)=player.session.profile.as_ref().ok_or("missing login profile")?;
+        player.name=assigned.clone();
+        player.record(format!("logged in as {assigned} {uuid:032x}"));
         Ok(player)
     }
+
+    pub fn name(&self)->&str{&self.name}
 
     pub fn quit(self)->Result<(),String>{
         self.session.client.disconnect(Duration::from_secs(3)).map_err(|error|error.to_string())

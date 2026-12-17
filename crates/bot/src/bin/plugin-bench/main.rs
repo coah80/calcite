@@ -1,5 +1,6 @@
 mod corpus;
 mod fixtures;
+mod floodgate;
 mod player;
 mod suite;
 mod server;
@@ -80,7 +81,7 @@ impl Bench {
             "restart" => {
                 self.disconnect_players()?;
                 self.drive(Duration::from_millis(300), None)?;
-                return self.server.restart();
+                return self.server.restart(input);
             }
             "file" => return self.server.assert_file(input),
             "memory" => {
@@ -94,10 +95,21 @@ impl Bench {
         for player in self.players.values_mut() { player.clear(); }
         match actor {
             "status"=>self.status=self.server.with_connection(|address|status::ping(address,input))?,
+            "bedrock" | "forged" => {
+                let key=self.server.plugin_file("floodgate/key.pem")?;
+                let forged=actor=="forged";
+                let host=floodgate::hostname(&key,input,forged)?;
+                let result=self.server.with_connection(|address|Player::login(address,input,calcite_data::PROTOCOL_VERSION,host));
+                match result{
+                    Err(reason) if forged&&reason.starts_with("kicked ")=>self.status=reason,
+                    Ok(_) if forged=>return Err("forged login reached Play".into()),
+                    result=>{let player=result?;self.players.insert(player.name().to_owned(),player);}
+                }
+            }
             "join" => {
                 let (name,version)=input.split_once(' ').unwrap_or((input,""));
                 let protocol=if version.is_empty(){calcite_data::PROTOCOL_VERSION}else{version.parse().map_err(|_|"invalid client protocol")?};
-                let player=self.server.with_connection(|address|Player::login(address,name,protocol))?;
+                let player=self.server.with_connection(|address|Player::login(address,name,protocol,"localhost".into()))?;
                 self.players.insert(name.into(),player);
             }
             "kick"=>{

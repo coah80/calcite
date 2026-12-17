@@ -23,7 +23,9 @@ impl Plugins {
 use crate::java::arg;
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 
-pub(super) const OFFLINE:&str="org/bukkit/OfflinePlayer";
+pub(super) const OFFLINE:&str="org/bukkit/craftbukkit/CraftOfflinePlayer";
+pub(super) const OFFLINE_API:&str="org/bukkit/OfflinePlayer";
+const IDENTITY:&str="net/minecraft/server/players/NameAndId";
 
 impl Execution<'_>{
     fn mode_change(&mut self,event:Value,player:Value,mode:Value)->Result<bool>{
@@ -51,6 +53,24 @@ impl Execution<'_>{
             return self.profile_identity(m,this,args);
         }
         let value=match m.name{
+            "<init>" if m.class==IDENTITY=>{
+                let (id,name)=match args{
+                    [id,name]=>(*id,*name),
+                    [profile]=>(self.field(*profile,"id"),self.field(*profile,"name")),
+                    _=>return Ok(None),
+                };
+                self.put(this,"id",id)?;
+                self.put(this,"name",name)?;
+                Null
+            }
+            "id"|"name" if m.class==IDENTITY=>self.field(this,m.name),
+            "<init>" if m.class==OFFLINE=>{
+                let identity=arg(args,1)?;
+                self.object_mut(this)?.data=Data::Id(self.id(self.field(identity,"id"))?);
+                self.put(this,"profileName",self.field(identity,"name"))?;
+                Null
+            }
+            "getProfile" if m.class==PLAYER=>self.game_profile(this)?,
             "getOfflinePlayer"|"getOfflinePlayerIfCached" if server=>{
                 let lookup=arg(args,0)?;
                 if let Ok(id)=self.id(lookup){
@@ -157,6 +177,13 @@ impl Execution<'_>{
             "isOnline" | "isConnected"=>(!self.field(this,"disconnected").truth()&&self.server()?.player_name(self.id(this)?).is_some()).into(),
             "hasPlayedBefore"=>self.server()?.has_played_before(self.id(this)?).into(),
             "isBanned"=>self.server()?.is_banned(self.id(this)?).into(),
+            "setWhitelisted"=>{
+                let id=self.id(this)?;
+                let name=self.server_mut()?.profile_name(id)
+                    .or_else(||self.text(self.field(this,"profileName")).ok().map(str::to_owned)).unwrap_or_default();
+                self.server_mut()?.set_whitelisted(id,name,arg(args,0)?.truth());
+                Null
+            }
             "isWhitelisted"=>self.server()?.is_whitelisted(self.id(this)?).into(),
             "isOp"=>self.server()?.is_op(self.id(this)?).into(),
             "getLastPlayed"|"getLastSeen"|"getFirstPlayed"=>{

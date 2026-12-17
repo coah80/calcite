@@ -69,15 +69,20 @@ impl Execution<'_>{
         let invalid=||Fault::new("java/lang/IllegalArgumentException","invalid virtual field offset");
         let first=||arg(args,0);
         Ok(Some(match m.name{
+            "getUnsafe"=>return Err(Fault::new("java/lang/SecurityException","Unsafe")),
             "arrayBaseOffset"|"arrayIndexScale"=>{
                 let width=scale(self.text(first()?)?)?;
                 Int(if m.name=="arrayBaseOffset"{ARRAY_BASE}else{width} as i32)
             }
             "addressSize"=>Int(8),
-            "objectFieldOffset"=>{
+            "objectFieldOffset"|"staticFieldOffset"|"staticFieldBase"=>{
                 let field=first()?;
-                if self.vm.heap.class(field)?!=FIELD||self.field(field,"modifiers").int()?&8!=0{return Err(invalid());}
+                if self.vm.heap.class(field)?!=FIELD
+                    ||(self.field(field,"modifiers").int()?&8!=0)!=(m.name!="objectFieldOffset"){
+                    return Err(invalid());
+                }
                 let class=self.field(field,"class");
+                if m.name=="staticFieldBase"{return Ok(Some(class));}
                 let key=format!("offset:{}",self.text(self.field(field,"name"))?);
                 let handle=self.field(class,&key);
                 let handle=if handle!=Null{handle}else{
@@ -126,6 +131,11 @@ impl Execution<'_>{
                     let handle=self.field(this,&format!("handle:{index}"));
                     if handle==Null||!compatible(self.text(self.field(handle,"field"))?){return Err(invalid());}
                     let mut coords:smallvec::SmallVec<[Value;3]>=smallvec::smallvec![target];
+                    let field=self.field(handle,"field");
+                    if self.field(field,"modifiers").int()?&8!=0{
+                        if target!=self.field(field,"class"){return Err(invalid());}
+                        coords.clear();
+                    }
                     coords.extend_from_slice(&args[2..]);
                     return self.variable_access(Member::new(VARIABLE,op,m.descriptor),handle,&coords);
                 }

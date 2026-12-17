@@ -551,14 +551,17 @@ dependencies = [
 name = "calcite-bot"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm 0.10.3",
  "calcite-archive",
  "calcite-data",
  "calcite-gamefiles",
  "calcite-http",
  "calcite-items",
+ "calcite-java-core",
  "calcite-nbt",
  "calcite-protocol",
  "calcite-world",
+ "getrandom 0.4.3",
  "ristretto_classfile",
  "serde_json",
  "zip",
@@ -794,6 +797,7 @@ dependencies = [
 name = "calcite-plugins"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm 0.10.3",
  "bigdecimal",
  "calcite-archive",
  "calcite-brigadier",

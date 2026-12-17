@@ -146,11 +146,11 @@ impl Game {
             address:peer.address,
             hostname:&hostname,
             transferred:peer.transferred,
-            spawn:calcite_plugins::Location{
+            spawn:Some(calcite_plugins::Location{
                 world:joining.spawn.level,
                 position:joining.spawn.position,
                 rotation:[joining.spawn.yaw,joining.spawn.pitch],
-            },
+            }),
         };
         let channel=peer.link.channel.clone();
         self.with_plugins(|plugins,game|{

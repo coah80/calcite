@@ -35,13 +35,23 @@ fn setting(folder:&Path,jar:&str,file:&str,option:&str)->io::Result<()>{
         String::from_utf8(archive.read_limited(resource,1<<20).map_err(io::Error::other)?).map_err(io::Error::other)?
     };
     let key=option.split_once(':').ok_or_else(invalid)?.0;
+    let nested=key.split_once('.').filter(|_|!content.lines().any(|line|line.split_once(':').is_some_and(|(k,_)|k==key)));
+    let mut section="";
     let mut found=false;
     let mut result=String::new();
     for line in content.lines(){
-        if line.split_once(':').is_some_and(|(k,_)|k==key){
+        if !line.starts_with(char::is_whitespace)&&let Some(header)=line.strip_suffix(':'){section=header;}
+        let matches=line.split_once(':').is_some_and(|(k,_)|match nested{
+            Some((parent,child))=>section==parent&&k.trim_start()==child&&k!=child,
+            None=>k==key,
+        });
+        if matches{
             if found{return Err(invalid());}
             found=true;
-            result.push_str(option);
+            if let Some((parent,_))=nested{
+                result.push_str(&line[..line.len()-line.trim_start().len()]);
+                result.push_str(&option[parent.len()+1..]);
+            }else{result.push_str(option);}
         }else{result.push_str(line);}
         result.push('\n');
     }

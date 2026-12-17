@@ -40,6 +40,19 @@ impl Execution<'_>{
         self.named(LOGGER,"")
     }
 
+    fn loggable(&mut self,mut logger:Value,level:i32)->Result<bool>{
+        for _ in 0..32{
+            let threshold=self.field(logger,"Level");
+            if threshold!=Value::Null{
+                let limit=severity(self.text(threshold)?);
+                return Ok(limit!=i32::MAX&&level>=limit);
+            }
+            logger=self.logger_parent(logger)?;
+            if logger==Value::Null{return Ok(level>=severity("INFO"));}
+        }
+        Err(Fault::invalid("logger parent cycle"))
+    }
+
     fn log_filter(&mut self,source:Value,record:Value)->Result<bool>{
         let filter=self.field(source,"Filter");
         Ok(filter==Value::Null||self.virtual_call(filter,"isLoggable","(Ljava/util/logging/LogRecord;)Z",&[record])?.truth())
@@ -142,6 +155,23 @@ impl Execution<'_>{
 
     pub(super) fn logger(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
         use Value::Null;
+        if m.class==LOGGER||m.class=="org/bukkit/plugin/PluginLogger"{
+            let requested=match m.name{
+                "log" if m.descriptor.starts_with("(Ljava/util/logging/LogRecord;")=>Some(self.field(arg(args,0)?,"Level")),
+                "log"|"isLoggable"=>Some(arg(args,0)?),
+                _=>None,
+            };
+            let severity=match m.name{
+                "throwing"|"entering"|"exiting"=>Some(severity("FINER")),
+                "severe"|"warning"|"info"|"config"|"fine"|"finer"|"finest"=>Some(severity(&m.name.to_ascii_uppercase())),
+                _=>requested.map(|level|self.text(level).map(severity)).transpose()?,
+            };
+            if let Some(level)=severity{
+                let enabled=self.loggable(this,level)?;
+                if m.name=="isLoggable"{return Ok(Some(enabled.into()));}
+                if !enabled{return Ok(Some(Null));}
+            }
+        }
         let level = match m.name {
             "getGlobal"=>return self.named(LOGGER,"global").map(Some),
             "getAnonymousLogger"=>return self.new_object(LOGGER).map(Some),

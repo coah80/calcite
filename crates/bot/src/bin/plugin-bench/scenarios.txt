@@ -2157,3 +2157,38 @@ Sam interact minecraft:armor_stand
 expect Sam Sam's Grave
 expect Sam minecraft:diamond x3
 quit Sam
+
+[floodgate floodgate]
+file floodgate/config.yml key-file-name: key.pem
+restart setting floodgate.jar floodgate/config.yml player-link.enabled: false
+file floodgate/config.yml   enabled: false
+bedrock BedrockUser
+expect .BedrockUser logged in as .BedrockUser 00000000000000000001000000000001
+expect .BedrockUser profile added .BedrockUser 00000000000000000001000000000001
+expect console Floodgate player logged in as .BedrockUser joined
+expect console .BedrockUser[/192.0.2.42:
+join Sam
+expect Sam logged in as Sam f532bcd77c7f3a67b5404530d9614222
+expect Sam profile added .BedrockUser 00000000000000000001000000000001
+expect .BedrockUser profile added Sam f532bcd77c7f3a67b5404530d9614222
+reject console Floodgate player logged in as Sam
+console op Sam
+Sam /fwhitelist add 00000000-0000-0000-0001-000000000001
+expect Sam 00000000-0000-0000-0001-000000000001 has been added to the whitelist
+Sam /whitelist list
+expect Sam There are 1 whitelisted player(s): .BedrockUser
+Sam /fwhitelist remove 00000000-0000-0000-0001-000000000001
+expect Sam 00000000-0000-0000-0001-000000000001 has been removed from the whitelist
+Sam /whitelist list
+expect Sam There are no whitelisted players
+reject Sam .BedrockUser
+Sam hello from Java
+expect .BedrockUser hello from Java
+.BedrockUser hello from Bedrock
+expect Sam hello from Bedrock
+forged ForgedUser
+expect status Please connect through the official Geyser
+reject Sam ForgedUser joined
+quit .BedrockUser
+expect Sam .BedrockUser left the game
+quit Sam

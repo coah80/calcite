@@ -54,7 +54,7 @@ mod location;
 mod bounds;
 mod attributes;
 mod services;
-mod settings;
+pub(crate) mod settings;
 pub(crate) mod scheduler;
 
 pub use events::{Respawn,Motion,Change,ChatInput,ChatOutput};
@@ -201,8 +201,8 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
 
 impl Execution<'_> {
     pub(crate) fn native_class(&self, class: &str) -> bool {
-        class.starts_with("net/minecraft/")&&calcite_data::vanilla_class(class).is_some()||config::configuration_class(class)||effects::particles::native(class)||lifecycle::native(class)||block_data::native(class)||signs::native(class)||rays::native(class)||damage::native(class)||class==adventure::DECORATION_STATE||adventure::pointers::native(class)||events::chat::native(class)||codecs::native(class)||inventory::vanilla::native(class)||adventure::json::native(class)||ping::native(class)||proxy::native(class)||attributes::native(class)||class==angle::ANGLE||matches!(class,bounds::BOX|bounds::SHAPE|features::FLAG|features::HOLDER|features::DEPENDENT)||matches!(class,scheduler::TASK|scheduler::PAPER_TASK|scheduler::WORKER|scheduler::RUNNABLE|scheduler::SCHEDULER)||bossbars::native(class)||scoreboards::native(class)||profiles::auth::native(class)||registry::blocks::native(class)||packets::native(class)||!self.data_accessors(class).is_empty()||nbt::native(class)||registry::game::native(class)||self.is_entity_class(class) || internals::superclass(class).is_some() || crate::java::native_class(class) || brigadier::native(class) || registry::entry_type(class) || inventory::native(class) || enums::variants(class).is_some() || matches!(class, worldedit::ADAPTER | CRAFT_SERVER | MINECRAFT_SERVER | SERVER | BUKKIT | PLAYER | PLAYER_API | permissions::BASE | "org/bukkit/permissions/Permissible" | "org/bukkit/permissions/ServerOperator" | profiles::storage::LIST | profiles::storage::STORAGE | rules::RULE | rules::RULES | profiles::TEXTURES | profiles::PROFILE | profiles::API_PROFILE | profiles::PROPERTY | profiles::OFFLINE | JAVA_PLUGIN | PLUGIN | COMPONENT | audience::AUDIENCE | MANAGER | SIMPLE_MANAGER
-            | enums::BUNGEE_COLOR | commands::tab::ASYNC | commands::tab::COMPLETE | commands::tab::ENTRY | events::PAPER_CHAT | audience::PLAYER_SPIGOT | audience::SENDER_SPIGOT | settings::EXTENSIONS | settings::PAPER | settings::SPIGOT | events::MOUNT | events::DISMOUNT | events::SNEAK | events::SWIM | events::HANDLERS | events::REGISTERED | interact::EVENT | events::FOOD | events::REGAIN | potions::EFFECT | potions::MOB_EFFECT | potions::EFFECTS | potions::INSTANCE | tags::TAG | "org/bukkit/UnsafeValues" | color::AWT | color::COLOR | effects::SOUND_GROUP | location::BLOCK | location::CRAFT_BLOCK | worlds::ACCESSOR | worlds::WORLD_API | worlds::WORLD | worlds::LEVEL | "org/bukkit/Material" | "org/bukkit/Location" | "org/bukkit/ChatColor"
+        class.starts_with("net/minecraft/")&&calcite_data::vanilla_class(class).is_some()||config::configuration_class(class)||effects::particles::native(class)||lifecycle::native(class)||block_data::native(class)||signs::native(class)||rays::native(class)||damage::native(class)||class==adventure::DECORATION_STATE||adventure::pointers::native(class)||events::chat::native(class)||codecs::native(class)||inventory::vanilla::native(class)||adventure::json::native(class)||ping::native(class)||proxy::native(class)||attributes::native(class)||class==angle::ANGLE||matches!(class,bounds::BOX|bounds::SHAPE|features::FLAG|features::HOLDER|features::DEPENDENT)||matches!(class,scheduler::TASK|scheduler::PAPER_TASK|scheduler::WORKER|scheduler::RUNNABLE|scheduler::SCHEDULER)||bossbars::native(class)||scoreboards::native(class)||profiles::auth::native(class)||registry::blocks::native(class)||packets::native(class)||!self.data_accessors(class).is_empty()||nbt::native(class)||registry::game::native(class)||self.is_entity_class(class) || internals::superclass(class).is_some() || crate::java::native_class(class) || brigadier::native(class) || registry::entry_type(class) || inventory::native(class) || enums::variants(class).is_some() || matches!(class, worldedit::ADAPTER | CRAFT_SERVER | MINECRAFT_SERVER | SERVER | BUKKIT | PLAYER | PLAYER_API | permissions::BASE | "org/bukkit/permissions/Permissible" | "org/bukkit/permissions/ServerOperator" | profiles::storage::LIST | profiles::storage::STORAGE | rules::RULE | rules::RULES | profiles::TEXTURES | profiles::PROFILE | profiles::API_PROFILE | profiles::PROPERTY | profiles::OFFLINE | profiles::OFFLINE_API | JAVA_PLUGIN | PLUGIN | COMPONENT | audience::AUDIENCE | MANAGER | SIMPLE_MANAGER
+            | enums::BUNGEE_COLOR | commands::tab::ASYNC | commands::tab::COMPLETE | commands::tab::ENTRY | events::PAPER_CHAT | audience::PLAYER_SPIGOT | audience::SENDER_SPIGOT | settings::GLOBAL | settings::PROXIES | settings::BUNGEE_CONFIG | settings::VELOCITY_CONFIG | settings::EXTENSIONS | settings::PAPER | settings::SPIGOT | events::MOUNT | events::DISMOUNT | events::SNEAK | events::SWIM | events::HANDLERS | events::REGISTERED | interact::EVENT | events::FOOD | events::REGAIN | potions::EFFECT | potions::MOB_EFFECT | potions::EFFECTS | potions::INSTANCE | tags::TAG | "org/bukkit/UnsafeValues" | color::AWT | color::COLOR | effects::SOUND_GROUP | location::BLOCK | location::CRAFT_BLOCK | worlds::ACCESSOR | worlds::WORLD_API | worlds::WORLD | worlds::LEVEL | "org/bukkit/Material" | "org/bukkit/Location" | "org/bukkit/ChatColor"
             | "org/bukkit/command/Command" | commands::FORMATTED | commands::PLUGIN_COMMAND | "org/bukkit/command/SimpleCommandMap"
             | "org/bukkit/help/HelpMap" | "org/bukkit/help/HelpTopic" | "org/bukkit/help/HelpTopicFactory" | "org/bukkit/event/Listener"
             | registry::KEY | registry::TYPED | registry::ACCESS | registry::REGISTRY | registry::SOUND | keys::CRAFT_KEY | keys::KEY | keys::ADVENTURE_KEY
@@ -219,6 +219,8 @@ impl Execution<'_> {
             worlds::LEVEL if field.name=="ENTITY_COUNTER"=>self.entity_counter()?,
             attributes::GROUP=>self.slot_group(field.name)?,
             features::FLAG=>self.feature_constant(field.name)?,
+            settings::SPIGOT if field.name=="bungee"=>settings::BUNGEE.into(),
+            settings::PAPER if field.name=="velocitySupport"=>settings::VELOCITY.into(),
             settings::PAPER|settings::SPIGOT if field.name=="config"=>self.legacy_configuration(field.class)?,
             enums::CHAT_COLOR|enums::BUNGEE_COLOR if field.name=="COLOR_CHAR"=>Value::Int('§' as i32),
             class if field.name=="NAMES"&&field.descriptor=="Lnet/kyori/adventure/util/Index;"&&class.starts_with("net/kyori/adventure/")
@@ -361,7 +363,7 @@ impl Execution<'_> {
             ||m.name=="getScoreboardEntryName"&&self.is_entity_class(&ty){
             return self.scoreboard_api(m,this,args);
         }
-        if (server || m.class==settings::EXTENSIONS) && let Some(value)=self.settings_api(m)? {return Ok(Some(value));}
+        if (server || matches!(m.class,settings::GLOBAL|settings::EXTENSIONS)) && let Some(value)=self.settings_api(m)? {return Ok(Some(value));}
         let plugin = self.is_plugin(this) || matches!(m.class, JAVA_PLUGIN | PLUGIN | PROXY_PLUGIN);
         if m.class==angle::ANGLE||ty==angle::ANGLE{return self.euler_angle_api(m,this,args);}
         if m.class==mth::MTH{return self.mth_api(m,args);}

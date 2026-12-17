@@ -49,6 +49,8 @@ impl Execution<'_> {
     }
 
     pub(crate) fn multi_pairs(&self, table:Value) -> Result<Vec<(Value,Value)>> {
+        let backing=self.field(table,"singleMap");
+        if backing!=Value::Null{return Ok(self.pairs(backing)?.to_vec());}
         let mut result=Vec::new();
         for &(key,items) in self.pairs(table)? {
             for &item in self.vm.heap.values(items)?.iter(){ result.push((key,item)); }
@@ -71,6 +73,13 @@ impl Execution<'_> {
         let first=||arg(args,0);
         let second=||arg(args,1);
         if kind=="Multimaps"{
+            if m.name=="forMap"{
+                let map=first()?;
+                self.pairs(map)?;
+                let table=self.allocate("com/google/common/collect/SetMultimap",Data::Map(Vec::new()))?;
+                self.put(table,"singleMap",map)?;
+                return Ok(Some(table));
+            }
             if matches!(m.name,"synchronizedSetMultimap"|"synchronizedListMultimap"|"synchronizedMultimap"|"synchronizedSortedSetMultimap"){
                 return first().map(Some);
             }
@@ -83,6 +92,38 @@ impl Execution<'_> {
             }
             if !matches!(m.name,"asMap"|"asMapView"){return Ok(None);}
             return self.virtual_call(first()?,"asMap","()Ljava/util/Map;",&[]).map(Some);
+        }
+        let backing=self.field(this,"singleMap");
+        if backing!=Null{
+            match m.name{
+                "put"|"putAll"|"replaceValues"=>return Err(Fault::new("java/lang/UnsupportedOperationException","single-value multimap")),
+                "containsKey"|"containsValue"|"keySet"|"size"|"isEmpty"|"clear"|"remove"|"values"=>{
+                    return self.virtual_call(backing,m.name,m.descriptor,args).map(Some);
+                }
+                "entries"=>return self.virtual_call(backing,"entrySet","()Ljava/util/Set;",&[]).map(Some),
+                "get"|"removeAll"|"containsEntry"=>{
+                    let key=first()?;
+                    let value=self.pairs(backing)?.iter().find(|(k,_)|self.equal(*k,key)).map(|(_,v)|*v);
+                    if m.name=="containsEntry"{
+                        let other=second()?;
+                        return Ok(Some(value.is_some_and(|v|self.equal(v,other)).into()));
+                    }
+                    if m.name=="removeAll"{self.virtual_call(backing,"remove","(Ljava/lang/Object;)Ljava/lang/Object;",&[key])?;}
+                    let items=self.allocate("java/util/LinkedHashSet",Data::Values(value.into_iter().collect()))?;
+                    if m.name=="get"{self.put(items,"immutable",true.into())?;}
+                    return Ok(Some(items));
+                }
+                "asMap"=>{
+                    let mut entries=Vec::new();
+                    for (k,v) in self.pairs(backing)?.to_vec(){
+                        let set=self.allocate("java/util/LinkedHashSet",Data::Values(vec![v]))?;
+                        self.put(set,"immutable",true.into())?;
+                        entries.push((k,set));
+                    }
+                    return self.allocate("java/util/LinkedHashMap",Data::Map(entries)).map(Some);
+                }
+                _=>{}
+            }
         }
         let immutable=self.field(this,"immutable").truth();
         if immutable && matches!(m.name,"remove"|"removeAll"|"replaceValues"|"clear"|"put"|"putAll") {

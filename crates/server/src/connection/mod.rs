@@ -139,7 +139,7 @@ impl Connection<'_> {
         loop {
             let unread = buffer.len();
             let flow = tokio::select! {
-                read = stream.read_buf(&mut buffer) => {
+                read = stream.read_buf(&mut buffer), if !self.link.channel.reads_suspended() => {
                     match read {
                         Ok(0) => return closed_by_client(),
                         Err(_) => return internal_exception(crate::log::connection_reset()),
@@ -161,6 +161,7 @@ impl Connection<'_> {
                     self.receive_frames(&mut buffer,deadline).await
                 }
                 () = outbox.ready() => {
+                    let suspended=self.link.channel.reads_suspended();
                     outbox.swap(&mut taken);
                     let mut flow = Flow::Continue;
                     for command in taken.drain(..) {
@@ -169,7 +170,9 @@ impl Connection<'_> {
                             if flow==Flow::Continue&&self.pending_packets.len()>=128{flow=self.flush_packets().await;}
                         }
                     }
-                    flow
+                    if suspended && !self.link.channel.reads_suspended() && flow==Flow::Continue {
+                        self.receive_frames(&mut buffer,deadline).await
+                    } else { flow }
                 }
                 () = sleep_until(deadline) => return Component::translatable("disconnect.timeout", Vec::new()),
                 _ = second.tick(), if !self.joined => {
@@ -217,7 +220,7 @@ impl Connection<'_> {
     async fn receive_frames(&mut self, buffer: &mut Vec<u8>,deadline:Instant) -> Flow {
         let mut consumed = 0;
         let mut flow = Flow::Continue;
-        while flow == Flow::Continue {
+        while flow == Flow::Continue && !self.link.channel.reads_suspended() {
             match split_frame(&buffer[consumed..]) {
                 Err(error) => flow = self.fail(error.java_message()),
                 Ok(None) => break,
@@ -256,6 +259,10 @@ impl Connection<'_> {
         }
         if self.reads_filtered(){
             let Some(packets)=self.filter(vec![packet.to_vec()],true).await else{return Flow::Close;};
+            if matches!(self.phase,Phase::Login(LoginState::Hello))
+                && let Some(action)=self.link.channel.take_login(){
+                return self.plugin_login(action);
+            }
             for packet in packets{
                 if self.receive_filtered(&packet)==Flow::Close{return Flow::Close;}
             }

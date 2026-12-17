@@ -197,7 +197,14 @@ impl Plugins {
                 None => Execution::new(self, None, id),
             };
             if matches!(stage,"bootstrap"|"construction"|"load"|"enable"|"disable"|"org/bukkit/event/world/WorldInitEvent"|"org/bukkit/event/world/WorldLoadEvent") {exec.allow_lifecycle_work();}
-            callback(&mut exec)
+            callback(&mut exec).map_err(|mut fault|{
+                if fault.object!=Value::Null
+                    &&let Ok(Some(message))=exec.override_call(fault.object,"getMessage","()Ljava/lang/String;",&[])
+                    &&let Ok(text)=exec.text(message){
+                    fault.message=text.to_owned();
+                }
+                fault
+            })
         }));
         self.heap.leave(scope);
         let problem = match result {

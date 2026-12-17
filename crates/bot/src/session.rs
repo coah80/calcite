@@ -24,6 +24,7 @@ enum State {
 
 pub struct Session {
     pub client: Client,
+    pub profile: Option<(u128, String)>,
     state: State,
     protocol: i32,
     view_distance: i8,
@@ -36,10 +37,14 @@ impl Session {
     }
 
     pub fn login_protocol(address:SocketAddr,name:&str,view_distance:i8,chunks_per_tick:f32,protocol:i32)->Result<Self,String>{
+        Self::login_host(address,name,view_distance,chunks_per_tick,protocol,"localhost".into())
+    }
+
+    pub fn login_host(address:SocketAddr,name:&str,view_distance:i8,chunks_per_tick:f32,protocol:i32,host:String)->Result<Self,String>{
         if !matches!(protocol,PROTOCOL_VERSION|v26_3::PROTOCOL){return Err(format!("unsupported client protocol {protocol}"));}
         let client = Client::connect(address).map_err(|error| error.to_string())?;
-        let mut session = Self { client, state: State::Login, protocol, view_distance, chunks_per_tick };
-        let intention = Intention { protocol_version: protocol, host: "localhost".to_owned(), port: address.port(), intent: Intent::Login };
+        let mut session = Self { client, profile: None, state: State::Login, protocol, view_distance, chunks_per_tick };
+        let intention = Intention { protocol_version: protocol, host, port: address.port(), intent: Intent::Login };
         session.send(&intention.encode().map_err(|error| format!("{error:?}"))?)?;
         session.send(&login::hello(name, 0).map_err(|error| format!("{error:?}"))?)?;
         Ok(session)
@@ -73,6 +78,9 @@ impl Session {
                 if self.protocol==v26_3::PROTOCOL{self.client.activate_compression();}
             }
             (State::Login, login_out::LOGIN_FINISHED) => {
+                let id = reader.uuid().map_err(|error| format!("{error:?}"))?;
+                let name = reader.utf(16).map_err(|error| format!("{error:?}"))?;
+                self.profile = Some((id, name));
                 self.client.finish_login(&packet).map_err(|error| error.to_string())?;
                 self.state = State::Configuration;
                 self.send(&configuration::client_information(&information(self.view_distance)).map_err(|error| format!("{error:?}"))?)?;

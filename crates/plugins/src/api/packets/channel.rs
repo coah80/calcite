@@ -1,4 +1,6 @@
 mod initialize;
+mod login;
+pub(in crate::api) use login::{HELLO, INTENTION, LISTENER};
 mod accept;
 pub(in crate::api) use accept::ACCEPTOR;
 mod codecs;
@@ -35,7 +37,7 @@ const MAX_HANDLERS:usize=64;
 const WRITE:&str="(Lio/netty/channel/ChannelHandlerContext;Ljava/lang/Object;Lio/netty/channel/ChannelPromise;)V";
 
 pub(super) fn native(name:&str)->bool{
-    accept::native(name)||attributes::native(name)||future::native(name)||initialize::native(name)||codecs::native(name)||codecs::exception(name)||matches!(name,EVENT_LOOP|EXECUTOR|INITIALIZER|NETWORK|COMMON|CHANNEL|PIPELINE|HANDLER|CONTEXT|DUPLEX|INBOUND|OUTBOUND|ADAPTER|
+    login::native(name)||accept::native(name)||attributes::native(name)||future::native(name)||initialize::native(name)||codecs::native(name)||codecs::exception(name)||matches!(name,EVENT_LOOP|EXECUTOR|INITIALIZER|NETWORK|COMMON|CHANNEL|PIPELINE|HANDLER|CONTEXT|DUPLEX|INBOUND|OUTBOUND|ADAPTER|
         IN_ADAPTER|OUT_ADAPTER|PROMISE|FUTURE)
 }
 
@@ -288,6 +290,7 @@ impl Execution<'_>{
     pub(super) fn channel_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::Null;
         let first=||arg(args,0);
+        if login::native(m.class){return self.login_packet_api(m,this,args);}
         if accept::native(m.class){return self.acceptor_method(m,this,args);}
         if attributes::native(m.class)||matches!(m.class,CHANNEL|CONTEXT)&&matches!(m.name,"hasAttr"|"attr"){
             return self.netty_attribute(m,this,args);
@@ -380,7 +383,7 @@ impl Execution<'_>{
                 let id=self.id(this)?;
                 let channel=self.vm.bindings.channels.channel(id)?;
                 let address=if let Some(endpoint)=&channel.endpoint{
-                    Some(if m.name=="localAddress"{endpoint.local}else{endpoint.remote})
+                    Some(if m.name=="localAddress"{endpoint.local}else if m.class==NETWORK{endpoint.address()}else{endpoint.remote})
                 }else{self.server()?.client_address(id)};
                 if let Some(address)=address{self.socket_address(address)?}else{Null}
             }

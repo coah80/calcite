@@ -13,7 +13,7 @@ const TITLE:&str="net/kyori/adventure/title/Title";
 const TIMES:&str="net/kyori/adventure/title/Title$Times";
 
 pub(super) fn applies(m:Member<'_>)->bool{
-    matches!(m.class,AUDIENCE|PROVIDER|BUKKIT_AUDIENCES|BUNGEE_AUDIENCES|TITLE|TIMES)
+    matches!(m.class,PLAYER_SPIGOT|AUDIENCE|PROVIDER|BUKKIT_AUDIENCES|BUNGEE_AUDIENCES|TITLE|TIMES)
         ||matches!(m.name,"spigot"|"sendTitle"|"showTitle"|"clearTitle"|"resetTitle"|"sendActionBar"|"showBossBar"|"hideBossBar"|"activeBossBars"|"sendMessage"|"sendRichMessage"|"sendRawMessage"|"sendPlainMessage"|"broadcastMessage"|"broadcast")
 }
 
@@ -95,6 +95,7 @@ impl Execution<'_>{
         use Value::Null;
         let first=||arg(args,0);
         let result=match (m.class,m.name){
+            (PLAYER_SPIGOT,"getLocale")=>self.virtual_call(self.field(this,"sender"),"getLocale","()Ljava/lang/String;",&[])?,
             (_,"spigot") if self.as_sender(this).is_some()=>{
                 let kind=if matches!(self.as_sender(this),Some(Sender::Player(_))){PLAYER_SPIGOT}else{SENDER_SPIGOT};
                 let value=self.new_object(kind)?;

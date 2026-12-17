@@ -82,6 +82,37 @@ impl Execution<'_> {
         Ok(proxy)
     }
 
+    pub(super) fn annotation_contract(&mut self, annotation: Value, other: Option<Value>) -> Result<Value> {
+        let class = self.object(annotation)?.class.clone();
+        if let Some(value) = other {
+            if annotation == value { return Ok(true.into()); }
+            if value == Value::Null || !self.is_instance(value, &class)? { return Ok(false.into()); }
+        }
+        let info = self.annotated_class(self.field(annotation, "annotationType"))?;
+        let mut hash = 0i32;
+        for (key, value) in self.object(annotation)?.fields.clone() {
+            if key.as_str() == "annotationType" { continue; }
+            let sig = info.as_ref().and_then(|ty| ty.file.methods.iter()
+                .filter_map(|method| ty.signature(method).ok()).find(|m| m.name == key.as_str()));
+            let array = self.vm.heap.class(value).is_ok_and(|ty| ty.starts_with('['));
+            if let Some(other) = other {
+                let rhs = if self.field(other, "annotationType") != Value::Null {
+                    self.field(other, &key)
+                } else if let Some(method) = sig {
+                    self.virtual_call(other, &key, method.descriptor, &[])?
+                } else { return Ok(false.into()); };
+                let same = if array { self.arrays_equal(value, rhs, false, 0)? }
+                    else { self.java_equals(value, rhs)? };
+                if !same { return Ok(false.into()); }
+            } else {
+                let part = if array { self.array_hash(value, false, 0)? }
+                    else { self.component_hash(value, sig.map(Member::result).unwrap_or_default())? };
+                hash = hash.wrapping_add(calcite_java_core::string_hash(&key).wrapping_mul(127) ^ part);
+            }
+        }
+        Ok(if other.is_some() { true.into() } else { Value::Int(hash) })
+    }
+
     fn annotated_class(&mut self, this: Value) -> Result<Option<Arc<Class>>> {
         let class = if self.vm.heap.class(this)? == "java/lang/Class" { this } else { self.field(this, "class") };
         if class==Value::Null{return Ok(None);}

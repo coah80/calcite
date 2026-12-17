@@ -106,6 +106,15 @@ impl Profiles for Game {
         self.shared.players.is_whitelisted(id)
     }
 
+    fn set_whitelisted(&mut self, id: u128, name: String, allowed: bool) {
+        let profile = Profile { id, name, properties: Vec::new() };
+        if allowed {
+            self.shared.players.add_to_whitelist(&profile);
+        } else {
+            self.shared.players.remove_from_whitelist(&profile);
+        }
+    }
+
     fn online(&self) -> Vec<u128> {
         self.in_game().map(|(_, player)| player.profile.id).collect()
     }

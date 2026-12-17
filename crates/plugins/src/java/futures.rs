@@ -138,11 +138,11 @@ impl Execution<'_> {
             _ => return Err(Fault::invalid("unknown completion operation")),
         };
         match v {
-            Err(e) if e.class.ends_with("Exception") => {
-                let exception = self.exception_object(e)?;
-                self.finish_future(target,Null,exception)?;
+            Err(e) => {
+                let cause=self.exception_object(e)?;
+                let failure=if self.is_instance(cause,FAILED)?{cause}else{self.caused_by(FAILED,cause)?.object};
+                self.finish_future(target,Null,if op=="whenComplete"&&error!=Null{error}else{failure})?;
             }
-            Err(e) => return Err(e),
             Ok(_) if op == "whenComplete" => { self.finish_future(target,result,error)?; }
             Ok(next) if op == "thenCompose" || op == "exceptionallyCompose" && error != Null =>
                 self.chain_future(next,target,"forward",Null,Null)?,
@@ -177,11 +177,10 @@ impl Execution<'_> {
                     };
                     match result{
                         Ok(value)=>{self.finish_future(this,value,Null)?;}
-                        Err(e) if e.class.ends_with("Exception")=>{
+                        Err(e)=>{
                             let cause=self.exception_object(e)?;
                             self.finish_future(this,Null,cause)?;
                         }
-                        Err(e)=>return Err(e),
                     }
                 }
                 Null

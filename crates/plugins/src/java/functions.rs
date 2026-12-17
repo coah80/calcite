@@ -7,6 +7,44 @@ const COMPARATOR: &str = "java/util/Comparator";
 const COMPARE: &str = "(Ljava/lang/Object;Ljava/lang/Object;)I";
 const APPLY: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";
 
+pub(super) fn abstract_method(kind:&str)->Option<(&'static str,String)>{
+    let object="Ljava/lang/Object;";
+    let (name,desc)=match kind{
+        "Supplier"=>("get","()Ljava/lang/Object;"),
+        "BooleanSupplier"=>("getAsBoolean","()Z"),
+        "Function"|"UnaryOperator"=>("apply",APPLY),
+        "BiFunction"|"BinaryOperator"=>("apply","(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),
+        "Consumer"=>("accept","(Ljava/lang/Object;)V"),
+        "BiConsumer"=>("accept","(Ljava/lang/Object;Ljava/lang/Object;)V"),
+        "Predicate"=>("test","(Ljava/lang/Object;)Z"),
+        "BiPredicate"=>("test","(Ljava/lang/Object;Ljava/lang/Object;)Z"),
+        _=>{
+            for (ty,code,get,apply) in [("Int","I","getAsInt","applyAsInt"),
+                ("Long","J","getAsLong","applyAsLong"),("Double","D","getAsDouble","applyAsDouble")]{
+                if let Some(prefix)=kind.strip_suffix(&format!("To{ty}Function")){
+                    let input=match prefix{""=>object,"Int"=>"I","Double"=>"D","Long"=>"J",_=>return None};
+                    if input!=code{return Some((apply,format!("({input}){code}")));}
+                }
+                if kind==format!("To{ty}BiFunction"){return Some((apply,format!("({object}{object}){code}")));}
+                if kind==format!("Obj{ty}Consumer"){return Some(("accept",format!("({object}{code})V")));}
+                if let Some(op)=kind.strip_prefix(ty){
+                    return Some(match op{
+                        "Supplier"=>(get,format!("(){code}")),
+                        "Function"=>("apply",format!("({code}){object}")),
+                        "Consumer"=>("accept",format!("({code})V")),
+                        "Predicate"=>("test",format!("({code})Z")),
+                        "UnaryOperator"=>(apply,format!("({code}){code}")),
+                        "BinaryOperator"=>(apply,format!("({code}{code}){code}")),
+                        _=>continue,
+                    });
+                }
+            }
+            return None;
+        }
+    };
+    Some((name,desc.into()))
+}
+
 fn bounds(args:&[Value],length:usize,range_arity:usize)->Result<(usize,usize,usize)>{
     if args.len()<range_arity{return Ok((0,length,1));}
     let from=arg(args,1)?.int()?;

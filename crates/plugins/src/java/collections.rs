@@ -193,7 +193,7 @@ impl Execution<'_> {
     fn custom_equality(&mut self,value:Value)->Result<bool>{
         let Some(object)=self.object(value).ok() else{return Ok(false)};
         let class=object.class.clone();
-        if &*class==super::proxy::PROXY{return Ok(true);}
+        if object.get("annotationType").is_some()||&*class==super::proxy::PROXY{return Ok(true);}
         if crate::api::nbt::tag_class(&class){return Ok(true);}
         if class.starts_with("java/")||class.starts_with('['){return Ok(class.starts_with("java/util/")&&matches!(kind(&class),"Map"|"List"|"Set"));}
         Ok(self.vm.classes.resolve(object.owner,&class,Member::new(&class,"equals","(Ljava/lang/Object;)Z"))?.is_some())
@@ -844,6 +844,22 @@ impl Execution<'_> {
                 Null
             }
             ("Arrays","hashCode"|"deepHashCode")=>Int(self.array_hash(first()?,m.name=="deepHashCode",0)?),
+            ("Arrays","setAll"|"parallelSetAll")=>{
+                let array=first()?;
+                let generator=second()?;
+                if generator==Null{return Err(Fault::null());}
+                let (method,desc)=match self.vm.heap.class(array)?{
+                    "[I"=>("applyAsInt","(I)I"),
+                    "[J"=>("applyAsLong","(I)J"),
+                    "[D"=>("applyAsDouble","(I)D"),
+                    _=>("apply","(I)Ljava/lang/Object;"),
+                };
+                for index in 0..self.object(array)?.data.array_len()?{
+                    let value=self.virtual_call(generator,method,desc,&[Int(index as i32)])?;
+                    self.object_mut(array)?.data.array_set(index,value)?;
+                }
+                Null
+            }
             ("Arrays","fill") => {
                 let array = first()?;
                 let value = *args.last().ok_or_else(index_error)?;

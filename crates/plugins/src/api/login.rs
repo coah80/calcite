@@ -17,7 +17,7 @@ pub struct Login<'a>{
     pub address:SocketAddr,
     pub hostname:&'a str,
     pub transferred:bool,
-    pub spawn:Location,
+    pub spawn:Option<Location>,
 }
 
 impl Plugins{
@@ -27,7 +27,7 @@ impl Plugins{
             return Some(Message::literal("Could not initialize the network channel."));
         }
         for class in [PRE,LOGIN]{
-            if !self.listens(class){continue;}
+            if !self.listens(class) || class==PRE&&self.pre_login_checked(login.id){continue;}
             let outcome=self.event(server,class,|exec,event|exec.login_event(event,class,&login));
             let reason=match outcome{
                 Some(None)=>continue,
@@ -65,7 +65,7 @@ impl Execution<'_>{
         Ok(self.text(self.field(player,"sessionName")).unwrap_or_default().to_owned())
     }
 
-    fn login_event(&mut self,event:Value,class:&str,login:&Login<'_>)->Result<Option<Option<Message>>>{
+    pub(super) fn login_event(&mut self,event:Value,class:&str,login:&Login<'_>)->Result<Option<Option<Message>>>{
         let pre=class==PRE;
         let name=self.string(login.name)?;
         let uuid=self.uuid(login.id)?;
@@ -81,7 +81,7 @@ impl Execution<'_>{
         self.put(event,"result",allowed)?;
         if !pre{
             let player=self.sender(Sender::Player(login.id))?;
-            let loc=self.location_object(login.spawn,None)?;
+            let loc=self.location_object(login.spawn.ok_or_else(crate::vm::Fault::null)?,None)?;
             self.put(player,"sessionName",name)?;
             self.put(player,"sessionAddress",remote)?;
             self.put(player,"sessionLocation",loc)?;

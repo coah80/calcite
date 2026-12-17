@@ -7,7 +7,7 @@ mod players;
 mod attributes;
 pub use attributes::{Attribute, AttributeModifier, AttributeUpdate, Attributes};
 mod channel;
-pub use channel::PacketChannel;
+pub use channel::{LoginAction, PacketChannel};
 mod packets;
 pub mod scoreboard;
 pub mod bossbars;
@@ -106,6 +106,7 @@ pub trait Profiles {
     fn is_op(&self, id: u128) -> bool;
     fn is_banned(&self, id: u128) -> bool;
     fn is_whitelisted(&self, id: u128) -> bool;
+    fn set_whitelisted(&mut self, id: u128, name: String, allowed: bool);
 }
 
 #[derive(Clone,Copy)]

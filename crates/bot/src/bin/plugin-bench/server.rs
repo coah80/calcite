@@ -103,9 +103,12 @@ impl Server {
         Self::boot(Rc::new(world), plugins.len(), address)
     }
 
-    pub fn restart(&mut self) -> Result<(), String> {
+    pub fn restart(&mut self, setup:&str) -> Result<(), String> {
         self.stop()?;
         self.validate()?;
+        if !setup.is_empty(){
+            super::setup::prepare(&self.world.0.join("plugins"),&[setup]).map_err(|e|e.to_string())?;
+        }
         *self = Self::boot(Rc::clone(&self.world), self.count, self.address)?;
         Ok(())
     }
@@ -214,11 +217,16 @@ impl Server {
 
     pub fn assert_file(&self,input:&str)->Result<(),String>{
         let (file,content)=input.split_once(' ').ok_or("expected a plugin data path and text")?;
+        let data=self.plugin_file(file)?;
+        if !String::from_utf8(data).map_err(|e|e.to_string())?.contains(content){return Err(format!("{file} is missing {content:?}"));}
+        Ok(())
+    }
+
+    pub fn plugin_file(&self,file:&str)->Result<Vec<u8>,String>{
         let root=self.world.0.join("plugins").canonicalize().map_err(|e|e.to_string())?;
         let path=root.join(file).canonicalize().map_err(|e|e.to_string())?;
         if !path.starts_with(root)||!path.is_file()||fs::metadata(&path).map_err(|e|e.to_string())?.len()>1<<20{return Err("expected a small file under plugins/".into());}
-        if !fs::read_to_string(path).map_err(|e|e.to_string())?.contains(content){return Err(format!("{file} is missing {content:?}"));}
-        Ok(())
+        fs::read(path).map_err(|e|format!("{file}: {e}"))
     }
 
     pub fn assert_chunks(&self, request: &str) -> Result<(), String> {

@@ -8,6 +8,7 @@ mod relocate;
 mod variables;
 pub(crate) mod random;
 mod signature;
+mod cipher;
 mod bundles;
 mod geometry;
 mod logging;
@@ -79,6 +80,7 @@ use crate::Log;
 const STRING: &str = "java/lang/String";
 
 pub(crate) fn native_class(class: &str) -> bool {
+    if class.strip_prefix("java/util/function/").and_then(functions::abstract_method).is_some(){return true;}
     if system_info::native(class)||xml::native(class)||object_stream::native(class)||concurrent::builder(class)||matches!(class,unicode_blocks::CLASS|number_format::COMPACT|"java/text/NumberFormat$Style"|"java/text/NumberFormat"|"java/text/DecimalFormat"|"java/text/DecimalFormatSymbols"){return true;}
     if class==loaders::URL_PATH||locks::native(class)||matches!(class,random::SPLIT|random::RANDOM|"java/util/Random"|"java/util/random/RandomGenerator"|"java/util/zip/InflaterInputStream"|"java/util/zip/Inflater"|"java/util/zip/GZIPInputStream"|io::compression::GZIP|io::compression::DEFLATE)||netty::native(class)||collections::fastutil(class).is_some()||sql::native(class)||class=="java/lang/annotation/Annotation"||annotations::native(class)||class==strings::TOKENIZER||vectors::native(class)||maven::native(class)||class==maven::version::COMPARABLE||binary::element(class).is_some(){return true;}
     matches!(class,locale::LOCALE|locale::BUILDER)||bundles::native(class)||geometry::native(class)||yaml::native(class)||matches!(class,image_io::IO|image_io::IMAGE| STRING | "java/lang/Object" | "java/lang/StringBuilder" | "java/lang/CharSequence"
@@ -86,12 +88,11 @@ pub(crate) fn native_class(class: &str) -> bool {
         | "java/lang/System" | "java/lang/Runtime" | "java/lang/Enum" | "java/lang/Throwable"
         | "java/lang/Boolean" | "java/lang/Character" | "java/lang/Void" | "java/lang/Record"
         | proxy::PROXY | "java/lang/reflect/InvocationHandler" | "java/lang/reflect/Method" | "java/lang/reflect/Constructor" | "java/lang/reflect/Field"
-        | "java/lang/invoke/MethodHandles" | variables::VARIABLE | variables::MEMORY | "java/lang/StackWalker" | "java/io/File"
+        | "java/lang/invoke/MethodHandles" | handles::LOOKUP | variables::VARIABLE | variables::MEMORY | "java/lang/StackWalker" | "java/io/File"
         | "java/io/CharArrayWriter" | "java/io/CharArrayReader" | "java/io/InputStream" | "java/io/OutputStream" | "java/nio/ByteBuffer"
         | "java/util/Map" | "java/util/List" | "java/util/Set" | "java/util/UUID" | "java/util/Collection"
         | "java/util/ArrayList" | "java/util/HashMap" | "java/util/HashSet" | "java/util/Optional"
         | "java/util/concurrent/ConcurrentHashMap" | "java/util/concurrent/CompletableFuture"
-        | "java/util/function/Function" | "java/util/function/Consumer" | "java/util/function/Supplier"
         | "java/util/stream/ReferencePipeline" | "java/util/stream/Stream" | "java/util/regex/Pattern" | "java/util/regex/Matcher"
         | "java/time/Instant" | "java/time/Clock" | "java/time/InstantSource" | "java/time/Duration" | "java/net/URI" | "java/net/URL" | "java/net/http/HttpClient"
         | lang3::STRING_UTILS | lang3::OBJECT_UTILS | strings::WORDS_LANG | strings::WORDS_TEXT | strings::WORDS_LEGACY | "com/mojang/logging/LogUtils" | "io/netty/util/internal/logging/InternalLoggerFactory" | "io/netty/util/internal/logging/InternalLogger" | "org/slf4j/LoggerFactory" | "org/slf4j/Logger" | "org/apache/logging/log4j/LogManager"
@@ -100,11 +101,11 @@ pub(crate) fn native_class(class: &str) -> bool {
         | "com/google/gson/stream/JsonReader" | "com/google/gson/stream/JsonWriter" | gson::TYPES| "com/google/gson/Gson" | "com/google/gson/GsonBuilder" | "com/google/gson/JsonParser"
         | "com/google/gson/JsonElement" | "com/google/gson/JsonObject" | "com/google/gson/JsonArray"
         | "com/google/gson/JsonPrimitive" | "com/google/gson/JsonNull" | "com/google/gson/reflect/TypeToken")
-        || time::sql_date(class)||class=="java/util/Date"|| signature::native(class)|| network::tls::native(class)|| decimal::is_numeric(class) || numbers::is_number(class) || guava_class(class)
+        || time::sql_date(class)||class=="java/util/Date"|| cipher::native(class)|| signature::native(class)|| network::tls::native(class)|| decimal::is_numeric(class) || numbers::is_number(class) || guava_class(class)
 }
 
 pub(crate) fn assignable(name: &str, target: &str) -> bool {
-    if locks::assignable(name,target)||maven::assignable(name,target)||netty::assignable(name,target)||sql::assignable(name,target){return true;}
+    if cipher::assignable(name,target)||locks::assignable(name,target)||maven::assignable(name,target)||netty::assignable(name,target)||sql::assignable(name,target){return true;}
     if name==strings::TOKENIZER&&target=="java/util/Enumeration"{return true;}
     if vectors::native(name)&&target.strip_suffix('c')==Some(name){return true;}
     match target {
@@ -145,7 +146,8 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
                     "com/google/common/cache/CacheLoader$InvalidCacheLoadException"|"org/bukkit/command/CommandException"|
                     "org/bukkit/plugin/IllegalPluginAccessException"|"com/google/gson/JsonSyntaxException"|
                     "com/google/gson/JsonIOException"|"com/google/gson/JsonParseException")),
-        "java/security/GeneralSecurityException"=>name.starts_with("java/security/")&&name.ends_with("Exception")&&name!="java/security/ProviderException",
+        "javax/crypto/BadPaddingException"=>name=="javax/crypto/AEADBadTagException",
+        "java/security/GeneralSecurityException"=>(name.starts_with("java/security/")||name.starts_with("javax/crypto/"))&&name.ends_with("Exception")&&name!="java/security/ProviderException",
         "java/net/SocketException"=>matches!(name,"java/net/ConnectException"|"java/net/BindException"|"java/net/NoRouteToHostException"),
         "java/io/InterruptedIOException"=>name=="java/net/SocketTimeoutException",
         "java/nio/charset/CharacterCodingException"=>matches!(name,"java/nio/charset/MalformedInputException"|"java/nio/charset/UnmappableCharacterException"),
@@ -327,6 +329,12 @@ impl Execution<'_> {
         if field.class==maven::RESOLVER&&field.name=="MAVEN_CENTRAL_DEFAULT_MIRROR"{return self.string(maven::CENTRAL).map(Some);}
         if netty::native(field.class)&&let Some(value)=self.buffer_field(field)?{return Ok(Some(value));}
         let value = match (field.class, field.name) {
+            (handles::LOOKUP,"IMPL_LOOKUP")=>{
+                let lookup=self.named(handles::LOOKUP,field.name)?;
+                let class=self.vm.heap.class_object(0,"java/lang/Object")?;
+                self.put(lookup,"class",class)?;
+                lookup
+            }
             (variables::MEMORY,"theUnsafe")=>self.named(variables::MEMORY,"theUnsafe")?,
             ("org/apache/logging/log4j/util/Strings"|"org/apache/commons/lang3/ArrayUtils","EMPTY_ARRAY"|"EMPTY_STRING_ARRAY")=>self.allocate("[Ljava/lang/String;",Data::Values(Vec::new()))?,
             ("org/apache/logging/log4j/util/Strings","EMPTY")=>self.string("")?,
@@ -453,6 +461,9 @@ impl Execution<'_> {
             | "java/util/jar/Manifest" | "java/util/jar/Attributes")
             || name == "close" && self.vm.heap.class(this).ok() == Some(jars::JAR) {
             return self.jar_method(m,this,args);
+        }
+        if this != Null && self.field(this, "annotationType") != Null && matches!(name,"equals"|"hashCode"){
+            return self.annotation_contract(this,args.first().copied()).map(Some);
         }
         if this != Null && args.is_empty() && self.field(this, "annotationType") != Null
             && let Some(value) = self.object(this)?.get(m.name)
@@ -645,6 +656,7 @@ impl Execution<'_> {
             ("java/net/Proxy","address") if self.text(this)?=="DIRECT"=>Null,
             (random::SPLIT|"java/util/random/RandomGenerator"|"java/util/random/RandomGenerator$SplittableGenerator",_) if self.vm.heap.class(this).ok()==Some(random::SPLIT)=>return self.split_random(m,this,args),
             (random::RANDOM,_)=>return self.secure_random(m,this,args),
+            (class,_) if cipher::native(class)=>return self.cipher(m,this,args),
             (class,_) if signature::native(class)=>return self.signature(m,this,args),
             (class,_) if network::tls::native(class)=>return self.tls_configuration(m,this,args),
             ("java/net/InetSocketAddress"|"java/net/InetAddress"|"java/net/Inet4Address"|"java/net/Inet6Address",_)=>return self.address_api(m,this,args),
