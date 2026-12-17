@@ -27,8 +27,7 @@ pub(super) fn assignable(kind:&str,target:&str)->bool {
 
 impl Execution<'_> {
     fn bucket(&mut self,table:Value,key:Value,insert:bool) -> Result<Value> {
-        let existing=self.pairs(table)?.iter().find(|(k,_)|self.equal(key,*k));
-        if let Some(&(_,values))=existing { return Ok(values); }
+        if let Some(index)=self.collection_index(table,key)?{return Ok(self.pairs(table)?[index].1);}
         let class=self.vm.heap.class(table)?.trim_end_matches("$Builder");
         let set=unique(class.rsplit('/').next().unwrap_or_default());
         let immutable=self.field(table,"immutable").truth();
@@ -134,10 +133,13 @@ impl Execution<'_> {
                 "entries"=>return self.virtual_call(backing,"entrySet","()Ljava/util/Set;",&[]).map(Some),
                 "get"|"removeAll"|"containsEntry"=>{
                     let key=first()?;
-                    let value=self.pairs(backing)?.iter().find(|(k,_)|self.equal(*k,key)).map(|(_,v)|*v);
+                    let value=match self.collection_index(backing,key)?{
+                        Some(index)=>Some(self.pairs(backing)?[index].1),
+                        None=>None,
+                    };
                     if m.name=="containsEntry"{
                         let other=second()?;
-                        return Ok(Some(value.is_some_and(|v|self.equal(v,other)).into()));
+                        return Ok(Some(matches!(value,Some(v) if self.java_equals(v,other)?).into()));
                     }
                     if m.name=="removeAll"{self.virtual_call(backing,"remove","(Ljava/lang/Object;)Ljava/lang/Object;",&[key])?;}
                     let items=self.allocate("java/util/LinkedHashSet",Data::Values(value.into_iter().collect()))?;
@@ -210,11 +212,14 @@ impl Execution<'_> {
             "clear"=>{ self.pairs_mut(this)?.clear();Null }
             "containsKey"=>{
                 let key=first()?;
-                self.pairs(this)?.iter().any(|&(k,v)|self.equal(k,key)&&self.vm.heap.values(v).is_ok_and(|a|!a.is_empty())).into()
+                matches!(self.collection_index(this,key)?,Some(index) if !self.vm.heap.values(self.pairs(this)?[index].1)?.is_empty()).into()
             }
             "containsValue"=>{
                 let item=first()?;
-                self.multi_pairs(this)?.iter().any(|&(_,v)|self.equal(item,v)).into()
+                for (_,v) in self.multi_pairs(this)?{
+                    if self.java_equals(item,v)?{return Ok(Some(true.into()));}
+                }
+                false.into()
             }
             "size"|"isEmpty"=>{
                 let n=self.pairs(this)?.iter().try_fold(0usize,|n,(_,v)|self.vm.heap.values(*v).map(|a|a.len()+n))?;

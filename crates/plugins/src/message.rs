@@ -20,18 +20,20 @@ const LIMIT: usize = 1 << 20;
 pub(crate) enum Hover {
     Text(Arc<Message>),
     Item(Arc<crate::Item>),
+    Entity{kind:String,id:u128,name:Option<Arc<Message>>},
 }
 
 impl Hover{
     fn size(&self)->usize{
         match self{
             Self::Text(text)=>text.size(),
+            Self::Entity{kind,name,..}=>kind.len()+name.as_ref().map_or(0,|n|n.size()),
             Self::Item(item)=>size_of::<crate::Item>()+item.kind.len()+item.encoded.len(),
         }
     }
 
     fn depth(&self)->usize{
-        if let Self::Text(text)=self{text.depth()}else{0}
+        match self{Self::Text(text)|Self::Entity{name:Some(text),..}=>text.depth(),_=>0}
     }
 }
 
@@ -184,6 +186,14 @@ impl Message {
                     let hover_event=fields.compound("hover_event").or_else(||fields.compound("hoverEvent"));
                     if let Some(hover)=hover_event && hover.string("action")==Some("show_text") {
                         style.hover=hover.get("value").or_else(||hover.get("contents")).map(|value|Hover::Text(Arc::new(Message::from_tag_at(value,depth+1))));
+                    } else if let Some(hover)=hover_event && hover.string("action")==Some("show_entity")
+                        &&let Some(kind)=hover.string("id")&&let Some(id)=hover.get("uuid").and_then(|uuid|match uuid{
+                            Tag::IntArray(values) if values.len()==4=>Some(values.iter().fold(0u128,|v,&part|(v<<32)|u128::from(part as u32))),
+                            Tag::String(value)=>calcite_java_core::uuid::uuid_from_string(value),
+                            _=>None,
+                        }){
+                        let name=hover.get("name").map(|tag|Arc::new(Message::from_tag_at(tag,depth+1)));
+                        style.hover=Some(Hover::Entity{kind:kind.to_owned(),id,name});
                     } else if let Some(hover)=hover_event && hover.string("action")==Some("show_item") {
                         style.hover=crate::Item::from_nbt(hover).ok().map(|item|Hover::Item(Arc::new(item)));
                     }
@@ -337,6 +347,10 @@ impl Message {
             if let Some(value)=&style.insertion{result.push_str(&format!("<insert:'{}'>",value.replace('\'',"\\'")));}
             match &style.hover{
                 Some(Hover::Text(hover))=>result.push_str(&format!("<hover:show_text:{}>",content::quote(&hover.serialize_mini()))),
+                Some(Hover::Entity{kind,id,name})=>{
+                    let name=name.as_ref().map(|n|format!(":{}",content::quote(&n.serialize_mini()))).unwrap_or_default();
+                    result.push_str(&format!("<hover:show_entity:{}:{}{}>",content::quote(kind),calcite_java_core::uuid::uuid_to_string(*id),name));
+                }
                 Some(Hover::Item(item))=>result.push_str(&format!("<hover:show_item:{}:{}>",content::quote(&item.kind),item.amount)),
                 None=>{}
             }
@@ -399,6 +413,11 @@ pub fn message_tag(text: &Message) -> Tag {
         if let Some(font)=&style.font{part=part.with("font",Tag::String(font.clone()));}
         match &style.hover{
             Some(Hover::Text(text))=>part=part.hover_text(message_tag(text)),
+            Some(Hover::Entity{kind,id,name})=>{
+                let mut fields=vec![("action",Tag::String("show_entity".into())),("id",Tag::String(kind.clone())),("uuid",Tag::from_uuid(*id))];
+                if let Some(name)=name{fields.push(("name",message_tag(name)));}
+                part=part.hover_event(compound(fields));
+            }
             Some(Hover::Item(item))=>{
                 if let Ok(mut data)=item.to_nbt(){
                     data.insert("action".into(),Tag::String("show_item".into()));

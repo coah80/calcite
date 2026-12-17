@@ -30,6 +30,27 @@ fn syntax(message: impl Into<String>) -> Fault {
     Fault::new("com/google/gson/JsonSyntaxException", message)
 }
 
+fn json_adapter(class:&Class,attributes:&[ristretto_classfile::attributes::Attribute])->Result<(Option<String>,bool)>{
+    let mut adapter=None;
+    let mut null_safe=true;
+    for annotation in class.annotations(attributes) {
+        if class.utf8(annotation.type_index)?=="Lcom/google/gson/annotations/JsonAdapter;"{
+            for element in &annotation.elements{
+                match (class.utf8(element.name_index)?,&element.value){
+                    ("value",AnnotationElement::Class{class_info_index})=>{
+                        adapter=crate::vm::reference_type(class.utf8(*class_info_index)?).map(str::to_owned);
+                    }
+                    ("nullSafe",AnnotationElement::Boolean{const_value_index})=>{
+                        null_safe=*class.file.constant_pool.try_get_integer(*const_value_index).map_err(|e|syntax(e.to_string()))?!=0;
+                    }
+                    _=>{}
+                }
+            }
+        }
+    }
+    Ok((adapter,null_safe))
+}
+
 fn fields(class: &Class) -> Result<Vec<Field>> {
     let mut fields = Vec::new();
     for field in &class.file.fields {
@@ -38,22 +59,8 @@ fn fields(class: &Class) -> Result<Vec<Field>> {
         }
         let name = class.utf8(field.name_index)?;
         let mut property = name;
-        let mut adapter=None;
-        let mut null_safe=true;
+        let (adapter,null_safe)=json_adapter(class,&field.attributes)?;
         for annotation in class.annotations(&field.attributes) {
-            if class.utf8(annotation.type_index)?=="Lcom/google/gson/annotations/JsonAdapter;"{
-                for element in &annotation.elements{
-                    match (class.utf8(element.name_index)?,&element.value){
-                        ("value",AnnotationElement::Class{class_info_index})=>{
-                            adapter=crate::vm::reference_type(class.utf8(*class_info_index)?).map(str::to_owned);
-                        }
-                        ("nullSafe",AnnotationElement::Boolean{const_value_index})=>{
-                            null_safe=*class.file.constant_pool.try_get_integer(*const_value_index).map_err(|e|syntax(e.to_string()))?!=0;
-                        }
-                        _=>{}
-                    }
-                }
-            }
             if class.utf8(annotation.type_index)? == "Lcom/google/gson/annotations/SerializedName;" {
                 for element in &annotation.elements {
                     if class.utf8(element.name_index)? == "value"
@@ -193,6 +200,22 @@ impl Execution<'_> {
         self.decode_adapted(gson,data,signature,depth,Value::Null)
     }
 
+    fn annotated_adapter(&mut self,gson:Value,name:&str,key:&str,signature:&str)->Result<Value>{
+        let cache=format!("jsonAdapter:{key}");
+        let mut adapter=self.field(gson,&cache);
+        if adapter==Value::Null{
+            adapter=self.construct(name)?;
+            if self.is_instance(adapter,"com/google/gson/TypeAdapterFactory")?{
+                let ty=self.generic_type(self.owner,signature)?;
+                let token=self.new_object(super::gson::TOKEN)?;
+                self.token_type(token,ty)?;
+                adapter=self.create_gson_adapter(adapter,gson,token)?;
+            }
+            self.put(gson,&cache,adapter)?;
+        }
+        Ok(adapter)
+    }
+
     fn decode_adapted(&mut self,gson:Value,data:Json,signature:&str,depth:usize,custom:Value)->Result<Value>{
         if depth > 64 { return Err(syntax("JSON nesting exceeds 64")); }
         self.charge(1)?;
@@ -200,7 +223,12 @@ impl Execution<'_> {
         let sig = signature.trim_start_matches(['+', '-']);
         let name = sig.strip_prefix('L').and_then(|s| s.strip_suffix(';')).unwrap_or(sig);
         let (ty, params) = name.split_once('<').unwrap_or((name, ""));
-        let adapter=if custom!=Value::Null{custom}else{self.field(gson,&format!("adapter:{ty}"))};
+        let mut adapter=if custom!=Value::Null{custom}else{self.field(gson,&format!("adapter:{ty}"))};
+        if adapter==Value::Null&&sig.starts_with('L')&&let Some(class)=self.vm.classes.find(self.owner,ty)?
+            &&let (Some(name),null_safe)=json_adapter(&class,&class.file.attributes)?{
+            if null_safe&&data.is_null(){return Ok(Value::Null);}
+            adapter=self.annotated_adapter(gson,&name,sig,sig)?;
+        }
         if adapter!=Value::Null&&self.is_instance(adapter,super::gson::ADAPTER)?{
             let input=self.json_element(data,depth as u32)?;
             return self.read_adapter(adapter,input);
@@ -313,18 +341,7 @@ impl Execution<'_> {
             if input.is_null() && field.descriptor.len() == 1 { continue; }
             let mut adapter=Value::Null;
             if let Some(name)=&field.adapter&&(!field.null_safe||!input.is_null()){
-                let cache=format!("fieldAdapter:{}",field.key);
-                adapter=self.field(gson,&cache);
-                if adapter==Value::Null{
-                    adapter=self.construct(name)?;
-                    if self.is_instance(adapter,"com/google/gson/TypeAdapterFactory")?{
-                        let ty=self.generic_type(self.owner,&field.ty)?;
-                        let token=self.new_object(super::gson::TOKEN)?;
-                        self.token_type(token,ty)?;
-                        adapter=self.create_gson_adapter(adapter,gson,token)?;
-                    }
-                    self.put(gson,&cache,adapter)?;
-                }
+                adapter=self.annotated_adapter(gson,name,&field.key,&field.ty)?;
             }
             let value = self.decode_adapted(gson,input, &field.ty, depth + 1,adapter)?;
             self.put(result, &field.key, value)?;

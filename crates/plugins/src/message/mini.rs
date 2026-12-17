@@ -200,6 +200,10 @@ impl Parser<'_> {
                 next.click=Some((action.clone(),values.join(":")));
             } else if self.supports(TagGroup::Hover) && key=="hover" && let [action, value] = args && action=="show_text" {
                 next.hover=Some(super::Hover::Text(Arc::new(self.parse(value, depth+1)?)));
+            } else if self.supports(TagGroup::Hover)&&key=="hover"&&let [action,kind,id,tail @ ..]=args
+                &&action=="show_entity"&&tail.len()<=1&&let Some(id)=calcite_java_core::uuid::uuid_from_string(id){
+                let name=tail.first().map(|s|self.parse(s,depth+1).map(Arc::new)).transpose()?;
+                next.hover=Some(super::Hover::Entity{kind:kind.clone(),id,name});
             } else if self.supports(TagGroup::Hover)&&key=="hover"&&let [action,item,tail @ ..]=args&&action=="show_item"&&tail.len()<=1 {
                 let kind=crate::items::material_id(item);
                 let amount=tail.first().map_or(Some(1),|s|s.parse::<i32>().ok()).filter(|n|(1..=99).contains(n));
@@ -258,6 +262,18 @@ mod tests {
         let Some(Content::Language{arguments,..})=style.content.as_deref() else {panic!()};
         assert_eq!(arguments[0].text(),"3");
         assert_eq!(arguments[1].text(),"key.jump");
+    }
+
+    #[test]
+    fn entity_hover_preserves_name_and_uuid(){
+        let message=parse("<hover:show_entity:'minecraft:player':00000000-0000-0000-0001-000000000001:'<green>Sam'>player</hover>");
+        let (_,style)=message.parts().next().unwrap();
+        let Some(crate::message::Hover::Entity{kind,id,name:Some(name)})=&style.hover else{panic!()};
+        assert_eq!(kind,"minecraft:player");
+        assert_eq!(*id,0x1000000000001);
+        assert_eq!(name.text(),"Sam");
+        assert_eq!(Message::from_tag(&message_tag(&message)),message);
+        assert_eq!(parse(&message.serialize_mini()),message);
     }
 
     #[test]

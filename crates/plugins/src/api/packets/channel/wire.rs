@@ -153,6 +153,7 @@ impl Execution<'_>{
             }
             return Ok(());
         }
+        let packet=if inbound{self.unwrap_proxy_packet(packet)?}else{packet};
         if inbound&&matches!(self.vm.heap.class(packet)?,super::INTENTION|super::HELLO){
             let id=self.id(context)?;
             let channel=self.vm.bindings.channels.channel(id)?;
@@ -199,6 +200,10 @@ impl Execution<'_>{
         };
         let mut output=Vec::new();
         for message in self.route_bytes(handlers,true,packet)?{
+            if phase==Inbound::Hello&&self.vm.heap.class(message)?==super::HELLO{
+                let network=self.vm.bindings.channels.channel(endpoint.token)?.network;
+                if self.proxy_login(endpoint,network,message)?{continue;}
+            }
             if let Some(bytes)=self.initial_bytes(endpoint.token,message)?{output.push(bytes);continue;}
             if let Some(bytes)=self.serverbound_bytes(message)?{output.push(bytes);continue;}
             output.push(self.packet_contents(message)?.to_vec());
@@ -221,7 +226,14 @@ impl Execution<'_>{
                 let saved=self.field(handler.context,queue);
                 let offset=output.len();
                 self.put(handler.context,queue,Value::Int(1))?;
-                let routed=self.as_plugin(owner,|exec|exec.route_frame(handler,inbound,packet,&mut output));
+                let proxy=inbound&&self.vm.plugins[owner].info.platform.proxy()&&matches!(self.vm.heap.class(packet)?,super::INTENTION|super::HELLO);
+                let routed=self.as_plugin(owner,|exec|{
+                    if proxy{
+                        let network=exec.vm.bindings.channels.channel(exec.id(handler.context)?)?.network;
+                        let packet=exec.proxy_packet(network,packet)?;
+                        exec.route_frame(handler,inbound,packet,&mut output)
+                    }else{exec.route_frame(handler,inbound,packet,&mut output)}
+                });
                 let writes=self.field(handler.context,queue);
                 self.put(handler.context,queue,saved)?;
                 routed?;
@@ -232,6 +244,9 @@ impl Execution<'_>{
                     let frames=std::mem::take(self.vm.heap.values_mut(writes)?);
                     self.vm.heap.retain(&frames);
                     output.splice(offset..offset,frames);
+                }
+                if proxy{
+                    for value in &mut output[offset..]{*value=self.unwrap_proxy_packet(*value)?;}
                 }
                 if std::env::var_os("CALCITE_TRACE_JAR").is_some()&&output.is_empty(){eprintln!("TRACE_CONSUMED {} {inbound}",handler.name);}
                 if output.len()>MAX_OUTPUTS{return Err(Fault::invalid("too many packets from one input"));}

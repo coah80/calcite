@@ -152,6 +152,7 @@ impl Bindings {
 pub(crate) fn enum_class(class:&str)->bool{matches!(class,inventory::MATERIAL|entities::ENTITY_TYPE|"org/bukkit/potion/PotionType"|"org/bukkit/Particle")||enums::variants(class).is_some()}
 
 pub(crate) fn assignable(name: &str, target: &str) -> bool {
+    if target==enums::CLICK_ACTION&&name.strip_prefix(target).is_some_and(|suffix|suffix.starts_with('$')){return true;}
     if target==codecs::RESULT&&matches!(name,codecs::SUCCESS|codecs::ERROR){return true;}
     if name==codecs::CODEC&&matches!(target,codecs::VALUE_ENCODER|codecs::VALUE_DECODER){return true;}
     if name==rays::ITERATOR&&target=="java/util/Iterator"{return true;}
@@ -217,6 +218,14 @@ impl Execution<'_> {
         if inventory::vanilla::native(field.class)&&let Some(value)=self.vanilla_field(field)?{return Ok(Some(value));}
         if let Some(value) = self.packet_field(field)? { return Ok(Some(value)); }
         let value = match field.class {
+            "net/md_5/bungee/protocol/ProtocolConstants" if field.name=="SUPPORTED_VERSIONS"=>{
+                let current=self.string(self.vm.environment.version)?;
+                self.list(vec![current])?
+            }
+            "net/md_5/bungee/protocol/ProtocolConstants" if field.name=="SUPPORTED_VERSION_IDS"=>{
+                let supported=self.proxy_protocols()?.into_iter().map(|id|self.boxed("java/lang/Integer",Value::Int(id))).collect::<Result<_>>()?;
+                self.list(supported)?
+            }
             worlds::LEVEL if field.name=="ENTITY_COUNTER"=>self.entity_counter()?,
             attributes::GROUP=>self.slot_group(field.name)?,
             features::FLAG=>self.feature_constant(field.name)?,
@@ -252,7 +261,6 @@ impl Execution<'_> {
                 self.named(ty, field.name)?
             }
             enums::BUNGEE_COLOR=>self.bungee_color(field.name)?,
-            "net/kyori/adventure/text/event/HoverEvent$Action" if matches!(field.name,"SHOW_ITEM"|"SHOW_ENTITY"|"SHOW_TEXT")=>self.named(field.class,field.name)?,
             "net/kyori/adventure/text/minimessage/tag/ParserDirective" if field.name=="RESET"=>self.named(adventure::TAG,"reset")?,
             adventure::ORDER if matches!(field.name,"DEPTH_FIRST"|"BREADTH_FIRST")=>self.named(field.class,field.name)?,
             "net/minecraft/world/inventory/InventoryMenu" if field.name.starts_with("EMPTY_")=>{
@@ -266,6 +274,7 @@ impl Execution<'_> {
             inventory::MATERIAL=>self.material_constant(field.name)?,
             inventory::DATA_TYPE=>self.data_type(field.name)?,
             "org/bukkit/entity/EntityType"=>self.named(field.class,field.name)?,
+            adventure::render::FORMAT=>self.standard_format(field.name)?,
             adventure::NAMED_COLOR=>self.named(field.class,&field.name.to_ascii_lowercase())?,
             _ => return Ok(None),
         };

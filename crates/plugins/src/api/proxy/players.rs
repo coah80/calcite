@@ -7,6 +7,7 @@ pub(in crate::api) const V_PLAYER:&str="com/velocitypowered/api/proxy/Player";
 pub(in crate::api) const V_CONSOLE:&str="com/velocitypowered/api/proxy/ConsoleCommandSource";
 pub(in crate::api) const B_PLAYER:&str="net/md_5/bungee/api/connection/ProxiedPlayer";
 pub(in crate::api) const B_CONSOLE:&str="net/md_5/bungee/api/CommandSender";
+const SETTINGS:&str="com/velocitypowered/api/proxy/player/PlayerSettings";
 const SOURCE:&str="com/velocitypowered/api/command/CommandSource";
 pub(super) const CONNECTION:&str="net/md_5/bungee/api/connection/Connection";
 pub(in crate::api) const PENDING:&str="net/md_5/bungee/api/connection/PendingConnection";
@@ -28,7 +29,7 @@ pub(super) const QUIT:&[&str]=&[
 ];
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,V_PLAYER|V_CONSOLE|B_PLAYER|B_CONSOLE|CONNECTION|PENDING|INBOUND|PERMISSIONS|SOURCE)||JOIN.contains(&class)||QUIT.contains(&class)
+    matches!(class,SETTINGS|V_PLAYER|V_CONSOLE|B_PLAYER|B_CONSOLE|CONNECTION|PENDING|INBOUND|PERMISSIONS|SOURCE)||JOIN.contains(&class)||QUIT.contains(&class)
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
@@ -95,12 +96,18 @@ impl Execution<'_>{
                 self.string(name)?
             }
             (B_PLAYER|V_PLAYER|PENDING,"getUniqueId")=>self.uuid(self.id(this)?)?,
+            (V_PLAYER,"getPlayerSettings")=>{
+                let settings=self.new_object(SETTINGS)?;
+                self.put(settings,"sender",self.field(this,"sender"))?;
+                settings
+            }
+            (SETTINGS|B_PLAYER,"getLocale")|(V_PLAYER,"getEffectiveLocale")=>
+                self.virtual_call(self.field(this,"sender"),"locale","()Ljava/util/Locale;",&[])?,
             (V_PLAYER,"getGameProfile")=>{
                 let profile=self.game_profile(self.field(this,"sender"))?;
                 self.copy_object(profile,"com/velocitypowered/api/util/GameProfile")?
             }
-            ("com/velocitypowered/api/util/GameProfile","getName")=>self.field(this,"name"),
-            ("com/velocitypowered/api/util/GameProfile","getId")=>self.field(this,"id"),
+
             (V_PLAYER,"getPing")=>Long(i64::from(self.server()?.ping(self.id(this)?))),
             (B_PLAYER,"getPing")=>Int(self.server()?.ping(self.id(this)?)),
             (B_PLAYER|CONNECTION|V_PLAYER|INBOUND,"isActive"|"isConnected")=>(!self.field(self.field(this,"sender"),"disconnected").truth()&&self.server()?.player_name(self.id(this)?).is_some()).into(),
@@ -108,7 +115,11 @@ impl Execution<'_>{
                 if let Some(address)=self.server()?.client_address(self.id(this)?){self.socket_address(address)?}else{Null}
             }
             (V_PLAYER|B_PLAYER,"getServer"|"getCurrentServer")=>self.player_backend(this,m.class==V_PLAYER)?,
-            (B_PLAYER,"getPendingConnection")=>this,
+            (B_PLAYER,"getPendingConnection")=>{
+                let network=self.network_connection(self.id(this)?)?;
+                let pending=self.field(network,"bungee");
+                if pending==Null{this}else{pending}
+            }
             (PENDING,"getVersion")=>Int(self.vm.environment.protocol),
             (PENDING,"isOnlineMode")=>self.server()?.online_mode().into(),
             (V_PLAYER,"isOnlineMode")=>self.server()?.online_mode().into(),

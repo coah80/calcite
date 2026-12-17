@@ -35,6 +35,20 @@ pub(super) fn assignable(name:&str,target:&str)->bool{
 }
 
 impl Execution<'_>{
+    pub(crate) fn proxy_libraries(&mut self)->Result<()>{
+        let jar=&self.vm.classes.loaders[self.owner].jar;
+        let info=&self.vm.plugins[self.owner].info;
+        let guice=info.platform==crate::Platform::Velocity&&!jar.has("com/google/inject/Guice.class")
+            &&jar.has("jakarta/inject/Inject.class")&&jar.has("org/aopalliance/intercept/MethodInvocation.class")
+            &&jar.read(&format!("{}.class",info.main)).map_err(error)?
+            .is_some_and(|bytes|bytes.windows(b"Lcom/google/inject/Injector;".len()).any(|w|w==b"Lcom/google/inject/Injector;"));
+        let dependency=if guice{"com.google.inject:guice:7.0.0"}
+            else if jar.paths().any(|name|name.ends_with("com/google/inject/Guice.class"))&&!jar.has("com/google/common/base/Stopwatch.class"){
+                "com.google.guava:guava:33.8.0-jre"
+            }else{return Ok(())};
+        self.resolve_artifacts(vec![Artifact::parse(dependency)?],vec![CENTRAL.into()])
+    }
+
     pub(crate) fn setup_classpath(&mut self,loader:Option<String>)->Result<()>{
         let meta=&self.vm.plugins[self.owner].info.metadata;
         if meta["paper-skip-libraries"].as_bool()!=Some(true)&&let Some(libraries)=meta["libraries"].as_array(){

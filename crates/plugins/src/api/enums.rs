@@ -6,6 +6,7 @@ use ristretto_classfile::{ClassAccessFlags,FieldAccessFlags};
 use crate::java::arg;
 use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 
+pub(super) const CLICK_ACTION:&str="net/kyori/adventure/text/event/ClickEvent$Action";
 pub(crate) const BUNGEE_COLOR:&str="net/md_5/bungee/api/ChatColor";
 pub(crate) const CHAT_COLOR:&str="org/bukkit/ChatColor";
 pub(super) const SLOT: &str = "org/bukkit/inventory/EquipmentSlot";
@@ -39,9 +40,10 @@ fn listed_variants(ty: &str) -> Option<&'static [&'static str]> {
         super::block_data::THICKNESS=>&["TIP_MERGE","TIP","FRUSTUM","MIDDLE","BASE"],
         "java/lang/invoke/MethodHandles$Lookup$ClassOption"=>&["NESTMATE","STRONG"],
         "io/papermc/paper/datacomponent/item/consumable/ItemUseAnimation"=>&["NONE","EAT","DRINK","BLOCK","BOW","TRIDENT","CROSSBOW","SPYGLASS","TOOT_HORN","BRUSH","BUNDLE","SPEAR"],
+        "com/velocitypowered/api/network/ListenerType"=>&["MINECRAFT","QUERY"],
         "net/md_5/bungee/api/ChatMessageType"=>&["CHAT","SYSTEM","ACTION_BAR"],
-        "net/md_5/bungee/api/chat/ClickEvent$Action"=>&["OPEN_URL","OPEN_FILE","RUN_COMMAND","SUGGEST_COMMAND","CHANGE_PAGE","COPY_TO_CLIPBOARD","SHOW_DIALOG","CUSTOM"],
-        "net/md_5/bungee/api/chat/HoverEvent$Action"=>&["SHOW_TEXT","SHOW_ITEM","SHOW_ENTITY","SHOW_ACHIEVEMENT"],
+        "net/md_5/bungee/api/chat/ClickEvent$Action"|CLICK_ACTION=>&["OPEN_URL","OPEN_FILE","RUN_COMMAND","SUGGEST_COMMAND","CHANGE_PAGE","COPY_TO_CLIPBOARD","SHOW_DIALOG","CUSTOM"],
+        "net/md_5/bungee/api/chat/HoverEvent$Action"|"net/kyori/adventure/text/event/HoverEvent$Action"=>&["SHOW_TEXT","SHOW_ITEM","SHOW_ENTITY","SHOW_ACHIEVEMENT"],
         "org/bukkit/inventory/meta/BookMeta$Generation"=>&["ORIGINAL","COPY_OF_ORIGINAL","COPY_OF_COPY","TATTERED"],
         "com/google/common/base/CaseFormat"=>&["LOWER_HYPHEN","LOWER_UNDERSCORE","LOWER_CAMEL","UPPER_CAMEL","UPPER_UNDERSCORE"],
         "com/google/gson/stream/JsonToken"=>&["BEGIN_ARRAY","END_ARRAY","BEGIN_OBJECT","END_OBJECT","NAME","STRING","NUMBER","BOOLEAN","NULL","END_DOCUMENT"],
@@ -122,9 +124,8 @@ fn listed_variants(ty: &str) -> Option<&'static [&'static str]> {
         "net/minecraft/world/entity/Relative"=>&["X","Y","Z","Y_ROT","X_ROT","DELTA_X","DELTA_Y","DELTA_Z","ROTATE_DELTA"],
         "net/kyori/adventure/text/PatternReplacementResult"=>&["REPLACE","CONTINUE","STOP"],
         "net/kyori/adventure/text/ComponentIteratorFlag"=>&["INCLUDE_HOVER_SHOW_ENTITY_NAME","INCLUDE_HOVER_SHOW_TEXT_COMPONENT","INCLUDE_TRANSLATABLE_COMPONENT_ARGUMENTS"],
-        "net/kyori/adventure/text/event/HoverEvent$Action"=>&["SHOW_TEXT","SHOW_ITEM","SHOW_ENTITY"],
-        "net/kyori/adventure/text/event/ClickEvent$Action"=>&["OPEN_URL","OPEN_FILE","RUN_COMMAND","SUGGEST_COMMAND","CHANGE_PAGE","COPY_TO_CLIPBOARD","SHOW_DIALOG","CUSTOM"],
         "net/kyori/adventure/util/TriState" | "net/kyori/adventure/text/format/TextDecoration$State" => &["NOT_SET", "FALSE", "TRUE"],
+        "net/kyori/adventure/text/format/Style$Merge$Strategy"=>&["ALWAYS","NEVER","IF_ABSENT_ON_TARGET"],
         "net/kyori/adventure/text/format/TextDecoration" => &["OBFUSCATED", "BOLD", "STRIKETHROUGH", "UNDERLINED", "ITALIC"],
         "org/apiguardian/api/API$Status"=>&["INTERNAL","DEPRECATED","EXPERIMENTAL","MAINTAINED","STABLE"],
         "net/minecraft/world/entity/animal/sniffer/Sniffer$State"|"org/bukkit/entity/Sniffer$State"=>&["IDLING","FEELING_HAPPY","SCENTING","SNIFFING","SEARCHING","DIGGING","RISING"],
@@ -271,7 +272,10 @@ impl Execution<'_> {
         let name=if class==super::effects::EFFECT{super::effects::canonical(name)}else{name};
         let index = variants(class).and_then(|values| values.iter().position(|&value| value == name))
             .ok_or_else(|| Fault::new("java/lang/IllegalArgumentException", format!("no constant {class}.{name}")))?;
-        let value=if class==CHAT_COLOR{
+        let value=if class==CLICK_ACTION{
+            let kind=crate::java::case_format("UPPER_UNDERSCORE","UPPER_CAMEL",name);
+            self.named(&format!("{class}${kind}"),name)?
+        }else if class==CHAT_COLOR{
             let color=crate::message::color_code(name).ok_or_else(||Fault::new("java/lang/IllegalArgumentException",name))?;
             self.named(class,&format!("§{color}"))?
         }else{self.named(class,name)?};

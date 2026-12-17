@@ -158,7 +158,7 @@ impl Execution<'_> {
             }
             "contains" => { let key=arg(args,1)?; items.iter().any(|&item|self.equal(item,key)).into() }
             "toArray" => {
-                let ty = crate::vm::array_type(self.text(arg(args,1)?)?);
+                let ty = crate::vm::array_type(if args.len()==1{"java/lang/Object"}else{self.text(arg(args,1)?)?});
                 self.allocate(&ty,Data::Values(items))?
             }
             "addAll" => {

@@ -1,6 +1,8 @@
 mod commands;
+pub(super) mod channels;
 pub(super) mod scheduler;
 mod lifecycle;
+pub(super) mod login;
 mod network;
 mod messages;
 mod bungee;
@@ -24,18 +26,21 @@ const EVENTS:&str="com/velocitypowered/api/event/EventManager";
 const CHANNELS:&str="com/velocitypowered/api/proxy/messages/ChannelRegistrar";
 
 pub(super) fn applies(class:&str)->bool{
-    class.starts_with("com/google/inject/")||class.starts_with("com/velocitypowered/api/")||class.starts_with("net/md_5/bungee/")
+    class.starts_with("com/google/inject/")||class.starts_with("com/velocitypowered/")||class.starts_with("net/md_5/bungee/")
 }
 
 pub(super) fn native(class:&str)->bool{
     matches!(class,V_SERVER|V_MANAGER|V_INFO|V_VERSION|V_PLUGIN|B_SERVER|B_MANAGER|B_INFO|PROXY_PLUGIN|
         EVENT_TASK|EVENTS|CHANNELS|config::B_CONFIG|config::B_YAML|config::B_PROVIDER|config::B_JSON|lifecycle::INITIALIZE|lifecycle::SHUTDOWN|"com/velocitypowered/api/plugin/Plugin"|
         "com/velocitypowered/api/event/Subscribe"|"net/md_5/bungee/event/EventHandler"|"net/md_5/bungee/api/plugin/Listener")
-        ||lifecycle::native(class)||scheduler::native(class)||network::native(class)||messages::native(class)||commands::native(class)||players::native(class)
+        ||login::native(class)||channels::native(class)||lifecycle::native(class)||scheduler::native(class)||network::native(class)||messages::native(class)||commands::native(class)||players::native(class)
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
-    (name=="net/md_5/bungee/api/chat/TextComponent"&&target=="net/md_5/bungee/api/chat/BaseComponent")||players::assignable(name,target)||commands::assignable(name,target)||network::assignable(name,target)||messages::assignable(name,target)
+    matches!((name,target),
+        ("net/md_5/bungee/connection/InitialHandler",players::PENDING|players::CONNECTION)
+        |("com/velocitypowered/proxy/connection/client/InitialInboundConnection",players::INBOUND))
+        ||(name=="net/md_5/bungee/api/chat/TextComponent"&&target=="net/md_5/bungee/api/chat/BaseComponent")||players::assignable(name,target)||commands::assignable(name,target)||network::assignable(name,target)||messages::assignable(name,target)
         ||target==audience::AUDIENCE&&name==V_SERVER
         ||target=="net/md_5/bungee/api/plugin/Event"&&name.starts_with("net/md_5/bungee/api/event/")&&name.ends_with("Event")
 }
@@ -54,6 +59,15 @@ impl Plugins{
 }
 
 impl Execution<'_>{
+    pub(in crate::api) fn complete_proxy_event(&mut self,event:Value)->Result<()>{
+        let callback=self.field(event,"callback");
+        if callback!=Value::Null&&self.field(event,"fired").truth()&&self.field(event,"pending").int().unwrap_or(0)==0{
+            self.put(event,"callback",Value::Null)?;
+            self.virtual_call(callback,"done","(Ljava/lang/Object;Ljava/lang/Throwable;)V",&[event,Value::Null])?;
+        }
+        Ok(())
+    }
+
     fn proxy_metadata(&mut self,owner:usize,class:&str)->Result<Value>{
         self.vm.heap.allocate(owner,class,Data::Empty)
     }
@@ -118,6 +132,8 @@ impl Execution<'_>{
         use Value::Null;
         let first=||arg(args,0);
         if m.class.starts_with("com/google/inject/"){return self.injector_api(m,this,args);}
+        if let Some(value)=self.proxy_login_api(m,this,args)?{return Ok(Some(value));}
+        if let Some(value)=self.proxy_channels(m,this,args)?{return Ok(Some(value));}
         if let Some(value)=self.proxy_scheduler(m,this,args)?{return Ok(Some(value));}
         if let Some(value)=self.proxy_command_api(m,this,args)?{return Ok(Some(value));}
         if let Some(value)=self.proxy_message_api(m,this,args)?{return Ok(Some(value));}
@@ -146,6 +162,15 @@ impl Execution<'_>{
             (PROXY_PLUGIN,"getProxy")|(B_SERVER,"getInstance")=>self.named(B_SERVER,"Calcite")?,
             (PROXY_PLUGIN,"getResourceAsStream")=>self.resource(self.module(this),&self.text(first()?)?.to_owned())?,
             (B_SERVER,"getPluginManager")=>self.named(B_MANAGER,"Calcite")?,
+            (EVENTS,"register") if args.len()>=3=>{
+                if self.module(first()?)!=self.owner{return Err(Fault::invalid("cannot register for another plugin"));}
+                let priority=if args.len()==3{0}else{match arg(args,2)?{
+                    Value::Int(priority)=> -priority,
+                    order=>match self.text(order)?{"FIRST"=>-32768,"EARLY"=>-16384,"LAST"=>32767,"LATE"=>16384,_=>0}
+                }};
+                self.register_velocity_handler(arg(args,1)?,arg(args,args.len()-1)?,priority)?;
+                Null
+            }
             (EVENTS,"register")|(B_MANAGER,"registerListener") if args.len()==2=>{
                 let owner=self.module(first()?);
                 if owner!=self.owner{return Err(Fault::invalid("cannot register for another plugin"));}
@@ -160,6 +185,10 @@ impl Execution<'_>{
             }
             (EVENTS,"fire"|"fireAndForget")|(B_MANAGER,"callEvent")=>{
                 self.fire(first()?)?;
+                if m.name=="callEvent"{
+                    self.put(first()?,"fired",true.into())?;
+                    self.complete_proxy_event(first()?)?;
+                }
                 if m.name=="fire"{self.completed_future(first()?)?}else if m.name=="callEvent"{first()?}else{Null}
             }
             (B_MANAGER|V_MANAGER,_)=>return self.proxy_plugins(m,args),

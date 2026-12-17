@@ -4,6 +4,12 @@ use crate::java::arg;
 use crate::vm::{Data,Execution,Member,Result,Fault,Value};
 use crate::Sender;
 
+pub(super) const BOUND:&str="com/velocitypowered/api/event/proxy/ListenerBoundEvent";
+const V_CONFIG:&str="com/velocitypowered/api/proxy/config/ProxyConfig";
+const B_CONFIG:&str="net/md_5/bungee/api/ProxyConfig";
+const B_LISTENER:&str="net/md_5/bungee/api/config/ListenerInfo";
+const B_PROXY:&str="net/md_5/bungee/BungeeCord";
+const V_PROTOCOL:&str="com/velocitypowered/api/network/ProtocolVersion";
 const V_REGISTERED:&str="com/velocitypowered/api/proxy/server/RegisteredServer";
 pub(super) const V_LINK:&str="com/velocitypowered/api/proxy/ServerConnection";
 const V_DEST:&str="com/velocitypowered/api/proxy/messages/ChannelMessageSink";
@@ -16,14 +22,34 @@ const B_BACKEND:&str="net/md_5/bungee/api/config/ServerInfo";
 pub(super) const LOCAL:&str="Calcite";
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,V_ID|V_KEY|V_LEGACY|V_DEST|V_REGISTERED|V_LINK|V_BACKEND|B_LINK|B_BACKEND)
+    matches!(class,BOUND|V_CONFIG|B_CONFIG|B_LISTENER|B_PROXY|V_PROTOCOL|V_ID|V_KEY|V_LEGACY|V_DEST|V_REGISTERED|V_LINK|V_BACKEND|B_LINK|B_BACKEND)
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
-    matches!((name,target),(V_PLAYER|V_LINK|V_REGISTERED,V_DEST)|(V_KEY|V_LEGACY,V_ID))
+    matches!((name,target),(B_PROXY,B_SERVER)|(V_PLAYER|V_LINK|V_REGISTERED,V_DEST)|(V_KEY|V_LEGACY,V_ID))
 }
 
 impl Execution<'_>{
+    pub(in crate::api) fn proxy_protocols(&mut self)->Result<Vec<i32>>{
+        let mut versions=vec![self.vm.environment.protocol];
+        let api="com/viaversion/viaversion/api/Via";
+        let entry=format!("{api}.class");
+        for id in 0..self.vm.plugins.len(){
+            if !self.vm.plugins[id].enabled||!self.vm.classes.loaders[id].jar.has(&entry){continue;}
+            self.as_plugin(id,|exec|->Result<()>{
+                let provider=exec.invoke(Member::new(api,"getAPI","()Lcom/viaversion/viaversion/api/ViaAPI;"),None,&[],true)?;
+                let supported=exec.virtual_call(provider,"getSupportedProtocolVersions","()Ljava/util/SortedSet;",&[])?;
+                for version in exec.iterable_items(supported)?{
+                    versions.push(exec.virtual_call(version,"getVersion","()I",&[])?.int()?);
+                }
+                Ok(())
+            })?;
+        }
+        versions.sort_unstable();
+        versions.dedup();
+        Ok(versions)
+    }
+
     pub(super) fn player_backend(&mut self,player:Value,velocity:bool)->Result<Value>{
         let class=if velocity{V_LINK}else{B_LINK};
         let link=self.proxy_link(player,class)?;
@@ -114,7 +140,34 @@ impl Execution<'_>{
             (V_REGISTERED|V_LINK,"getServerInfo")=>self.named(V_BACKEND,LOCAL)?,
             (B_LINK,"getInfo")=>self.named(B_BACKEND,LOCAL)?,
             (V_BACKEND|B_BACKEND,"getName")=>self.string(LOCAL)?,
-            (V_BACKEND|B_BACKEND|V_SERVER,"getAddress"|"getSocketAddress"|"getBoundAddress")=>{
+            (V_PROTOCOL,"isSupported")=>self.proxy_protocols()?.contains(&first()?.int()?).into(),
+            (BOUND,"getListenerType")=>self.enum_value("com/velocitypowered/api/network/ListenerType","MINECRAFT")?,
+            (B_PROXY,"getInstance")=>{
+                let proxy=self.named(B_PROXY,LOCAL)?;
+                let listener=self.server_listener()?;
+                let mut sockets=Vec::new();
+                for future in self.iterable_items(self.field(listener,"channels"))?{
+                    sockets.push(self.virtual_call(future,"channel","()Lio/netty/channel/Channel;",&[])?);
+                }
+                let channels=self.set(sockets)?;
+                self.put(proxy,&format!("{B_PROXY}.listeners"),channels)?;
+                proxy
+            }
+            (B_SERVER|B_PROXY,"getConfig")=>self.named(B_CONFIG,LOCAL)?,
+            (B_CONFIG,"getFaviconObject")=>if let Some(icon)=self.server()?.favicon(){
+                self.allocate("net/md_5/bungee/api/Favicon",Data::Text(icon))?
+            }else{Null},
+            (B_CONFIG,"getListeners")=>{
+                let listener=self.named(B_LISTENER,LOCAL)?;
+                self.list(vec![listener])?
+            }
+            (V_SERVER,"getConfiguration")=>self.named(V_CONFIG,LOCAL)?,
+            (V_CONFIG,"getShowMaxPlayers")|(B_LISTENER,"getMaxPlayers")=>Value::Int(self.server()?.max_players()),
+            (B_LISTENER,"getMotd")=>self.string(self.server()?.settings().motd.to_owned())?,
+            (V_CONFIG,"getMotd")=>self.component(crate::Message::legacy(self.server()?.settings().motd,'§'))?,
+            (B_LISTENER,"isQueryEnabled")=>self.server()?.settings().query_enabled.into(),
+            (B_LISTENER,"getQueryPort")=>Value::Int(self.server()?.settings().query_port),
+            (B_LISTENER|BOUND|V_BACKEND|B_BACKEND|V_SERVER,"getAddress"|"getSocketAddress"|"getBoundAddress")=>{
                 let settings=self.server()?.settings();
                 let host=settings.host.parse().unwrap_or(std::net::Ipv4Addr::UNSPECIFIED.into());
                 self.socket_address(std::net::SocketAddr::new(host,settings.port as u16))?

@@ -268,6 +268,18 @@ impl Execution<'_>{
         Ok(entries)
     }
 
+    pub(in crate::api) fn attach_proxy_pipeline(&mut self,socket:Value,velocity:bool)->Result<()>{
+        let id=self.id(socket)?;
+        let network=self.vm.bindings.channels.channel(id)?.network;
+        let (name,object)=self.proxy_pipeline_handler(socket,network,velocity)?;
+        let context=self.handler_context(id,object,name)?;
+        let channel=self.vm.bindings.channels.active.get_mut(&id).ok_or_else(closed)?;
+        let index=channel.entries.iter().position(|e|e.name==TERMINAL).ok_or_else(missing)?;
+        channel.entries.insert(index,Handler{name:name.into(),owner:Some(self.principal),object,context,inbound:true,outbound:false});
+        channel.observe();
+        Ok(())
+    }
+
     fn handler_context(&mut self,id:u128,handler:Value,name:&str)->Result<Value>{
         let ctx=self.allocate(CONTEXT,Data::Id(id))?;
         if let Some(channel)=self.vm.bindings.channels.active.get(&id){self.put(ctx,"channel",self.field(channel.pipeline,"channel"))?;}
@@ -288,7 +300,11 @@ impl Execution<'_>{
             return Ok(None);
         }
         Ok(if self.vm.heap.class(key)?=="java/lang/String"{
-            let name=self.text(key)?;
+            let name=match self.text(key)?{
+                "minecraft-decoder"|"packet-decoder"=>"decoder",
+                "minecraft-encoder"|"packet-encoder"=>"encoder",
+                name=>name
+            };
             entries.iter().position(|entry|entry.name==name)
         }else{entries.iter().position(|entry|entry.object==key)})
     }
@@ -485,6 +501,10 @@ impl Execution<'_>{
             (CHANNEL,"shutdownInput"|"shutdownOutput"|"shutdown")=>self.shutdown_stream(self.id(this)?,m.name)?,
             (CHANNEL|PIPELINE|CONTEXT,"flush")=>self.flush_channel(this)?,
             (CONTEXT,"fireChannelActive"|"fireChannelInactive"|"fireChannelRegistered"|"fireChannelUnregistered"|"fireChannelReadComplete")=>this,
+            (INITIALIZER,"initChannel") if self.field(this,"proxy").truth()=>{
+                self.attach_proxy_pipeline(first()?,true)?;
+                Null
+            }
             (INITIALIZER,"initChannel")=>{
                 let socket=first()?;
                 let id=self.id(socket)?;

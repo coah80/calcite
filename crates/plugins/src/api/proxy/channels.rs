@@ -1,0 +1,175 @@
+use crate::java::arg;
+use crate::vm::{Execution,Member,Result,Value};
+
+const CM:&str="com/velocitypowered/proxy/network/ConnectionManager";
+const FRONT:&str="com/velocitypowered/proxy/network/ServerChannelInitializerHolder";
+const BACK:&str="com/velocitypowered/proxy/network/BackendChannelInitializerHolder";
+const INIT:&str="io/netty/channel/ChannelInitializer";
+const B_ACCESS:&str="net/md_5/bungee/api/ProxyServer$Unsafe";
+const B_INIT:&str="net/md_5/bungee/protocol/channel/BungeeChannelInitializer";
+const B_ACCEPT:&str="net/md_5/bungee/protocol/channel/ChannelAcceptor";
+const B_BOSS:&str="net/md_5/bungee/netty/HandlerBoss";
+const B_PENDING:&str="net/md_5/bungee/connection/InitialHandler";
+const B_WRAPPER:&str="net/md_5/bungee/netty/ChannelWrapper";
+const V_CONNECTION:&str="com/velocitypowered/proxy/connection/MinecraftConnection";
+const V_INITIAL:&str="com/velocitypowered/proxy/connection/client/InitialInboundConnection";
+const V_LOGIN:&str="com/velocitypowered/proxy/connection/client/InitialLoginSessionHandler";
+const V_HANDSHAKE:&str="com/velocitypowered/proxy/protocol/packet/HandshakePacket";
+const V_HELLO:&str="com/velocitypowered/proxy/protocol/packet/ServerLoginPacket";
+
+pub(super) fn native(class:&str)->bool{
+    matches!(class,CM|FRONT|BACK|B_ACCESS|B_INIT|B_ACCEPT|B_BOSS|B_PENDING|B_WRAPPER|B_PACKET|B_HANDSHAKE|B_HELLO|V_CONNECTION|V_INITIAL|V_LOGIN|V_HANDSHAKE|V_HELLO)
+}
+
+impl Execution<'_>{
+    pub(in crate::api) fn velocity_connections(&mut self)->Result<Value>{
+        let manager=self.named(CM,"Calcite")?;
+        for (name,ty) in [("serverChannelInitializer",FRONT),("backendChannelInitializer",BACK)]{
+            let field=format!("{CM}.{name}");
+            if self.field(manager,&field)==Value::Null{
+                let holder=self.new_object(ty)?;
+                let initial=self.new_object(INIT)?;
+                self.put(initial,"proxy",true.into())?;
+                self.put(holder,"value",initial)?;
+                self.put(manager,&field,holder)?;
+            }
+        }
+        Ok(manager)
+    }
+
+    pub(in crate::api) fn initialize_proxy_socket(&mut self,handler:Value,socket:Value)->Result<Value>{
+        if self.vm.heap.class(handler)?==B_INIT{
+            let accepted=self.virtual_call(self.field(handler,"acceptor"),"accept","(Lio/netty/channel/Channel;)Z",&[socket])?;
+            if !accepted.truth(){self.virtual_call(socket,"close","()Lio/netty/channel/ChannelFuture;",&[])?;}
+            Ok(Value::Null)
+        }else{
+            self.virtual_call(handler,"initChannel","(Lio/netty/channel/Channel;)V",&[socket])
+        }
+    }
+
+    pub(in crate::api) fn proxy_pipeline_handler(&mut self,socket:Value,network:Value,velocity:bool)->Result<(&'static str,Value)>{
+        if velocity{
+            let connection=self.new_object(V_CONNECTION)?;
+            self.put(connection,&format!("{V_CONNECTION}.channel"),socket)?;
+            self.put(connection,"network",network)?;
+            self.put(network,"velocity",connection)?;
+            Ok(("handler",connection))
+        }else{
+            let boss=self.new_object(B_BOSS)?;
+            let pending=self.new_object(B_PENDING)?;
+            let wrapper=self.new_object(B_WRAPPER)?;
+            self.put(wrapper,"channel",socket)?;
+            self.put(wrapper,"network",network)?;
+            self.put(pending,&format!("{B_PENDING}.ch"),wrapper)?;
+            self.put(boss,&format!("{B_BOSS}.handler"),pending)?;
+            self.put(network,"bungee",pending)?;
+            Ok(("inbound-boss",boss))
+        }
+    }
+
+    pub(super) fn proxy_channels(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        use Value::Null;
+        let first=||arg(args,0);
+        Ok(Some(match (m.class,m.name){
+            (FRONT|BACK,"get")=>self.field(this,"value"),
+            (FRONT|BACK,"set")=>{
+                self.put(this,"value",first()?)?;
+                if m.class==FRONT{
+                    let key=self.vm.heap.intern(FRONT)?;
+                    self.proxy_initializer(key,first()?)?;
+                }
+                Null
+            }
+            (super::B_SERVER,_) if m.result()=="Lnet/md_5/bungee/api/ProxyServer$Unsafe;"=>self.named(B_ACCESS,"Calcite")?,
+            (B_ACCESS,"getFrontendChannelInitializer"|"getBackendChannelInitializer")=>{
+                let existing=self.field(this,&m.name[3..]);
+                if existing!=Null{existing}else{
+                    let init=self.new_object(B_INIT)?;
+                    let acceptor=self.new_object(B_ACCEPT)?;
+                    self.put(init,"acceptor",acceptor)?;
+                    self.put(this,&m.name[3..],init)?;
+                    init
+                }
+            }
+            (B_ACCESS,"setFrontendChannelInitializer"|"setBackendChannelInitializer")=>{
+                self.put(this,&m.name[3..],first()?)?;
+                if m.name=="setFrontendChannelInitializer"{
+                    let key=self.vm.heap.intern(B_INIT)?;
+                    self.proxy_initializer(key,first()?)?;
+                }
+                Null
+            }
+            (B_INIT,"create")=>{
+                let init=self.new_object(B_INIT)?;
+                self.put(init,"acceptor",first()?)?;
+                init
+            }
+            (B_INIT,"getChannelAcceptor")=>self.field(this,"acceptor"),
+            (B_ACCEPT,"accept")=>{
+                self.attach_proxy_pipeline(first()?,false)?;
+                true.into()
+            }
+            (B_WRAPPER,"setRemoteAddress")=>{
+                self.connection_address(self.field(this,"network"),Some(first()?))?;
+                Null
+            }
+            (B_HANDSHAKE,"getHost")=>self.field(this,"host"),
+            (B_HANDSHAKE,"setHost")=>{self.put(this,"host",first()?)?;Null}
+            (B_WRAPPER,"getHandle")=>self.field(this,"channel"),
+            (V_CONNECTION,"getActiveSessionHandler")=>self.field(this,"session"),
+            _=>return Ok(None)
+        }))
+    }
+}
+
+const B_PACKET:&str="net/md_5/bungee/protocol/PacketWrapper";
+const B_HANDSHAKE:&str="net/md_5/bungee/protocol/packet/Handshake";
+const B_HELLO:&str="net/md_5/bungee/protocol/packet/LoginRequest";
+
+impl Execution<'_>{
+    pub(in crate::api) fn proxy_packet(&mut self,network:Value,packet:Value)->Result<Value>{
+        let handshake=self.vm.heap.class(packet)?==crate::api::packets::channel::INTENTION;
+        let velocity=self.vm.plugins[self.owner].info.platform==crate::Platform::Velocity;
+        let ty=match (velocity,handshake){
+            (true,true)=>V_HANDSHAKE,(true,false)=>V_HELLO,
+            (false,true)=>B_HANDSHAKE,(false,false)=>B_HELLO,
+        };
+        let value=self.new_object(ty)?;
+        if handshake{
+            let host=self.field(packet,"hostName");
+            self.put(value,if velocity{"com/velocitypowered/proxy/protocol/packet/HandshakePacket.serverAddress"}else{"host"},host)?;
+            if velocity{
+                let inbound=self.new_object(V_INITIAL)?;
+                self.put(inbound,&format!("{V_INITIAL}.connection"),self.field(network,"velocity"))?;
+                self.put(inbound,&format!("{V_INITIAL}.handshake"),value)?;
+                self.put(network,"inbound",inbound)?;
+            }
+        }else{
+            self.put(value,"username",self.field(packet,"name"))?;
+            if velocity&&self.field(network,"velocity")!=Value::Null{
+                let session=self.new_object(V_LOGIN)?;
+                self.put(session,&format!("{V_LOGIN}.forceKeyAuthentication"),self.server()?.settings().enforce_secure_profile.into())?;
+                self.put(self.field(network,"velocity"),"session",session)?;
+            }
+        }
+        let wrapper=if velocity{value}else{
+            let wrapper=self.new_object(B_PACKET)?;
+            self.put(wrapper,&format!("{B_PACKET}.packet"),value)?;
+            wrapper
+        };
+        self.put(wrapper,"sourcePacket",packet)?;
+        Ok(wrapper)
+    }
+
+    pub(in crate::api) fn unwrap_proxy_packet(&mut self,wrapper:Value)->Result<Value>{
+        let source=self.field(wrapper,"sourcePacket");
+        if source==Value::Null{return Ok(wrapper);}
+        if self.vm.heap.class(source)?==crate::api::packets::channel::INTENTION{
+            let host=if self.vm.heap.class(wrapper)?==B_PACKET{
+                self.field(self.field(wrapper,&format!("{B_PACKET}.packet")),"host")
+            }else{self.field(wrapper,&format!("{V_HANDSHAKE}.serverAddress"))};
+            self.put(source,"hostName",host)?;
+        }
+        Ok(source)
+    }
+}

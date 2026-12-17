@@ -290,6 +290,10 @@ impl Server for Game {
 
     fn spawn_radius(&self)->i32{self.shared.properties.spawn_protection}
     fn set_spawn_radius(&mut self,radius:i32){self.shared.properties.set_spawn_protection(radius);}
+    fn favicon(&self)->Option<String>{
+        self.shared.favicon.as_deref().map(crate::favicon::data_url)
+    }
+
     fn max_players(&self) -> i32 {
         self.shared.properties.max_players
     }
@@ -300,6 +304,8 @@ impl Server for Game {
             host:&props.server_ip,
             port:props.server_port,
             motd:&props.motd,
+            query_enabled:props.enable_query,
+            query_port:props.query_port,
             view_distance:props.view_distance,
             simulation_distance:props.simulation_distance,
             allow_flight:props.allow_flight,

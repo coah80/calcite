@@ -105,6 +105,13 @@ fn forward(pipe: impl io::Read + Send + 'static, sender: mpsc::SyncSender<String
     })
 }
 
+fn exact_error(failures:&[String],message:&str)->Result<usize,String>{
+    let mut matches=failures.iter().enumerate().filter(|(_,line)|line.split_once("/ERROR]: ").is_some_and(|(_,text)|text==message));
+    let Some((index,_))=matches.next()else{return Err(format!("missing expected error {message}"));};
+    if matches.next().is_some(){return Err(format!("duplicate error {message}"));}
+    Ok(index)
+}
+
 impl Server {
     pub(super) fn local_address() -> Result<SocketAddr, String> {
         TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).and_then(|s| s.local_addr()).map_err(|e| e.to_string())
@@ -243,6 +250,12 @@ impl Server {
         self.messages.iter().find_map(|line|line.split_once(text).map(|(_,value)|value))
     }
 
+    pub fn expect_error(&mut self,message:&str)->Result<(),String>{
+        let index=exact_error(&self.failures,message)?;
+        self.failures.remove(index);
+        Ok(())
+    }
+
     pub fn expect_failure(&mut self,header:&str,causes:&[&str])->Result<(),String>{
         let mut matches=self.messages.iter().enumerate().filter(|(_,line)|line.contains("/ERROR]")&&line.contains(header));
         let Some((index,line))=matches.next()else{return Err(format!("missing expected server rejection {header}"));};
@@ -341,5 +354,22 @@ impl Drop for Server {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::exact_error;
+
+    #[test]
+    fn requires_one_exact_diagnostic(){
+        let expected="[Proxy] login rejected";
+        let mut failures=vec!["panicked at login".to_string(),format!("[Server thread/ERROR]: {expected}")];
+        assert_eq!(exact_error(&failures,expected),Ok(1));
+        assert!(exact_error(&failures,"login rejected").is_err());
+        assert!(exact_error(&failures,"[Proxy] login").is_err());
+        assert!(exact_error(&failures,"panicked at login").is_err());
+        failures.push(failures[1].clone());
+        assert!(exact_error(&failures,expected).is_err());
     }
 }

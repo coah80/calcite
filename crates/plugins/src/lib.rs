@@ -131,6 +131,8 @@ pub struct ServerSettings<'a> {
     pub host: &'a str,
     pub port: i32,
     pub motd: &'a str,
+    pub query_enabled:bool,
+    pub query_port:i32,
     pub view_distance: i32,
     pub simulation_distance: i32,
     pub allow_flight: bool,
@@ -155,6 +157,7 @@ pub trait Server: Combat + Attributes + Inventory + Worlds + Profiles + Players 
     fn ping(&self, id: u128) -> i32;
     fn default_game_mode(&self) -> &'static str;
     fn max_players(&self) -> i32;
+    fn favicon(&self)->Option<String>;
     fn spawn_radius(&self)->i32;
     fn set_spawn_radius(&mut self,radius:i32);
     fn online_mode(&self) -> bool;

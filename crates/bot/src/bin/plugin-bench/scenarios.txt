@@ -2437,3 +2437,138 @@ expect BedrockUser .BedrockUser
 reject BedrockUser Sam
 quit BedrockUser
 await Alex .BedrockUser left the game
+
+[floodgate-bungee floodgate-bungee]
+file floodgate/config.yml key-file-name: key.pem
+snapshot floodgate/key.pem
+restart setting floodgate-bungee.jar floodgate/config.yml player-link.enabled: false
+unchanged floodgate/key.pem
+file floodgate/config.yml   enabled: false
+join Sam
+console op Sam
+Sam /floodgate
+expect Sam Available subcommands are:
+bedrock BedrockUser
+expect .BedrockUser logged in as .BedrockUser 00000000000000000001000000000001
+expect Sam .BedrockUser joined the game
+quit .BedrockUser
+await Sam .BedrockUser left the game
+quit Sam
+
+[geyser-bungeecord geyser-bungeecord]
+raknet-config Geyser-BungeeCord
+game-resource Geyser-BungeeCord/locales/en_us.json assets/minecraft/lang/en_us.json
+setting floodgate-bungee.jar floodgate/config.yml player-link.enabled: false
+configure Geyser-BungeeCord debug-mode: true
+configure Geyser-BungeeCord advanced:
+configure Geyser-BungeeCord   java:
+configure Geyser-BungeeCord     use-direct-connection: false
+configure Geyser-BungeeCord   bedrock:
+configure Geyser-BungeeCord     validate-bedrock-login: false
+expect console Started Geyser on
+expect console Loaded Floodgate key!
+raknet 2259 0
+join Sam
+console op Sam
+raknet 2259 1
+Sam /geyser list
+expect Sam Online Players (0)
+Sam /geyser help
+expect Sam Showing Help For
+expect Sam /geyser list
+bedrock-join 2259 BedrockUser
+expect Sam .BedrockUser joined the game
+expect Sam profile added .BedrockUser 00000000000000000001000000000001
+Sam /geyser list
+expect Sam Online Players (1): BedrockUser
+BedrockUser /list
+expect BedrockUser Sam
+expect BedrockUser .BedrockUser
+BedrockUser hello from Bedrock
+expect Sam hello from Bedrock
+Sam hello from Java
+expect BedrockUser hello from Java
+quit BedrockUser
+await Sam .BedrockUser left the game
+quit Sam
+raknet 2259 0
+restart
+expect console Started Geyser on
+raknet 2259 0
+join Sam
+raknet 2259 1
+quit Sam
+raknet 2259 0
+
+[floodgate-velocity floodgate-velocity]
+file floodgate/config.yml key-file-name: key.pem
+snapshot floodgate/key.pem
+restart setting floodgate-velocity.jar floodgate/config.yml player-link.enabled: false
+unchanged floodgate/key.pem
+file floodgate/config.yml   enabled: false
+join Sam
+console op Sam
+Sam /floodgate
+expect Sam Available subcommands are:
+bedrock BedrockUser
+expect .BedrockUser logged in as .BedrockUser 00000000000000000001000000000001
+expect Sam .BedrockUser joined the game
+quit .BedrockUser
+await Sam .BedrockUser left the game
+quit Sam
+
+[geyser-velocity geyser-velocity]
+raknet-config geyser
+game-resource geyser/locales/en_us.json assets/minecraft/lang/en_us.json
+setting floodgate-velocity.jar floodgate/config.yml player-link.enabled: false
+configure geyser debug-mode: true
+configure geyser notify-on-new-bedrock-update: false
+configure geyser advanced:
+configure geyser   java:
+configure geyser     use-direct-connection: false
+configure geyser   bedrock:
+configure geyser     validate-bedrock-login: false
+expect console Started Geyser on
+expect-error [geyser] XBOX AUTHENTICATION IS DISABLED ON THIS GEYSER INSTANCE!
+expect-error [geyser] While this allows using Bedrock edition proxies, it also opens up the ability for hackers to connect with any username they choose.
+expect-error [geyser] To change this, set "disable-xbox-auth" to "false" in Geyser's config file.
+expect-error [geyser] NetherNet will not start! Could not load its WebRTC native library on linux (x86_64): Cannot identify the JVM's libc; set -Dlibdatachannel.libc=glibc or -Dlibdatachannel.libc=musl. This usually means a system library it depends on is not installed, or that it is not built for this platform.
+expect-error [geyser] Failed to load locale asset cache: geyser may not contact https://launchermeta.mojang.com:443 under plugins/network.yml
+expect console Loaded Floodgate key!
+raknet 2259 0
+join Sam
+console op Sam
+raknet 2259 1
+Sam /geyser list
+expect Sam Online Players (0)
+Sam /geyser help
+expect Sam Showing Help For
+expect Sam /geyser list
+bedrock-join 2259 BedrockUser
+expect Sam .BedrockUser joined the game
+expect Sam profile added .BedrockUser 00000000000000000001000000000001
+Sam /geyser list
+expect Sam Online Players (1): BedrockUser
+BedrockUser /list
+expect BedrockUser Sam
+expect BedrockUser .BedrockUser
+BedrockUser hello from Bedrock
+expect Sam hello from Bedrock
+Sam hello from Java
+expect BedrockUser hello from Java
+quit BedrockUser
+await Sam .BedrockUser left the game
+quit Sam
+raknet 2259 0
+restart
+expect console Started Geyser on
+expect-error [geyser] XBOX AUTHENTICATION IS DISABLED ON THIS GEYSER INSTANCE!
+expect-error [geyser] While this allows using Bedrock edition proxies, it also opens up the ability for hackers to connect with any username they choose.
+expect-error [geyser] To change this, set "disable-xbox-auth" to "false" in Geyser's config file.
+expect-error [geyser] NetherNet will not start! Could not load its WebRTC native library on linux (x86_64): Cannot identify the JVM's libc; set -Dlibdatachannel.libc=glibc or -Dlibdatachannel.libc=musl. This usually means a system library it depends on is not installed, or that it is not built for this platform.
+expect-error [geyser] Failed to load locale asset cache: geyser may not contact https://launchermeta.mojang.com:443 under plugins/network.yml
+raknet 2259 0
+join Sam
+raknet 2259 1
+quit Sam
+raknet 2259 0

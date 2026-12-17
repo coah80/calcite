@@ -25,6 +25,17 @@ impl Execution<'_>{
         use Value::Null;
         let first=||arg(args,0);
         let value=match (m.class,m.name){
+            ("com/google/inject/Module","configure")=>{
+                let binder=first()?;
+                let plugin=self.field(this,"plugin");
+                for ty in [V_SERVER,V_MANAGER,EVENTS,CHANNELS,V_PLUGIN,commands::MANAGER,scheduler::V_SCHEDULER,"org/slf4j/Logger"]{
+                    let object=self.velocity_service(&format!("L{ty};"),Value::Null,&mut Vec::new())?;
+                    self.bind_velocity_service(binder,ty,object)?;
+                }
+                let main=self.vm.plugins[self.owner].info.main.clone();
+                self.bind_velocity_service(binder,&main,plugin)?;
+                Null
+            }
             (MODULE,"<init>")=>Null,
             (LITERAL,"<init>")=>{
                 let ty=self.captured_type(this)?;
@@ -50,6 +61,14 @@ impl Execution<'_>{
                 let desc=format!("L{};",self.text(first()?)?);
                 self.velocity_service(&desc,this,&mut Vec::new())?
             }
+            (INJECTOR,"createChildInjector") if self.vm.classes.find(self.owner,"com/google/inject/Guice")?.is_some()=>{
+                let module=self.new_object("com/google/inject/Module")?;
+                self.put(module,"plugin",self.field(this,"plugin"))?;
+                let mut modules=vec![module];
+                modules.extend(self.iterable_items(first()?)?);
+                let list=self.list(modules)?;
+                self.invoke(Member::new("com/google/inject/Guice","createInjector","(Ljava/lang/Iterable;)Lcom/google/inject/Injector;"),None,&[list],true)?
+            }
             (INJECTOR,"createChildInjector")=>{
                 let child=self.copy_object(this,INJECTOR)?;
                 for module in self.iterable_items(first()?)?{
@@ -63,6 +82,13 @@ impl Execution<'_>{
             _=>return Ok(None)
         };
         Ok(Some(value))
+    }
+
+    fn bind_velocity_service(&mut self,binder:Value,ty:&str,value:Value)->Result<()>{
+        let class=self.vm.heap.class_object(self.owner,ty)?;
+        let binding=self.virtual_call(binder,"bind","(Ljava/lang/Class;)Lcom/google/inject/binder/AnnotatedBindingBuilder;",&[class])?;
+        self.virtual_call(binding,"toInstance","(Ljava/lang/Object;)V",&[value])?;
+        Ok(())
     }
 
     fn velocity_service(&mut self,desc:&str,injector:Value,chain:&mut Vec<String>)->Result<Value>{
@@ -119,6 +145,7 @@ impl Execution<'_>{
         let index=ctor.or_else(||ty.method("<init>","()V")).ok_or_else(||Fault::invalid("no injected or default constructor"))?;
         let args=self.inject_args(ty.signature(&ty.file.methods[index])?,injector,chain)?;
         let plugin=self.new_object(main)?;
+        if chain.len()==1{self.put(injector,"plugin",plugin)?;}
         self.execute(&ty,index,plugin,&args)?;
         if chain.len()==1&&self.vm.plugins[self.owner].info.main==main{self.vm.plugins[self.owner].instance=plugin;}
         let mut lineage=vec![ty];
@@ -152,6 +179,11 @@ impl Execution<'_>{
             self.register_listener(instance,self.owner)?;
         }
         let event=self.new_object(if enabled{INITIALIZE}else{SHUTDOWN})?;
-        self.fire_plugin_listeners(event)
+        self.fire_plugin_listeners(event)?;
+        if enabled{
+            let bound=self.new_object(super::network::BOUND)?;
+            self.fire_plugin_listeners(bound)?;
+        }
+        Ok(())
     }
 }

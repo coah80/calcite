@@ -30,6 +30,9 @@ fn api_method(class: &str, name: &str) -> Option<(&'static str, u16)> {
     use crate::api::{MINECRAFT_SERVER,CRAFT_SERVER};
     let server=matches!(class,CRAFT_SERVER|"org/bukkit/Server"|"org/bukkit/Bukkit");
     let desc = match (class, name) {
+        ("io/netty/channel/ChannelInitializer","initChannel")=>return Some(("(Lio/netty/channel/Channel;)V",1028)),
+        ("com/velocitypowered/proxy/network/ServerChannelInitializerHolder"|"com/velocitypowered/proxy/network/BackendChannelInitializerHolder","get")=>"()Lio/netty/channel/ChannelInitializer;",
+        ("com/velocitypowered/proxy/network/ServerChannelInitializerHolder"|"com/velocitypowered/proxy/network/BackendChannelInitializerHolder","set")=>"(Lio/netty/channel/ChannelInitializer;)V",
         (crate::api::settings::GLOBAL,"get")=>return Some(("()Lio/papermc/paper/configuration/GlobalConfiguration;",9)),
         ("net/minecraft/server/network/ServerLoginPacketListenerImpl","disconnect")=>"(Ljava/lang/String;)V",
         ("net/minecraft/server/network/ServerLoginPacketListenerImpl","callPlayerPreLoginEvents")=>

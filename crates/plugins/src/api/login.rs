@@ -26,9 +26,12 @@ impl Plugins{
             self.disconnect_player(server,login.id);
             return Some(Message::literal("Could not initialize the network channel."));
         }
-        for class in [PRE,LOGIN]{
+        for class in [super::proxy::login::V_LOGIN,PRE,LOGIN]{
             if !self.listens(class) || class==PRE&&self.pre_login_checked(login.id){continue;}
-            let outcome=self.event(server,class,|exec,event|exec.login_event(event,class,&login));
+            let outcome=self.event(server,class,|exec,event|{
+                if class==super::proxy::login::V_LOGIN{exec.velocity_login(event,login.id)}
+                else{exec.login_event(event,class,&login)}
+            });
             let reason=match outcome{
                 Some(None)=>continue,
                 Some(Some(message))=>message,

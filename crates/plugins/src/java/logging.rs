@@ -229,7 +229,8 @@ impl Execution<'_>{
             },
             _ => return Ok(None),
         };
-        let mut parts = args.iter().skip(usize::from(m.name == "log"));
+        let marker=m.arguments().next()==Some("Lorg/slf4j/Marker;");
+        let mut parts = args.iter().skip(usize::from(m.name == "log"||marker));
         let mut text = match parts.next() {
             Some(&v) if self.vm.heap.class(v).is_ok_and(|name| name.ends_with("/Supplier")) => {
                 let value = self.virtual_call(v, "get", "()Ljava/lang/Object;", &[])?;

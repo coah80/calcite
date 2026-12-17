@@ -16,7 +16,7 @@ mod geometry;
 mod logging;
 mod locale;
 mod guava;
-pub(crate) use guava::guava_class;
+pub(crate) use guava::{case_format,guava_class};
 mod bits;
 mod binary;
 pub(crate) mod object_stream;
@@ -626,6 +626,13 @@ impl Execution<'_> {
                 Int(self.field(this,"ordinal").int()?.wrapping_sub(self.field(other,"ordinal").int()?))
             }
             (_, "ordinal") if this != Null && self.object(this)?.get("ordinal").is_some() => self.field(this, "ordinal"),
+            ("java/lang/ref/Cleaner","create")=>{
+                let cleaner=self.new_object(m.class)?;
+                let queue=self.allocate("java/lang/ref/ReferenceQueue",Data::Values(Vec::new()))?;
+                self.put(cleaner,"queue",queue)?;
+                if let Some(&factory)=args.first(){self.object(factory)?;self.put(cleaner,"threadFactory",factory)?;}
+                cleaner
+            }
             ("java/lang/ref/ReferenceQueue","<init>")=>{self.object_mut(this)?.data=Data::Values(Vec::new());Null}
             ("java/lang/ref/ReferenceQueue","poll")=>{
                 let values=self.vm.heap.values_mut(this)?;
@@ -775,6 +782,12 @@ impl Execution<'_> {
                 self.named(kind, &self.vm.plugins[self.owner].info.name.clone())?
             }
             ("org/slf4j/LoggerFactory"|"org/slf4j/spi/SLF4JServiceProvider","getILoggerFactory")=>self.named("org/slf4j/ILoggerFactory","server")?,
+            ("org/slf4j/MarkerFactory"|"org/slf4j/IMarkerFactory","getMarker"|"getDetachedMarker")=>{
+                let name=self.text(first()?)?.to_owned();
+                if m.name=="getMarker"{self.named("org/slf4j/Marker",&name)?}
+                else{self.allocate("org/slf4j/Marker",Data::Text(name))?}
+            }
+            ("org/slf4j/Marker","getName")=>self.string(self.text(this)?.to_owned())?,
             ("org/slf4j/LoggerFactory","getProvider")=>self.named("org/slf4j/spi/SLF4JServiceProvider","server")?,
             ("org/slf4j/spi/SLF4JServiceProvider","getMarkerFactory"|"getMDCAdapter")=>{
                 let name=if m.name=="getMarkerFactory"{"org/slf4j/helpers/BasicMarkerFactory"}else{"org/slf4j/helpers/BasicMDCAdapter"};

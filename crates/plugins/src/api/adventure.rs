@@ -7,6 +7,7 @@ use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 use crate::{Message, Style};
 use crate::message::{Content,MiniTag,TagGroup};
 
+pub(super) mod render;
 mod traversal;
 mod join;
 mod index;
@@ -225,6 +226,15 @@ impl Execution<'_> {
         if let Some(value)=self.replacement_method(m,this,args)?{return Ok(Some(value));}
         if let Some(value)=self.hover_method(m,this,args)?{return Ok(Some(value));}
         let result = match (m.class, m.name) {
+            ("net/kyori/adventure/text/serializer/ComponentSerializer","deserializeOrNull"|"deserializeOr"|"serializeOrNull"|"serializeOr")=>{
+                let input=first()?;
+                if input==Null{args.get(1).copied().unwrap_or(Null)}
+                else if m.name.starts_with("deserialize"){
+                    self.virtual_call(this,"deserialize","(Ljava/lang/Object;)Lnet/kyori/adventure/text/Component;",&[input])?
+                }else{
+                    self.virtual_call(this,"serialize","(Lnet/kyori/adventure/text/Component;)Ljava/lang/Object;",&[input])?
+                }
+            }
             (STYLE,"empty"|"style") if this==Null=>{
                 if args.is_empty(){self.style_value(Style::default(),m.name=="style")?}
                 else if m.descriptor.starts_with("(Ljava/util/function/Consumer;"){
@@ -284,12 +294,14 @@ impl Execution<'_> {
                 let message=self.message(this)?;
                 self.traverse_components(message,m.name,args)?
             }
-            (_,"clickEvent"|"hoverEvent"|"color") if args.is_empty()&&matches!(m.class,COMPONENT|TEXT|BUILDER|STYLE|STYLE_BUILDER|GETTER)=>{
+            (_,"clickEvent"|"hoverEvent"|"color"|"insertion"|"font") if args.is_empty()&&matches!(m.class,COMPONENT|TEXT|TRANSLATION|BUILDER|TRANSLATION_BUILDER|STYLE|STYLE_BUILDER|GETTER)=>{
                 let message=self.message(this)?;
                 let mut parts=message.parts();
                 let Some((_,style))=parts.next() else{return Ok(Some(Null));};
                 if parts.next().is_some(){return Ok(Some(Null));}
                 match m.name{
+                    "insertion"=>if let Some(value)=&style.insertion{self.string(value)?}else{Null},
+                    "font"=>if let Some(value)=&style.font{self.key(value)?}else{Null},
                     "clickEvent"=>if let Some((action,input))=&style.click{
                         let value=self.string(input)?;
                         self.click_event(action,value)?
@@ -331,6 +343,45 @@ impl Execution<'_> {
             }
             (INDEX,_)=>return self.adventure_index(m,this,args),
             (FLATTENER,"basic"|"textOnly")=>self.named(FLATTENER,m.name)?,
+            (FLATTENER,"toBuilder")=>self.copy_object(this,render::BUILDER)?,
+            (render::BUILDER,"nestingLimit")=>{
+                if first()?.int()?<0{return Err(Fault::new("java/lang/IllegalArgumentException","negative nesting limit"));}
+                self.put(this,m.name,first()?)?;
+                this
+            }
+            (render::BUILDER,"complexMapper")=>{
+                let class=self.text(first()?)?.to_owned();
+                self.put(this,&class,arg(args,1)?)?;
+                this
+            }
+            (render::BUILDER,"build")=>self.copy_object(this,FLATTENER)?,
+            (FLATTENER,"flatten")=>self.visit_flattened(this,first()?,arg(args,1)?)?,
+            (render::FORMAT,"defaults")=>self.default_formats()?,
+            (render::FORMAT,"characterAndFormat")=>self.legacy_pair(first()?,arg(args,1)?)?,
+            (render::FORMAT,"character"|"format")=>self.field(this,m.name),
+            (render::RENDERER,"<init>")=>{self.object(this)?;Null}
+            (render::RENDERER,"render")=>{
+                let message=self.message(first()?)?;
+                let rendered=self.render_translation(this,&message,arg(args,1)?)?;
+                self.component(rendered)?
+            }
+            (STYLE,"merge")=>{
+                let mut target=self.message(this)?.appearance();
+                let mut source=self.message(first()?)?.appearance();
+                match args.get(1).and_then(|&v|self.text(v).ok()){
+                    Some("NEVER")=>this,
+                    Some("IF_ABSENT_ON_TARGET")=>{target.inherit(&source);self.style_value(target,false)?}
+                    _=>{source.inherit(&target);self.style_value(source,false)?}
+                }
+            }
+            (COLOR,"nearestColorTo")=>self.nearest_color(first()?,arg(args,1)?)?,
+            (LEGACY,"toBuilder")=>self.copy_object(this,LEGACY_BUILDER)?,
+            (LEGACY_BUILDER,"formats")=>{
+                let formats=self.iterable_items(first()?)?;
+                let list=self.list(formats)?;
+                self.put(this,"formats",list)?;
+                this
+            }
             (LEGACY_BUILDER,"flattener")=>{self.put(this,"flattener",first()?)?;this}
             (LEGACY_BUILDER,"extractUrls")=>{
                 self.put(this,"extractUrls",true.into())?;
@@ -381,7 +432,12 @@ impl Execution<'_> {
             (LEGACY, "serialize") => {
                 let prefix = self.text(this)?.chars().next().ok_or_else(|| Fault::missing(&m))?;
                 let message = self.message(first()?)?;
-                self.string(message.legacy_string(prefix,self.legacy_marker(this), self.field(this,"hexColors").truth(), self.field(this,"useUnusualXRepeatedCharacterHexFormat").truth()))?
+                let flattener=self.field(this,"flattener");
+                let message=if flattener==Null{message}else{self.flatten_message(flattener,&message,0)?};
+                let formats=self.field(this,"formats");
+                let text=if formats==Null{message.legacy_string(prefix,self.legacy_marker(this),self.field(this,"hexColors").truth(),self.field(this,"useUnusualXRepeatedCharacterHexFormat").truth())}
+                    else{self.custom_legacy(formats,&message,prefix)?};
+                self.string(text)?
             }
             (PLAIN | MINI, "serialize" | "serializeOrNull") => {
                 if first()? == Null { Null } else if m.class == MINI {
@@ -479,6 +535,18 @@ impl Execution<'_> {
                     _=>Value::Int(rgb as i32),
                 }
             }
+            ("net/kyori/adventure/util/HSVLike","fromRGB"|"hsvLike")|(COLOR|NAMED_COLOR|"net/kyori/adventure/util/RGBLike","asHSV")=>{
+                let components=if m.name!="hsvLike"{
+                    let channels=if m.name=="asHSV"{
+                        render::channels(self.text_rgb(this)?)
+                    }else{[arg(args,0)?.int()?,arg(args,1)?.int()?,arg(args,2)?.int()?]};
+                    render::hsv(channels)
+                }else{[arg(args,0)?.float()?,arg(args,1)?.float()?,arg(args,2)?.float()?]};
+                let color=self.new_object("net/kyori/adventure/util/HSVLike")?;
+                for (key,value) in ["h","s","v"].into_iter().zip(components){self.put(color,key,Value::Float(value))?;}
+                color
+            }
+            ("net/kyori/adventure/util/HSVLike","h"|"s"|"v")=>self.field(this,m.name),
             (COLOR, "color" | "fromHexString"|"fromCSSHexString")=>{
                 let number=match first()?{
                     Value::Int(n) if args.len()==1=>n&0xffffff,
@@ -503,14 +571,17 @@ impl Execution<'_> {
                     self.named(NAMED_COLOR,&name.to_ascii_lowercase())?
                 }else{self.named(COLOR,&format!("#{number:06x}"))?}
             }
-            (CLICK, "openUrl" | "runCommand" | "suggestCommand" | "copyToClipboard") => {
+            (CLICK, "openUrl" | "openFile" | "runCommand" | "suggestCommand" | "copyToClipboard" | "changePage") => {
                 let name = match m.name {
                     "openUrl" => "open_url",
+                    "openFile" => "open_file",
+                    "changePage" => "change_page",
                     "runCommand" => "run_command",
                     "suggestCommand" => "suggest_command",
                     _ => "copy_to_clipboard",
                 };
-                self.click_event(name,first()?)?
+                let value=if let Value::Int(page)=first()?{self.string(page.to_string())?}else{first()?};
+                self.click_event(name,value)?
             }
             (HOVER, "showText") => {
                 let message = self.message(first()?)?;
@@ -609,12 +680,16 @@ impl Execution<'_> {
             }
             (_, "content") if args.is_empty() => self.string(self.text(this)?.to_owned())?,
             (_, "content") => self.build_component(this, Message::literal(self.text(first()?)?))?,
-            (_, "color" | "colorIfAbsent" | "decorate" | "decoration" | "decorationIfAbsent" | "hasDecoration" | "clickEvent" | "hoverEvent")
+            (_, "color" | "colorIfAbsent" | "decorate" | "decoration" | "decorationIfAbsent" | "hasDecoration" | "clickEvent" | "hoverEvent" | "insertion" | "font")
                 if this != Null && !args.is_empty() =>
             {
                 let mut message = self.message(this)?;
                 let item = first()?;
                 match m.name {
+                    "insertion"|"font"=>{
+                        let value=if item==Null{None}else{Some(self.text(item)?.to_owned())};
+                        message.style(|style|if m.name=="font"{style.font=value.clone()}else{style.insertion=value.clone()});
+                    }
                     "clickEvent" if item==Null=>message.style(|s|s.click=None),
                     "hoverEvent"=>self.apply_hover(&mut message,item)?,
                     "color" if item==Null=>message.style(|s|s.color=None),

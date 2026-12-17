@@ -26,6 +26,7 @@ struct Bench {
     raknet_port: Option<u16>,
     client: Option<bedrock::Client>,
     players: BTreeMap<String, Player>,
+    snapshots: BTreeMap<String,Vec<u8>>,
 }
 
 impl Bench {
@@ -82,6 +83,10 @@ impl Bench {
                 }
                 return Ok(());
             }
+            "expect-error" => {
+                self.drive(Duration::from_secs(10),Some(("console",input)))?;
+                return self.server.expect_error(input);
+            }
             "confirm-link" => {
                 let prefix = format!("/linkaccount {input} ");
                 let code = self.players.get(input).and_then(|p| p.token_after(&prefix))
@@ -113,6 +118,17 @@ impl Bench {
                 return self.server.restart(input);
             }
             "file" => return self.server.assert_file(input),
+            "snapshot" => {
+                let data=self.server.plugin_file(input)?;
+                if data.is_empty(){return Err(format!("{input} is empty"));}
+                self.snapshots.insert(input.into(),data);
+                return Ok(());
+            }
+            "unchanged" => {
+                let original=self.snapshots.get(input).ok_or_else(||format!("no snapshot of {input}"))?;
+                if self.server.plugin_file(input)?!=*original{return Err(format!("{input} changed"));}
+                return Ok(());
+            }
             "sqlite" => {
                 if !self.server.plugin_file(input)?.starts_with(b"SQLite format 3\0") {
                     return Err(format!("{input} has no SQLite 3 header"));
@@ -232,7 +248,7 @@ fn play(plugins: &[PathBuf], extras:&[(PathBuf,&str)], steps: &[&str]) -> Result
 }
 
 fn exercise(server: Server, raknet_port: Option<u16>, steps: &[&str]) -> Result<(), String> {
-    let mut bench=Bench{server,raknet_port,client:None,players:BTreeMap::new(),status:String::new()};
+    let mut bench=Bench{server,raknet_port,client:None,players:BTreeMap::new(),snapshots:BTreeMap::new(),status:String::new()};
     let result = steps.iter().filter(|s| !s.starts_with("chunks ")).try_for_each(|step| bench.step(step));
     let disconnected=bench.disconnect_players();
     let drained=bench.drive(Duration::from_millis(300),None);

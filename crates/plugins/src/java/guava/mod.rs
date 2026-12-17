@@ -577,7 +577,7 @@ impl Execution<'_> {
     }
 }
 
-fn case_format(from:&str,to:&str,input:&str)->String{
+pub(crate) fn case_format(from:&str,to:&str,input:&str)->String{
     if from==to||input.is_empty(){return input.to_owned();}
     let boundary=match from{"LOWER_HYPHEN"=>Some(b'-'),"LOWER_UNDERSCORE"|"UPPER_UNDERSCORE"=>Some(b'_'),_=>None};
     let separator=match to{"LOWER_HYPHEN"=>"-","LOWER_UNDERSCORE"|"UPPER_UNDERSCORE"=>"_",_=>""};

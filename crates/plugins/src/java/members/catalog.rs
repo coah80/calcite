@@ -40,6 +40,7 @@ pub(super) fn methods(class:&str)->Vec<Signature>{
     }
     use crate::java::system_info as info;
     match class{
+        "com/velocitypowered/proxy/connection/MinecraftConnection"=>add("getActiveSessionHandler","()Lcom/velocitypowered/proxy/connection/MinecraftSessionHandler;",1),
         info::SYSTEM|info::FFM=>{
             add("<init>","()V",1);
             add("getHardware","()Loshi/hardware/HardwareAbstractionLayer;",1);

@@ -189,7 +189,8 @@ impl Execution<'_> {
         let relative = path.strip_prefix(parent).map_err(|_| denied())?;
         let Some(Component::Normal(name)) = relative.components().next() else { return Err(denied()) };
         let name = name.to_str().ok_or_else(denied)?;
-        if plugin.info.platform.proxy()&&name.eq_ignore_ascii_case(&plugin.info.name){
+        if plugin.info.platform.proxy()&&(name.eq_ignore_ascii_case(&plugin.info.name)
+            ||plugin.info.metadata["name"].as_str().is_some_and(|display|name.eq_ignore_ascii_case(display))){
             return checked_path(&root,&root.join(relative.strip_prefix(name).map_err(|_|denied())?));
         }
         if !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))

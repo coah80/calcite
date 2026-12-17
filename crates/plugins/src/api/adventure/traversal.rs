@@ -16,6 +16,7 @@ impl Execution<'_>{
         let flags=if let Some(&flags)=args.get(1){self.iterable_items(flags)?}else{Vec::new()};
         let include=|flag:&str|flags.iter().any(|&f|self.text(f).ok()==Some(flag));
         let hover=include("INCLUDE_HOVER_SHOW_TEXT_COMPONENT");
+        let entities=include("INCLUDE_HOVER_SHOW_ENTITY_NAME");
         let arguments=include("INCLUDE_TRANSLATABLE_COMPONENT_ARGUMENTS");
         let mut queue=VecDeque::from([message]);
         let mut values=Vec::new();
@@ -30,7 +31,11 @@ impl Execution<'_>{
                 }
             }else if !children_only&&let Some((_,style))=node.parts().next(){
                 if arguments{children.extend_from_slice(style.arguments());}
-                if hover && let Some(crate::message::Hover::Text(inner))=&style.hover{children.push(inner.as_ref().clone());}
+                match &style.hover{
+                    Some(crate::message::Hover::Text(inner)) if hover=>children.push(inner.as_ref().clone()),
+                    Some(crate::message::Hover::Entity{name:Some(inner),..}) if entities=>children.push(inner.as_ref().clone()),
+                    _=>{}
+                }
             }
             if values.len()+queue.len()+children.len()>65536{return Err(Fault::invalid("too many component children"));}
             if children_only{

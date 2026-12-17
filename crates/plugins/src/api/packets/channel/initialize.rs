@@ -50,7 +50,17 @@ impl Plugins{
 }
 
 impl Execution<'_>{
+    pub(in crate::api) fn proxy_initializer(&mut self,key:Value,handler:Value)->Result<()>{
+        let listeners=&mut self.vm.bindings.channels.listeners;
+        listeners.retain(|entry|entry.key!=key);
+        listeners.push(Listener{owner:self.principal,key,handler});
+        Ok(())
+    }
+
     pub(super) fn notify_initializer(&mut self,listener:Listener,socket:Value)->Result<Value>{
+        if self.vm.heap.class(listener.key)?=="java/lang/String"{
+            return self.initialize_proxy_socket(listener.handler,socket);
+        }
         self.invoke(Member::new(LISTENER,"afterInitChannel","(Lio/netty/channel/Channel;)V"),Some(listener.handler),&[socket],false)
     }
 

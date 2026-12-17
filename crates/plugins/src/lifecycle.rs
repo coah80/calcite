@@ -90,18 +90,7 @@ impl Plugins {
     }
 
     pub fn enable(&mut self, server: &mut dyn Server) {
-        for stage in ["construction","load"]{
-            for id in 0..self.plugins.len(){
-                if !self.available(id,false){continue;}
-                let loaded=self.attempt(Some(server),id,stage,|exec|{
-                    if stage=="construction"{exec.create_instance()}
-                    else if exec.vm.plugins[id].info.platform==Platform::Velocity{Ok(())}
-                    else{exec.lifecycle("onLoad")}
-                }).is_some();
-                self.plugins[id].loaded=loaded;
-                if !loaded{self.release(id);}
-            }
-        }
+        self.load_plugins(server,false);
         let mut early:Vec<_>=self.plugins.iter().map(|plugin|plugin.info.metadata["load"]=="STARTUP").collect();
         for id in (0..early.len()).rev(){
             if !early[id]{continue;}
@@ -112,7 +101,7 @@ impl Plugins {
                 }
             }
         }
-        self.enable_phase(server,&early,true);
+        self.enable_phase(server,Some((&early,true)));
         let count=server.world_count();
         for index in 0..count {
             self.visible_worlds=index+1;
@@ -120,14 +109,33 @@ impl Plugins {
         }
         self.visible_worlds=usize::MAX;
         for index in 0..count { self.world_event(server,index,"org/bukkit/event/world/WorldLoadEvent"); }
-        self.enable_phase(server,&early,false);
-        self.server_load(server, false);
+        self.enable_phase(server,Some((&early,false)));
+        self.server_load(server,false);
+        self.load_plugins(server,true);
+        self.enable_phase(server,None);
         self.collect();
     }
 
-    fn enable_phase(&mut self,server:&mut dyn Server,early:&[bool],startup:bool){
-        for (id,&phase) in early.iter().enumerate() {
-            if phase!=startup || !self.available(id,true) { continue; }
+    fn load_plugins(&mut self,server:&mut dyn Server,proxy:bool){
+        for stage in ["construction","load"]{
+            for id in 0..self.plugins.len(){
+                if self.plugins[id].info.platform.proxy()!=proxy||!self.available(id,false){continue;}
+                let loaded=self.attempt(Some(server),id,stage,|exec|{
+                    if stage=="construction"{exec.create_instance()}
+                    else if exec.vm.plugins[id].info.platform==Platform::Velocity{Ok(())}
+                    else{exec.lifecycle("onLoad")}
+                }).is_some();
+                self.plugins[id].loaded=loaded;
+                if !loaded{self.release(id);}
+            }
+        }
+    }
+
+    fn enable_phase(&mut self,server:&mut dyn Server,backend:Option<(&[bool],bool)>){
+        for id in 0..self.plugins.len() {
+            if self.plugins[id].info.platform.proxy()!=backend.is_none(){continue;}
+            if let Some((early,startup))=backend&&early[id]!=startup{continue;}
+            if !self.available(id,true){continue;}
             if self.attempt(Some(server),id,"enable",|exec|exec.change_enabled(id,true)).is_none()
                 ||!self.plugins[id].enabled {
                 self.release(id);
@@ -246,7 +254,7 @@ impl Execution<'_> {
 
     fn bootstrap(&mut self) -> Result<()> {
         let info = &self.vm.plugins[self.owner].info;
-        if info.platform.proxy(){return Ok(());}
+        if info.platform.proxy(){return self.proxy_libraries();}
         let loader = text(&info.metadata["loader"]).or_else(|| text(&info.metadata["paper-plugin-loader"]));
         let bootstrapper = text(&info.metadata["bootstrapper"]);
         self.setup_classpath(loader)?;

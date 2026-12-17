@@ -43,6 +43,28 @@ impl Execution<'_>{
         use Value::Null;
         let first=||arg(args,0);
         let value=match (m.class,m.name){
+            (V_EVENT|B_EVENT,"<init>")=>{
+                self.put(this,"client",first()?)?;
+                self.put(this,"ping",arg(args,1)?)?;
+                if m.class==B_EVENT{self.put(this,"callback",arg(args,2)?)?;}
+                Null
+            }
+            (B_PING,"<init>")=>{
+                for (i,key) in ["version","players","description","favicon"].into_iter().enumerate(){
+                    self.put(this,key,arg(args,i)?)?;
+                }
+                Null
+            }
+            (V_PING,"builder")=>{
+                let builder=self.new_object(BUILDER)?;
+                let players=self.new_object(V_PLAYERS)?;
+                let sample=self.list(Vec::new())?;
+                self.put(players,"sample",sample)?;
+                self.put(players,"online",Value::Int(0))?;
+                self.put(players,"max",Value::Int(0))?;
+                self.put(builder,"players",players)?;
+                builder
+            }
             (V_EVENT|B_EVENT,"getConnection")=>self.field(this,"client"),
             (V_EVENT,"getPing")|(B_EVENT,"getResponse")=>self.field(this,"ping"),
             (V_EVENT,"setPing")|(B_EVENT,"setResponse")=>{
@@ -54,6 +76,7 @@ impl Execution<'_>{
                 let next=if m.name=="registerIntent"{count+1}else{count-1};
                 if next<0{return Err(Fault::new("java/lang/IllegalStateException","unexpected ping intent completion"));}
                 self.put(this,"pending",Value::Int(next))?;
+                self.complete_proxy_event(this)?;
                 Null
             }
             (B_PING|V_PING|BUILDER,"getDescriptionComponent")=>self.field(this,"description"),

@@ -59,6 +59,7 @@ pub enum Change<T> {
 
 #[derive(Clone)]
 enum Handler {
+    Velocity,
     Method(Arc<Class>, usize),
     Executor(Value),
 }
@@ -338,7 +339,7 @@ impl Execution<'_> {
                         | "Lcom/velocitypowered/api/event/Subscribe;") { continue; }
                     let mut args = signature.arguments();
                     let Some(event) = args.next().and_then(reference_type) else { continue };
-                    if args.next().is_some() { continue; }
+                    if let Some(extra)=args.next()&&!(kind=="Lcom/velocitypowered/api/event/Subscribe;"&&extra=="Lcom/velocitypowered/api/event/Continuation;"&&args.next().is_none()){continue;}
                     let mut ignore_cancelled = false;
                     let velocity=kind=="Lcom/velocitypowered/api/event/Subscribe;";
                     let mut order=if kind==HANDLER{priority("NORMAL")}else{0};
@@ -395,6 +396,12 @@ impl Execution<'_> {
         Ok(event_key(&name).into())
     }
 
+    pub(super) fn register_velocity_handler(&mut self,ty:Value,listener:Value,priority:i32)->Result<()>{
+        let event=self.text(ty)?.to_owned();
+        let registration=self.new_object(REGISTERED)?;
+        self.register_event_handler(&event,Listener{owner:self.owner,priority,ignore_cancelled:false,listener,handler:Handler::Velocity,registration})
+    }
+
     fn register_event_handler(&mut self,event:&str,handler:Listener)->Result<()>{
         let registration=handler.registration;
         let group=self.handler_type(handler.owner,event)?;
@@ -421,7 +428,14 @@ impl Execution<'_> {
         }
         if entry.ignore_cancelled&&self.current_cancellation(event)?{return Ok(Value::Null);}
         self.as_plugin(entry.owner,|exec|match &entry.handler{
+            Handler::Velocity=>exec.virtual_call(entry.listener,"execute","(Ljava/lang/Object;)V",&[event]),
             Handler::Method(ty,index)=>{
+                if ty.signature(&ty.file.methods[*index])?.arguments().count()==2{
+                    let continuation=exec.new_object(super::proxy::login::CONTINUATION)?;
+                    exec.execute(ty,*index,entry.listener,&[event,continuation])?;
+                    if !exec.field(continuation,"resumed").truth(){return Err(Fault::invalid("event continuation did not resume"));}
+                    return Ok(Value::Null);
+                }
                 let task=exec.execute(ty,*index,entry.listener,&[event])?;
                 if exec.vm.heap.class(task).ok()!=Some(super::proxy::EVENT_TASK){return Ok(task);}
                 let old=std::mem::replace(&mut exec.background,true);
