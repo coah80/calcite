@@ -23,12 +23,12 @@ pub(super) fn native(class:&str)->bool{
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
-    name==RANDOM&&target=="java/util/Random"||matches!(target,"java/security/Key"|"java/io/Serializable")&&matches!(name,PRIVATE|PUBLIC)
+    matches!((name,target),(PUBLIC,"java/security/interfaces/ECPublicKey"|"java/security/interfaces/ECKey")|(PRIVATE,"java/security/interfaces/ECPrivateKey"|"java/security/interfaces/ECKey"))||name==RANDOM&&target=="java/util/Random"||matches!(target,"java/security/Key"|"java/io/Serializable")&&matches!(name,PRIVATE|PUBLIC)
         ||target=="java/security/spec/AlgorithmParameterSpec"&&name==EC_SPEC
         ||matches!(target,"java/security/spec/EncodedKeySpec"|"java/security/spec/KeySpec")&&matches!(name,PRIVATE_SPEC|PUBLIC_SPEC)
 }
 
-fn invalid_key<E>(_:E)->Fault{Fault::new("java/security/InvalidKeyException","invalid P-256 key")}
+fn invalid_key<E>(_:E)->Fault{Fault::new("java/security/InvalidKeyException","invalid EC key")}
 
 impl Execution<'_>{
     fn key_pair(&mut self,public:Value,private:Value)->Result<Value>{
@@ -61,17 +61,29 @@ impl Execution<'_>{
             (EC_SPEC,"<init>")=>self.put(this,"curve",first()?).map(|_|Null),
             (EC_SPEC,"getName")=>Ok(self.field(this,"curve")),
             (GENERATOR,"initialize")=>{
-                if args.len()!=1||match first()?{
-                    Value::Int(size)=>size!=256,
-                    spec=>!matches!(self.text(self.field(spec,"curve"))?,"secp256r1"|"prime256v1"|"1.2.840.10045.3.1.7"|"NIST P-256"),
-                }{return Err(Fault::new("java/security/InvalidAlgorithmParameterException","expected P-256"));}
+                let bits=match first()?{
+                    Value::Int(n)=>n,
+                    spec=>match self.text(self.field(spec,"curve"))?{
+                        "secp256r1"|"prime256v1"|"1.2.840.10045.3.1.7"|"NIST P-256"=>256,
+                        "secp384r1"|"1.3.132.0.34"|"NIST P-384"=>384,
+                        _=>0
+                    }
+                };
+                if args.len()!=1||!matches!(bits,256|384){return Err(Fault::new("java/security/InvalidAlgorithmParameterException","unsupported EC parameters"));}
+                self.put(this,"bits",Value::Int(bits))?;
                 Ok(Null)
             }
             (GENERATOR,"generateKeyPair"|"genKeyPair")=>{
                 self.charge(100_000)?;
-                let key=SigningKey::try_generate().map_err(rng_error)?;
-                let private=key.to_pkcs8_der().map_err(invalid_key)?;
-                let public=key.verifying_key().to_public_key_der().map_err(invalid_key)?;
+                let (private,public)=if self.field(this,"bits")==Value::Int(384){
+                    let key=p384::ecdsa::SigningKey::try_generate().map_err(rng_error)?;
+                    (key.to_pkcs8_der(),key.verifying_key().to_public_key_der())
+                }else{
+                    let key=SigningKey::try_generate().map_err(rng_error)?;
+                    (key.to_pkcs8_der(),key.verifying_key().to_public_key_der())
+                };
+                let private=private.map_err(invalid_key)?;
+                let public=public.map_err(invalid_key)?;
                 let private=self.allocate(PRIVATE,Data::Bytes(private.as_bytes().to_vec()))?;
                 let public=self.allocate(PUBLIC,Data::Bytes(public.as_bytes().to_vec()))?;
                 self.key_pair(public,private)
@@ -93,8 +105,12 @@ impl Execution<'_>{
                 let class=if m.name=="generatePrivate"{PRIVATE}else{PUBLIC};
                 let spec=if class==PRIVATE{PRIVATE_SPEC}else{PUBLIC_SPEC};
                 let bytes=self.key_bytes(first()?,spec)?;
-                if class==PRIVATE{SigningKey::from_pkcs8_der(bytes).map_err(invalid_key)?;}
-                else{VerifyingKey::from_public_key_der(bytes).map_err(invalid_key)?;}
+                let valid=if class==PRIVATE{
+                    SigningKey::from_pkcs8_der(bytes).is_ok()||p384::ecdsa::SigningKey::from_pkcs8_der(bytes).is_ok()
+                }else{
+                    VerifyingKey::from_public_key_der(bytes).is_ok()||p384::ecdsa::VerifyingKey::from_public_key_der(bytes).is_ok()
+                };
+                if !valid{return Err(invalid_key(()));}
                 self.allocate(class,Data::Bytes(bytes.to_owned()))
             }
             (PUBLIC|PRIVATE|PUBLIC_SPEC|PRIVATE_SPEC,"getEncoded")=>self.allocate("[B",Data::Bytes(self.bytes(this)?.to_vec())),

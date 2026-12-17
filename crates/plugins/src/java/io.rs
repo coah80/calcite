@@ -1,3 +1,5 @@
+pub(crate) mod zlib;
+pub(super) mod matcher;
 mod attributes;
 mod archive;
 pub(crate) mod compression;
@@ -137,6 +139,12 @@ impl Execution<'_> {
     fn input_path(&self,value:Value)->Result<(PathBuf,bool)>{
         if let Ok(path) = self.file_path(value) {
             return Ok((path, false));
+        }
+        let path=absolute(self.text(value)?)?;
+        for (id,other) in self.vm.plugins.iter().enumerate(){
+            if id!=self.principal&&path.starts_with(absolute(&other.data_dir)?){
+                return Ok((checked_path(&other.data_dir,&path)?,true));
+            }
         }
         let jar = absolute(&self.vm.classes.loaders[self.principal].jar.path)?;
         if absolute(self.text(value)?)? == jar {
@@ -423,6 +431,8 @@ impl Execution<'_> {
                 let basic = self.string("basic")?;
                 self.set(vec![basic])?
             }
+            ("java/nio/file/FileSystem","getPathMatcher")=>self.path_matcher(first()?)?,
+            (matcher::MATCHER,"matches")=>self.matches_path(this,first()?)?,
             ("java/nio/file/FileSystem", "getSeparator") => self.string(std::path::MAIN_SEPARATOR_STR)?,
             ("java/nio/file/FileSystem", "isReadOnly") => false.into(),
             ("java/nio/file/FileSystem", "isOpen") => true.into(),
@@ -720,10 +730,7 @@ impl Execution<'_> {
                 self.write_file(&path, &bytes)?;
                 first()?
             }
-            ("java/util/zip/Inflater","<init>")=>{self.put(this,"raw",args.first().copied().unwrap_or(Int(0)))?;Null}
-            ("java/util/zip/Inflater","end"|"close")=>{self.put(this,"ended",true.into())?;Null}
-            ("java/util/zip/Inflater","finished")=>self.field(this,"finished").truth().into(),
-            ("java/util/zip/Inflater","getBytesRead"|"getBytesWritten")=>Long(self.field(this,m.name).long().unwrap_or_default()),
+            (zlib::DEFLATER|zlib::INFLATER,_)=>return self.zip_method(m,this,args),
             (compression::GZIP|compression::DEFLATE,"<init>")=>{
                 self.start_compression(m,this,args)?;
                 Null

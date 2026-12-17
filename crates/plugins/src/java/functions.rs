@@ -85,6 +85,10 @@ impl Execution<'_> {
         while width<items.len(){
             for (input,output) in items.chunks(width*2).zip(temp.chunks_mut(width*2)){
                 let split=width.min(input.len());
+                if split==input.len()||self.order(cmp,input[split-1],input[split])?!=Ordering::Greater{
+                    output.copy_from_slice(input);
+                    continue;
+                }
                 let (mut left,mut right)=(0,split);
                 for value in output{
                     self.charge(1)?;

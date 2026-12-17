@@ -64,6 +64,7 @@ libm = "0.2.16"
 md-5 = "0.10"
 sha2 = "0.11"
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "std", "getrandom"] }
+p384 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "std", "getrandom"] }
 eframe = { version = "0.37", default-features = false, features = ["glow", "x11", "clipboard"] }
 winit = { version = "0.30.13", default-features = false, features = ["x11"] }
 toml = "0.9"

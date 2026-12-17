@@ -99,6 +99,7 @@ impl Execution<'_> {
                 this
             }
             "isAssignableFrom" => {
+                let owner=self.object(arg(args,0)?)?.owner;
                 let other = self.text(arg(args, 0)?)?.to_owned();
                 self.vm.classes.is_a(owner, &other, &class)?.into()
             }

@@ -61,6 +61,12 @@ impl Execution<'_>{
     pub(super) fn track_connection(&mut self,id:u128,channel:&mut Channel)->Result<()>{
         if id==TOKEN{
             channel.entries.clear();
+            let acceptor=self.new_object(super::SERVER_ACCEPTOR)?;
+            let initializer=self.new_object(super::INITIALIZER)?;
+            self.put(acceptor,"childHandler",initializer)?;
+            let name="ServerBootstrap$ServerBootstrapAcceptor#0";
+            let context=self.handler_context(id,acceptor,name)?;
+            channel.entries.push(Handler{name:name.into(),owner:None,object:acceptor,context,inbound:true,outbound:false});
         }else if channel.endpoint.is_some()&&self.vm.bindings.channels.acceptor!=Value::Null{
             let connections=self.field(self.vm.bindings.channels.acceptor,"connections");
             self.vm.heap.append_element(connections,channel.network)?;

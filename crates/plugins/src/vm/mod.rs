@@ -81,6 +81,11 @@ impl<'a> Execution<'a> {
         self.write_allowance = 256 << 20;
     }
 
+    pub(crate) fn allow_server_load_work(&mut self){
+        self.allow_lifecycle_work();
+        self.remaining=LIFECYCLE_INSTRUCTIONS*2;
+    }
+
     pub(crate) fn charge_write(&mut self, size:usize) -> Result<()> {
         self.write_allowance = self.write_allowance.checked_sub(size)
             .ok_or_else(|| Fault::invalid("plugin file write budget exceeded"))?;
@@ -345,6 +350,9 @@ impl<'a> Execution<'a> {
             if receiver.is_none() {
                 self.initialize(&class)?;
             }
+            if class.name.starts_with("org/cloudburstmc/nbt/")&&let Some(value)=self.in_loader(class.owner,|exec|{
+                exec.cloudburst_nbt(&class.name,member,this,args)
+            })?{return Ok(value);}
             return self.execute(&class, index, this, args);
         }
         if member.arguments().count() != args.len() {

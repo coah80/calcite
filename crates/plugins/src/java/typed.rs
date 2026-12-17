@@ -186,6 +186,10 @@ impl Execution<'_> {
         let name = sig.strip_prefix('L').and_then(|s| s.strip_suffix(';')).unwrap_or(sig);
         let (ty, params) = name.split_once('<').unwrap_or((name, ""));
         let adapter=self.field(gson,&format!("adapter:{ty}"));
+        if adapter!=Value::Null&&self.is_instance(adapter,super::gson::ADAPTER)?{
+            let input=self.json_element(data,depth as u32)?;
+            return self.read_adapter(adapter,input);
+        }
         if adapter!=Value::Null && self.is_instance(adapter,"com/google/gson/JsonDeserializer")?{
             let input=self.json_element(data,depth as u32)?;
             let target=if params.is_empty(){self.vm.heap.class_object(self.owner,ty)?}else{self.generic_type(self.owner,sig)?};

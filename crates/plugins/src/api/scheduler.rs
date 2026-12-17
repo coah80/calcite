@@ -69,6 +69,7 @@ impl Plugins {
     }
 
     pub(crate) fn run_immediate(&mut self, server: &mut dyn Server) {
+        self.poll_datagrams(server);
         for _ in 0..MAX_IMMEDIATE_ROUNDS {
             let ready=std::mem::take(&mut self.bindings.scheduler.immediate);
             if ready.is_empty(){return;}
@@ -82,6 +83,7 @@ impl Plugins {
 
     pub fn tick(&mut self, server: &mut dyn Server) {
         self.bindings.rates.tick(std::time::Instant::now());
+        self.poll_datagrams(server);
         self.finish_requests(server);
         let scheduler = &mut self.bindings.scheduler;
         scheduler.tick = scheduler.tick.saturating_add(1);

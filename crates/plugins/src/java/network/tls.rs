@@ -3,6 +3,7 @@ use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 
 const KEY_STORE:&str="java/security/KeyStore";
 const SECURITY:&str="java/security/Security";
+const SERVICE:&str="java/security/Provider$Service";
 const PROVIDER:&str="java/security/Provider";
 const KEY_FACTORY:&str="javax/net/ssl/KeyManagerFactory";
 const FACTORY:&str="javax/net/ssl/TrustManagerFactory";
@@ -15,7 +16,7 @@ const PLATFORM:&str="platform";
 const UNSUPPORTED:&str="java/security/NoSuchAlgorithmException";
 
 pub(in crate::java) fn native(name:&str)->bool{
-    matches!(name,KEY_STORE|SECURITY|PROVIDER|KEY_FACTORY|FACTORY|CONTEXT|SECURE_SOCKETS|SOCKETS|TRUST|X509)
+    matches!(name,KEY_STORE|SECURITY|SERVICE|PROVIDER|KEY_FACTORY|FACTORY|CONTEXT|SECURE_SOCKETS|SOCKETS|TRUST|X509)
 }
 
 pub(in crate::java) fn assignable(name:&str,target:&str)->bool{
@@ -32,6 +33,27 @@ impl Execution<'_>{
                 let provider=self.named(PROVIDER,"RustCrypto")?;
                 self.allocate(m.result(),Data::Values(vec![provider]))?
             }
+            (PROVIDER,"getServices"|"getService")=>{
+                let mut services=Vec::new();
+                let algorithms=crate::java::random::RANDOM_ALGORITHMS.into_iter().map(|name|("SecureRandom",name))
+                    .chain([("KeyManagerFactory","SunX509"),("TrustManagerFactory","PKIX"),("SSLContext","TLS")]);
+                for (kind,name) in algorithms{
+                    if m.name=="getService"&&(!self.text(first()?)?.eq_ignore_ascii_case(kind)||!self.text(arg(args,1)?)?.eq_ignore_ascii_case(name)){
+                        continue;
+                    }
+                    let service=self.named(SERVICE,&format!("{kind}.{name}"))?;
+                    self.put(service,"provider",this)?;
+                    let kind=self.string(kind)?;
+                    let name=self.string(name)?;
+                    self.put(service,"type",kind)?;
+                    self.put(service,"algorithm",name)?;
+                    services.push(service);
+                }
+                if m.name=="getService"{services.first().copied().unwrap_or(Null)}else{self.set(services)?}
+            }
+            (SERVICE,"getType")=>self.field(this,"type"),
+            (SERVICE,"getAlgorithm")=>self.field(this,"algorithm"),
+            (SERVICE,"getProvider")=>self.field(this,"provider"),
             (PROVIDER,"getName")=>self.string(self.text(this)?.to_owned())?,
             (KEY_FACTORY,"getDefaultAlgorithm")=>self.string("SunX509")?,
             (KEY_FACTORY,"init") if first()?==Null=>{

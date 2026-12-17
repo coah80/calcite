@@ -2,6 +2,7 @@ mod corpus;
 mod fixtures;
 mod floodgate;
 mod player;
+mod raknet;
 mod suite;
 mod server;
 mod setup;
@@ -20,6 +21,7 @@ use server::Server;
 struct Bench {
     server: Server,
     status: String,
+    raknet_port: Option<u16>,
     players: BTreeMap<String, Player>,
 }
 
@@ -94,6 +96,14 @@ impl Bench {
         self.status.clear();
         for player in self.players.values_mut() { player.clear(); }
         match actor {
+            "raknet"=>{
+                let port=self.raknet_port.ok_or("missing RakNet configuration")?;
+                let (protocol,players)=input.split_once(' ').ok_or("expected protocol and player count")?;
+                let protocol=protocol.parse().map_err(|_|"invalid Bedrock protocol")?;
+                let players=players.parse().map_err(|_|"invalid player count")?;
+                self.status=self.server.with_connection(|_|raknet::ping(port,protocol,players))?;
+                println!("{}",self.status);
+            }
             "status"=>self.status=self.server.with_connection(|address|status::ping(address,input))?,
             "bedrock" | "forged" => {
                 let key=self.server.plugin_file("floodgate/key.pem")?;
@@ -133,7 +143,18 @@ impl Bench {
 fn play(plugins: &[PathBuf], extras:&[(PathBuf,&str)], steps: &[&str]) -> Result<(), String> {
     let prelude=steps.iter().take_while(|step|setup::is_setup(step)).count();
     let (setup,steps)=steps.split_at(prelude);
-    let mut bench = Bench { server: Server::start(plugins,extras,setup)?, players: BTreeMap::new(),status:String::new() };
+    let mut raknet_port=None;
+    let mut prelude=Vec::new();
+    for step in setup{
+        if let Some(folder)=step.strip_prefix("raknet-config "){
+            let (port,config)=raknet::configuration().map_err(|e|e.to_string())?;
+            raknet_port=Some(port);
+            prelude.push(format!("configure {folder} {config}"));
+        }else{prelude.push(step.to_string());}
+    }
+    let setup=prelude.iter().map(String::as_str).collect::<Vec<_>>();
+    let server=Server::start(plugins,extras,&setup)?;
+    let mut bench=Bench{server,raknet_port,players:BTreeMap::new(),status:String::new()};
     let result = steps.iter().filter(|s| !s.starts_with("chunks ")).try_for_each(|step| bench.step(step));
     let disconnected=bench.disconnect_players();
     let drained=bench.drive(Duration::from_millis(300),None);
@@ -149,12 +170,12 @@ fn play(plugins: &[PathBuf], extras:&[(PathBuf,&str)], steps: &[&str]) -> Result
     bench.server.validate()
 }
 
-const USAGE: &str = "usage: plugin-bench <plugin-directory> [steps...] | fixtures | play <directory> <plugin,...> <steps...> | fetch <directory> [plugins...] | corpus <directory> [plugins...] | suite <directory> [cases...]";
+const USAGE: &str = "usage: plugin-bench <plugin-directory> [steps...] | fixtures [cloudburst-jar] | play <directory> <plugin,...> <steps...> | fetch <directory> [plugins...] | corpus <directory> [plugins...] | suite <directory> [cases...]";
 
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
     let mode = args.next().ok_or(USAGE)?;
-    if mode=="fixtures"{return fixtures::run();}
+    if mode=="fixtures"{return fixtures::run(args.next().as_deref().map(Path::new));}
     if matches!(mode.as_str(), "fetch" | "play" | "corpus" | "suite") {
         let dir = args.next().ok_or(USAGE)?;
         return suite::run(&mode,Path::new(&dir),&args.collect::<Vec<_>>());

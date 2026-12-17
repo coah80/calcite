@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use calcite_archive::zip::ZipArchive;
 
 pub fn is_setup(step:&str)->bool{
-    matches!(step.split_once(' '),Some(("configure"|"seed"|"setting",_)))
+    matches!(step.split_once(' '),Some(("configure"|"seed"|"setting"|"raknet-config",_)))
 }
 
 fn invalid()->io::Error{ io::ErrorKind::InvalidInput.into() }

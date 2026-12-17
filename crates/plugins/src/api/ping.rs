@@ -159,6 +159,18 @@ impl Execution<'_>{
             (CLIENT|NETWORK|PENDING,"getProtocolVersion"|"getVersion")=>self.field(this,"protocol"),
             (CLIENT,"isLegacy")=>false.into(),
             (ICON,"getData")=>self.string(self.text(this)?.to_owned())?,
+            (PAPER,"<init>") if matches!(args.len(),7|8)=>{
+                self.put(this,"client",args[0])?;
+                self.put(this,"description",args[1])?;
+                self.put(this,"hidden",false.into())?;
+                self.put(this,"previews",(args.len()==8&&args[2].truth()).into())?;
+                for (key,&value) in ["online","max","name","protocol","favicon"].iter().zip(&args[args.len()-5..]){
+                    self.put(this,key,value)?;
+                }
+                let sample=self.list(Vec::new())?;
+                self.put(this,"sample",sample)?;
+                Null
+            }
             (PAPER|BUKKIT,"getClient")=>self.field(this,"client"),
             (PAPER|BUKKIT,"getSocketAddress")=>self.field(self.field(this,"client"),"remote"),
             (PAPER|BUKKIT,"getAddress")=>self.field(self.field(self.field(this,"client"),"remote"),"host"),
@@ -182,7 +194,7 @@ impl Execution<'_>{
             (PAPER|BUKKIT,"getServerIcon")=>self.field(this,"favicon"),
             (PAPER|BUKKIT,"getContact")=>self.field(this,"contact"),
             (PAPER|BUKKIT,"shouldHidePlayers")=>self.field(this,"hidden"),
-            (PAPER|BUKKIT,"shouldSendChatPreviews")=>false.into(),
+            (PAPER|BUKKIT,"shouldSendChatPreviews")=>self.field(this,"previews").truth().into(),
             (PAPER|BUKKIT,"setNumPlayers"|"setMaxPlayers"|"setHidePlayers"|"setVersion"|"setProtocolVersion"|"setServerIcon"|"setContact")=>{
                 let field=match m.name{
                     "setNumPlayers"=>"online","setMaxPlayers"=>"max","setHidePlayers"=>"hidden",

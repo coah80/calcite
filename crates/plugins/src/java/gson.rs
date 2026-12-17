@@ -1,4 +1,5 @@
 mod writer;
+pub(super) use writer::ADAPTER;
 mod reader;
 mod exclusion;
 use serde_json::Value as Json;
@@ -18,10 +19,16 @@ const PRIMITIVE: &str = "com/google/gson/JsonPrimitive";
 pub(super) const NULL: &str = "com/google/gson/JsonNull";
 
 pub(super) fn assignable(name: &str, target: &str) -> bool {
-    target == ELEMENT && matches!(name, ARRAY | OBJECT | PRIMITIVE | NULL)
+    target == ELEMENT && matches!(name, ARRAY | OBJECT | PRIMITIVE | NULL) || name == ARRAY && target == "java/lang/Iterable"
 }
 
 impl Execution<'_> {
+    pub(super) fn read_adapter(&mut self,adapter:Value,input:Value)->Result<Value>{
+        let reader=self.new_object(reader::READER)?;
+        self.put(reader,"current",input)?;
+        self.virtual_call(adapter,"read","(Lcom/google/gson/stream/JsonReader;)Ljava/lang/Object;",&[reader])
+    }
+
     fn read_json(&mut self, input: Value, lenient: bool) -> Result<Json> {
         if self.vm.heap.class(input).ok()==Some(reader::READER){
             let element=self.take_json_value(input)?;
@@ -233,6 +240,11 @@ impl Execution<'_> {
                     _ => Null,
                 }
             }
+            (OBJECT,"asMap")|(ARRAY,"asList")=>{
+                let view=self.new_object(if m.class==OBJECT{"java/util/Map"}else{"java/util/List"})?;
+                self.put(view,"collectionSource",this)?;
+                view
+            }
             (OBJECT, "entrySet" | "keySet" | "size" | "isEmpty") =>
                 return self.collections(Member::new("java/util/Map",m.name,m.descriptor),this,args),
             (ARRAY, "iterator" | "size" | "contains" | "isEmpty" | "set" | "remove") =>
@@ -246,6 +258,14 @@ impl Execution<'_> {
                     return Err(Fault::new("java/lang/IllegalStateException", m.name));
                 }
                 this
+            }
+            (PRIMITIVE,"isString"|"isNumber"|"isBoolean")=>{
+                let class=match m.name{
+                    "isString"=>"java/lang/String",
+                    "isBoolean"=>"java/lang/Boolean",
+                    _=>"java/lang/Number"
+                };
+                self.is_instance(self.field(this,"value"),class)?.into()
             }
             (ELEMENT | PRIMITIVE, "getAsString" | "getAsBoolean" | "getAsInt" | "getAsLong" | "getAsDouble" | "getAsFloat") => {
                 let text = self.describe(self.field(this, "value"), "")?;

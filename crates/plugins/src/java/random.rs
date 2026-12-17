@@ -4,6 +4,7 @@ use super::arg;
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 
 pub(super) const SPLIT:&str="java/util/SplittableRandom";
+pub(super) const RANDOM_ALGORITHMS:[&str;4]=["SHA1PRNG","NativePRNG","NativePRNGNonBlocking","Windows-PRNG"];
 pub(super) const RANDOM:&str="java/security/SecureRandom";
 
 pub(super) fn rng_error(_:getrandom::Error)->Fault{Fault::new("java/security/ProviderException","system randomness unavailable")}
@@ -175,9 +176,9 @@ impl Execution<'_>{
             }
             "getInstance"|"getInstanceStrong"=>{
                 let algorithm=if m.name=="getInstance"{self.text(first()?)?}else{"NativePRNG"};
-                if algorithm.eq_ignore_ascii_case("SHA1PRNG"){
+                if algorithm.eq_ignore_ascii_case(RANDOM_ALGORITHMS[0]){
                     self.allocate(RANDOM,Data::Random(Box::default()))?
-                }else if ["NativePRNG","NativePRNGNonBlocking","Windows-PRNG"].iter().any(|s|algorithm.eq_ignore_ascii_case(s)){
+                }else if RANDOM_ALGORITHMS[1..].iter().any(|s|algorithm.eq_ignore_ascii_case(s)){
                     let algorithm=self.string(algorithm.to_owned())?;
                     let rng=self.new_object(RANDOM)?;
                     self.put(rng,"algorithm",algorithm)?;

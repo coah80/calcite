@@ -14,6 +14,7 @@ pub(super) fn builder(class:&str)->bool{matches!(class,VIRTUAL|PLATFORM|BUILDER)
 
 const THREAD: &str = "java/lang/Thread";
 const LOCAL: &str = "java/lang/ThreadLocal";
+pub(super) const FAST_LOCAL:&str="io/netty/util/concurrent/FastThreadLocal";
 const RUNNABLE: &str = "java/lang/Runnable";
 const FORK_TASK:&str="java/util/concurrent/ForkJoinTask";
 const FORK: &str = "java/util/concurrent/ForkJoinPool";
@@ -107,6 +108,15 @@ impl Execution<'_> {
                     self.map_put(map, this, value)?;
                     value
                 }
+            }
+            "isSet" if m.class==FAST_LOCAL=>self.pairs(map)?.iter().any(|(key,_)|*key==this).into(),
+            "getIfExists" if m.class==FAST_LOCAL=>self.pairs(map)?.iter().find(|(key,_)|*key==this).map_or(Null,|(_,v)|*v),
+            "remove" if m.class==FAST_LOCAL=>{
+                if let Some(i)=self.pairs(map)?.iter().position(|(key,_)|*key==this){
+                    let (_,value)=self.pairs_mut(map)?.remove(i);
+                    self.override_call(this,"onRemoval","(Ljava/lang/Object;)V",&[value])?;
+                }
+                Null
             }
             "initialValue" => Null,
             "set" => { self.map_put(map, this, arg(args, 0)?)?; Null }
@@ -514,7 +524,7 @@ impl Execution<'_> {
             ("io/netty/util/concurrent/DefaultThreadFactory","newThread")=>return self.thread_factory(m,this,args),
             (VIRTUAL|PLATFORM|BUILDER,_)=>return self.builder_call(m,this,args),
             (THREAD | "java/util/concurrent/ForkJoinWorkerThread", _) => return self.thread_api(m, this, args),
-            (LOCAL | "java/lang/InheritableThreadLocal", _) => return self.thread_local_api(m, this, args),
+            (LOCAL | FAST_LOCAL | "java/lang/InheritableThreadLocal", _) => return self.thread_local_api(m, this, args),
             (UNIT,"toChronoUnit")=>{
                 let name=match self.text(this)?{"NANOSECONDS"=>"NANOS","MICROSECONDS"=>"MICROS","MILLISECONDS"=>"MILLIS",unit=>unit}.to_owned();
                 self.enum_value("java/time/temporal/ChronoUnit",&name)?

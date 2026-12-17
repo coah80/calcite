@@ -206,6 +206,10 @@ impl Server {
         self.messages.clear();
     }
 
+    pub fn message_suffix(&self,text:&str)->Option<&str>{
+        self.messages.iter().find_map(|line|line.split_once(text).map(|(_,value)|value))
+    }
+
     pub fn has(&self, text: &str) -> bool {
         self.messages.iter().any(|line| line.contains(text))
     }

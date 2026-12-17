@@ -1,4 +1,9 @@
+mod flow;
+mod local;
 mod initialize;
+mod datagram;
+mod bootstrap;
+pub(in crate::api) use bootstrap::SERVER_ACCEPTOR;
 mod login;
 pub(in crate::api) use login::{HELLO, INTENTION, LISTENER};
 mod accept;
@@ -27,6 +32,7 @@ const CONTEXT:&str="io/netty/channel/ChannelHandlerContext";
 const DUPLEX:&str="io/netty/channel/ChannelDuplexHandler";
 const INBOUND:&str="io/netty/channel/ChannelInboundHandler";
 const OUTBOUND:&str="io/netty/channel/ChannelOutboundHandler";
+const SIMPLE:&str="io/netty/channel/SimpleChannelInboundHandler";
 const IN_ADAPTER:&str="io/netty/channel/ChannelInboundHandlerAdapter";
 const OUT_ADAPTER:&str="io/netty/channel/ChannelOutboundHandlerAdapter";
 const ADAPTER:&str="io/netty/channel/ChannelHandlerAdapter";
@@ -37,21 +43,23 @@ const MAX_HANDLERS:usize=64;
 const WRITE:&str="(Lio/netty/channel/ChannelHandlerContext;Ljava/lang/Object;Lio/netty/channel/ChannelPromise;)V";
 
 pub(super) fn native(name:&str)->bool{
-    login::native(name)||accept::native(name)||attributes::native(name)||future::native(name)||initialize::native(name)||codecs::native(name)||codecs::exception(name)||matches!(name,EVENT_LOOP|EXECUTOR|INITIALIZER|NETWORK|COMMON|CHANNEL|PIPELINE|HANDLER|CONTEXT|DUPLEX|INBOUND|OUTBOUND|ADAPTER|
-        IN_ADAPTER|OUT_ADAPTER|PROMISE|FUTURE)
+    datagram::native(name)||bootstrap::native(name)||login::native(name)||accept::native(name)||attributes::native(name)||future::native(name)||initialize::native(name)||codecs::native(name)||codecs::exception(name)||matches!(name,flow::FLOW|flow::READ|flow::WRITE|EVENT_LOOP|EXECUTOR|INITIALIZER|NETWORK|COMMON|CHANNEL|PIPELINE|HANDLER|CONTEXT|DUPLEX|INBOUND|OUTBOUND|ADAPTER|
+        SIMPLE|IN_ADAPTER|OUT_ADAPTER|PROMISE|FUTURE)
 }
 
 pub(super) fn assignable(class:&str,target:&str)->bool{
-    if codecs::assignable(class,target){return true;}
+    if datagram::assignable(class,target)||bootstrap::assignable(class,target)||codecs::assignable(class,target){return true;}
     match target{
         EXECUTOR|"java/util/concurrent/Executor"|"java/util/concurrent/ExecutorService"|"java/util/concurrent/ScheduledExecutorService" if class==EVENT_LOOP=>true,
-        IN_ADAPTER|ADAPTER|HANDLER|INBOUND if class==INITIALIZER=>true,
+        IN_ADAPTER|ADAPTER|HANDLER|INBOUND if matches!(class,flow::READ|flow::FLOW)=>true,
+        OUT_ADAPTER|ADAPTER|HANDLER|OUTBOUND if matches!(class,flow::WRITE|flow::FLOW)=>true,
+        IN_ADAPTER|ADAPTER|HANDLER|INBOUND if matches!(class,INITIALIZER|SIMPLE)=>true,
         HANDLER=>matches!(class,NETWORK|INBOUND|OUTBOUND|ADAPTER|IN_ADAPTER|OUT_ADAPTER|DUPLEX),
         INBOUND=>matches!(class,NETWORK|IN_ADAPTER|DUPLEX),
         OUTBOUND=>matches!(class,OUT_ADAPTER|DUPLEX),
         IN_ADAPTER=>class==DUPLEX,
         ADAPTER=>matches!(class,IN_ADAPTER|OUT_ADAPTER|DUPLEX),
-        FUTURE=>class==PROMISE,
+        FUTURE|future::GENERIC_PROMISE=>class==PROMISE,
         "io/netty/util/concurrent/Future"|"java/util/concurrent/Future"=>matches!(class,FUTURE|PROMISE|future::SCHEDULED),
         "java/util/concurrent/ScheduledFuture"|"java/util/concurrent/Delayed"=>class==future::SCHEDULED,
         _=>false
@@ -75,6 +83,7 @@ struct Channel{
     entries:Vec<Handler>,
     endpoint:Option<Arc<PacketChannel>>,
     close_future:Value,
+    transport:Option<datagram::Transport>,
 }
 
 impl Channel{
@@ -115,6 +124,7 @@ impl Channels{
     }
 
     pub(in crate::api) fn remove(&mut self,owner:usize){
+        self.active.retain(|_,channel|channel.transport.as_ref().is_none_or(|t|t.owner!=owner));
         self.listeners.retain(|listener|listener.owner!=owner);
         for channel in self.active.values_mut(){
             channel.entries.retain(|entry|entry.owner!=Some(owner));
@@ -144,8 +154,10 @@ impl Channels{
     }
 }
 
+const CLOSED:&str="java/nio/channels/ClosedChannelException";
+
 fn closed()->Fault{
-    Fault::new("java/nio/channels/ClosedChannelException","channel closed")
+    Fault::new(CLOSED,"channel closed")
 }
 
 fn missing()->Fault{
@@ -159,12 +171,59 @@ impl Execution<'_>{
         self.make_channel(token,endpoint)
     }
 
+    fn outbound_write(&mut self,origin:Value,packet:Value,promise:Value)->Result<Value>{
+        let id=self.id(origin)?;
+        let channel=self.vm.bindings.channels.active.get(&id);
+        let socket=channel.map(|ch|ch.socket).unwrap_or_else(||{
+            let stored=self.field(origin,"channel");
+            if stored==Value::Null{origin}else{stored}
+        });
+        let open=channel.is_some_and(|ch|ch.endpoint.as_ref().is_none_or(|e|!e.closed()));
+        let immediate=channel.is_some_and(|ch|ch.transport.is_some())&&self.field(origin,"writeQueue")==Value::Null;
+        let failure=if !open{
+            self.release_packet(packet)?;
+            self.exception_object(closed())?
+        }else{
+            match self.forward_message(origin,false,packet){
+                Ok(())=>Value::Null,
+                Err(err) if err.class==CLOSED=>self.exception_object(err)?,
+                Err(err)=>return Err(err)
+            }
+        };
+        let future=if promise==Value::Null{
+            let future=self.allocate(PROMISE,Data::Id(id))?;
+            self.put(future,"channel",socket)?;
+            future
+        }else{promise};
+        if promise==Value::Null||immediate||failure!=Value::Null{self.complete_future(future,failure)?;}
+        Ok(future)
+    }
+
+    fn channel_close_future(&mut self,id:u128,socket:Value,pipeline:Value)->Result<Value>{
+        let future=self.allocate(FUTURE,Data::Id(id))?;
+        self.put(future,"channel",socket)?;
+        self.put(socket,"closeFuture",future)?;
+        self.put(socket,"pipeline",pipeline)?;
+        self.put(pipeline,"channel",socket)?;
+        Ok(future)
+    }
+
     fn make_channel(&mut self,uuid:u128,endpoint:Option<Arc<PacketChannel>>)->Result<Value>{
         if let Some(channel)=self.vm.bindings.channels.active.get(&uuid){return Ok(channel.network);}
         let network=self.allocate(NETWORK,Data::Id(uuid))?;
         let socket=self.allocate(CHANNEL,Data::Id(uuid))?;
         let pipeline=self.allocate(PIPELINE,Data::Id(uuid))?;
         self.put(network,"channel",socket)?;
+        let entries=self.connection_handlers(uuid,network)?;
+        let close_future=self.channel_close_future(uuid,socket,pipeline)?;
+        let mut channel=Channel{network,socket,pipeline,entries,endpoint,close_future,transport:None};
+        self.track_connection(uuid,&mut channel)?;
+        channel.observe();
+        self.vm.bindings.channels.active.insert(uuid,channel);
+        Ok(network)
+    }
+
+    fn connection_handlers(&mut self,uuid:u128,network:Value)->Result<Vec<Handler>>{
         let mut entries=Vec::new();
         for (name,object) in [
             ("splitter",self.new_object("net/minecraft/network/Varint21FrameDecoder")?),
@@ -175,16 +234,12 @@ impl Execution<'_>{
             let context=self.handler_context(uuid,object,name)?;
             entries.push(Handler{name:name.into(),owner:None,object,context,inbound:false,outbound:false});
         }
-        let close_future=self.allocate(FUTURE,Data::Id(uuid))?;
-        let mut channel=Channel{network,socket,pipeline,entries,endpoint,close_future};
-        self.track_connection(uuid,&mut channel)?;
-        channel.observe();
-        self.vm.bindings.channels.active.insert(uuid,channel);
-        Ok(network)
+        Ok(entries)
     }
 
     fn handler_context(&mut self,id:u128,handler:Value,name:&str)->Result<Value>{
         let ctx=self.allocate(CONTEXT,Data::Id(id))?;
+        if let Some(channel)=self.vm.bindings.channels.active.get(&id){self.put(ctx,"channel",channel.socket)?;}
         let key=self.string(name)?;
         self.put(ctx,"name",key)?;
         self.put(ctx,"handler",handler)?;
@@ -208,6 +263,13 @@ impl Execution<'_>{
     }
 
     fn handler_event(&mut self,entry:&Handler,event:&str)->Result<()>{
+        if matches!(event,"channelActive"|"handlerAdded"){self.reset_read_timer(entry)?;}
+        if matches!(event,"channelInactive"|"handlerRemoved")&&self.field(entry.object,"releaseMessages").truth(){
+            let queue=self.field(entry.object,"backlog");
+            if queue!=Value::Null{
+                for packet in std::mem::take(self.vm.heap.values_mut(queue)?){self.release_packet(packet)?;}
+            }
+        }
         if let Some(owner)=entry.owner{
             self.as_plugin(owner,|exec|exec.override_call(entry.object,event,"(Lio/netty/channel/ChannelHandlerContext;)V",&[entry.context]))?;
         }
@@ -223,6 +285,16 @@ impl Execution<'_>{
             "names"=>{
                 let entries=channel.entries.iter().map(|e|self.field(e.context,"name")).collect();
                 self.list(entries)?
+            }
+            "addFirst"|"addLast" if m.arguments().last()==Some("[Lio/netty/channel/ChannelHandler;")=>{
+                let array=args.last().copied().ok_or_else(Fault::null)?;
+                let mut handlers=self.vm.heap.values(array)?.iter().copied().take_while(|&v|v!=Null).collect::<Vec<_>>();
+                if m.name=="addFirst"{handlers.reverse();}
+                for handler in handlers{
+                    let method=Member::new(PIPELINE,m.name,"(Ljava/lang/String;Lio/netty/channel/ChannelHandler;)Lio/netty/channel/ChannelPipeline;");
+                    self.pipeline_method(method,this,&[Null,handler])?;
+                }
+                this
             }
             "addFirst"|"addLast"|"addBefore"|"addAfter"|"replace"=>{
                 let relative=matches!(m.name,"addBefore"|"addAfter"|"replace");
@@ -290,6 +362,15 @@ impl Execution<'_>{
     pub(super) fn channel_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::Null;
         let first=||arg(args,0);
+        if matches!(m.class,flow::READ|flow::WRITE|flow::FLOW){return self.flow_method(m,this,args);}
+        if datagram::native(m.class)&&let Some(value)=self.datagram_method(m,this,args)?{return Ok(Some(value));}
+        if let Some(value)=self.bootstrap_method(m,this,args)?{return Ok(Some(value));}
+        let m=match m.class{
+            SIMPLE if !matches!(m.name,"<init>"|"acceptInboundMessage"|"channelRead")=>Member::new(IN_ADAPTER,m.name,m.descriptor),
+            datagram::DEFAULT_PIPELINE=>Member::new(PIPELINE,m.name,m.descriptor),
+            datagram::DATAGRAM|datagram::NIO|bootstrap::LOCAL_SERVER|local::CHANNEL=>Member::new(CHANNEL,m.name,m.descriptor),
+            _=>m
+        };
         if login::native(m.class){return self.login_packet_api(m,this,args);}
         if accept::native(m.class){return self.acceptor_method(m,this,args);}
         if attributes::native(m.class)||matches!(m.class,CHANNEL|CONTEXT)&&matches!(m.name,"hasAttr"|"attr"){
@@ -297,10 +378,10 @@ impl Execution<'_>{
         }
         if future::native(m.class)&&let Some(value)=self.future_method(m,this,args)?{return Ok(Some(value));}
         if initialize::native(m.class){return self.initialize_listener_api(m,args);}
-        if matches!(m.name,"channelRead"|"write")&&matches!(m.class,INBOUND|OUTBOUND|codecs::BYTES_IN|codecs::BYTES_OUT|codecs::MESSAGE_IN|codecs::MESSAGE_OUT|codecs::BOTH){
+        if matches!(m.name,"channelRead"|"write")&&matches!(m.class,INBOUND|OUTBOUND|codecs::BYTES_IN|codecs::BYTES_OUT|codecs::MESSAGE_IN|codecs::MESSAGE_OUT|codecs::BOTH|codecs::BYTE_CODEC){
             let inbound=m.name=="channelRead";
             if self.is_instance(this,if inbound{codecs::BYTES_IN}else{codecs::BYTES_OUT})?||
-                self.is_instance(this,if inbound{codecs::MESSAGE_IN}else{codecs::MESSAGE_OUT})?||self.is_instance(this,codecs::BOTH)?{
+                self.is_instance(this,if inbound{codecs::MESSAGE_IN}else{codecs::MESSAGE_OUT})?||self.is_instance(this,codecs::BOTH)?||self.is_instance(this,codecs::BYTE_CODEC)?{
                 self.direct_codec(this,first()?,arg(args,1)?,inbound)?;
                 return Ok(Some(Null));
             }
@@ -308,9 +389,56 @@ impl Execution<'_>{
         if codecs::native(m.class){return self.channel_codec_api(m,this,args);}
         let class=self.vm.heap.class(this).unwrap_or_default();
         let value=match (m.class,m.name){
-            (DUPLEX|IN_ADAPTER|OUT_ADAPTER|ADAPTER,"channelActive"|"channelInactive"|"channelRegistered"|"channelUnregistered"|"channelReadComplete"|"flush")=>Null,
-            (PIPELINE,"fireChannelRegistered"|"fireChannelUnregistered"|"fireChannelActive"|"fireChannelInactive"|"fireChannelReadComplete"|"flush")=>this,
-            (CONTEXT,"fireChannelActive"|"fireChannelInactive"|"fireChannelRegistered"|"fireChannelUnregistered"|"fireChannelReadComplete"|"flush")=>this,
+            (SIMPLE,"<init>")=>{
+                let matcher=match args.first(){
+                    Some(&class) if self.vm.heap.class(class).ok()==Some("java/lang/Class")=>class,
+                    _=>self.netty_parameter(this,SIMPLE,"I")?
+                };
+                self.put(this,"matcher",matcher)?;
+                let auto_release=!matches!(args.last(),Some(Value::Int(0)));
+                self.put(this,"autoRelease",auto_release.into())?;
+                Null
+            }
+            (SIMPLE,"acceptInboundMessage")=>{
+                let class=self.text(self.field(this,"matcher"))?.to_owned();
+                self.is_instance(first()?,&class)?.into()
+            }
+            (SIMPLE,"channelRead")=>{
+                let packet=arg(args,1)?;
+                if self.virtual_call(this,"acceptInboundMessage","(Ljava/lang/Object;)Z",&[packet])?.truth(){
+                    let result=self.virtual_call(this,"channelRead0","(Lio/netty/channel/ChannelHandlerContext;Ljava/lang/Object;)V",args);
+                    if self.field(this,"autoRelease").truth(){self.release_packet(packet)?;}
+                    result?;
+                }else{self.forward_message(first()?,true,packet)?;}
+                Null
+            }
+            (DUPLEX|IN_ADAPTER|OUT_ADAPTER|ADAPTER,"channelActive"|"channelInactive"|"channelRegistered"|"channelUnregistered"|"channelReadComplete")=>Null,
+            (DUPLEX|OUT_ADAPTER,"flush")=>{self.flush_channel(first()?)?;Null},
+            (PIPELINE,"fireChannelRegistered"|"fireChannelUnregistered"|"fireChannelActive"|"fireChannelInactive"|"fireChannelReadComplete")=>{
+                let id=self.id(this)?;
+                if self.vm.bindings.channels.channel(id)?.transport.is_some(){
+                    self.transport_event(id,&format!("channel{}",&m.name[11..]))?;
+                }
+                this
+            }
+            (CHANNEL|PIPELINE|CONTEXT,"flush")=>self.flush_channel(this)?,
+            (CONTEXT,"fireChannelActive"|"fireChannelInactive"|"fireChannelRegistered"|"fireChannelUnregistered"|"fireChannelReadComplete")=>this,
+            (INITIALIZER,"initChannel")=>{
+                let socket=first()?;
+                let id=self.id(socket)?;
+                let channel=self.vm.bindings.channels.channel(id)?;
+                if channel.entries.iter().any(|e|e.name==TERMINAL){
+                    return Err(Fault::new("java/lang/IllegalArgumentException","connection pipeline already initialized"));
+                }
+                let network=self.allocate(NETWORK,Data::Id(id))?;
+                self.put(network,"channel",socket)?;
+                let entries=self.connection_handlers(id,network)?;
+                let channel=self.vm.bindings.channels.active.get_mut(&id).ok_or_else(closed)?;
+                channel.network=network;
+                channel.entries.extend(entries);
+                channel.observe();
+                Null
+            }
             (INITIALIZER|DUPLEX|IN_ADAPTER|OUT_ADAPTER|ADAPTER,"<init>"|"handlerAdded"|"handlerRemoved")=>Null,
             (DUPLEX|IN_ADAPTER|OUT_ADAPTER|ADAPTER,"write"|"channelRead")=>{
                 self.forward_message(first()?,m.name=="channelRead",arg(args,1)?)?;
@@ -319,25 +447,27 @@ impl Execution<'_>{
             (DUPLEX|IN_ADAPTER|OUT_ADAPTER|ADAPTER,"exceptionCaught")=>return Err(self.throwable(arg(args,1)?)?),
             (CONTEXT,"fireExceptionCaught")=>return Err(self.throwable(first()?)?),
             (CONTEXT,"name"|"handler")=>self.field(this,m.name),
-            (CONTEXT|CHANNEL|PIPELINE,"write"|"writeAndFlush"|"fireChannelRead")=>{
-                let inbound=m.name=="fireChannelRead";
-                self.forward_message(this,inbound,first()?)?;
-                let existing=args.get(1).copied().unwrap_or_else(||self.field(this,"promise"));
-                if inbound{this}else if existing!=Null{existing}else{
-                    let future=self.allocate(PROMISE,Data::Id(self.id(this)?))?;
-                    self.complete_future(future,Null)?;
-                    future
-                }
+            (CONTEXT|CHANNEL|PIPELINE,"fireChannelRead")=>{
+                self.forward_message(this,true,first()?)?;
+                this
             }
-            (CHANNEL|CONTEXT,"newSucceededFuture"|"newFailedFuture"|"newPromise"|"voidPromise")=>{
+            (CONTEXT|CHANNEL|PIPELINE,"write"|"writeAndFlush")=>{
+                let promise=args.get(1).copied().unwrap_or_else(||self.field(this,"promise"));
+                self.outbound_write(this,first()?,promise)?
+            }
+            (CHANNEL|CONTEXT|PIPELINE,"newSucceededFuture"|"newFailedFuture"|"newPromise"|"voidPromise")=>{
                 let promise=self.allocate(PROMISE,Data::Id(self.id(this)?))?;
+                let socket=self.vm.bindings.channels.channel(self.id(this)?)?.socket;
+                self.put(promise,"channel",socket)?;
                 if m.name=="voidPromise"{self.put(promise,"void",true.into())?;}
                 if m.name.ends_with("Future"){self.complete_future(promise,args.first().copied().unwrap_or(Null))?;}
                 promise
             }
             (CHANNEL,"eventLoop")|(CONTEXT,"executor")=>{
                 let id=self.id(this)?;
-                let socket=self.vm.bindings.channels.channel(id)?.socket;
+                let socket=if m.class==CHANNEL{this}else if self.field(this,"channel")!=Null{self.field(this,"channel")}else{self.vm.bindings.channels.channel(id)?.socket};
+                let group=self.field(socket,"group");
+                if self.field(group,"loop")!=Null{return Ok(Some(self.field(group,"loop")));}
                 let event_loop=self.field(socket,"eventLoop");
                 if event_loop==Null{
                     let event_loop=self.allocate(EVENT_LOOP,Data::Id(id))?;
@@ -367,14 +497,21 @@ impl Execution<'_>{
             }
             (EVENT_LOOP|EXECUTOR,"execute")=>{
                 let task=self.defer(first()?,0,None)?;
+                self.put(task,"pool",this)?;
                 self.run_after_call(task)?;
                 Null
             }
-            (EVENT_LOOP|EXECUTOR,"inEventLoop")=>self.active_worker().is_none().into(),
+            (EVENT_LOOP|EXECUTOR,"inEventLoop")=>self.active_worker().is_none_or(|task|self.field(task,"pool")==this).into(),
             (EVENT_LOOP|EXECUTOR,"isShuttingDown"|"isShutdown"|"isTerminated")=>self.vm.stopping.into(),
             (EVENT_LOOP|EXECUTOR,"next")=>this,
+            (CHANNEL|PIPELINE|CONTEXT,"bind")=>self.transport_operation(this,m.name,args)?,
+            (CHANNEL,"closeFuture") if self.field(this,"closeFuture")!=Null=>self.field(this,"closeFuture"),
+            (CHANNEL,"close"|"disconnect") if self.field(self.field(this,"closeFuture"),"done").truth()=>self.field(this,"closeFuture"),
             (CHANNEL,"closeFuture")=>self.vm.bindings.channels.channel(self.id(this)?)?.close_future,
-            (CHANNEL|CONTEXT,"close"|"disconnect")=>{
+            (CHANNEL|CONTEXT|PIPELINE,"close"|"disconnect")=>{
+                if self.vm.bindings.channels.channel(self.id(this)?)?.transport.is_some(){
+                    return self.transport_operation(this,m.name,args).map(Some);
+                }
                 let channel=self.vm.bindings.channels.channel(self.id(this)?)?;
                 if let Some(endpoint)=&channel.endpoint{endpoint.close();}
                 channel.close_future
@@ -382,11 +519,16 @@ impl Execution<'_>{
             (CHANNEL|NETWORK,"localAddress"|"remoteAddress"|"getRemoteAddress")=>{
                 let id=self.id(this)?;
                 let channel=self.vm.bindings.channels.channel(id)?;
-                let address=if let Some(endpoint)=&channel.endpoint{
+                let address=if let Some(transport)=&channel.transport{
+                    if m.name!="localAddress"{return Ok(Some(self.field(channel.socket,"remoteAddress")));}
+                    if let Some(socket)=&transport.bound{Some(socket.local_addr()?)}else{return Ok(Some(self.field(channel.socket,"localAddress")));}
+                }else if let Some(endpoint)=&channel.endpoint{
                     Some(if m.name=="localAddress"{endpoint.local}else if m.class==NETWORK{endpoint.address()}else{endpoint.remote})
                 }else{self.server()?.client_address(id)};
                 if let Some(address)=address{self.socket_address(address)?}else{Null}
             }
+            (CONTEXT|PIPELINE|PROMISE|FUTURE,"channel") if self.field(this,"channel")!=Null=>self.field(this,"channel"),
+            (CHANNEL,"pipeline") if self.field(this,"pipeline")!=Null=>self.field(this,"pipeline"),
             (CHANNEL|PIPELINE|CONTEXT|PROMISE|FUTURE,"channel"|"pipeline")=>{
                 let id=self.id(this)?;
                 let channel=self.vm.bindings.channels.channel(id)?;
@@ -394,9 +536,17 @@ impl Execution<'_>{
             }
             (CHANNEL|NETWORK,"isOpen"|"isConnected"|"isActive"|"isWritable")=>{
                 let id=self.id(this)?;
-                self.vm.bindings.channels.active.get(&id).is_some_and(|c|c.endpoint.as_ref().is_none_or(|e|!e.closed())).into()
+                self.vm.bindings.channels.active.get(&id).is_some_and(|c|{
+                    if let Some(t)=&c.transport{
+                        match m.name{
+                            "isActive"=>t.bound.is_some()||self.field(c.socket,"localAddress")!=Null,
+                            "isConnected"=>self.field(c.socket,"peer")!=Null||t.bound.as_ref().is_some_and(|s|s.peer_addr().is_ok()),
+                            _=>true
+                        }
+                    }else{c.endpoint.as_ref().is_none_or(|e|!e.closed())}
+                }).into()
             }
-            _ if class==PIPELINE=>return self.pipeline_method(m,this,args),
+            _ if m.class==PIPELINE||class==PIPELINE=>return self.pipeline_method(m,this,args),
             _=>return Ok(None)
         };
         Ok(Some(value))

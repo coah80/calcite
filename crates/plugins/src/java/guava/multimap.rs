@@ -2,16 +2,20 @@ use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 use super::arg;
 
 pub(super) fn supported(kind:&str)->bool {
-    matches!(kind,"Multimaps"|"Multimap"|"SetMultimap"|"ListMultimap"|"ImmutableMultimap"|"ImmutableListMultimap"
+    matches!(kind,"MultimapBuilder"|"MultimapBuilder$MultimapBuilderWithKeys"|"MultimapBuilder$ListMultimapBuilder"
+        |"MultimapBuilder$SetMultimapBuilder"|"MultimapBuilder$SortedSetMultimapBuilder"|"SortedSetMultimap"|"Multimaps"|"Multimap"|"SetMultimap"|"ListMultimap"|"ImmutableMultimap"|"ImmutableListMultimap"
         |"ImmutableSetMultimap"|"LinkedHashMultimap"|"HashMultimap"|"ArrayListMultimap"|"LinkedListMultimap")
 }
 
 fn unique(kind:&str)->bool {
-    matches!(kind,"SetMultimap"|"HashMultimap"|"LinkedHashMultimap"|"ImmutableSetMultimap")
+    matches!(kind,"SortedSetMultimap"|"SetMultimap"|"HashMultimap"|"LinkedHashMultimap"|"ImmutableSetMultimap")
 }
 
 pub(super) fn assignable(kind:&str,target:&str)->bool {
     if !supported(kind)||kind=="Multimaps" { return false; }
+    if kind.starts_with("MultimapBuilder"){
+        return target=="com/google/common/collect/MultimapBuilder" && kind!="MultimapBuilder$MultimapBuilderWithKeys";
+    }
     match target {
         "com/google/common/collect/Multimap" => true,
         "com/google/common/collect/SetMultimap" => unique(kind),
@@ -31,12 +35,14 @@ impl Execution<'_> {
         let ty=match (set,immutable) {
             (true,true)=>"com/google/common/collect/ImmutableSet",
             (false,true)=>"com/google/common/collect/ImmutableList",
+            (true,false) if class.ends_with("/SortedSetMultimap")=>"java/util/TreeSet",
             (true,false)=>"java/util/LinkedHashSet",
             (false,false)=>"java/util/ArrayList",
         };
         let supplier=self.field(table,"supplier");
         let values=if supplier!=Value::Null{self.virtual_call(supplier,"get","()Ljava/lang/Object;",&[])?}
             else{self.allocate(ty,Data::Values(Vec::new()))?};
+        if ty=="java/util/TreeSet"{self.put(values,"comparator",self.field(table,"valueComparator"))?;}
         if immutable { self.put(values,"immutable",true.into())?; }
         else if insert { self.map_put(table,key,values)?; }
         Ok(values)
@@ -72,6 +78,31 @@ impl Execution<'_> {
         use Value::{Int,Null};
         let first=||arg(args,0);
         let second=||arg(args,1);
+        if kind.starts_with("MultimapBuilder"){
+            if m.name=="build"{
+                let ty=match self.vm.heap.class(this)?.rsplit('$').next(){
+                    Some("SortedSetMultimapBuilder")=>"SortedSetMultimap",
+                    Some("SetMultimapBuilder")=>"SetMultimap",
+                    Some("ListMultimapBuilder")=>"ListMultimap",
+                    _=>return Ok(None)
+                };
+                let map=self.allocate(&format!("com/google/common/collect/{ty}"),Data::Map(Vec::new()))?;
+                self.put(map,"valueComparator",self.field(this,"valueComparator"))?;
+                if let Some(&source)=args.first(){
+                    for (key,value) in self.multi_pairs(source)?{self.multi_add(map,key,value)?;}
+                }
+                return Ok(Some(map));
+            }
+            if !matches!(m.name,"hashKeys"|"linkedHashKeys"|"arrayListValues"|"linkedListValues"|"hashSetValues"|"linkedHashSetValues"|"treeSetValues"){return Ok(None);}
+            if matches!(args.first(),Some(Int(n)) if *n<0){return Err(Fault::new("java/lang/IllegalArgumentException","negative expected size"));}
+            let ty=crate::vm::reference_type(m.result()).ok_or_else(||Fault::missing(&m))?;
+            let next=self.allocate(ty,Data::Values(Vec::new()))?;
+            if m.name=="treeSetValues"&&!args.is_empty(){
+                if first()?==Null{return Err(Fault::null());}
+                self.put(next,"valueComparator",first()?)?;
+            }
+            return Ok(Some(next));
+        }
         if kind=="Multimaps"{
             if m.name=="forMap"{
                 let map=first()?;
@@ -130,6 +161,7 @@ impl Execution<'_> {
             return Err(Fault::new("java/lang/UnsupportedOperationException","immutable multimap"));
         }
         let result=match m.name {
+            "valueComparator"=>self.field(this,"valueComparator"),
             "builder" => self.allocate(&format!("{}$Builder",m.class),Data::Map(Vec::new()))?,
             "<init>" if builder=> { self.object_mut(this)?.data=Data::Map(Vec::new()); Null }
             "build"|"buildOrThrow" if builder=>{

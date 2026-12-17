@@ -119,6 +119,8 @@ const SYNCHRONIZED_REFERENCES:&str="it/unimi/dsi/fastutil/objects/ReferenceColle
 
 pub(crate) fn fields(class:&str)->&'static [(&'static str,&'static str,u16)]{
     match class{
+        "io/netty/channel/DefaultChannelConfig"=>&[("channel","Lio/netty/channel/Channel;",20)],
+        super::packets::channel::SERVER_ACCEPTOR=>&[("childHandler","Lio/netty/channel/ChannelHandler;",18)],
         REFERENCE_SET=>&[("key","[Ljava/lang/Object;",128)],
         SYNCHRONIZED_REFERENCES=>&[("collection","Lit/unimi/dsi/fastutil/objects/ReferenceCollection;",20)],
         brigadier::COMMANDS=>&[("invalid","Z",2)],
@@ -386,6 +388,8 @@ impl Execution<'_>{
                 if write.is_some(){return Err(readonly());}
                 self.server_listener()?
             }
+            ("io/netty/channel/DefaultChannelConfig","channel")|
+            (super::packets::channel::SERVER_ACCEPTOR,"childHandler")|
             (super::packets::channel::ACCEPTOR,"channels"|"connections"|"running"|"server")=>{
                 if let Some(value)=write{self.put(this,m.name,value)?;}
                 self.field(this,m.name)

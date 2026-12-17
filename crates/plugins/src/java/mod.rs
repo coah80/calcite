@@ -1,3 +1,4 @@
+mod cloudburst;
 mod collections;
 pub(crate) mod netty;
 mod sql;
@@ -69,7 +70,7 @@ pub(crate) use regex::Patterns;
 use std::time::{Instant,SystemTime, UNIX_EPOCH};
 use std::sync::OnceLock;
 
-fn monotonic_nanos()->i64{
+pub(crate) fn monotonic_nanos()->i64{
     static CLOCK:OnceLock<Instant>=OnceLock::new();
     CLOCK.get_or_init(Instant::now).elapsed().as_nanos().min(i64::MAX as u128) as i64
 }
@@ -82,9 +83,9 @@ const STRING: &str = "java/lang/String";
 pub(crate) fn native_class(class: &str) -> bool {
     if class.strip_prefix("java/util/function/").and_then(functions::abstract_method).is_some(){return true;}
     if system_info::native(class)||xml::native(class)||object_stream::native(class)||concurrent::builder(class)||matches!(class,unicode_blocks::CLASS|number_format::COMPACT|"java/text/NumberFormat$Style"|"java/text/NumberFormat"|"java/text/DecimalFormat"|"java/text/DecimalFormatSymbols"){return true;}
-    if class==loaders::URL_PATH||locks::native(class)||matches!(class,random::SPLIT|random::RANDOM|"java/util/Random"|"java/util/random/RandomGenerator"|"java/util/zip/InflaterInputStream"|"java/util/zip/Inflater"|"java/util/zip/GZIPInputStream"|io::compression::GZIP|io::compression::DEFLATE)||netty::native(class)||collections::fastutil(class).is_some()||sql::native(class)||class=="java/lang/annotation/Annotation"||annotations::native(class)||class==strings::TOKENIZER||vectors::native(class)||maven::native(class)||class==maven::version::COMPARABLE||binary::element(class).is_some(){return true;}
+    if class==io::matcher::MATCHER||class==loaders::URL_PATH||locks::native(class)||matches!(class,random::SPLIT|random::RANDOM|"java/util/Random"|"java/util/random/RandomGenerator"|"java/util/zip/InflaterInputStream"|io::zlib::INFLATER|io::zlib::DEFLATER|"java/util/zip/GZIPInputStream"|io::compression::GZIP|io::compression::DEFLATE)||netty::native(class)||collections::fastutil(class).is_some()||sql::native(class)||class=="java/lang/annotation/Annotation"||annotations::native(class)||class==strings::TOKENIZER||vectors::native(class)||maven::native(class)||class==maven::version::COMPARABLE||binary::element(class).is_some(){return true;}
     matches!(class,locale::LOCALE|locale::BUILDER)||bundles::native(class)||geometry::native(class)||yaml::native(class)||matches!(class,image_io::IO|image_io::IMAGE| STRING | "java/lang/Object" | "java/lang/StringBuilder" | "java/lang/CharSequence"
-        | "java/lang/Class" | "java/lang/ClassValue" | "java/lang/ClassLoader" | "java/lang/Thread" | "java/lang/ThreadLocal" | scoped::KEY | scoped::CARRIER
+        | "java/lang/Class" | "java/lang/ClassValue" | "java/lang/ClassLoader" | "java/lang/Thread" | "java/lang/ThreadLocal" | concurrent::FAST_LOCAL | scoped::KEY | scoped::CARRIER
         | "java/lang/System" | "java/lang/Runtime" | "java/lang/Enum" | "java/lang/Throwable"
         | "java/lang/Boolean" | "java/lang/Character" | "java/lang/Void" | "java/lang/Record"
         | proxy::PROXY | "java/lang/reflect/InvocationHandler" | "java/lang/reflect/Method" | "java/lang/reflect/Constructor" | "java/lang/reflect/Field"
@@ -94,6 +95,8 @@ pub(crate) fn native_class(class: &str) -> bool {
         | "java/util/ArrayList" | "java/util/HashMap" | "java/util/HashSet" | "java/util/Optional"
         | "java/util/concurrent/ConcurrentHashMap" | "java/util/concurrent/CompletableFuture"
         | "java/util/stream/ReferencePipeline" | "java/util/stream/Stream" | "java/util/regex/Pattern" | "java/util/regex/Matcher"
+        | network::socket::SOCKET | network::socket::FACTORY | network::socket::CONTEXT
+        | network::cookies::MANAGER | network::cookies::STORE | network::cookies::POLICY | "java/net/CookieHandler"
         | "java/time/Instant" | "java/time/Clock" | "java/time/InstantSource" | "java/time/Duration" | "java/net/URI" | "java/net/URL" | "java/net/http/HttpClient"
         | lang3::STRING_UTILS | lang3::OBJECT_UTILS | strings::WORDS_LANG | strings::WORDS_TEXT | strings::WORDS_LEGACY | "com/mojang/logging/LogUtils" | "io/netty/util/internal/logging/InternalLoggerFactory" | "io/netty/util/internal/logging/InternalLogger" | "org/slf4j/LoggerFactory" | "org/slf4j/Logger" | "org/apache/logging/log4j/LogManager"
         | "com/google/gson/JsonDeserializer" | "com/google/gson/JsonDeserializationContext"
@@ -112,6 +115,7 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
         "java/lang/annotation/Annotation"=>annotations::native(name),
         bundles::BUNDLE=>matches!(name,bundles::PROPERTIES|bundles::LIST),
         "java/awt/Image"|"java/awt/image/RenderedImage"=>name==image_io::IMAGE,
+        "java/net/CookieHandler"=>name==network::cookies::MANAGER,
         "java/net/URLConnection" => matches!(name,"java/net/HttpURLConnection"|"javax/net/ssl/HttpsURLConnection"|"java/net/JarURLConnection"),
         "java/net/HttpURLConnection" => name=="javax/net/ssl/HttpsURLConnection",
         "java/lang/ref/Reference" => name.starts_with("java/lang/ref/") && name.ends_with("Reference"),
@@ -188,7 +192,7 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
         "java/util/random/RandomGenerator"=>matches!(name,random::SPLIT|random::RANDOM|"java/util/Random"|"java/util/concurrent/ThreadLocalRandom"),
         "java/util/random/RandomGenerator$SplittableGenerator"=>name==random::SPLIT,
         "java/lang/Number" => numbers::is_number(name)||decimal::is_numeric(name),
-        "java/lang/Comparable" => matches!(name,"java/lang/Boolean"|"java/lang/Character") || name==maven::version::COMPARABLE || name == STRING || decimal::is_numeric(name) || numbers::is_number(name) || name == "java/util/UUID",
+        "java/lang/Comparable" => matches!(name,"java/lang/Enum"|"java/lang/Boolean"|"java/lang/Character") || name==maven::version::COMPARABLE || name == STRING || decimal::is_numeric(name) || numbers::is_number(name) || name == "java/util/UUID",
         "java/io/Serializable" => name == STRING || name.starts_with("java/util/") || numbers::is_number(name),
         _ => signature::assignable(name,target)||network::tls::assignable(name,target)||geometry::assignable(name,target) || guava::assignable(name,target) || concurrent::assignable(name, target) || gson::assignable(name, target) || collections::assignable(name, target),
     }
@@ -361,6 +365,7 @@ impl Execution<'_> {
             ("java/io/File", "separator") => self.vm.heap.intern(std::path::MAIN_SEPARATOR_STR)?,
             ("java/io/File", "separatorChar") => Value::Int(std::path::MAIN_SEPARATOR as i32),
             (format::FIELD,"ARGUMENT")=>self.named(format::FIELD,"ARGUMENT")?,
+            (network::cookies::POLICY,"ACCEPT_ALL"|"ACCEPT_NONE"|"ACCEPT_ORIGINAL_SERVER")=>self.named(field.class,field.name)?,
             ("java/net/Proxy","NO_PROXY")=>self.named("java/net/Proxy","DIRECT")?,
             ("java/net/Proxy$Type",name)=>self.named(field.class,name)?,
             (time::FORMAT,"RFC_1123_DATE_TIME"|"BASIC_ISO_DATE"|"ISO_LOCAL_DATE"|"ISO_DATE"|"ISO_OFFSET_DATE"|"ISO_LOCAL_TIME"|"ISO_OFFSET_TIME"|"ISO_TIME"|"ISO_LOCAL_DATE_TIME"|"ISO_OFFSET_DATE_TIME"|"ISO_DATE_TIME"|"ISO_ZONED_DATE_TIME"|"ISO_ORDINAL_DATE"|"ISO_WEEK_DATE"|"ISO_INSTANT")=>self.named(field.class,field.name)?,
@@ -415,6 +420,7 @@ impl Execution<'_> {
             && let Some(value)=self.pair_api(m,this,args)?{return Ok(Some(value));}
         if maven::native(m.class)&&let Some(value)=self.classpath_api(m,this,args)?{return Ok(Some(value));}
         if m.class==variables::MEMORY{return self.memory_access(m,this,args);}
+        if m.class.starts_with("io/netty/util/")&&let Some(value)=self.netty_util(m,this,args)?{return Ok(Some(value));}
         if netty::is_stream(m.class)||m.class.starts_with("java/io/")&&self.vm.heap.class(this).is_ok_and(netty::is_stream){
             return self.netty_stream(m,this,args);
         }
@@ -495,7 +501,7 @@ impl Execution<'_> {
             return Ok(Some(result));
         }
         if (m.class.starts_with("java/util/concurrent/") || concurrent::builder(m.class)|| matches!(m.class,"java/util/Timer"|"java/util/TimerTask"|
-            "java/lang/Thread" | "java/lang/ThreadGroup" | "java/lang/ThreadLocal" | "java/lang/InheritableThreadLocal" | "io/netty/util/concurrent/DefaultThreadFactory"))
+            "java/lang/Thread" | "java/lang/ThreadGroup" | "java/lang/ThreadLocal" | concurrent::FAST_LOCAL | "java/lang/InheritableThreadLocal" | "io/netty/util/concurrent/DefaultThreadFactory"))
             && let Some(value) = self.concurrent(m, this, args)?
         {
             return Ok(Some(value));
@@ -520,7 +526,7 @@ impl Execution<'_> {
                     Null
                 }else{false.into()}
             }
-            ("java/lang/Runtime", "availableProcessors") => Int(1),
+            ("java/lang/Runtime", "availableProcessors") => Int(netty::pool::available_processors()),
             ("java/lang/Runtime", "maxMemory" | "freeMemory" | "totalMemory") => {
                 let (max, allocated, free) = self.vm.heap.memory();
                 Long(match name { "maxMemory" => max, "freeMemory" => free, _ => allocated })
@@ -651,6 +657,8 @@ impl Execution<'_> {
                 | "java/lang/Package", _) => return self.loaders(m, this, args),
             ("java/security/ProtectionDomain", "getCodeSource") => self.field(this,"code"),
             ("java/security/CodeSource", "getLocation") => self.field(this,"location"),
+            (network::socket::SOCKET|network::socket::FACTORY|network::socket::CONTEXT,_)=>return self.socket_api(m,this,args),
+            (network::cookies::MANAGER|network::cookies::STORE,_)=>return self.cookies(m,this,args),
             ("java/net/ProxySelector","getDefault"|"<init>")=>Null,
             ("java/net/Proxy","type")=>self.named("java/net/Proxy$Type",&self.text(this)?.to_owned())?,
             ("java/net/Proxy","address") if self.text(this)?=="DIRECT"=>Null,
@@ -744,7 +752,19 @@ impl Execution<'_> {
                 let kind = crate::vm::reference_type(m.result()).ok_or_else(|| Fault::missing(&m))?;
                 self.named(kind, &self.vm.plugins[self.owner].info.name.clone())?
             }
-            ("org/slf4j/LoggerFactory","getILoggerFactory")=>self.named("org/slf4j/ILoggerFactory","server")?,
+            ("org/slf4j/LoggerFactory"|"org/slf4j/spi/SLF4JServiceProvider","getILoggerFactory")=>self.named("org/slf4j/ILoggerFactory","server")?,
+            ("org/slf4j/LoggerFactory","getProvider")=>self.named("org/slf4j/spi/SLF4JServiceProvider","server")?,
+            ("org/slf4j/spi/SLF4JServiceProvider","getMarkerFactory"|"getMDCAdapter")=>{
+                let name=if m.name=="getMarkerFactory"{"org/slf4j/helpers/BasicMarkerFactory"}else{"org/slf4j/helpers/BasicMDCAdapter"};
+                let provider=self.loader_object(self.owner)?;
+                let existing=self.field(provider,name);
+                if existing!=Null{existing}else{
+                    let factory=self.new_object(name)?;
+                    self.invoke(Member::new(name,"<init>","()V"),Some(factory),&[],true)?;
+                    self.put(provider,name,factory)?;
+                    factory
+                }
+            }
             ("java/sql/DriverManager","getLogWriter"|"getLogStream")=>Null,
             (ty,"getSQLState") if ty.starts_with("java/sql/")&&ty.ends_with("Exception")=>self.field(this,"sqlState"),
             (ty,"getErrorCode") if ty.starts_with("java/sql/")&&ty.ends_with("Exception")=>self.field(this,"errorCode").int().map(Int).unwrap_or(Int(0)),
@@ -823,7 +843,7 @@ impl Execution<'_> {
             (ty, _) if numbers::is_number(ty) => return self.numbers(m, this, args),
             (ty, _) if ty.starts_with("java/nio/charset/") => return self.charset_api(m,this,args),
             (ty,_) if matches!(ty,"java/nio/ByteOrder"|"java/nio/Buffer")||binary::element(ty).is_some()=>return self.byte_buffer(m,this,args),
-            (ty, _) if ty.starts_with("java/io/") || matches!(ty,"java/security/DigestOutputStream"|"java/util/zip/Inflater"|"java/util/zip/GZIPInputStream"|io::compression::GZIP|io::compression::DEFLATE|"java/util/zip/InflaterInputStream") || ty.starts_with("java/nio/file/") || ty.starts_with("java/nio/channels/") || ty == "java/lang/AutoCloseable" =>
+            (ty, _) if ty.starts_with("java/io/") || matches!(ty,"java/security/DigestOutputStream"|io::zlib::INFLATER|io::zlib::DEFLATER|"java/util/zip/GZIPInputStream"|io::compression::GZIP|io::compression::DEFLATE|"java/util/zip/InflaterInputStream") || ty.starts_with("java/nio/file/") || ty.starts_with("java/nio/channels/") || ty == "java/lang/AutoCloseable" =>
                 return self.io(m, this, args),
             (ty, _) if ty.starts_with("java/util/") || collections::fastutil(ty).is_some() || ty == "java/lang/Iterable" || ty == "java/lang/System" =>
                 return self.collections(m, this, args),

@@ -21,6 +21,10 @@ pub(crate) fn parse_yaml(bytes:&[u8])->std::result::Result<Json,String>{
 impl Execution<'_>{
     pub(crate) fn yaml_document(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         if !m.class.ends_with("/snakeyaml/Yaml"){return Ok(None);}
+        let prefix=m.class.trim_end_matches("Yaml");
+        let component=if m.name.starts_with("load"){"constructor"}else{"representer"};
+        let handler=self.field(this,&format!("{}.{component}",m.class));
+        if handler!=Value::Null&&!self.vm.heap.class(handler)?.starts_with(prefix){return Ok(None);}
         let first=||arg(args,0);
         let error=|msg:String|Fault::new(&m.class.replace("/snakeyaml/Yaml","/snakeyaml/error/YAMLException"),msg);
         let result=match m.name{

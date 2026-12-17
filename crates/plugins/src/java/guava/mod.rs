@@ -18,7 +18,7 @@ pub(crate) fn guava_class(name: &str) -> bool {
     let Some(kind) = name.strip_prefix(PREFIX) else { return false };
     match kind {
         "reflect/ClassPath"|"reflect/ClassPath$ResourceInfo"|"reflect/ClassPath$ClassInfo"|
-        "base/CaseFormat"|"base/Suppliers"|"base/Supplier"|"base/Function"|"base/Predicate"|
+        "collect/Interners"|"collect/Interner"|"base/CaseFormat"|"base/Suppliers"|"base/Supplier"|"base/Function"|"base/Predicate"|
         "base/CharMatcher"|"collect/Range"|"collect/BoundType"|"reflect/TypeToken"|"reflect/TypeToken$TypeSet"|"primitives/Primitives"|"primitives/Ints"|"primitives/Longs"|"primitives/Doubles"|"primitives/Floats"|"io/Files"|"io/ByteSource"|"hash/Hashing"|"hash/HashFunction"|"hash/Hasher"|"hash/PrimitiveSink"|"hash/HashCode"|"io/CharStreams" | "io/ByteStreams" | "io/ByteArrayDataInput" | "io/ByteArrayDataOutput" | "base/Charsets" | "base/Preconditions" | "base/Verify" | "base/Throwables" | "base/Strings" | "base/Objects" | "base/MoreObjects"
             | "base/Enums" | "base/Optional" | "base/Joiner" | "base/Joiner$MapJoiner" | "base/Splitter" | "base/Splitter$MapSplitter"
             |"util/concurrent/AbstractFuture"|"util/concurrent/SettableFuture"|"util/concurrent/MoreExecutors"|"util/concurrent/ListeningExecutorService"|"util/concurrent/ListeningScheduledExecutorService"|"util/concurrent/ListenableFuture"|"util/concurrent/Futures"
@@ -254,6 +254,17 @@ impl Execution<'_> {
         }
         let first = || arg(args,0);
         let result = match (kind,m.name) {
+            ("collect/Interners","newStrongInterner")=>self.allocate("com/google/common/collect/Interner",Data::Map(Vec::new()))?,
+            ("collect/Interner","intern")=>{
+                let value=first()?;
+                if value==Null{return Err(Fault::null());}
+                if let Some(index)=self.collection_index(this,value)?{
+                    self.pairs(this)?[index].0
+                }else{
+                    self.vm.heap.put_pair(this,None,value,Null)?;
+                    value
+                }
+            }
             ("base/CaseFormat","to")=>{
                 let text=self.text(arg(args,1)?)?;
                 let result=case_format(self.text(this)?,self.text(first()?)?,text);

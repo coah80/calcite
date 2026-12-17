@@ -439,9 +439,21 @@ impl Execution<'_> {
     }
 
     fn map_operation(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
+        let m=if m.name=="contains"&&matches!(m.class,"java/util/Hashtable"|"java/util/Properties"|"java/util/concurrent/ConcurrentHashMap"){
+            Member::new(m.class,"containsValue",m.descriptor)
+        }else{m};
         use Value::{Int, Null};
         let first = || arg(args, 0);
         let second = || arg(args, 1);
+        if self.field(this,"abstractView").truth()&&matches!(m.name,"size"|"isEmpty"|"get"|"getOrDefault"|"containsKey"|"containsValue"|"values"|"keySet"|"forEach"){
+            if matches!(m.name,"size"|"isEmpty"){
+                let entries=self.virtual_call(this,"entrySet","()Ljava/util/Set;",&[])?;
+                return self.virtual_call(entries,m.name,m.descriptor,&[]).map(Some);
+            }
+            let items=self.map_items(this)?;
+            let view=self.allocate("java/util/LinkedHashMap",Data::Map(items))?;
+            return self.map_operation(m,view,args);
+        }
         if m.name=="computeIfAbsent"{
             let key=first()?;
             let old=self.invoke(Member::new("java/util/Map","get","(Ljava/lang/Object;)Ljava/lang/Object;"),Some(this),&[key],false)?;
@@ -707,8 +719,8 @@ impl Execution<'_> {
             && matches!(m.name,"add" | "addAll" | "set" | "clear" | "remove" | "removeAll" | "removeIf" | "put" | "putAll" | "replace" | "replaceAll" | "putIfAbsent" | "compute" | "computeIfAbsent" | "computeIfPresent" | "merge" | "retainAll") {
             return Err(Fault::new("java/lang/UnsupportedOperationException","immutable collection"));
         }
-        if this!=Null&&self.field(this,"readOnlySource")!=Null{
-            return self.collection_operation(m,self.field(this,"readOnlySource"),args);
+        if this!=Null&&self.field(this,"collectionSource")!=Null{
+            return self.collection_operation(m,self.field(this,"collectionSource"),args);
         }
         let value = match (k, m.name) {
             ("Random" | "ThreadLocalRandom", "<init>") => {
@@ -789,6 +801,7 @@ impl Execution<'_> {
             }
             ("Map"|"Set", "comparator")=>self.field(this,"comparator"),
             ("Map", "<init>") => {
+                if m.class=="java/util/AbstractMap"{self.put(this,"abstractView",true.into())?;}
                 if m.descriptor.starts_with("(Ljava/util/Comparator;"){self.put(this,"comparator",first()?)?;}
                 let items = match args.first() {
                     Some(&v) if matches!(v, Value::Ref(_)) && matches!(self.object(v)?.data, Data::Map(_)) =>
@@ -1285,7 +1298,7 @@ impl Execution<'_> {
                     "containsAll"=>{
                         let mut found=true;
                         for item in self.iterable_items(first()?)?{
-                            if self.collection_index(this,item)?.is_none(){found=false;break;}
+                            if !self.virtual_call(this,"contains","(Ljava/lang/Object;)Z",&[item])?.truth(){found=false;break;}
                         }
                         found.into()
                     }

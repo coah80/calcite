@@ -43,7 +43,8 @@ pub fn run(mode:&str,dir:&Path,selected:&[String])->Result<(),String>{
     } else {
         manifest.values().filter(|plugin|mode=="fetch"||plugin.destination.is_none()).map(|plugin|{
             let plugins=vec![plugin.name];
-            let steps = vec!["join Sam","console op Sam","Sam /plugins","wait 1000","memory","quit Sam"];
+            let mut steps=plugin.checks.clone();
+            steps.extend(["join Sam","console op Sam","Sam /plugins","wait 1000","memory","quit Sam"]);
             (plugin.name,Case{plugins,steps})
         }).collect()
     };
@@ -61,7 +62,7 @@ pub fn run(mode:&str,dir:&Path,selected:&[String])->Result<(),String>{
             continue;
         }
         if selected.is_empty() && mode=="suite" && std::env::var_os("CALCITE_BENCH_NETWORK").is_none()
-            && case.plugins.iter().any(|s|manifest[s].name.starts_with("exp-")){
+            && case.plugins.iter().any(|s|manifest[s].name.starts_with("exp-")||manifest[s].name.starts_with("geyser")){
             skipped+=1;
             println!("Skipping online case {name} with no network policy");
             continue;

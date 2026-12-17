@@ -104,7 +104,7 @@ impl Execution<'_>{
                 let source=arg(args,0)?;
                 let view=self.new_object(result)?;
                 self.put(view,"immutable",true.into())?;
-                self.put(view,"readOnlySource",source)?;
+                self.put(view,"collectionSource",source)?;
                 view
             }
             "singleton"|"of"|"emptyMap"|"emptyList"|"emptySet"|"wrap"=>{

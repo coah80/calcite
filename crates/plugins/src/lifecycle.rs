@@ -197,6 +197,7 @@ impl Plugins {
                 None => Execution::new(self, None, id),
             };
             if matches!(stage,"bootstrap"|"construction"|"load"|"enable"|"disable"|"org/bukkit/event/world/WorldInitEvent"|"org/bukkit/event/world/WorldLoadEvent") {exec.allow_lifecycle_work();}
+            if stage=="org/bukkit/event/server/ServerLoadEvent"{exec.allow_server_load_work();}
             callback(&mut exec).map_err(|mut fault|{
                 if fault.object!=Value::Null
                     &&let Ok(Some(message))=exec.override_call(fault.object,"getMessage","()Ljava/lang/String;",&[])

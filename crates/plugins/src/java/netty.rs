@@ -1,3 +1,5 @@
+mod matcher;
+pub(super) mod pool;
 mod transfer;
 mod streams;
 pub(super) fn is_stream(class:&str)->bool{matches!(class,streams::INPUT|streams::OUTPUT)}
@@ -11,6 +13,7 @@ const POOL:&str="io/netty/buffer/PooledByteBufAllocator";
 const UNPOOLED_ALLOC:&str="io/netty/buffer/UnpooledByteBufAllocator";
 const UNPOOLED:&str="io/netty/buffer/Unpooled";
 const UTIL:&str="io/netty/buffer/ByteBufUtil";
+const ABSTRACT:&str="io/netty/util/AbstractReferenceCounted";
 const COUNTED:&str="io/netty/util/ReferenceCounted";
 const COUNTS:&str="io/netty/util/ReferenceCountUtil";
 const FRIENDLY:&str="net/minecraft/network/FriendlyByteBuf";
@@ -18,14 +21,14 @@ pub(super) const REGISTRY:&str="net/minecraft/network/RegistryFriendlyByteBuf";
 const LIMIT:usize=16<<20;
 
 pub(super) fn native(class:&str)->bool{
-    is_stream(class)||matches!(class,BUF|ALLOC|POOL|UNPOOLED_ALLOC|UNPOOLED|UTIL|COUNTED|COUNTS|FRIENDLY|REGISTRY)
+    class==matcher::MATCHER||pool::native(class)||is_stream(class)||matches!(class,BUF|ALLOC|POOL|UNPOOLED_ALLOC|UNPOOLED|UTIL|ABSTRACT|COUNTED|COUNTS|FRIENDLY|REGISTRY)
 }
 
 pub(super) fn assignable(class:&str,target:&str)->bool{
     matches!((class,target),(streams::INPUT,"java/io/InputStream"|"java/io/DataInput"|"java/io/Closeable"|"java/lang/AutoCloseable")|
         (streams::OUTPUT,"java/io/OutputStream"|"java/io/DataOutput"|"java/io/Closeable"|"java/lang/AutoCloseable"|"java/io/Flushable")|
         (POOL|UNPOOLED_ALLOC,ALLOC)|(REGISTRY,FRIENDLY)|(FRIENDLY|REGISTRY,BUF)|
-        (BUF|FRIENDLY|REGISTRY,COUNTED|"java/lang/Comparable"))
+        (ABSTRACT,COUNTED)|(BUF|FRIENDLY|REGISTRY,COUNTED|"java/lang/Comparable"))
 }
 
 fn bounds()->Fault{Fault::new("java/lang/IndexOutOfBoundsException","buffer range exceeds available bytes")}
@@ -86,8 +89,12 @@ impl Execution<'_>{
     }
 
     pub(crate) fn release_packet(&mut self,value:Value)->Result<()>{
-        let Ok((_,buffer))=self.buffer_handle(value)else{return Ok(())};
-        self.adjust_references(buffer,1,false).map(|_|())
+        if let Ok((_,buffer))=self.buffer_handle(value){
+            self.adjust_references(buffer,1,false)?;
+        }else if self.is_instance(value,COUNTED)?{
+            self.virtual_call(value,"release","()Z",&[])?;
+        }
+        Ok(())
     }
 
     fn buffer_handle(&self,value:Value)->Result<(Value,Buffer)>{
@@ -144,11 +151,16 @@ impl Execution<'_>{
 
     fn adjust_references(&mut self,buffer:Buffer,amount:i32,retaining:bool)->Result<bool>{
         if buffer.immortal{return Ok(false);}
-        let old=self.field(buffer.storage,"refCnt").int()?;
+        let released=self.change_count(buffer.storage,amount,retaining)?;
+        if released{self.put(buffer.storage,"array",Value::Null)?;}
+        Ok(released)
+    }
+
+    fn change_count(&mut self,storage:Value,amount:i32,retaining:bool)->Result<bool>{
+        let old=self.field(storage,"refCnt").int()?;
         if amount<=0||old<=0{return Err(released());}
         let next=if retaining{old.checked_add(amount)}else{old.checked_sub(amount).filter(|&n|n>=0)}.ok_or_else(released)?;
-        self.put(buffer.storage,"refCnt",Value::Int(next))?;
-        if next==0{self.put(buffer.storage,"array",Value::Null)?;}
+        self.put(storage,"refCnt",Value::Int(next))?;
         Ok(next==0)
     }
 

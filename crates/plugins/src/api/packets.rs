@@ -65,6 +65,7 @@ impl Execution<'_> {
     }
 
     pub(super) fn packet_field(&mut self, m:Member<'_>)->Result<Option<Value>> {
+        if let Some(value)=self.transport_field(m)?{return Ok(Some(value));}
         if let Some(value)=self.protocol_field(m)?{return Ok(Some(value));}
         if m.class==DELTA&&m.name=="ZERO"{return self.named(DELTA,"ZERO").map(Some);}
         if m.class==position::BLOCK&&m.name=="ZERO"{

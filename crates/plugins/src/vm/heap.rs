@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use super::{Data, Fault, Object, Result, Value};
 
-const MAX_OBJECTS: usize = 786_432;
-const MAX_STORAGE: usize = 64 << 20;
+const MAX_OBJECTS: usize = 2_097_152;
+const MAX_STORAGE: usize = 192 << 20;
 const MAX_STRING: usize = 4 << 20;
 
 #[derive(Default)]
@@ -19,6 +19,7 @@ pub(crate) struct Heap {
     types_by_name: HashMap<usize, HashMap<String, Value>>,
     pub entities: HashMap<u128, Value>,
     pub boxed:HashMap<(u8,i8),Value>,
+    pub weak_numbers:HashMap<(usize,u8,u32),Value>,
     pub archive_systems:HashMap<(usize,std::path::PathBuf),Value>,
     pub constants: HashMap<(String, String), Value>,
     used: usize,
@@ -38,7 +39,7 @@ fn size(data: &Data) -> usize {
         Data::PackedArray(values)=>values.size(),
         Data::Buffer(buffer)=>size_of_val(&**buffer),
         Data::ObjectStream(state)=>state.size(),
-        Data::Compressor(_)=>512<<10,
+        Data::Zlib(_)|Data::Compressor(_)=>512<<10,
         Data::Random(generator)=>size_of_val(&**generator),
         Data::Chunk(chunk)=>chunk.storage_size(),
         Data::Container(_)=>size_of::<crate::BlockInventory>(),
@@ -240,6 +241,7 @@ impl Heap {
             }
         }
         self.entities.retain(|_, value| matches!(value, Value::Ref(index) if live[*index]));
+        self.weak_numbers.retain(|_,value|matches!(value,Value::Ref(index) if live[*index]));
         self.used = 0;
         self.requested=false;
         self.allocations = 0;

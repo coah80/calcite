@@ -3,7 +3,7 @@ use crate::java::arg;
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 
 pub(super) const WRITER:&str="com/google/gson/stream/JsonWriter";
-pub(super) const ADAPTER:&str="com/google/gson/TypeAdapter";
+pub(in crate::java) const ADAPTER:&str="com/google/gson/TypeAdapter";
 pub(super) const CONTEXT:&str="com/google/gson/JsonSerializationContext";
 
 fn state(message:&str)->Fault{

@@ -2192,3 +2192,19 @@ reject Sam ForgedUser joined
 quit .BedrockUser
 expect Sam .BedrockUser left the game
 quit Sam
+
+[geyser-ping geyser]
+raknet-config Geyser-Spigot
+expect console Started Geyser on
+raknet 2259 0
+join Sam
+console op Sam
+raknet 2259 1
+Sam /geyser list
+expect Sam Online Players (0)
+Sam /geyser help
+expect Sam Showing Help For
+expect Sam /geyser list
+restart
+expect console Started Geyser on
+raknet 2259 0

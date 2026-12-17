@@ -83,6 +83,31 @@ pub(super) fn methods(class:&str)->Vec<Signature>{
             add("getListeners","()Ljava/util/Map;",9);
         }
         "io/papermc/paper/network/ChannelInitializeListener"=>add("afterInitChannel","(Lio/netty/channel/Channel;)V",1025),
+        "io/netty/channel/socket/nio/NioDatagramChannel"=>add("<init>","()V",1),
+        "io/netty/channel/DefaultChannelPipeline"=>{
+            add("<init>","(Lio/netty/channel/Channel;)V",4);
+            add("destroy","()V",2);
+        }
+        "com/destroystokyo/paper/event/server/PaperServerListPingEvent"=>{
+            for preview in ["","Z"]{
+                add("<init>",&format!("(Lcom/destroystokyo/paper/network/StatusClient;Lnet/kyori/adventure/text/Component;{preview}IILjava/lang/String;ILorg/bukkit/util/CachedServerIcon;)V"),1);
+            }
+        }
+        "org/bukkit/Bukkit"|"org/bukkit/Server"|"org/bukkit/event/server/ServerListPingEvent"=>{
+            let flags=match class{"org/bukkit/Bukkit"=>9,"org/bukkit/Server"=>1025,_=>1};
+            add("motd","()Lnet/kyori/adventure/text/Component;",flags);
+            add("getMotd","()Ljava/lang/String;",flags);
+        }
+        "org/bukkit/block/data/BlockData"=>{
+            add("getAsString","()Ljava/lang/String;",1025);
+            add("getAsString","(Z)Ljava/lang/String;",1025);
+        }
+        "io/netty/buffer/ByteBuf"=>{
+            for name in ["writeByte","writeShort","writeShortLE","writeMedium","writeMediumLE","writeInt","writeIntLE","writeChar"]{
+                add(name,"(I)Lio/netty/buffer/ByteBuf;",1025);
+            }
+            for name in ["writeLong","writeLongLE"]{add(name,"(J)Lio/netty/buffer/ByteBuf;",1025);}
+        }
         "io/netty/channel/ChannelInitializer"=>add("initChannel","(Lio/netty/channel/Channel;)V",1028),
         "io/netty/handler/codec/ByteToMessageDecoder"=>add("decode","(Lio/netty/channel/ChannelHandlerContext;Lio/netty/buffer/ByteBuf;Ljava/util/List;)V",1028),
         "io/netty/handler/codec/MessageToByteEncoder"=>add("encode","(Lio/netty/channel/ChannelHandlerContext;Ljava/lang/Object;Lio/netty/buffer/ByteBuf;)V",1028),
@@ -117,6 +142,7 @@ pub(super) fn methods(class:&str)->Vec<Signature>{
             add("getDescription","()Lorg/bukkit/plugin/PluginDescriptionFile;",flags);
             add("getPluginMeta","()Lio/papermc/paper/plugin/configuration/PluginMeta;",flags);
             add("getLogger","()Ljava/util/logging/Logger;",flags & !16);
+            add("getComponentLogger","()Lnet/kyori/adventure/text/logger/slf4j/ComponentLogger;",flags & !16);
         }
         crate::api::brigadier::VANILLA_WRAPPER=>add("getListener","(Lorg/bukkit/command/CommandSender;)Lnet/minecraft/commands/CommandSourceStack;",9),
         crate::api::brigadier::NATIVE_SOURCE=>add("getBukkitSender","()Lorg/bukkit/command/CommandSender;",1),

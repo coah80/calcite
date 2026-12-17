@@ -60,7 +60,7 @@ impl Execution<'_> {
             "get" if m.class==GLOBAL=>self.global_configuration()?,
             "spigot"=>self.named(EXTENSIONS,"server")?,
             "getPaperConfig" if m.class==EXTENSIONS=>self.legacy_configuration(PAPER)?,
-            "getSpigotConfig" if m.class==EXTENSIONS=>self.legacy_configuration(SPIGOT)?,
+            "getConfig"|"getSpigotConfig" if m.class==EXTENSIONS=>self.legacy_configuration(SPIGOT)?,
             "getBukkitConfig" if m.class==EXTENSIONS=>self.legacy_configuration(super::BUKKIT)?,
             "getViewDistance"=>Int(self.server()?.settings().view_distance),
             "getSimulationDistance"=>Int(self.server()?.settings().simulation_distance),

@@ -7,7 +7,7 @@ const READ:&str="(Lio/netty/channel/ChannelHandlerContext;Ljava/lang/Object;)V";
 const MESSAGE:&str="(Lio/netty/channel/ChannelHandlerContext;Ljava/lang/Object;Ljava/util/List;)V";
 const BYTE_DECODE:&str="(Lio/netty/channel/ChannelHandlerContext;Lio/netty/buffer/ByteBuf;Ljava/util/List;)V";
 const BYTE_ENCODE:&str="(Lio/netty/channel/ChannelHandlerContext;Ljava/lang/Object;Lio/netty/buffer/ByteBuf;)V";
-const MAX_OUTPUTS:usize=256;
+pub(super) const MAX_OUTPUTS:usize=256;
 
 fn active_queue(inbound:bool)->&'static str{
     if inbound{"readQueue"}else{"writeQueue"}
@@ -99,6 +99,26 @@ impl Execution<'_>{
             self.vm.heap.append_element(target,packet)?;
             return Ok(());
         }
+        if let Ok(id)=self.id(context)&&self.vm.bindings.channels.active.get(&id).is_some_and(|c|c.transport.is_some()){
+            let entries=&self.vm.bindings.channels.channel(id)?.entries;
+            let at=entries.iter().position(|e|e.context==context);
+            let mut handlers=entries.iter().enumerate().filter(|(i,e)|{
+                if inbound{e.inbound&&at.is_none_or(|j|*i>j)}else{e.outbound&&at.is_none_or(|j|*i<j)}
+            }).map(|(_,e)|e.clone()).collect::<Vec<_>>();
+            if !inbound{handlers.reverse();}
+            for value in self.route_bytes(&handlers,inbound,packet)?{
+                let socket=self.vm.bindings.channels.channel(id)?.socket;
+                let peer=self.field(socket,"peer");
+                if inbound{self.release_packet(self.field(value,"content"))?;}
+                else if peer!=Value::Null{
+                    let other=self.id(peer)?;
+                    let pipeline=self.vm.bindings.channels.channel(other)?.pipeline;
+                    self.forward_message(pipeline,true,value)?;
+                    self.transport_event(other,"channelReadComplete")?;
+                }else{self.send_datagram(id,value)?;}
+            }
+            return Ok(());
+        }
         if inbound&&matches!(self.vm.heap.class(packet)?,super::INTENTION|super::HELLO){
             let id=self.id(context)?;
             let channel=self.vm.bindings.channels.channel(id)?;
@@ -155,8 +175,12 @@ impl Execution<'_>{
 
     fn route_bytes(&mut self,handlers:&[Handler],inbound:bool,input:Value)->Result<Vec<Value>>{
         let mut frames=vec![input];
+        let mut deadline=i64::MAX;
         for handler in handlers{
             let Some(owner)=handler.owner else{continue;};
+            if !inbound&&let Value::Long(limit)=self.field(handler.object,"writeTimeout")&&limit>0{
+                deadline=deadline.min(crate::java::monotonic_nanos().saturating_add(limit));
+            }
             let mut output=Vec::new();
             for packet in frames{
                 let queue=active_queue(inbound);
@@ -167,6 +191,9 @@ impl Execution<'_>{
                 let writes=self.field(handler.context,queue);
                 self.put(handler.context,queue,saved)?;
                 routed?;
+                if deadline!=i64::MAX&&crate::java::monotonic_nanos()>=deadline{
+                    return Err(Fault::new("io/netty/handler/timeout/WriteTimeoutException","write timed out"));
+                }
                 if let Value::Ref(_)=writes{
                     let frames=std::mem::take(self.vm.heap.values_mut(writes)?);
                     self.vm.heap.retain(&frames);
@@ -191,9 +218,10 @@ impl Execution<'_>{
     }
 
     fn route_frame(&mut self,handler:&Handler,inbound:bool,packet:Value,output:&mut Vec<Value>)->Result<()>{
+        if inbound&&!self.flow_packet(handler,packet)?{return Ok(());}
         let object=handler.object;
         let context=handler.context;
-        let is_bytes=self.is_instance(object,if inbound{codecs::BYTES_IN}else{codecs::BYTES_OUT})?;
+        let is_bytes=self.is_instance(object,if inbound{codecs::BYTES_IN}else{codecs::BYTES_OUT})?||self.is_instance(object,codecs::BYTE_CODEC)?;
         let is_message=self.is_instance(object,if inbound{codecs::MESSAGE_IN}else{codecs::MESSAGE_OUT})?
             ||self.is_instance(object,codecs::BOTH)?;
         if !is_message&&!is_bytes{
@@ -237,7 +265,9 @@ impl Execution<'_>{
         let old_promise=self.field(ctx,"promise");
         self.put(ctx,"forwarded",Value::Null)?;
         self.put(ctx,"promise",promise)?;
-        let called=if inbound{
+        let called=if inbound&&self.is_instance(handler.object,super::SIMPLE)?{
+            self.virtual_call(handler.object,"channelRead",READ,&[ctx,packet]).map(Some)
+        }else if inbound{
             self.override_call(handler.object,"channelRead",READ,&[ctx,packet])
         }else{
             self.override_call(handler.object,"write",WRITE,&[ctx,packet,promise])

@@ -53,7 +53,7 @@ impl Rule{
 #[derive(Default)]
 pub(super) struct Policy{
     origins:HashMap<String,Vec<Rule>>,
-    open:bool,
+    pub(super) open:bool,
     mirror:Option<PathBuf>,
 }
 
@@ -226,6 +226,17 @@ mod tests{
 
     fn outbound(policy:&Policy,plugin:&str,url:&str)->Result<Outbound,String>{
         policy.request(plugin,request("GET",url,HeaderMap::new(),Vec::new())?,Duration::from_secs(30),true)
+    }
+
+    #[test]
+    fn empty_policy_blocks_external_discovery_documents(){
+        let policy=Policy::parse("{}").unwrap();
+        for url in [
+            "https://client.discovery.minecraft-services.net/api/v1.0/discovery/MinecraftPE/builds/1.0.0.0",
+            "https://authorization.franchise.minecraft-services.net/.well-known/openid-configuration"
+        ]{
+            assert!(outbound(&policy,"Example",url).is_err());
+        }
     }
 
     #[test]

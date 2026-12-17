@@ -175,8 +175,48 @@ impl Execution<'_>{
         }
         if m.class==REGISTRY&&m.name=="registryAccess"{return Ok(Some(self.field(this,"registry")));}
         let (this,args)=if matches!(m.class,COUNTS|UTIL)&&this==Null{(arg(args,0)?,&args[1..])}else{(this,args)};
+        if m.class==UTIL&&m.name=="utf8Bytes"&&args.is_empty(){
+            if this==Null{return Err(Fault::null());}
+            let length=if let Ok(text)=self.text(this){text.len()}else{self.describe(this,"")?.len()};
+            return Ok(Some(Int(length as i32)));
+        }
+        if m.class==super::ABSTRACT&&m.name=="<init>"{
+            self.put(this,"refCnt",Int(1))?;
+            return Ok(Some(Null));
+        }
+        if self.field(this,"refCnt")!=Null&&matches!(m.class,super::ABSTRACT|super::COUNTED|COUNTS){
+            return Ok(Some(match m.name{
+                "refCnt"=>self.field(this,"refCnt"),
+                "setRefCnt"=>{self.put(this,"refCnt",arg(args,0)?)?;Null}
+                "touch"=>{
+                    if args.is_empty(){self.virtual_call(this,"touch","(Ljava/lang/Object;)Lio/netty/util/ReferenceCounted;",&[Null])?;}
+                    this
+                }
+                "retain"|"release"|"safeRelease"=>{
+                    let retain=m.name=="retain";
+                    let release=self.change_count(this,args.first().map_or(Ok(1),|v|v.int())?,retain)?;
+                    if release{self.virtual_call(this,"deallocate","()V",&[])?;}
+                    if retain{this}else{release.into()}
+                }
+                _=>return Ok(None)
+            }));
+        }
         let (handle,mut buffer)=match self.buffer_handle(this){
             Ok(info)=>info,
+            Err(_) if m.class==COUNTS&&self.is_instance(this,super::COUNTED)?=>{
+                let name=if m.name=="safeRelease"{"release"}else{m.name};
+                let descriptor=match (name,args.len()){
+                    ("release",0)=>"()Z",
+                    ("release",_)=>"(I)Z",
+                    ("refCnt",_)=>"()I",
+                    ("retain",0)=>"()Lio/netty/util/ReferenceCounted;",
+                    ("retain",_)=>"(I)Lio/netty/util/ReferenceCounted;",
+                    ("touch",0)=>"()Lio/netty/util/ReferenceCounted;",
+                    ("touch",_)=>"(Ljava/lang/Object;)Lio/netty/util/ReferenceCounted;",
+                    _=>return Ok(None)
+                };
+                return self.virtual_call(this,name,descriptor,args).map(Some);
+            }
             Err(_) if m.class==COUNTS=>return Ok(Some(match m.name{"release"=>false.into(),"refCnt"=>Int(-1),_=>this})),
             Err(_) if m.class==UTIL=>return Ok(None),
             Err(error)=>return Err(error)
@@ -188,6 +228,22 @@ impl Execution<'_>{
         let n=||index(first()?);
         let value=match m.name{
             "alloc"=>self.named(POOL,"DEFAULT")?,
+            "equals" if m.class==UTIL&&args.len()==4=>{
+                let (_,other)=self.buffer_handle(args[1])?;
+                let left=index(args[0])?;
+                let right=index(args[2])?;
+                let count=index(args[3])?;
+                self.charge(1+count.min(buffer.writer)/8)?;
+                (left.saturating_add(count)<=buffer.writer&&right.saturating_add(count)<=other.writer
+                    &&self.buffer_region(buffer,left,count)?==self.buffer_region(other,right,count)?).into()
+            }
+            "equals"=>{
+                if let Ok((_,other))=self.buffer_handle(first()?){
+                    self.charge(1+buffer.readable().min(other.readable())/8)?;
+                    (self.buffer_region(buffer,buffer.reader,buffer.readable())?==
+                        self.buffer_region(other,other.reader,other.readable())?).into()
+                }else{false.into()}
+            }
             "isDirect"=>false.into(),
             "isContiguous"=>true.into(),
             "order" if args.is_empty()=>{
@@ -268,8 +324,21 @@ impl Execution<'_>{
                 self.write_bytes_from(&mut buffer,position,&args[usize::from(position.is_some())..])?;
                 this
             }
-            "copy"|"getBytes"|"hexDump"|"toString"=>{
-                let (start,count)=if args.len()>=2{(n()?,index(arg(args,1)?)?)}else{(buffer.reader,buffer.readable())};
+            "writeCharSequence"|"setCharSequence"=>{
+                let position=if m.name=="setCharSequence"{Some(n()?)}else{None};
+                let offset=usize::from(position.is_some());
+                let text=self.describe(arg(args,offset)?,"")?;
+                let bytes=charset::encode(&text,self.text(arg(args,offset+1)?)?)?;
+                self.write_buffer_at(&mut buffer,position,&bytes)?;
+                Int(bytes.len() as i32)
+            }
+            "copy"|"getBytes"|"hexDump"|"toString"|"readCharSequence"|"getCharSequence"=>{
+                let (start,count)=if m.name=="readCharSequence"{
+                    let start=buffer.reader;
+                    let count=n()?;
+                    buffer.set_indices(start+count,buffer.writer,capacity)?;
+                    (start,count)
+                }else if args.len()>=2{(n()?,index(arg(args,1)?)?)}else{(buffer.reader,buffer.readable())};
                 let bytes=self.buffer_region(buffer,start,count)?.to_vec();
                 match m.name{
                     "copy"=>self.byte_buf(bytes)?,

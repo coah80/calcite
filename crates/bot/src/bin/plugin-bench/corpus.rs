@@ -12,17 +12,19 @@ pub struct Plugin {
     url: &'static str,
     pub destination:Option<&'static str>,
     pub dependencies: Vec<&'static str>,
+    pub checks:Vec<&'static str>,
 }
 
 pub fn manifest() -> BTreeMap<&'static str,Plugin> {
     let inputs=[(include_str!("corpus.txt"),false),(include_str!("expansions.txt"),true),(artifacts::LIBRARIES,true)];
     inputs.into_iter().flat_map(|(source,extension)|source.lines().filter(|s|!s.is_empty()).map(move |line|{
-        let mut fields = line.split_ascii_whitespace();
+        let mut columns=line.split(" | ");
+        let mut fields=columns.next().expect("artifact").split_ascii_whitespace();
         let name = fields.next().expect("plugin name");
         let digest = fields.next().expect("plugin SHA-512");
         let url = fields.next().expect("plugin URL");
         let destination=if extension{Some(fields.next().expect("expansion path"))}else{None};
-        (name,Plugin{name,digest,url,destination,dependencies:fields.collect()})
+        (name,Plugin{name,digest,url,destination,dependencies:fields.collect(),checks:columns.collect()})
     })).collect()
 }
 

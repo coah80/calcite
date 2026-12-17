@@ -223,6 +223,8 @@ impl Execution<'_> {
                         let n = v.int()?;
                         Int(match m.name {
                             "reverse" => n.reverse_bits(),
+                            "reverseBytes" if m.result()=="S" => (n as i16).swap_bytes().into(),
+                            "reverseBytes" if m.result()=="C" => (n as u16).swap_bytes().into(),
                             "reverseBytes" => n.swap_bytes(),
                             "highestOneBit" => ((1u32 << 31) >> (n.leading_zeros() & 31)) as i32 & n,
                             "lowestOneBit" => n & n.wrapping_neg(),

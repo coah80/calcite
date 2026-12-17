@@ -1,3 +1,5 @@
+pub(super) mod socket;
+pub(super) mod cookies;
 mod transport;
 mod client;
 mod connection;

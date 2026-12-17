@@ -1,0 +1,306 @@
+use super::{arg,datagram,Data,Execution,Fault,Member,Result,Value,CHANNEL,EVENT_LOOP,
+    EXECUTOR,FUTURE,INBOUND,INITIALIZER,PROMISE};
+
+const BOOTSTRAP:&str="io/netty/bootstrap/AbstractBootstrap";
+const CLIENT:&str="io/netty/bootstrap/Bootstrap";
+const SERVER:&str="io/netty/bootstrap/ServerBootstrap";
+pub(in crate::api) const SERVER_ACCEPTOR:&str="io/netty/bootstrap/ServerBootstrap$ServerBootstrapAcceptor";
+pub(super) const LOCAL_SERVER:&str="io/netty/channel/local/LocalServerChannel";
+pub(super) const LOCAL:&str="io/netty/channel/local/LocalAddress";
+const GROUP:&str="io/netty/channel/EventLoopGroup";
+const DEFAULT:&str="io/netty/channel/DefaultEventLoopGroup";
+const MULTI:&str="io/netty/channel/MultiThreadIoEventLoopGroup";
+const NIO_GROUP:&str="io/netty/channel/nio/NioEventLoopGroup";
+const NIO_HANDLER:&str="io/netty/channel/nio/NioIoHandler";
+const FACTORY:&str="io/netty/channel/ChannelFactory";
+const REFLECT:&str="io/netty/channel/ReflectiveChannelFactory";
+const OPTION:&str="io/netty/channel/ChannelOption";
+const NIO_OPTION:&str="io/netty/channel/socket/nio/NioChannelOption";
+const OPTIONS:&str="java/net/StandardSocketOptions";
+const CONFIG:&str="io/netty/channel/ChannelConfig";
+const DEFAULT_CONFIG:&str="io/netty/channel/DefaultChannelConfig";
+const UDP_CONFIG:&str="io/netty/channel/socket/DatagramChannelConfig";
+const EPOLL:&str="io/netty/channel/epoll/Epoll";
+const KQUEUE:&str="io/netty/channel/kqueue/KQueue";
+const URING:&str="io/netty/channel/uring/IoUring";
+const GENERIC:&str="io/netty/util/concurrent/Future";
+const IO_FACTORY:&str="io/netty/channel/IoHandlerFactory";
+const EVENT_GROUP:&str="io/netty/util/concurrent/EventExecutorGroup";
+
+pub(super) fn native(class:&str)->bool{
+    matches!(class,super::local::CHANNEL|BOOTSTRAP|CLIENT|SERVER|SERVER_ACCEPTOR|LOCAL_SERVER|LOCAL|GROUP|DEFAULT|MULTI|NIO_GROUP|
+        NIO_HANDLER|FACTORY|REFLECT|OPTION|NIO_OPTION|OPTIONS|CONFIG|DEFAULT_CONFIG|UDP_CONFIG|EPOLL|
+        KQUEUE|URING|IO_FACTORY|EVENT_GROUP|"io/netty/channel/socket/nio/NioSocketChannel"|
+        "io/netty/channel/ChannelFutureListener"|"io/netty/util/concurrent/GenericFutureListener")
+}
+
+pub(super) fn assignable(class:&str,target:&str)->bool{
+    matches!((class,target),(SERVER|CLIENT,BOOTSTRAP)|(REFLECT,FACTORY)|(NIO_OPTION,OPTION)|
+        (DEFAULT_CONFIG|UDP_CONFIG,CONFIG)|(LOCAL,"java/net/SocketAddress")|
+        (super::local::CHANNEL,CHANNEL)|(LOCAL_SERVER,"io/netty/channel/ServerChannel"|CHANNEL)|(SERVER_ACCEPTOR,INBOUND|super::HANDLER)|
+        (DEFAULT|MULTI|NIO_GROUP|EVENT_LOOP,GROUP)|(DEFAULT|MULTI|NIO_GROUP|EVENT_LOOP|GROUP,EVENT_GROUP)|
+        (NIO_GROUP,MULTI)|("io/netty/channel/ChannelFutureListener","io/netty/util/concurrent/GenericFutureListener"))
+}
+
+impl Execution<'_>{
+    pub(in crate::api::packets) fn transport_field(&mut self,m:Member<'_>)->Result<Option<Value>>{
+        match (m.class,m.name){
+            (LOCAL,"ANY")=>self.named(LOCAL,"ANY").map(Some),
+            (OPTIONS,"SO_REUSEPORT"|"SO_BROADCAST"|"SO_REUSEADDR"|"SO_RCVBUF"|"SO_SNDBUF")=>
+                self.named("java/net/SocketOption",m.name).map(Some),
+            (OPTION,"SO_REUSEADDR"|"SO_BROADCAST"|"SO_RCVBUF"|"SO_SNDBUF"|"AUTO_READ"|"ALLOCATOR"|
+                "WRITE_BUFFER_WATER_MARK"|"CONNECT_TIMEOUT_MILLIS"|"IP_TOS"|"RCVBUF_ALLOCATOR")=>
+                self.named(OPTION,m.name).map(Some),
+            _=>Ok(None)
+        }
+    }
+
+    fn channel_options(&mut self,this:Value,name:&str)->Result<Value>{
+        let current=self.field(this,name);
+        if current!=Value::Null{return Ok(current);}
+        let map=self.allocate("java/util/LinkedHashMap",Data::Map(Vec::new()))?;
+        self.put(this,name,map)?;
+        Ok(map)
+    }
+
+    fn create_channel(&mut self,factory:Value)->Result<Value>{
+        let class=self.field(factory,"type");
+        if self.vm.heap.class(factory)?!=REFLECT{return self.virtual_call(factory,"newChannel","()Lio/netty/channel/Channel;",&[]);}
+        let name=self.text(class)?.to_owned();
+        let channel=self.new_object(&name)?;
+        self.invoke(Member::new(&name,"<init>","()V"),Some(channel),&[],true)?;
+        Ok(channel)
+    }
+
+    pub(super) fn bootstrap_address(&mut self,bootstrap:Value,args:&[Value])->Result<Value>{
+        let signature=match args{
+            []=>{
+                let address=self.field(bootstrap,"localAddress");
+                if address==Value::Null{return Err(Fault::new("java/lang/IllegalStateException","local address not set"));}
+                return Ok(address);
+            }
+            [Value::Int(_)]=>"(I)V",
+            [address]=>return Ok(*address),
+            [host,Value::Int(_)] if self.vm.heap.class(*host).ok()==Some("java/lang/String")=>"(Ljava/lang/String;I)V",
+            [_,Value::Int(_)]=>"(Ljava/net/InetAddress;I)V",
+            _=>return Err(Fault::new("java/lang/IllegalArgumentException","invalid socket address"))
+        };
+        let class="java/net/InetSocketAddress";
+        let address=self.new_object(class)?;
+        self.address_api(Member::new(class,"<init>",signature),address,args)?;
+        Ok(address)
+    }
+
+    pub(super) fn initialize_bootstrap(&mut self,bootstrap:Value,socket:Value,child:bool)->Result<u128>{
+        let group=self.field(bootstrap,if child{"childGroup"}else{"group"});
+        let config=self.virtual_call(socket,"config","()Lio/netty/channel/ChannelConfig;",&[])?;
+        let options=self.channel_options(bootstrap,if child{"childOption"}else{"option"})?;
+        for (option,value) in self.pairs(options)?.to_vec(){
+            self.virtual_call(config,"setOption","(Lio/netty/channel/ChannelOption;Ljava/lang/Object;)Z",&[option,value])?;
+        }
+        let pipeline=self.virtual_call(socket,"pipeline","()Lio/netty/channel/ChannelPipeline;",&[])?;
+        let id=self.id(pipeline)?;
+        self.put(pipeline,"bootstrap",bootstrap)?;
+        self.put(socket,"group",group)?;
+        let handler=self.field(bootstrap,if child{"childHandler"}else{"handler"});
+        if handler!=Value::Null{
+            if self.is_instance(handler,INITIALIZER)?{
+                self.virtual_call(handler,"initChannel","(Lio/netty/channel/Channel;)V",&[socket])?;
+            }else{
+                self.virtual_call(pipeline,"addLast","(Ljava/lang/String;Lio/netty/channel/ChannelHandler;)Lio/netty/channel/ChannelPipeline;",&[Value::Null,handler])?;
+            }
+        }
+        Ok(id)
+    }
+
+    pub(super) fn register_server(&mut self,bootstrap:Value)->Result<Value>{
+        let factory=self.field(bootstrap,"factory");
+        let group=self.field(bootstrap,"group");
+        if factory==Value::Null||group==Value::Null||self.field(group,"shutdown").truth(){
+            return Err(Fault::new("java/lang/IllegalStateException","missing channel factory or active event loop group"));
+        }
+        let socket=self.create_channel(factory)?;
+        let id=self.initialize_bootstrap(bootstrap,socket,false)?;
+        let parent=self.virtual_call(socket,"parent","()Lio/netty/channel/Channel;",&[])?;
+        let root=if parent==Value::Null{socket}else{parent};
+        self.put(root,"group",group)?;
+        self.put(root,"registered",true.into())?;
+        self.put(socket,"registered",true.into())?;
+        self.transport_event(self.id(root)?,"channelRegistered")?;
+        let future=self.allocate(FUTURE,Data::Id(id))?;
+        self.put(future,"channel",socket)?;
+        self.complete_future(future,Value::Null)?;
+        Ok(future)
+    }
+
+    pub(super) fn transport_operation(&mut self,this:Value,operation:&str,args:&[Value])->Result<Value>{
+        let id=self.id(this)?;
+        let binding=operation=="bind";
+        let promise=if let Some(&value)=args.get(usize::from(binding)){value}else{self.allocate(PROMISE,Data::Id(id))?};
+        let channel=self.vm.bindings.channels.channel(id)?;
+        let socket=channel.socket;
+        let handlers=channel.entries.clone();
+        let pipeline=channel.pipeline;
+        self.put(promise,"channel",socket)?;
+        for entry in handlers.iter().rev().skip_while(|entry|this!=pipeline&&this!=socket&&entry.context!=this)
+            .filter(|entry|entry.outbound&&entry.context!=this){
+            let dispatched=if binding{
+                self.override_call(entry.object,operation,"(Lio/netty/channel/ChannelHandlerContext;Ljava/net/SocketAddress;Lio/netty/channel/ChannelPromise;)V",
+                    &[entry.context,arg(args,0)?,promise])?
+            }else{
+                self.override_call(entry.object,operation,"(Lio/netty/channel/ChannelHandlerContext;Lio/netty/channel/ChannelPromise;)V",
+                    &[entry.context,promise])?
+            };
+            if dispatched.is_some(){return Ok(promise);}
+        }
+        if !binding{
+            self.close_transport(id)?;
+            self.complete_future(promise,Value::Null)?;
+            return Ok(promise);
+        }
+        let address=arg(args,0)?;
+        if self.is_instance(socket,LOCAL_SERVER)?{
+            let local=if self.text(address)?=="ANY"{self.named(LOCAL,&format!("local:E{id:x}"))?}else{address};
+            if self.vm.bindings.channels.active.values().any(|c|self.field(c.socket,"localAddress")==local){
+                return Err(Fault::new("java/net/BindException","local address already bound"));
+            }
+            self.put(socket,"localAddress",local)?;
+            self.transport_event(id,"channelActive")?;
+            self.complete_future(promise,Value::Null)?;
+            return Ok(promise);
+        }
+        self.bind_datagram(id,address,promise)
+    }
+
+    pub(super) fn bootstrap_method(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        use Value::Null;
+        let first=||arg(args,0);
+        let result=match (m.class,m.name){
+            (EPOLL|KQUEUE|URING,"isAvailable")=>false.into(),
+            (EPOLL|KQUEUE|URING,"unavailabilityCause")=>self.exception_object(Fault::new("java/lang/UnsatisfiedLinkError","native event loop unavailable"))?,
+            (NIO_HANDLER,"newFactory")=>self.new_object(IO_FACTORY)?,
+            (DEFAULT|MULTI|NIO_GROUP,"<init>")=>{
+                if let Some(Value::Int(n))=args.first()&&*n<0{return Err(Fault::new("java/lang/IllegalArgumentException","negative thread count"));}
+                let event_loop=self.new_object(EVENT_LOOP)?;
+                self.put(this,"loop",event_loop)?;
+                self.put(event_loop,"group",this)?;
+                Null
+            }
+            (EVENT_LOOP,"parent")=>self.field(this,"group"),
+            (DEFAULT|MULTI|NIO_GROUP|GROUP|EVENT_GROUP,"next")=>self.field(this,"loop"),
+            (DEFAULT|MULTI|NIO_GROUP|GROUP|EVENT_GROUP,"isShutdown"|"isShuttingDown"|"isTerminated")=>self.field(this,"shutdown").truth().into(),
+            (DEFAULT|MULTI|NIO_GROUP|GROUP|EVENT_GROUP,"shutdownGracefully"|"shutdown")=>{
+                self.put(this,"shutdown",true.into())?;
+                let mut ids=self.vm.bindings.channels.active.iter().filter_map(|(&id,c)|
+                    (c.transport.is_some()&&self.field(c.socket,"group")==this).then_some(id)).collect::<Vec<_>>();
+                ids.sort_by_key(|id|self.vm.bindings.channels.active[id].transport.as_ref().is_none_or(|t|t.bound.is_none()));
+                for id in ids{
+                    if self.vm.bindings.channels.active.contains_key(&id){self.close_transport(id)?;}
+                }
+                let future=self.new_object(GENERIC)?;
+                self.complete_future(future,Null)?;
+                future
+            }
+            (DEFAULT|MULTI|NIO_GROUP|GROUP|EVENT_GROUP,"execute"|"submit"|"schedule"|"scheduleAtFixedRate"|"scheduleWithFixedDelay")=>{
+                return self.channel_api(Member::new(EXECUTOR,m.name,m.descriptor),self.field(this,"loop"),args)
+            }
+            (CLIENT|SERVER|BOOTSTRAP,"<init>")=>{self.channel_options(this,"option")?;Null}
+            (CLIENT|SERVER|BOOTSTRAP,"channelFactory"|"channel")=>{
+                let factory=if m.name=="channel"{
+                    let factory=self.new_object(REFLECT)?;
+                    self.put(factory,"type",first()?)?;
+                    factory
+                }else{first()?};
+                self.put(this,"factory",factory)?;
+                this
+            }
+            (REFLECT,"<init>")=>{self.put(this,"type",first()?)?;Null}
+            (REFLECT,"newChannel")=>self.create_channel(this)?,
+            (CLIENT|SERVER|BOOTSTRAP,"localAddress")|(CLIENT,"remoteAddress")=>{
+                let address=self.bootstrap_address(this,args)?;
+                self.put(this,m.name,address)?;
+                this
+            }
+            (CLIENT|SERVER|BOOTSTRAP,"group"|"handler"|"childHandler")=>{
+                self.put(this,m.name,first()?)?;
+                if m.name=="group"{self.put(this,"childGroup",args.last().copied().unwrap_or(Null))?;}
+                this
+            }
+            (CLIENT|SERVER|BOOTSTRAP,"option"|"childOption")=>{
+                let options=self.channel_options(this,m.name)?;
+                self.map_put(options,first()?,arg(args,1)?)?;
+                this
+            }
+            (CLIENT|SERVER|BOOTSTRAP,"register")=>self.register_server(this)?,
+            (CLIENT|SERVER|BOOTSTRAP,"bind")=>{
+                let address=self.bootstrap_address(this,args)?;
+                let future=self.register_server(this)?;
+                let socket=self.field(future,"channel");
+                self.virtual_call(socket,"bind","(Ljava/net/SocketAddress;)Lio/netty/channel/ChannelFuture;",&[address])?
+            }
+            (CLIENT,"connect")=>self.connect_local(this,args)?,
+            (LOCAL_SERVER|super::local::CHANNEL,"<init>")=>{
+                if let Some(&parent)=args.first(){self.put(this,"parent",parent)?;}
+                let pipeline=self.new_object(datagram::DEFAULT_PIPELINE)?;
+                self.transport_channel(this,pipeline)?;
+                self.object_mut(this)?.data=Data::Id(self.id(pipeline)?);
+                Null
+            }
+            (CHANNEL|LOCAL_SERVER|super::local::CHANNEL|datagram::NIO|datagram::DATAGRAM,"parent")=>self.field(this,"parent"),
+            (CHANNEL|LOCAL_SERVER|super::local::CHANNEL|datagram::NIO|datagram::DATAGRAM,"isRegistered")=>self.field(this,"registered").truth().into(),
+            (CHANNEL|LOCAL_SERVER|super::local::CHANNEL|datagram::NIO|datagram::DATAGRAM,"config")=>{
+                let config=self.field(this,"config");
+                if config!=Null{config}else{
+                    let config=self.new_object(if self.vm.heap.class(this)?==datagram::NIO{UDP_CONFIG}else{DEFAULT_CONFIG})?;
+                    self.put(config,"channel",this)?;
+                    self.put(this,"config",config)?;
+                    config
+                }
+            }
+            (DEFAULT_CONFIG,"<init>")=>{self.put(this,"channel",first()?)?;Null}
+            (DEFAULT_CONFIG,"validate")=>{
+                self.virtual_call(first()?,"validate","(Ljava/lang/Object;)V",&[arg(args,1)?])?;
+                Null
+            }
+            (DEFAULT_CONFIG|CONFIG|UDP_CONFIG,"getAllocator")=>{
+                let allocator=self.field(this,"ALLOCATOR");
+                if allocator==Null{self.named("io/netty/buffer/PooledByteBufAllocator","DEFAULT")?}else{allocator}
+            }
+            (DEFAULT_CONFIG|CONFIG|UDP_CONFIG,"isAutoRead")=>(self.field(this,"AUTO_READ")!=Value::Int(0)).into(),
+            (DEFAULT_CONFIG|CONFIG|UDP_CONFIG,"setAutoRead")=>{self.auto_read(this,first()?)?;this}
+            (UDP_CONFIG,"isBroadcast")=>self.field(this,"SO_BROADCAST").truth().into(),
+            (DEFAULT_CONFIG|CONFIG|UDP_CONFIG,"getOptions")=>self.channel_options(this,"options")?,
+            (DEFAULT_CONFIG|CONFIG|UDP_CONFIG,"setOption"|"getOption")=>{
+                let option=first()?;
+                let name=self.text(option)?.to_owned();
+                let supported=matches!(name.as_str(),"AUTO_READ"|"ALLOCATOR")||
+                    datagram::OPTIONS.contains(&name.as_str())&&self.vm.heap.class(this)?==UDP_CONFIG;
+                if m.name=="setOption"{
+                    if supported{
+                        let value=arg(args,1)?;
+                        if value==Null{return Err(Fault::null());}
+                        let setting=if name=="ALLOCATOR"{value}else{self.field(value,"value")};
+                        if datagram::OPTIONS.contains(&name.as_str()){self.update_datagram_option(this,&name,setting)?;}
+                        if name=="AUTO_READ"{self.auto_read(this,setting)?;}else{self.put(this,&name,setting)?;}
+                        let options=self.channel_options(this,"options")?;
+                        self.map_put(options,option,value)?;
+                    }
+                    supported.into()
+                }else{
+                    let options=self.channel_options(this,"options")?;
+                    self.pairs(options)?.iter().find(|(key,_)|*key==option).map_or(Null,|(_,v)|*v)
+                }
+            }
+            (NIO_OPTION,"of")=>self.named(NIO_OPTION,&self.text(first()?)?.to_owned())?,
+            (OPTION,"valueOf"|"newInstance")=>{
+                let key=if args.len()==2{format!("{}#{}",self.text(first()?)?.replace('/',"."),self.text(args[1])?)}
+                    else{self.text(first()?)?.to_owned()};
+                self.named(OPTION,&key)?
+            }
+            (OPTION|NIO_OPTION,"name"|"toString")=>self.string(self.text(this)?.to_owned())?,
+            (OPTION|NIO_OPTION,"validate")=>{if first()?==Null{return Err(Fault::null());}Null}
+            _=>return Ok(None)
+        };
+        Ok(Some(result))
+    }
+}
