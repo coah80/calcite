@@ -31,7 +31,7 @@ impl Game {
     }
 
     fn handled_on_arrival(&self, event: &Event) -> bool {
-        if matches!(event, Event::ProfileFetched { .. } | Event::ProfileNamed { .. }) {
+        if matches!(event, Event::Channel(_)|Event::Status(_)|Event::ProfileFetched { .. } | Event::ProfileNamed { .. }) {
             return true;
         }
         let Event::Play { id, packet } = event else {
@@ -54,18 +54,39 @@ impl Game {
     fn handle(&mut self, event: Event) {
         let now = self.shared.millis(Moment::now());
         match event {
+            Event::Channel(request)=>{
+                let crate::connection::PacketRequest{channel,inbound,packets,reply}=*request;
+                if !reply.is_closed(){
+                    let data=self.with_plugins(|plugins,game|{
+                        if !channel.initialized()&&!plugins.open_channel(game,channel.clone()){return None;}
+                        plugins.intercept_packets(game,&channel,inbound,packets)
+                    });
+                    let _=reply.send(data);
+                }
+            }
+            Event::ChannelClosed(channel)=>{
+                self.with_plugins(|plugins,game|plugins.close_channel(game,&channel));
+            }
+            Event::Status(request)=>{
+                if !request.reply.is_closed(){
+                    let reply=self.build_status(Some(&request.query));
+                    let _=request.reply.send(reply);
+                }
+            }
             Event::LoginStarted {
                 id,
                 address,
                 commands,
                 link,
                 transferred,
+                hostname,
             } => {
                 self.peers.insert(
                     id,
                     Peer {
                         address,
                         transferred,
+                        hostname,
                         commands,
                         link,
                         rate: Default::default(),
@@ -121,7 +142,14 @@ impl Game {
                     Reply::Join(joining) => self.join(id, *joining, now),
                 }
             }
-            Event::Play { id, packet } => {
+            Event::Play { id, mut packet } => {
+                if self.plugins.is_some()&&self.before_player_action(id,&mut packet){return;}
+                if let Serverbound::CustomPayload(payload) = &packet {
+                    self.receive_plugin_message(id, payload);
+                    if matches!(payload, calcite_protocol::custom_payload::Payload::Plugin { .. }) { return; }
+                }
+                let menu = self.before_menu_packet(id, &packet);
+                if matches!(menu, calcite_plugins::MenuAction::Cancel) { return; }
                 self.sync_vehicle_movement(id);
                 let obstacles = self.disk_obstacles(id);
                 let colliders = match &packet {
@@ -160,6 +188,7 @@ impl Game {
                 });
                 player.set_colliders(Vec::new());
                 player.set_store_facts(StoreFacts::default());
+                self.after_menu_packet(menu);
                 match handled {
                     Handled::Moved(delta) => self.player_moved(id, delta, &mut others),
                     Handled::Done | Handled::Kicked(_) => self.flush_signals(id),

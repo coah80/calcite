@@ -132,6 +132,7 @@ impl Entities {
     }
 
     fn save_with_passengers(&self, entity: &Entity) -> Option<Compound> {
+        if !entity.persistent { return None; }
         self.save_passengers(entity, self.save_seated(entity, true, None)?)
     }
 
@@ -233,6 +234,9 @@ impl Entity {
         }
         if let Some(data) = self.custom_compound().filter(|data| !data.is_empty() && fields.wants("data")) {
             put("data", Tag::Compound(data.clone()));
+        }
+        if let Some(values) = self.plugin_values.as_deref().filter(|_| fields.wants(calcite_world::PLUGIN_VALUES)) {
+            put(calcite_world::PLUGIN_VALUES, Tag::Compound(values.clone()));
         }
         if !fields.wants_beyond_base() {
             return Some(tag);

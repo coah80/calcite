@@ -4,7 +4,7 @@ use calcite_protocol::play;
 
 use super::super::play::{Grounds, SPECTATOR, Scores};
 use super::super::text::Text;
-use super::super::{Game, Listener, send};
+use super::super::{Game, Listener};
 use super::arguments::{GAME_MODES, entity, game_mode};
 use super::message::CommandError;
 use super::source::{CommandSource, Origin};
@@ -106,6 +106,13 @@ impl Game {
     }
 
     pub(in crate::game) fn set_game_mode(&mut self, id: ConnectionId, mode: u8) -> bool {
+        if self.plugins.is_some() && let Some(player) = self.player(id) {
+            if player.game_mode == mode { return false; }
+            let uuid = player.profile.id;
+            if self.with_plugins(|plugins, game| plugins.cancel_mode_change(game, uuid, GAME_MODES[usize::from(mode)])) {
+                return false;
+            }
+        }
         let Some(peer) = self.peers.get_mut(&id) else {
             return false;
         };
@@ -117,9 +124,7 @@ impl Game {
             return false;
         }
         let packet = play::player_info_game_mode(player.profile.id, i32::from(mode));
-        for (other, _) in self.in_game() {
-            send(&self.peers[&other].commands, packet.clone());
-        }
+        self.broadcast(&packet);
         if let Some(level) = self.player(id).map(|player| player.level_index()) {
             self.update_sleepers(level);
         }

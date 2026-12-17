@@ -1,0 +1,180 @@
+use sha2::Digest;
+
+use crate::vm::{Data,Execution,Fault,Member,Result,Value};
+use super::arg;
+
+const FUNCTION:&str="com/google/common/hash/HashFunction";
+const HASH:&str="com/google/common/hash/HashCode";
+const HASHER:&str="com/google/common/hash/Hasher";
+const DIGEST:&str="java/security/MessageDigest";
+const HEX:&str="java/util/HexFormat";
+
+pub(super) fn bytes(algorithm:&str,input:&[u8])->Result<Vec<u8>>{
+    Ok(match algorithm.to_ascii_lowercase().replace('-',"").as_str(){
+        "crc32c"=>calcite_java_core::crc32c::hash(input).to_le_bytes().to_vec(),
+        "crc32"=>crc32fast::hash(input).to_le_bytes().to_vec(),
+        "sha"|"sha1"=>sha1::Sha1::digest(input).to_vec(),
+        "sha224"=>sha2::Sha224::digest(input).to_vec(),
+        "sha256"=>sha2::Sha256::digest(input).to_vec(),
+        "sha384"=>sha2::Sha384::digest(input).to_vec(),
+        "sha512"=>sha2::Sha512::digest(input).to_vec(),
+        "md5"=>{
+            use md5::Digest as _;
+            md5::Md5::digest(input).to_vec()
+        }
+        _=>return Err(Fault::new("java/security/NoSuchAlgorithmException",algorithm)),
+    })
+}
+
+pub(super) fn hex(input:&[u8])->String{
+    const DIGITS:&[u8;16]=b"0123456789abcdef";
+    let mut out=String::with_capacity(input.len()*2);
+    for &b in input{
+        out.push(DIGITS[(b>>4) as usize] as char);
+        out.push(DIGITS[(b&15) as usize] as char);
+    }
+    out
+}
+
+impl Execution<'_>{
+    pub(super) fn update_digest(&mut self,digest:Value,bytes:&[u8])->Result<()>{
+        self.vm.heap.reserve(bytes.len())?;
+        let Data::Bytes(buffer)=&mut self.object_mut(digest)?.data else{return Err(Fault::null());};
+        if buffer.len().saturating_add(bytes.len())>crate::archive::MAX_ENTRY{return Err(Fault::new("java/lang/OutOfMemoryError","digest buffer limit exceeded"));}
+        buffer.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    pub(super) fn hash_code(&mut self,func:Value,input:&[u8])->Result<Value>{
+        self.charge(input.len()/16)?;
+        let digest=bytes(self.text(func)?,input)?;
+        let code=self.allocate(HASH,Data::Text(hex(&digest)))?;
+        let array=self.allocate("[B",Data::Bytes(digest))?;
+        self.put(code,"bytes",array)?;
+        Ok(code)
+    }
+
+    pub(super) fn digests(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        use Value::{Null,Int};
+        let first=||arg(args,0);
+        let value=match (m.class,m.name){
+            ("com/google/common/hash/Hashing","crc32c"|"crc32"|"md5"|"sha1"|"sha256"|"sha384"|"sha512")=>self.named(FUNCTION,m.name)?,
+            (FUNCTION,"newHasher")|(DIGEST,"getInstance")=>{
+                let name=if this==Null{first()?}else{this};
+                bytes(self.text(name)?,&[])?;
+                let digest=self.allocate(if this==Null{DIGEST}else{HASHER},Data::Bytes(Vec::new()))?;
+                self.put(digest,"algorithm",name)?;
+                digest
+            }
+            (FUNCTION,"hashInt"|"hashLong"|"hashUnencodedChars")=>{
+                let bytes=if m.name=="hashUnencodedChars"{
+                    self.text(first()?)?.encode_utf16().flat_map(u16::to_le_bytes).collect()
+                }else{
+                    let mut bytes=super::binary::encode_number(&m.name[4..],first()?)?;
+                    bytes.reverse();
+                    bytes
+                };
+                self.hash_code(this,&bytes)?
+            }
+            (FUNCTION,"hashBytes")=>{
+                let input=self.digest_slice(args)?.to_vec();
+                self.hash_code(this,&input)?
+            }
+            (FUNCTION,"hashString")=>{
+                let input=super::charset::encode(self.text(first()?)?,self.text(arg(args,1)?)?)?;
+                self.hash_code(this,&input)?
+            }
+            (HASH,"asInt"|"asLong"|"padToLong")=>{
+                let bytes=self.bytes(self.field(this,"bytes"))?;
+                let need=if m.name=="asInt"{4}else{8};
+                if bytes.len()<need&&m.name!="padToLong"{return Err(Fault::new("java/lang/IllegalStateException","hash too short"));}
+                let mut raw=[0u8;8];
+                let n=bytes.len().min(need);
+                raw[..n].copy_from_slice(&bytes[..n]);
+                let value=i64::from_le_bytes(raw);
+                if need==4{Int(value as i32)}else{Value::Long(value)}
+            }
+            (HASH,"asBytes")=>self.allocate("[B",Data::Bytes(self.bytes(self.field(this,"bytes"))?.to_vec()))?,
+            (HASH,"bits")=>Int(self.text(this)?.len() as i32*4),
+            (FUNCTION,"bits")=>Int(bytes(self.text(this)?,&[])?.len() as i32*8),
+            (DIGEST,"getAlgorithm")=>self.field(this,"algorithm"),
+            (DIGEST,"getDigestLength")=>Int(bytes(self.text(self.field(this,"algorithm"))?,&[])?.len() as i32),
+            (DIGEST,"reset")=>{self.object_mut(this)?.data=Data::Bytes(Vec::new()); Null}
+            (DIGEST,"update"|"digest")|(HASHER,"putByte"|"putBytes"|"putBoolean"|"putChar"|"putShort"|"putInt"|"putLong"|"putFloat"|"putDouble"|"putString"|"putUnencodedChars"|"hash") if m.name!="digest"||args.len()<=1=>{
+                if let Some(&value)=args.first(){
+                    let data=match m.name{
+                        "putString"=>super::charset::encode(self.text(value)?,self.text(arg(args,1)?)?)?,
+                        "putUnencodedChars"=>self.text(value)?.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+                        "putBytes"|"update"|"digest"=>if let Int(n)=value{vec![n as u8]}else{self.digest_slice(args)?.to_vec()},
+                        _=>{
+                            let mut bytes=super::binary::encode_number(&m.name[3..],value)?;
+                            bytes.reverse();
+                            bytes
+                        }
+                    };
+                    self.update_digest(this,&data)?;
+                }
+                if matches!(m.name,"hash"|"digest"){
+                    let algorithm=self.field(this,"algorithm");
+                    let Data::Bytes(buffer)=&mut self.object_mut(this)?.data else{return Err(Fault::null())};
+                    let input=std::mem::take(buffer);
+                    if m.name=="hash"{self.hash_code(algorithm,&input)?}
+                    else{
+                        self.charge(input.len()/16)?;
+                        self.allocate("[B",Data::Bytes(bytes(self.text(algorithm)?,&input)?))?
+                    }
+                }else if m.result()=="V"{Null}else{this}
+            }
+            (HEX,"of"|"withLowerCase"|"withUpperCase")=>self.named(HEX,if m.name=="withUpperCase"{"upper"}else{"lower"})?,
+            (HEX,"formatHex") if args.len()==1=>{
+                let mut result=hex(self.bytes(first()?)?);
+                if self.text(this)?=="upper"{result.make_ascii_uppercase();}
+                self.string(result)?
+            }
+            _=>return Ok(None),
+        };
+        Ok(Some(value))
+    }
+
+    pub(super) fn checksum_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        let previous=self.field(this,"checksum").int().unwrap_or_default() as u32;
+        let next=match m.name{
+            "getValue"=>return Ok(Some(Value::Long(previous.into()))),
+            "reset"|"<init>"=>0,
+            "update"=>{
+                let mut byte=[0u8];
+                let mut buffer=None;
+                let slice=match arg(args,0)?{
+                    Value::Int(v)=>{byte[0]=v as u8;&byte[..]}
+                    value if m.descriptor.starts_with("(Ljava/nio/ByteBuffer;")=>{
+                        buffer=Some((value,self.field(value,"limit")));
+                        self.buffer_segment(value)?
+                    }
+                    _=>self.digest_slice(args)?,
+                };
+                let size=slice.len();
+                let next=if self.vm.heap.class(this)?=="java/util/zip/CRC32C"{
+                    calcite_java_core::crc32c::update(previous,slice)
+                }else{
+                    let mut hasher=crc32fast::Hasher::new_with_initial(previous);
+                    hasher.update(slice);
+                    hasher.finalize()
+                };
+                self.charge(size/16)?;
+                if let Some((value,end))=buffer{self.put(value,"position",end)?;}
+                next
+            }
+            _=>return Ok(None)
+        };
+        self.put(this,"checksum",Value::Int(next as i32))?;
+        Ok(Some(Value::Null))
+    }
+
+    pub(super) fn digest_slice(&self,args:&[Value])->Result<&[u8]>{
+        let input=self.bytes(arg(args,0)?)?;
+        if args.len()==1{return Ok(input);}
+        let start=arg(args,1)?.int()? as usize;
+        let count=arg(args,2)?.int()? as usize;
+        input.get(start..start.saturating_add(count)).ok_or_else(||Fault::new("java/lang/IndexOutOfBoundsException","invalid byte range"))
+    }
+}

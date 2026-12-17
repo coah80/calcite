@@ -340,7 +340,8 @@ pub fn particle_packet(particle: &ParticleEffect) -> Vec<u8> {
         override_limiter: false,
         position: particle.position,
         spread: particle.spread,
-        speed: particle.speed,
+        speed: [particle.speed; 3],
+        randomization: 0,
         count: particle.count,
         always_show: false,
     })
@@ -363,7 +364,7 @@ pub fn shown_trail_packet(trail: &TrailParticle, forced: bool) -> Vec<u8> {
     }
     particle.extend_from_slice(&trail.color.to_be_bytes());
     write_varint(&mut particle, trail.duration);
-    play::level_particles(&Particles { particle: &particle, override_limiter: forced, position: trail.position, spread: [0.0; 3], speed: 0.0, count: 1, always_show: forced })
+    play::level_particles(&Particles { particle: &particle, override_limiter: forced, position: trail.position, spread: [0.0; 3], speed: [0.0; 3], randomization: 0, count: 1, always_show: forced })
 }
 
 pub fn vibration_packet(vibration: &VibrationParticle) -> Vec<u8> {
@@ -389,7 +390,8 @@ pub fn vibration_packet(vibration: &VibrationParticle) -> Vec<u8> {
         override_limiter: false,
         position: vibration.position,
         spread: [0.0; 3],
-        speed: 0.0,
+        speed: [0.0; 3],
+        randomization: 0,
         count: 1,
         always_show: false,
     })

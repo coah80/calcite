@@ -98,6 +98,7 @@ fn to_location(
     };
     let facing = rotation.map(|rotation| rotation.rotation(source));
     let named = first_name(game, source, targets);
+    let mut affected=Vec::with_capacity(targets.len());
     for &target in targets {
         let Some(view) = game.view(target) else {
             continue;
@@ -106,16 +107,18 @@ fn to_location(
         let same_level = view.level() == source.level;
         let moved = Relatives::position(axes.map(|relative| relative && same_level));
         let relatives = Relatives::direction(axes).union(moved).union(turned);
-        perform(game, (target, source.level), position, relatives, facing.unwrap_or(current))?;
+        if !command_teleport(game,target,source.level,position,relatives,facing.unwrap_or(current))?{continue;}
+        affected.push(target);
         if let Some(look) = &look {
             look_at(game, target, source.anchor == Anchor::Eyes, look);
         }
     }
+    if affected.is_empty(){return Ok(0);}
     let coordinates = || position.map(|value| Tag::String(format_fixed(value, DECIMALS)));
     Ok(game.send_tracked(
         source,
-        targets,
-        |name| location_message("single", named.unwrap_or(name), coordinates()),
+        &affected,
+        |name| location_message("single", if targets.len()==1{named.unwrap_or(name)}else{name}, coordinates()),
         |count| location_message("multiple", Tag::Int(count), coordinates()),
     ))
 }
@@ -132,18 +135,20 @@ fn first_name(game: &Game, source: &CommandSource, targets: &[Target]) -> Option
 
 fn to_entity(game: &mut Game, context: &Ctx, targets: &[Target], destination: Target) -> Result<i32, CommandError> {
     let named = first_name(game, &context.source, targets);
+    let mut affected=Vec::with_capacity(targets.len());
     for &target in targets {
         let Some(view) = game.view(destination) else {
             continue;
         };
         let level = view.level();
         let (position, rotation) = (view.position(), view.rotation());
-        perform(game, (target, level), position, Relatives::NONE, rotation)?;
+        if command_teleport(game,target,level,position,Relatives::NONE,rotation)?{affected.push(target);}
     }
+    if affected.is_empty(){return Ok(0);}
     Ok(game.send_tracked(
         &context.source,
-        targets,
-        |subject| entity_message("single", named.unwrap_or(subject), &game.display_name_of(destination)),
+        &affected,
+        |subject| entity_message("single",if targets.len()==1{named.unwrap_or(subject)}else{subject}, &game.display_name_of(destination)),
         |count| entity_message("multiple", Tag::Int(count), &game.display_name_of(destination)),
     ))
 }
@@ -178,7 +183,17 @@ pub(super) fn look_at(game: &mut Game, target: Target, from_eyes: bool, look: &L
     }
 }
 
-fn perform(
+fn command_teleport(game:&mut Game,target:Target,world:usize,position:[f64;3],flags:Relatives,rotation:[f32;2])->Result<bool,CommandError>{
+    let location=calcite_plugins::Location{world,position,rotation};
+    let (to,flags)=if let Target::Player(id)=target{
+        let Some(destination)=game.plugin_destination(id,location,"COMMAND",flags)else{return Ok(false)};
+        destination
+    }else{(location,flags)};
+    perform(game,(target,to.world),to.position,flags,to.rotation)?;
+    Ok(true)
+}
+
+pub(in crate::game) fn perform(
     game: &mut Game,
     (target, level): (Target, usize),
     position: [f64; 3],

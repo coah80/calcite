@@ -151,6 +151,7 @@ impl Game {
             }
         }
         self.install_resources(loaded);
+        self.with_plugins(|plugins, game| plugins.server_load(game, true));
         true
     }
 }

@@ -80,11 +80,15 @@ impl OrbState {
         (state, data)
     }
 
+    pub fn set_value(&mut self,value:i32,data:&mut SynchedData){
+        self.value=value;
+        data.set(VALUE,EntityValue::Int(value));
+    }
+
     pub fn load(&mut self, input: &mut Input, data: &mut SynchedData) {
         self.health = i32::from(input.short_or("Health", DEFAULT_HEALTH as i16));
         self.age = i32::from(input.short_or("Age", 0));
-        self.value = i32::from(input.short_or("Value", 0));
-        data.set(VALUE, EntityValue::Int(self.value));
+        self.set_value(i32::from(input.short_or("Value",0)),data);
         self.count = input.read("Count", positive_int).unwrap_or(1);
     }
 }

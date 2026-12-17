@@ -30,6 +30,7 @@ impl PlayListener {
         let menu = self.menus.open.as_mut().unwrap_or(&mut self.menus.inventory);
         match menu.kind.slot(index).0 {
             Place::Result => menu.contents.result.as_mut(),
+            Place::Plugin(slot) => menu.contents.plugin[slot].item.as_mut(),
             Place::Craft(slot) => menu.contents.craft[slot].as_mut(),
             Place::Inventory(slot) => self.inventory.get_mut(slot),
             Place::Block(pos, slot) => {
@@ -51,6 +52,7 @@ impl PlayListener {
         let menu = self.menus.open.as_mut().unwrap_or(&mut self.menus.inventory);
         match menu.kind.slot(index).0 {
             Place::Result => menu.contents.result = stack,
+            Place::Plugin(slot) => menu.contents.plugin[slot].item = stack,
             Place::Craft(slot) => menu.contents.craft[slot] = stack,
             Place::Inventory(slot) => self.inventory.set(slot, stack),
             Place::Block(pos, slot) => acting.world_level_mut().set_container_item(pos, slot, stack),
@@ -133,6 +135,7 @@ impl PlayListener {
     }
 
     pub(super) fn may_place(&self, index: usize, stack: &ItemStack, acting: &Acting) -> bool {
+        if let Some(slot) = self.menus.active().contents.plugin.get(index) { return slot.place; }
         match self.rule(index) {
             Rule::Result | Rule::FurnaceResult | Rule::Product(_) | Rule::Preview | Rule::Trade => false,
             Rule::CrafterGrid(slot) => self.crafter_slot_enabled(acting, slot),
@@ -149,6 +152,7 @@ impl PlayListener {
     }
 
     pub(super) fn may_pickup(&self, acting: &Acting, index: usize) -> bool {
+        if let Some(slot) = self.menus.active().contents.plugin.get(index) { return slot.pickup; }
         if let Rule::Product(station) = self.rule(index) {
             return self.product_may_pickup(station);
         }
@@ -167,6 +171,7 @@ impl PlayListener {
     }
 
     pub(super) fn slot_max_stack_size(&self, index: usize, stack: &ItemStack) -> i32 {
+        if let Some(slot) = self.menus.active().contents.plugin.get(index) { return slot.limit.min(stack.max_stack_size()); }
         let container = match self.rule(index) {
             Rule::Armor(_) | Rule::Gear(_) => ARMOR_MAX_STACK_SIZE,
             Rule::Fuel if is_bucket(stack) => BUCKET_MAX_STACK_SIZE,

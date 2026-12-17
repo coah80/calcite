@@ -100,6 +100,14 @@ impl Abilities {
         }
     }
 
+    pub(super) fn allow_flight(&mut self,allowed:bool){
+        self.may_fly=allowed;
+        if !allowed{self.flying=false;}
+    }
+
+    pub(super) fn set_invulnerable(&mut self,value:bool){self.invulnerable=value;}
+    pub(super) fn set_flying_speed(&mut self,speed:f32){self.flying_speed=speed;}
+
     pub fn request_flying(&mut self, flying: bool) {
         self.flying = flying && self.may_fly;
     }
@@ -115,6 +123,17 @@ impl Abilities {
         .filter(|(set, _)| *set)
         .fold(0, |flags, (_, flag)| flags | flag);
         play::player_abilities(flags, self.flying_speed, self.walking_speed)
+    }
+}
+
+impl super::PlayListener {
+    pub(super) fn send_health(&mut self, commands: &Outbox) {
+        let mut health = self.health();
+        if self.health_scaled {
+            let maximum = self.max_health();
+            health = if maximum > 0.0 { (f64::from(health) / f64::from(maximum) * self.health_scale) as f32 } else { 0.0 };
+        }
+        self.vitals.send_health(commands, health, &self.food);
     }
 }
 
@@ -227,16 +246,22 @@ impl Vitals {
         Some(loudness * LEVEL_UP_VOLUME)
     }
 
+    pub(super) fn set_experience_progress(&mut self,progress:f32){
+        if progress!=self.experience_progress{
+            self.experience_progress=progress;
+            self.last_sent_experience=RESEND;
+        }
+    }
+
+    pub(super) fn set_experience_total(&mut self,total:i32){self.experience_total=total;}
+
     pub fn set_experience_points(&mut self, points: i32) -> bool {
         let limit = self.experience_needed() as f32;
         if points >= self.experience_needed() {
             return false;
         }
         let progress = (points as f32 / limit).java_clamp(0.0, (limit - 1.0) / limit);
-        if progress != self.experience_progress {
-            self.experience_progress = progress;
-            self.last_sent_experience = RESEND;
-        }
+        self.set_experience_progress(progress);
         true
     }
 
@@ -270,8 +295,7 @@ impl Vitals {
         )
     }
 
-    pub fn send_health(&mut self, commands: &Outbox, data: &EntityData, food: &Food) {
-        let health = data.health();
+    fn send_health(&mut self, commands: &Outbox, health: f32, food: &Food) {
         let saturation_zero = food.saturation() == 0.0;
         if health != self.last_sent_health
             || food.level() != self.last_sent_food

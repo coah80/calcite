@@ -84,7 +84,7 @@ const EQUIPMENT_SLOTS: [EquipmentSlot; 8] = [
     EquipmentSlot::Saddle,
 ];
 
-fn hash_for_sync(id: u16, value: &Value) -> Result<i32, String> {
+pub fn hash_for_sync(id: u16, value: &Value) -> Result<i32, String> {
     let component = components::component(id);
     if component.persistent {
         return Ok(hash::component(id, value));
@@ -231,20 +231,28 @@ impl ItemStack {
         patch::write(&stack.patch, false, out);
     }
 
-    pub fn read_untrusted(bytes: &[u8]) -> Result<Option<ItemStack>, DecodeError> {
-        let mut reader = Reader::new(bytes);
+    fn read_optional_inner(reader: &mut Reader, delimited: bool) -> Result<Option<ItemStack>, DecodeError> {
         let count = reader.varint()?;
         if count <= 0 {
-            reader.finish()?;
             return Ok(None);
         }
-        let item = read::item(&mut reader)?;
-        let patch = read::patch(&mut reader, false, true)?;
-        reader.finish()?;
+        let item = read::item(reader)?;
+        let patch = read::patch(reader, false, delimited)?;
         let stack = ItemStack::new(item, count, patch);
-        if stack.is_empty() {
+        Ok((!stack.is_empty()).then_some(stack))
+    }
+
+    pub fn read_optional(reader: &mut Reader) -> Result<Option<ItemStack>, DecodeError> {
+        Self::read_optional_inner(reader, false)
+    }
+
+    pub fn read_untrusted(bytes: &[u8]) -> Result<Option<ItemStack>, DecodeError> {
+        let mut reader = Reader::new(bytes);
+        let stack = Self::read_optional_inner(&mut reader, true)?;
+        reader.finish()?;
+        let Some(stack) = stack else {
             return Ok(None);
-        }
+        };
         if !decode(&Stored, &STACK, &stack.encode()).is_success() {
             return Err(DecodeError::BadNbt);
         }

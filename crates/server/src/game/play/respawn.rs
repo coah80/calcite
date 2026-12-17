@@ -15,7 +15,7 @@ use super::entity_data::EntityData;
 use super::equipment::Equipment;
 use super::food::Food;
 use super::inventory::Inventory;
-use super::join::spawn_position;
+use super::level_info::compass_packet;
 use super::level_info::{common_spawn_info, send_level_info, send_spawn_packet};
 use super::menu::Menus;
 use super::permissions::send_permission_level;
@@ -63,11 +63,21 @@ impl PlayListener {
         self.abilities.update_for(self.game_mode);
         send(commands, self.abilities.packet());
         self.attributes = self.attributes.respawned(rebirth.keep_all);
+        if self.health_scaled {
+            self.attributes.resend_max_health();
+        }
         let mut entity_data = EntityData::default();
         entity_data.set_client_options(&self.information);
         let max_health = self.attributes.value(MAX_HEALTH) as f32;
-        let kept_vitals = keep.then_some(&self.vitals);
+        let respawn=self.combat.respawn_state.take().filter(|_|!rebirth.keep_all);
+        let keep_level=respawn.map_or(keep,|state|state.keep_level);
+        let kept_vitals = keep_level.then_some(&self.vitals);
         self.vitals = Vitals::respawned(kept_vitals, max_health, self.entity_data.score(), &mut entity_data);
+        if !keep_level&&let Some(state)=respawn{
+            self.vitals.set_experience_levels(state.new_level.max(0));
+            self.vitals.set_experience_total(state.new_total.max(0));
+            if state.new_exp>0{self.vitals.give_experience_points(state.new_exp,&mut entity_data,self.timers.age);}
+        }
         if rebirth.keep_all {
             entity_data.set_health(self.entity_data.health().java_clamp(0.0, max_health));
         }
@@ -86,7 +96,7 @@ impl PlayListener {
             self.effects = Effects::default();
             self.portaling = Default::default();
         }
-        if !keep {
+        if !respawn.map_or(keep,|state|state.keep_inventory) {
             self.inventory = Inventory::load(None);
         }
         self.menus = Menus::new(&self.inventory, &shared.world.levels[rebirth.level]);
@@ -118,7 +128,7 @@ impl PlayListener {
         send_spawn_packet(commands, play::respawn(&spawn, kept), "respawn");
         self.movement.teleport_after_respawn(commands);
         let world = &shared.world;
-        send(commands, spawn_position(&world.respawn_data));
+        send(commands, compass_packet(world,self.compass_target));
         send(commands, play::change_difficulty(shared.difficulty(), world.data.difficulty_locked));
         let (progress, level, total) = self.vitals.experience();
         send(commands, play::set_experience(progress, level, total));
@@ -126,8 +136,8 @@ impl PlayListener {
             send(commands, packet);
         }
         send(commands, self.carried.post_effects_packet());
-        send_level_info(commands, shared, self.level);
-        send_permission_level(commands, self.entity_id, shared.players.op_level(self.profile.id));
+        send_level_info(commands, shared, self.level, self.player_time,self.player_rain,self.compass_target);
+        send_permission_level(commands, self.entity_id, shared.players.op_level(self.profile.id), &self.plugin_commands);
     }
 
     pub fn finish_respawn(&mut self, commands: &Outbox, shared: &Shared) {

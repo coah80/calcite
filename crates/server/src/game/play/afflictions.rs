@@ -240,7 +240,7 @@ impl PlayListener {
             }
             EffectKind::Poison => {
                 if self.entity_data.health() > 1.0 {
-                    self.hurt(&DamageSource::of(MAGIC.get()), 1.0, arena);
+                    self.hurt_from(&DamageSource::of(MAGIC.get()),1.,calcite_plugins::HitStyle::Poison,None,arena);
                 }
             }
             EffectKind::Wither => {

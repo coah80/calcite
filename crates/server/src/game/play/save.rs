@@ -20,7 +20,8 @@ const RESPAWN: &str = "respawn";
 const FORCED: &str = "forced";
 const SELECTED_ITEM: &str = "SelectedItem";
 const RAID_OMEN_POSITION: &str = "raid_omen_position";
-const RESPAWN_KEPT: [&str; 5] = [
+const RESPAWN_KEPT: [&str; 6] = [
+    calcite_world::PLUGIN_VALUES,
     "entered_nether_pos",
     "last_explosion_impact_pos",
     "locator_bar_icon",
@@ -113,6 +114,10 @@ impl Carried {
         });
     }
 
+    pub(super) fn clear_respawn(&mut self){
+        self.kept.remove(RESPAWN);
+    }
+
     pub fn set_respawn(&mut self, spawn: &Spawn, forced: bool) {
         let mut respawn = spawn.to_nbt();
         if forced {
@@ -163,15 +168,7 @@ impl Carried {
     }
 
     pub fn respawn_config(&self) -> Option<RespawnConfig> {
-        let respawn = self.kept.compound(RESPAWN)?;
-        let spawn = Spawn::from_nbt(respawn)?;
-        Some(RespawnConfig {
-            dimension: spawn.dimension,
-            position: [spawn.x, spawn.y, spawn.z],
-            yaw: spawn.yaw,
-            pitch: spawn.pitch,
-            forced: respawn.boolean(FORCED).unwrap_or(false),
-        })
+        saved_respawn(&self.kept)
     }
 
     pub fn seen_credits(&self) -> bool {
@@ -371,4 +368,16 @@ impl PlayListener {
             post_effects: &carried.post_effects,
         }
     }
+}
+
+pub(in crate::game) fn saved_respawn(kept:&Compound)->Option<RespawnConfig>{
+    let respawn = kept.compound(RESPAWN)?;
+    let spawn = Spawn::from_nbt(respawn)?;
+    Some(RespawnConfig {
+        dimension: spawn.dimension,
+        position: [spawn.x, spawn.y, spawn.z],
+        yaw: spawn.yaw,
+        pitch: spawn.pitch,
+        forced: respawn.boolean(FORCED).unwrap_or(false),
+    })
 }

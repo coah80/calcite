@@ -101,15 +101,7 @@ fn projectile_knockback(game: &Game, direct: Target, target: Target) -> Option<[
 
 fn hurt(game: &mut Game, target: Target, source: &DamageSource, amount: f32) -> Result<bool, CommandError> {
     match target {
-        Target::Player(id) => {
-            let mut others = Vec::new();
-            let hurt = game
-                .with_arena(id, &mut others, |player, arena| player.hurt(source, amount, arena))
-                .unwrap_or(false);
-            game.broadcast_from(id, &others);
-            game.flush_signals(id);
-            Ok(hurt)
-        }
+        Target::Player(id) => Ok(game.hurt_player(id,source,amount).unwrap_or(false)),
         Target::Entity(level, id) => game.trapping_loot(|game| game.hurt_member(level, Member::Entity(id), source, amount)).map_err(escaped),
     }
 }

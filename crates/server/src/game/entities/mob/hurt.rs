@@ -238,12 +238,22 @@ fn hurt_living(entity: &mut Entity, source: &DamageSource, amount: f32, place: &
     let silent = entity.silent();
     if dead_or_dying(entity) {
         if !check_totem_death_protection(entity, source, effects) {
-            if full {
+            let sound=if full{
                 let Entity { data, random, behavior, .. } = entity;
-                effects.extend(mob_mut(behavior).make_sound(data, random, position, Voice::Death));
-                effects.extend(secondary_hurt_sound(source, position.0, silent));
+                mob_mut(behavior).make_sound(data, random, position, Voice::Death)
+            }else{None};
+            if place.world.plugin_deaths&&super::zombie_villager::zombifying_killer(entity,source,place).is_none(){
+                let sound=match sound{
+                    Some(Effect::Sound(step,category))=>Some((step,category)),
+                    other=>{effects.extend(other);None}
+                };
+                effects.push(Effect::ReviewDeath(Box::new(source.clone()),sound));
+                if full{effects.extend(secondary_hurt_sound(source,position.0,silent));}
+            }else{
+                effects.extend(sound);
+                if full{effects.extend(secondary_hurt_sound(source, position.0, silent));}
+                die(entity, source, place, effects);
             }
-            die(entity, source, place, effects);
         }
     } else if full {
         if super::is_mob(entity) {

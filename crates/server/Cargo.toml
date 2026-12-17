@@ -7,6 +7,8 @@ publish.workspace = true
 build = "build/main.rs"
 
 [dependencies]
+calcite-http.workspace = true
+calcite-plugins.workspace = true
 calcite-ai.workspace = true
 calcite-data.workspace = true
 calcite-gamefiles.workspace = true
@@ -41,7 +43,7 @@ socket2.workspace = true
 calcite-allocator.workspace = true
 smallvec.workspace = true
 calcite-byte-compare.workspace = true
-calcite-console.workspace = true
+calcite-console = { workspace = true, optional = true }
 calcite-mark.workspace = true
 serde_json.workspace = true
 rsa.workspace = true
@@ -59,7 +61,7 @@ flate2.workspace = true
 fancy-regex.workspace = true
 
 [features]
-gui = ["dep:eframe", "dep:winit"]
+gui = ["dep:calcite-console", "dep:eframe", "dep:winit"]
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true

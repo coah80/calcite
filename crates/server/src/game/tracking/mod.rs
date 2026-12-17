@@ -24,7 +24,7 @@ use waypoints::Waypoints;
 
 pub(in crate::game) use waypoints::Transmitter;
 
-pub use entity::{Riding, Subject};
+pub use entity::{DirtyAttributes, Riding, Subject};
 
 const BLOCKS_PER_CHUNK: i32 = 16;
 const SECTION_SHIFT: i32 = 4;
@@ -165,6 +165,7 @@ impl Game {
     }
 
     pub(super) fn stop_tracking(&mut self, id: ConnectionId, player: &PlayListener) {
+        self.forget_visibility(player.entity_id());
         let living = crate::game::entities::mob::player_living(&self.player_glimpse(player));
         self.entities[player.level_index()].depart_player(player.entity_id(), living);
         let leaver = player.leaver(&self.scoreboard, &self.shared.settings.tracking.waypoint_style);
@@ -260,6 +261,7 @@ impl Game {
     }
 
     pub(super) fn stop_tracking_entity(&mut self, level: usize, id: i32) {
+        self.forget_visibility(id);
         let removed = self.sights[level].unpairing(id);
         for viewer in self.sights[level].untrack(id) {
             if let Some(peer) = self.peers.get(&viewer) {
@@ -398,7 +400,7 @@ impl Game {
         }
     }
 
-    fn update_player(&mut self, level: usize, entity: i32, viewer: ConnectionId) {
+    pub(super) fn update_player(&mut self, level: usize, entity: i32, viewer: ConnectionId) {
         let percentage = self.shared.properties.entity_broadcast_range_percentage;
         let Game { sights, peers, shared, entities, .. } = self;
         let Sightlines { entities: tracked_entities, seeing, .. } = &mut sights[level];
@@ -467,10 +469,12 @@ impl Game {
         };
         for (audience, packet) in changes {
             let packet = crate::messages::SharedPacket::new(packet);
-            for viewer in &tracked.seen_by {
-                send_shared(peers, *viewer, &packet);
+            if audience != Audience::SelfOnly {
+                for viewer in &tracked.seen_by {
+                    send_shared(peers, *viewer, &packet);
+                }
             }
-            if audience == Audience::TrackersAndSelf
+            if audience != Audience::Trackers
                 && let Owner::Player(owner) = tracked.owner
             {
                 send_shared(peers, owner, &packet);
@@ -562,7 +566,8 @@ fn refresh_sight(sight: &Sight, (level, entity, tracked): (usize, i32, &mut Trac
         Some(player) => shown_to(&player.live(), watcher),
         None => !watcher.removed,
     };
-    let visible = near && shown && sight.watching.tracks_chunk(chunk_of(position));
+    let visible = near && shown && !sight.watching.hidden_entities.contains(entity)
+        && sight.watching.tracks_chunk(chunk_of(position));
     let commands = sight.commands;
     match (visible, seen) {
         (true, false) => {

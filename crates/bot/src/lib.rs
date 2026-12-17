@@ -1,5 +1,6 @@
 mod client;
 pub mod encryption;
+pub mod session;
 
 pub use client::{Client, Event};
 

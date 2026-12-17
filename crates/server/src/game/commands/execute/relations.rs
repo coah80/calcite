@@ -61,11 +61,7 @@ fn target(game: &mut Game, context: &Ctx) -> Result<Sources, CommandError> {
 
 fn vehicle(game: &mut Game, context: &Ctx) -> Result<Sources, CommandError> {
     Ok(related(game, context, |game, target| {
-        let vehicle = match target {
-            Target::Entity(level, id) => game.entities[level].get(id).and_then(|entity| entity.vehicle).map(|vehicle| (level, vehicle)),
-            Target::Player(id) => game.player(id).and_then(|player| player.vehicle().map(|vehicle| (player.level_index(), vehicle))),
-        };
-        vehicle.map(|(level, vehicle)| Target::Entity(level, vehicle)).into_iter().collect()
+        super::super::vehicle_of(game, target).into_iter().collect()
     }))
 }
 

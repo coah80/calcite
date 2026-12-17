@@ -7,6 +7,7 @@ publish.workspace = true
 build = "build/main.rs"
 
 [dependencies]
+calcite-archive.workspace = true
 calcite-java.workspace = true
 calcite-random.workspace = true
 calcite-math.workspace = true

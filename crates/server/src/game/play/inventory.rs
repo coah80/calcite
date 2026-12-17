@@ -83,20 +83,29 @@ impl Inventory {
         }
     }
 
-    pub fn destroy_vanishing(&mut self) {
-        for slot in 0..MAIN_SLOTS + CONTAINER_EQUIPMENT.len() {
-            if self.get(slot).is_some_and(|stack| stack.has_enchantment_effect(PREVENT_EQUIPMENT_DROP)) {
-                self.set(slot, None);
-            }
-        }
+    pub(super) fn death_items(&self)->impl Iterator<Item=&ItemStack>{
+        self.main.iter().chain(EquipmentSlot::VALUES.into_iter().map(|slot|&self.equipment[slot as usize]))
+            .filter_map(Option::as_ref)
+            .filter(|stack|!stack.has_enchantment_effect(PREVENT_EQUIPMENT_DROP))
     }
 
-    pub fn take_death_drops(&mut self) -> Vec<ItemStack> {
-        let main = self.main.iter_mut().filter_map(Option::take);
-        let worn = EquipmentSlot::VALUES
-            .into_iter()
-            .filter_map(|slot| self.equipment[slot as usize].take());
-        main.chain(worn).collect()
+    pub(super) fn take_death_drops(&mut self)->Vec<ItemStack>{
+        let main=self.main.iter_mut().filter_map(Option::take);
+        let worn=EquipmentSlot::VALUES.into_iter().filter_map(|slot|self.equipment[slot as usize].take());
+        main.chain(worn).filter(|stack|!stack.has_enchantment_effect(PREVENT_EQUIPMENT_DROP)).collect()
+    }
+
+    pub(super) fn retain_death_items(&mut self,retained:&[calcite_plugins::Item]){
+        let mut keep=retained.to_vec();
+        for slot in self.main.iter_mut().chain(self.equipment.iter_mut()){
+            if let Some(value)=slot.as_ref().and_then(calcite_plugins::Item::from_stack)
+                &&let Some(i)=keep.iter().position(|item|*item==value){
+                keep.remove(i);
+            }else{*slot=None;}
+        }
+        for mut stack in keep.iter().filter_map(calcite_plugins::Item::stack){
+            self.add(&mut stack,false);
+        }
     }
 
     pub fn get(&self, slot: usize) -> Option<&ItemStack> {

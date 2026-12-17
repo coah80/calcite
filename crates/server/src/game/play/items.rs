@@ -13,7 +13,10 @@ impl PlayListener {
     }
 
     pub fn add_item(&mut self, stack: &mut ItemStack) -> bool {
-        let infinite = self.has_infinite_materials();
+        self.insert_item(stack, self.has_infinite_materials())
+    }
+
+    pub(in crate::game) fn insert_item(&mut self, stack: &mut ItemStack, infinite: bool) -> bool {
         self.inventory.add(stack, infinite)
     }
 

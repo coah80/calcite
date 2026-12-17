@@ -1,4 +1,4 @@
-use calcite_java::character::is_whitespace;
+use calcite_java_core::character::is_whitespace;
 
 use crate::Problem;
 

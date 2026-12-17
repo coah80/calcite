@@ -156,7 +156,7 @@ impl Game {
         let shoves = if knocks_back { Shoves { push: Some(STAB_KNOCKBACK), weapon: Some(weapon_knockback), direction } } else { Shoves { push: None, weapon: None, direction } };
         let total = if damages { base + magic_boost } else { 0.0 };
         let blow = match target {
-            Member::Player(connection) if damages => self.player_suffers(connection, |player, arena| player.take_blow(&source, total, (&shoves, true), arena)),
+            Member::Player(connection) if damages => self.apply_player_hit(connection,&source,Some(total),calcite_plugins::HitStyle::Normal,None,|player,arena,input|player.take_blow(&source,input, (&shoves, true), arena)),
             Member::Player(connection) => self.player_suffers(connection, |player, arena| player.take_shoves((&shoves, &source), arena)),
             Member::Entity(id) => self.stab_entity(level, id, (&source, total, damages), (&shoves, true), living),
         };
@@ -190,6 +190,7 @@ impl Game {
     }
 
     pub(super) fn stab_entity(&mut self, level: usize, target: i32, (source, damage, damages): (&DamageSource, f32, bool), (shoves, pushes_objects): (&Shoves, bool), living: bool) -> Option<Blow> {
+        let damage=if damages{self.entity_hit(level,target,source,damage,calcite_plugins::HitStyle::Normal)?}else{damage};
         if let Some(part) = self.entities[level].dragon_part(target) {
             let mut blow = self.stab_part(level, &part, (source, damage, damages));
             blow.pushes = pushing(&self.with_struck(level, Member::Entity(target), (source, shoves.reads_loot()), |struck, random| shoves.resolve(struck, random)).unwrap_or_default());

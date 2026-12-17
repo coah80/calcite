@@ -152,14 +152,7 @@ fn fast_inv_sqrt(value: f64) -> f64 {
     estimate * (1.5 - half * estimate * estimate)
 }
 
-pub fn floor(value: f64) -> i32 {
-    let truncated = value as i32;
-    if value < f64::from(truncated) {
-        truncated - 1
-    } else {
-        truncated
-    }
-}
+pub use calcite_java_core::number::floor;
 
 pub fn pack_degrees(angle: f32) -> i8 {
     floor(f64::from(angle * 256.0 / 360.0)) as i8

@@ -127,6 +127,12 @@ impl Game {
             return;
         }
         let base_damage = player.attack_damage();
+        if self.shared.combat_hooks.attack {
+            let (id,uuid,will_attack)=(player.uuid(),entity.uuid,attackable(entity));
+            if self.with_plugins(|vm,server|vm.pre_attack(server,id,uuid,will_attack))
+                || self.player(origin).is_none_or(|p|p.level_index()!=level)
+                || self.entities[level].visible(target).is_none_or(|entity|entity.uuid!=uuid) {return;}
+        }
         if knotted && self.attack_knot(origin, level, target) {
             return;
         }
@@ -267,9 +273,10 @@ impl Game {
             self.attack_sound(level, swing.position, KNOCKBACK_SOUND);
         }
         let shoves = Shoves { push: None, weapon: Some(swing.knockback), direction: swing_direction(swing.yaw) };
+        let style=if swing.critical{calcite_plugins::HitStyle::Critical}else{calcite_plugins::HitStyle::Normal};
         let blow = match victim {
-            Member::Player(connection) => self.player_suffers(connection, |player, arena| player.take_blow(source, swing.damage, (&shoves, false), arena)),
-            Member::Entity(_) => self.strike_attacked(level, target, (source, swing.damage), &shoves, living),
+            Member::Player(connection) => self.apply_player_hit(connection,source,Some(swing.damage),style,None,|player, arena,input| player.take_blow(source, input, (&shoves, false), arena)),
+            Member::Entity(_) => self.entity_hit(level,target,source,swing.damage,style).and_then(|damage|self.strike_attacked(level,target,(source,damage),&shoves,living)),
         };
         let Some(blow) = blow else {
             return;

@@ -1,0 +1,13 @@
+[package]
+name = "calcite-database"
+description = "SQLite storage for Calcite plugins"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+turso_core.workspace = true
+turso_parser.workspace = true
+
+[lints]
+workspace = true

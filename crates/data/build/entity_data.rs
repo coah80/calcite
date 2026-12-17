@@ -79,10 +79,11 @@ pub fn generate(out_dir: &Path, out: &mut String) {
             let name = constant(owner, field);
             let index = *ids.entry(name.clone()).or_insert(position as u64);
             assert_eq!(index, position as u64, "{name} has one index in every entity type");
-            serializers.insert(text("serializer_name").to_owned(), serializer);
+            let serializer_name = text("serializer_name");
+            serializers.insert(serializer_name.to_owned(), serializer);
             write!(
                 rendered,
-                "EntityDataSlot {{ owner: {owner:?}, field: {field:?}, serializer: {serializer}, default: {} }},",
+                "EntityDataSlot {{ owner: {owner:?}, field: {field:?}, serializer: {serializer}, serializer_name: {serializer_name:?}, default: {} }},",
                 default(text("serializer_name"), text("default"))
             )
             .expect("writing to a string");

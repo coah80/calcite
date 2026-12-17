@@ -103,6 +103,9 @@ impl Game {
                     discarded = true;
                     self.discard_entity(level, id);
                 }
+                Effect::ReviewDeath(source,sound)=>{
+                    self.queue_death(crate::game::plugins::PendingDeath::Mob(level,id,source,sound));
+                }
                 Effect::Die => {
                     discarded = true;
                     self.remove_killed(level, id);
@@ -407,8 +410,9 @@ impl Game {
 
     pub(in crate::game) fn hurt_member(&mut self, level: usize, member: Member, damage: &DamageSource, amount: f32) -> bool {
         match member {
-            Member::Player(connection) => self.player_suffers(connection, |player, arena| player.hurt(damage, amount, arena)).unwrap_or(false),
+            Member::Player(connection) => self.hurt_player(connection, damage, amount).unwrap_or(false),
             Member::Entity(id) => {
+                let Some(amount)=self.entity_hit(level,id,damage,amount,calcite_plugins::HitStyle::Normal)else{return false};
                 if let Some(hurt) = self.hurt_ported(level, id, damage, amount) {
                     return hurt;
                 }
@@ -427,7 +431,7 @@ impl Game {
 
     pub(in crate::game) fn hurt_ported(&mut self, level: usize, id: i32, damage: &DamageSource, amount: f32) -> Option<bool> {
         self.hurt_dragon_part(level, id, damage, amount)
-            .or_else(|| self.hurt_mob(level, id, damage, amount))
+            .or_else(|| self.hurt_mob_approved(level, id, damage, amount))
             .or_else(|| self.hurt_frame(level, id, damage))
             .or_else(|| self.hurt_knot(level, id, damage))
             .or_else(|| self.hurt_vehicle(level, id, damage, amount))
@@ -493,6 +497,11 @@ impl Game {
     }
 
     pub(in crate::game) fn hurt_mob(&mut self, level: usize, id: i32, source: &DamageSource, amount: f32) -> Option<bool> {
+        let Some(amount)=self.entity_hit(level,id,source,amount,calcite_plugins::HitStyle::Normal)else{return Some(false)};
+        self.hurt_mob_approved(level,id,source,amount)
+    }
+
+    fn hurt_mob_approved(&mut self,level:usize,id:i32,source:&DamageSource,amount:f32)->Option<bool>{
         let Some(detailed) = self.with_drop_facts(source) else {
             return self.affect_mob(level, id, |entity, place, effects| mob::hurt(entity, source, amount, place, effects));
         };
@@ -592,8 +601,15 @@ impl Game {
     }
 
     fn drop_death_loot(&mut self, level: usize, loot: &DeathLoot) -> Result<usize, Escaped> {
+        let drops=self.roll_death_loot(level,loot)?;
+        let count=drops.len();
+        for stack in drops{self.spawn_at_location(level,stack,loot.position);}
+        Ok(count)
+    }
+
+    pub(in crate::game) fn roll_death_loot(&mut self,level:usize,loot:&DeathLoot)->Result<Vec<ItemStack>,Escaped>{
         let Some(table) = loot_table(&loot.table) else {
-            return Ok(0);
+            return Ok(Vec::new());
         };
         let facts = |uuid: Option<u128>| uuid.and_then(|uuid| self.uuid_facts(level, uuid));
         let attacking_player = facts(loot.attacking_player);
@@ -606,12 +622,7 @@ impl Game {
             damage_type: Some(loot.damage_type),
             ..EntityParams::default()
         };
-        let drops = self.roll_entity_table(level, &table, loot.seed, loot.position, None, &params)?;
-        let count = drops.len();
-        for stack in drops {
-            self.spawn_at_location(level, stack, loot.position);
-        }
-        Ok(count)
+        self.roll_entity_table(level,&table,loot.seed,loot.position,None,&params)
     }
 
     pub(in crate::game) fn roll_entity_table(

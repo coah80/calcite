@@ -7,7 +7,6 @@ publish.workspace = true
 
 [dependencies]
 calcite-math.workspace = true
-calcite-brigadier.workspace = true
 calcite-codec.workspace = true
 calcite-data.workspace = true
 calcite-java.workspace = true

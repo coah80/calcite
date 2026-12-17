@@ -1,10 +1,13 @@
 mod compare;
 mod display;
-mod mutf8;
+use calcite_java_core::mutf8;
 mod quote;
 mod read;
 mod tag;
 mod values;
+mod json;
+pub use json::json_to_tag;
+pub mod text;
 mod write;
 
 pub use compare::{compounds_match, tags_match};

@@ -1,7 +1,6 @@
 use calcite_data::data_serializers;
 use calcite_data::data_serializers::{BLOCK_STATE, OPTIONAL_COMPONENT};
 use calcite_data::{DataDefault, entity_data_layout, registry};
-use calcite_brigadier::StringReader;
 use calcite_items::{ItemStack, Patch, Stored, Value, component_id, decode_component, wire_component_bytes};
 use calcite_protocol::play::{self, EntityValue};
 
@@ -256,10 +255,6 @@ pub fn default_stack(name: &str) -> Option<ItemStack> {
     Some(ItemStack::new(item as u32, 1, Patch::default()))
 }
 
-fn parse_snbt(text: &str) -> Option<calcite_nbt::Tag> {
-    calcite_snbt::parse::<calcite_snbt::Problem>(&mut StringReader::new(text)).ok()
-}
-
 pub fn profile_component() -> u16 {
     component_id(PROFILE_COMPONENT).expect("vanilla has the profile component")
 }
@@ -298,7 +293,7 @@ fn default_value(serializer: u8, default: DataDefault) -> Option<EntityValue> {
         DataDefault::Floats4(values) => EntityValue::Floats4(wire, values),
         DataDefault::Text(text) if serializer == data_serializers::STRING => EntityValue::Text(wire, text.to_owned()),
         DataDefault::Text(text) if serializer == data_serializers::COMPONENT => EntityValue::Component(wire, calcite_nbt::Tag::String(text.to_owned())),
-        DataDefault::Component(snbt) if serializer == OPTIONAL_COMPONENT => EntityValue::Name(Some(parse_snbt(snbt)?)),
+        DataDefault::Component(snbt) if serializer == OPTIONAL_COMPONENT => EntityValue::Name(Some(calcite_snbt::parse_snbt(snbt).ok()?)),
         DataDefault::Opaque(_) if serializer == data_serializers::RESOLVABLE_PROFILE => profile_value(&empty_profile()),
         DataDefault::Long(value) => super::wire_values::long_value(value),
         DataDefault::Text(_)

@@ -69,7 +69,8 @@ fn send_particles(game: &mut Game, context: &Ctx, mode: Mode, viewers: Viewers) 
         override_limiter: mode == Mode::Force,
         position: at,
         spread: spread.map(|value| value as f32),
-        speed,
+        speed: [speed; 3],
+        randomization: 0,
         count,
         always_show: false,
     });

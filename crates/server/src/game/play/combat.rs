@@ -293,6 +293,7 @@ pub struct Combat {
     pub last_death: Option<DeathPlace>,
     pub tracker: CombatTracker,
     pub experience_consumed: bool,
+    pub respawn_state: Option<calcite_plugins::RespawnState>,
 }
 
 fn uuid_of(tag: Option<&Tag>) -> Option<u128> {
@@ -342,6 +343,7 @@ impl Combat {
             last_death,
             tracker: CombatTracker::default(),
             experience_consumed: false,
+            respawn_state: None,
         }
     }
 

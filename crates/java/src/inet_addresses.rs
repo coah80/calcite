@@ -1,4 +1,4 @@
-use crate::character::hex_digit;
+use crate::character;
 
 const DOT: u16 = b'.' as u16;
 const COLON: u16 = b':' as u16;
@@ -18,7 +18,7 @@ pub fn is_inet_address(text: &str) -> bool {
 }
 
 fn digit(unit: u16, radix: u32) -> Option<u32> {
-    hex_digit(unit).filter(|&value| value < radix)
+    character::digit(char::from_u32(u32::from(unit))?, radix)
 }
 
 fn ip_string_to_bytes(text: &[u16]) -> Option<Vec<u8>> {

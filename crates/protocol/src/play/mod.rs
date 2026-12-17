@@ -4,6 +4,7 @@ mod border;
 mod boss_events;
 mod chat;
 mod combat;
+mod commands;
 mod clicks;
 mod container;
 mod debug;
@@ -64,6 +65,7 @@ pub use game_master::*;
 pub use input::*;
 pub use interaction::*;
 pub use join::*;
+pub use commands::{CommandChanges,commands,plugin_commands,root_commands};
 pub use maps::*;
 pub use particles::*;
 pub use recipes::*;
@@ -345,6 +347,11 @@ impl Serverbound {
     }
 }
 
+pub fn plugin_message(channel: &str, data: &[u8]) -> Result<Vec<u8>, EncodeError> {
+    let mut packet = PacketWriter::new(clientbound::CUSTOM_PAYLOAD);
+    Ok(packet.utf(channel, MAX_STRING)?.bytes(data).finish())
+}
+
 pub fn pong_response(time: i64) -> Vec<u8> {
     PacketWriter::new(clientbound::PONG_RESPONSE).i64(time).finish()
 }
@@ -422,6 +429,7 @@ pub fn set_time(game_time: i64, clocks: &[ClockUpdate]) -> Vec<u8> {
     packet.finish()
 }
 
+#[derive(Clone, Copy)]
 pub struct ClockUpdate {
     pub id: i32,
     pub total_ticks: i64,

@@ -27,6 +27,15 @@ impl PlayListener {
         self.movement.body.push(impulse);
     }
 
+    pub fn velocity(&self) -> [f64; 3] {
+        self.movement.body.delta
+    }
+
+    pub fn set_velocity(&mut self, delta: [f64; 3]) {
+        self.movement.body.delta = delta;
+        self.sync_velocity();
+    }
+
     pub fn sync_velocity(&mut self) {
         self.combat.sync_velocity = true;
     }

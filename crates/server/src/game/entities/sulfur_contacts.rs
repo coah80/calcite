@@ -59,7 +59,7 @@ impl Game {
             };
             match victim {
                 Member::Player(connection) => {
-                    self.player_suffers(connection, |player, arena| player.hurt(&source, amount, arena));
+                    self.hurt_player(connection, &source, amount);
                 }
                 Member::Entity(_) => {
                     self.hurt_member(level, victim, &source, amount);

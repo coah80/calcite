@@ -107,7 +107,7 @@ impl Menu {
         changes
     }
 
-    fn content_packets(&mut self, holders: &Holders) -> Vec<Vec<u8>> {
+    pub(super) fn content_packets(&mut self, holders: &Holders) -> Vec<Vec<u8>> {
         let mut packets = vec![self.content_packet(holders)];
         let current = data(self.kind, &self.contents, holders);
         if current.len() == self.remote_data.len() {

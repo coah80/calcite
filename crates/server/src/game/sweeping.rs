@@ -76,20 +76,20 @@ impl Game {
             };
             let damage = damage * sweep.strength;
             let hurt = match member {
-                Member::Player(connection) => self.player_suffers(connection, |player, arena| {
-                    let hurt = player.hurt(source, damage, arena);
+                Member::Player(connection) => self.apply_player_hit(connection,source,Some(damage),calcite_plugins::HitStyle::Sweep,None,|player,arena,input|{
+                let hurt = player.receive_hit(source,input,arena);
                     if hurt {
                         player.shove(SWEEP_KNOCKBACK as f32, (f64::from(sin), f64::from(-cos)));
                     }
                     hurt
                 }),
-                Member::Entity(id) => self.affect_mob(level, id, |entity, place, effects| {
+                Member::Entity(id) => self.entity_hit(level,id,source,damage,calcite_plugins::HitStyle::Sweep).and_then(|damage|self.affect_mob(level, id, |entity, place, effects| {
                     let hurt = mob::hurt(entity, source, damage, place, effects);
                     if hurt && mob::state(entity).is_some() {
                         mob::knock_back(entity, source, (SWEEP_KNOCKBACK, f64::from(sin), f64::from(-cos)), (damage, false), effects);
                     }
                     hurt
-                }),
+                })),
             };
             if hurt == Some(true) {
                 self.post_attack_effects(level, member, source);

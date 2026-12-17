@@ -1,4 +1,6 @@
 mod bounds;
+mod position;
+pub use position::{pack_block_position,unpack_block_position};
 mod attributes;
 mod block_rules;
 mod block_transformers;
@@ -55,7 +57,7 @@ mod villagers;
 
 pub use name_hash::{NameHasher, NameMap};
 pub use bounds::{DoubleBounds, IntBounds};
-pub use attributes::{AttributeDefinition, attribute_id, attribute_supplier, attributes};
+pub use attributes::{AttributeDefinition, AttributeModifier, attribute_id, attribute_supplier, attributes};
 pub use block_rules::{BounceRule, Direction, FallRule, FellFromRule, ShapeRule, WallTest};
 pub use block_transformers::{
     DropStrategy, TransformData, TransformParticle, block_transformer, install_block_transformers,
@@ -64,11 +66,11 @@ pub use blocks::{Block, BlockState, Property};
 pub use chat_types::{ChatParameter, ChatTypeData, chat_types, install_chat_types};
 pub use commands::{COMMAND_NODES, CommandNodeData, CommandNodeKind, command_tree};
 pub use damage_types::{
-    DamageScaling, DamageTag, DamageTypeData, DeathMessageType, damage_tag_bit, damage_type_id, damage_types, install_damage_types,
+    DamageScaling, DamageTag, DamageTypeData, DeathMessageType, damage_effect_sound, damage_tag_bit, damage_type_by_name, damage_type_id, damage_types, install_damage_types,
 };
 pub use dimensions::{DimensionType, TimelineSet, install_dimension_types};
 pub use effects::{EffectKind, EffectModifier, MobEffectDefinition, PotionEffect, SuspiciousEffect, mob_effect_id, mob_effects, potion_effects, potion_name, suspicious_effects};
-pub use entity_data::{DataDefault, EntityDataSlot, entity_class, entity_data_layout, entity_is};
+pub use entity_data::{DataDefault, EntityDataSlot, entity_class, entity_data_fields, entity_data_layout, entity_is, entity_lineage};
 pub use villagers::{PoiTypeData, ProfessionData, poi_type_of_state, poi_types, professions, villager_type_of_biome};
 pub use variants::{PaintingSize, SoundVariant, SpawnCondition, SpawnSelector, VariantSpawn, Variants, all_variant_spawns, install_variants, painting_size, variant_sound, variant_spawns};
 pub use environment::{AttributeEntry, AttributeTrack, Easing, EnvValue, Operation, SpawnSettings, TriState, attribute_default, attributes_provided_by_biomes, install_attribute_defaults, biome_attributes, every_biome_attribute, install_biome_attributes};
@@ -97,7 +99,7 @@ pub use maps::{MapDecorationKind, NO_MAP_COLOR, banner_decoration, banner_dye, d
 pub use loot_kinds::{ContainerKind, FloatProvider};
 pub use snapshot::Snapshot;
 pub use network::{RegistryTags, SynchronizedRegistry, Tag};
-pub use pack_files::{FeaturePack, GameFiles, GameJar, PackFile, Stored, feature_packs, install_game_files, vanilla_pack_files, vanilla_structure, vanilla_structure_names};
+pub use pack_files::{FeaturePack, GameFiles, GameJar, PackFile, Stored, feature_packs, install_game_files, read_game_entry, vanilla_class, vanilla_pack_files, vanilla_structure, vanilla_structure_names};
 pub use random_ticks::{BonemealRule, PrecipitationRule, RandomTickRule, TreeGrower, tree_grower, tree_growers};
 pub use recipes::{
     BrewingRecipe, CookingKind, CookingRecipe, CraftedStack, CraftingRule, Ingredient, RecipeData, RecipeDefinition, SmithingRecipe, SmithingResult, StackTest, StonecutterRecipe,

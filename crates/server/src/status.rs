@@ -1,5 +1,9 @@
 use std::fmt::Write;
 use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicBool,Ordering};
+use tokio::sync::{oneshot,Semaphore,OwnedSemaphorePermit};
+pub use calcite_plugins::SampleEntry;
+use calcite_plugins::{PingQuery,PingReply};
 
 use calcite_data::{PROTOCOL_VERSION, VERSION_NAME};
 use calcite_java::gson::push_string;
@@ -8,24 +12,42 @@ use calcite_protocol::{frame, legacy, status};
 
 use crate::properties::ServerProperties;
 
-pub struct SampleEntry {
-    pub id: u128,
-    pub name: String,
+pub struct StatusRequest{
+    pub query:PingQuery,
+    pub reply:oneshot::Sender<Option<Vec<u8>>>,
+    _permit:OwnedSemaphorePermit,
 }
 
-pub struct StatusBoard(RwLock<Arc<StatusReplies>>);
+pub struct StatusBoard{
+    current:RwLock<Arc<StatusReplies>>,
+    listeners:AtomicBool,
+    pending:Arc<Semaphore>,
+}
 
 impl StatusBoard {
     pub fn new(replies: StatusReplies) -> StatusBoard {
-        StatusBoard(RwLock::new(Arc::new(replies)))
+        StatusBoard{current:RwLock::new(Arc::new(replies)),listeners:AtomicBool::new(false),pending:Arc::new(Semaphore::new(64))}
+    }
+
+    pub fn watch(&self,active:bool){
+        self.listeners.store(active,Ordering::Relaxed);
+    }
+
+    pub fn watched(&self)->bool{
+        self.listeners.load(Ordering::Relaxed)
+    }
+
+    pub fn request(&self,query:PingQuery,reply:oneshot::Sender<Option<Vec<u8>>>)->Option<StatusRequest>{
+        let permit=Arc::clone(&self.pending).try_acquire_owned().ok()?;
+        Some(StatusRequest{query,reply,_permit:permit})
     }
 
     pub fn current(&self) -> Arc<StatusReplies> {
-        Arc::clone(&self.0.read().unwrap_or_else(|poisoned| poisoned.into_inner()))
+        Arc::clone(&self.current.read().unwrap_or_else(|poisoned| poisoned.into_inner()))
     }
 
     pub fn replace(&self, replies: StatusReplies) {
-        *self.0.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::new(replies);
+        *self.current.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::new(replies);
     }
 }
 
@@ -45,7 +67,7 @@ pub struct StatusSnapshot<'a> {
 
 impl StatusReplies {
     pub fn build(properties: &ServerProperties, snapshot: &StatusSnapshot, players: Vec<String>) -> StatusReplies {
-        StatusReplies::with_status(properties, status_reply(properties, snapshot), players)
+        StatusReplies::with_status(properties, status_reply(properties, snapshot,None), players)
     }
 
     pub fn with_status(properties: &ServerProperties, status: Option<Vec<u8>>, players: Vec<String>) -> StatusReplies {
@@ -60,26 +82,33 @@ impl StatusReplies {
     }
 }
 
-fn status_reply(properties: &ServerProperties, snapshot: &StatusSnapshot) -> Option<Vec<u8>> {
-    let max = properties.max_players;
+pub fn status_reply(properties: &ServerProperties, snapshot: &StatusSnapshot,custom:Option<&PingReply>) -> Option<Vec<u8>> {
     let mut json = String::from("{\"description\":");
-    push_string(&mut json, &properties.motd, false);
-    write!(json, ",\"players\":{{\"max\":{max},\"online\":{}", snapshot.online).expect("String writes never fail");
-    push_sample(&mut json, snapshot.sample);
-    json.push('}');
+    let (max,online,sample,version,protocol,favicon,contact)=if let Some(reply)=custom{
+        json.push_str(&reply.motd.json());
+        (reply.max,reply.online,reply.sample.as_slice(),reply.version.as_str(),reply.protocol,reply.favicon.as_deref(),reply.contact.as_str())
+    }else{
+        push_string(&mut json,&properties.motd,false);
+        (properties.max_players,snapshot.online,snapshot.sample,VERSION_NAME,PROTOCOL_VERSION,snapshot.favicon,properties.status_contact_details.as_str())
+    };
+    if !custom.is_some_and(|reply|reply.hide_players){
+        write!(json,",\"players\":{{\"max\":{max},\"online\":{online}").expect("String writes never fail");
+        push_sample(&mut json, sample);
+        json.push('}');
+    }
     json.push_str(",\"version\":{\"name\":");
-    push_string(&mut json, VERSION_NAME, false);
-    write!(json, ",\"protocol\":{PROTOCOL_VERSION}}}").expect("String writes never fail");
-    if let Some(favicon) = snapshot.favicon {
+    push_string(&mut json, version, false);
+    write!(json, ",\"protocol\":{protocol}}}").expect("String writes never fail");
+    if let Some(favicon) = favicon {
         json.push_str(",\"favicon\":");
         push_string(&mut json, favicon, false);
     }
     if snapshot.enforces_secure_chat {
         json.push_str(",\"enforcesSecureChat\":true");
     }
-    if !properties.status_contact_details.is_empty() {
+    if !contact.is_empty() {
         json.push_str(",\"contact\":");
-        push_string(&mut json, &properties.status_contact_details, false);
+        push_string(&mut json, contact, false);
     }
     json.push('}');
     status::status_response(&json).and_then(|body| frame(&body)).ok()

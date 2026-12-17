@@ -50,6 +50,22 @@ pub fn split(id: &str) -> (&str, &str) {
 }
 
 impl Game {
+    pub(in crate::game) fn apply_tile_data(&mut self,index:usize,pos:[i32;3],data:&Compound,custom:bool)->bool{
+        let world = &mut self.shared.world.levels[index];
+        let Some(entity)=world.block_entity_mut(pos)else{return false;};
+        let problems = entity.load_problems(data);
+        if custom{entity.load_custom_only(data);}else{entity.load(data, Loading::InLevel);}
+        if !problems.is_empty() {
+            log::warn(&format!("[{BLOCK_DATA_LOGGER}] Serialization errors:
+{}", problem_tree(&entity.problem_path(), &problems)));
+        }
+        world.loaded_in_level(pos);
+        world.block_entity_changed(pos);
+        world.send_block_updated(pos);
+        self.send_level_events(index);
+        true
+    }
+
     pub(in super::super) fn accessor(&self, context: &Ctx, name: &str) -> Result<Accessor, CommandError> {
         match context.argument(name).map(|argument| &argument.value) {
             Some(Value::Entity(selector)) => Ok(Accessor::Entity(self.get_entity(selector, &context.source)?)),
@@ -232,18 +248,7 @@ impl Game {
                 let Tag::Compound(data) = data else {
                     unreachable!("block entity data is a compound")
                 };
-                let world = &mut self.shared.world.levels[*level];
-                let entity = world.block_entity_mut(*pos).expect("block accessors point at block entities");
-                let problems = entity.load_problems(&data);
-                entity.load(&data, Loading::InLevel);
-                if !problems.is_empty() {
-                    log::warn(&format!("[{BLOCK_DATA_LOGGER}] Serialization errors:
-{}", problem_tree(&entity.problem_path(), &problems)));
-                }
-                world.loaded_in_level(*pos);
-                world.block_entity_changed(*pos);
-                world.send_block_updated(*pos);
-                self.send_level_events(*level);
+                self.apply_tile_data(*level,*pos,&data,false);
                 Ok((result, self.shown_modified_message(accessor, shown)))
             }
             Accessor::Storage(id) => {

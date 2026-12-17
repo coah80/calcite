@@ -108,11 +108,16 @@ impl Services {
 
     pub fn validate_profile_key(&self, payload: &[u8], signature: &[u8]) -> Option<bool> {
         let keys = self.keys.get().filter(|keys| !keys.profile_keys.is_empty())?;
+        Some(Self::valid_signature(&keys.profile_keys, payload, signature))
+    }
+
+    pub fn validate_property(&self, payload: &[u8], signature: &[u8]) -> bool {
+        self.keys.get().is_some_and(|keys| Self::valid_signature(&keys.property_keys, payload, signature))
+    }
+
+    fn valid_signature(keys: &[rsa::PublicKey], payload: &[u8], signature: &[u8]) -> bool {
         let digest = Sha1::digest(payload);
-        Some(keys.profile_keys.iter().any(|key| {
-            key.pkcs1v15_verify_prehash::<Sha1>(&digest, signature)
-                .is_ok()
-        }))
+        keys.iter().any(|key| key.pkcs1v15_verify_prehash::<Sha1>(&digest, signature).is_ok())
     }
 
     pub fn can_validate_profile_keys(&self) -> bool {

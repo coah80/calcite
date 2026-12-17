@@ -69,10 +69,14 @@ fn report(results: Vec<Saved>) {
 }
 
 impl Game {
-    pub(super) fn save_all(&mut self, flush: bool, force: bool) {
+    pub(super) fn save_all_players(&self){
         for (_, player) in self.in_game() {
             self.save_player(player);
         }
+    }
+
+    pub(super) fn save_all(&mut self, flush: bool, force: bool) {
+        self.save_all_players();
         let levels = force || !self.no_save;
         self.save_saved_data(levels);
         if !levels {
@@ -103,7 +107,24 @@ impl Game {
         }
     }
 
+    pub(super) fn save_plugin_world(&mut self,index:usize){
+        if index>=self.shared.world.levels.len(){return;}
+        self.save_level_entities(index);
+        self.save_dimension_data(index..index+1);
+        let now=self.shared.millis(Moment::now());
+        self.shared.world.save_dimension_chunks(index..index+1,ChunkSave::Flush,now);
+    }
+
     pub(super) fn save_saved_data(&mut self, levels: bool) {
+        if levels{
+            self.with_plugins(|plugins,game|{
+                for index in 0..game.shared.world.levels.len(){plugins.before_world_save(game,index);}
+            });
+        }
+        self.save_dimension_data(0..if levels{self.shared.world.levels.len()}else{0});
+    }
+
+    fn save_dimension_data(&mut self, levels:std::ops::Range<usize>){
         let folder = self.shared.world.dir.join(SAVED_DATA_FOLDER);
         let now = self.shared.millis(Moment::now()) as i64;
         let scoreboard = self.scoreboard_file.save_if_dirty(&folder, &mut self.scoreboard);
@@ -126,8 +147,9 @@ impl Game {
             results.push(("command_storage.dat", saved.map(|oversized| nbt_strings::report_from_io(&oversized))));
         }
         world.maps.lock().save_if_dirty();
-        for level in world.levels.iter_mut().filter(|_| levels) {
+        for level in &mut world.levels[levels] {
             let folder = dimension_folder(&world.dir, &level.name).join(SAVED_DATA_FOLDER);
+            results.push(("persistent_data.dat", level.plugin_data.save_if_dirty(&folder)));
             results.push(("world_border.dat", level.border.save_if_dirty(&folder)));
             results.push(("raids.dat", level.raids.save_if_dirty(&folder)));
             if let Some(fight) = level.save_dragon_fight() {
@@ -197,6 +219,7 @@ impl Game {
         self.shared.notifier.notify("server/stopping", None);
         log::info("Stopping server");
         log::info("Saving players");
+        self.disable_plugins();
         self.no_save = false;
         self.add_all_worldgen_entities();
         self.save_all(true, true);

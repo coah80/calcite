@@ -32,6 +32,8 @@ const MAX_FOOD: i32 = 20;
 const NO_ITEM: u32 = 0;
 
 pub struct Nearby<'a> {
+    pub decision: calcite_plugins::Interaction,
+    pub placement:super::PlacementStage,
     pub players: &'a [Aabb],
     pub monsters: &'a [Aabb],
     pub dormitory: Dormitory<'a>,
@@ -54,26 +56,16 @@ pub fn interact_animation(stack: Option<&ItemStack>) -> SwingAnimation {
 }
 
 impl PlayListener {
-    #[allow(clippy::too_many_arguments)]
-    pub fn handle_use_item_on(
-        &mut self,
-        request: &UseItemOnRequest,
-        now: u64,
-        nearby: &mut Nearby,
-        commands: &Outbox,
-        shared: &mut Shared,
-        scores: &mut Scores,
-        followups: &mut Vec<Followup>,
-    ) {
+    pub fn check_block_use(&mut self,request:&UseItemOnRequest,now:u64,commands:&Outbox,shared:&Shared)->bool{
         let slot = hand_slot(request.hand);
-        let stack = self.inventory.item_by_slot(slot).filter(|stack| !stack.is_empty()).cloned();
-        if stack.as_ref().is_some_and(|stack| !item_interaction(stack.item).enabled) {
-            return;
+        let stack = self.inventory.item_by_slot(slot).filter(|stack| !stack.is_empty());
+        if stack.is_some_and(|stack| !item_interaction(stack.item).enabled) {
+            return false;
         }
         let hit = request.hit;
         let pos = hit.pos;
         if !self.within_block_reach(shared, pos, REACH_BUFFER) {
-            return;
+            return false;
         }
         let location = hit.location();
         let centered = (0..3).all(|axis| (location[axis] - (f64::from(pos[axis]) + 0.5)).abs() < HIT_LIMIT);
@@ -88,21 +80,49 @@ impl PlayListener {
                 pos[1],
                 pos[2]
             ));
-            return;
+            return false;
         }
         self.last_action = now;
         let level = &shared.world.levels[self.level];
         let (max_y, min_y) = (level.max_y(), level.min_y());
         if pos[1] > max_y {
             self.send_build_limit(commands, true, max_y);
-            return;
+            return false;
         }
         if pos[1] < min_y {
             self.send_build_limit(commands, false, min_y);
-            return;
+            return false;
         }
-        self.use_item_on_in_range(request, stack.as_ref(), nearby, commands, shared, scores, followups);
-        if nearby.leash.bound.is_some() || nearby.placing.placed.is_some() || nearby.sign || nearby.portal.is_some() || nearby.kicked.is_some() || nearby.bed_rest.is_some() || nearby.threw {
+        if self.under_spawn_protection(shared, pos) {
+            self.send_spawn_protection(commands, pos);
+            self.resend_used_blocks(request,commands,shared);
+            return false;
+        }
+        if self.movement.awaiting_position() || !self.may_interact(shared, pos) {
+            self.send_build_limit(commands, true, max_y);
+            self.resend_used_blocks(request,commands,shared);
+            return false;
+        }
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_use_item_on(
+        &mut self,
+        request: &UseItemOnRequest,
+        nearby: &mut Nearby,
+        commands: &Outbox,
+        shared: &mut Shared,
+        scores: &mut Scores,
+        followups: &mut Vec<Followup>,
+    ) {
+        let stack = self.inventory.item_by_slot(hand_slot(request.hand)).filter(|stack| !stack.is_empty()).cloned();
+        let used = if self.demo_refuses(commands) { Used::Pass } else { self.use_item_on(request, nearby, commands, shared, scores, followups) };
+        if !nearby.placement.pending() && !nearby.sign && nearby.portal.is_none() && !nearby.threw && nearby.bed_rest.is_none() {
+            self.any_block_used(request, stack.as_ref(), used, commands, (shared, scores.board));
+            self.after_use_on(request, stack.as_ref(), used, nearby, commands, shared);
+        }
+        if nearby.placement.pending() || nearby.leash.bound.is_some() || nearby.placing.placed.is_some() || nearby.sign || nearby.portal.is_some() || nearby.kicked.is_some() || nearby.bed_rest.is_some() || nearby.threw {
             return;
         }
         self.resend_used_blocks(request, commands, shared);
@@ -131,40 +151,13 @@ impl PlayListener {
             Used::Pass => self.use_held_on(request.hit, hand_slot(request.hand), nearby, commands, shared, scores),
             used => used,
         };
+        if nearby.placement.pending(){return;}
         self.any_block_used(request, stack, used, commands, (shared, scores.board));
         self.after_use_on(request, stack, used, nearby, commands, shared);
         if nearby.leash.bound.is_some() || nearby.placing.placed.is_some() {
             return;
         }
         self.resend_used_blocks(request, commands, shared);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn use_item_on_in_range(
-        &mut self,
-        request: &UseItemOnRequest,
-        stack: Option<&ItemStack>,
-        nearby: &mut Nearby,
-        commands: &Outbox,
-        shared: &mut Shared,
-        scores: &mut Scores,
-        followups: &mut Vec<Followup>,
-    ) {
-        let pos = request.hit.pos;
-        let max_y = shared.world.levels[self.level].max_y();
-        if self.under_spawn_protection(shared, pos) {
-            self.send_spawn_protection(commands, pos);
-            return;
-        }
-        if self.movement.awaiting_position() || !self.may_interact(shared, pos) {
-            self.send_build_limit(commands, true, max_y);
-            return;
-        }
-        let used = if self.demo_refuses(commands) { Used::Pass } else { self.use_item_on(request, nearby, commands, shared, scores, followups) };
-        if !nearby.sign && nearby.portal.is_none() && !nearby.threw && nearby.bed_rest.is_none() {
-            self.any_block_used(request, stack, used, commands, (shared, scores.board));
-            self.after_use_on(request, stack, used, nearby, commands, shared);
-        }
     }
 
     fn any_block_used(&mut self, request: &UseItemOnRequest, stack: Option<&ItemStack>, used: Used, commands: &Outbox, places: (&Shared, &Scoreboard)) {
@@ -224,6 +217,10 @@ impl PlayListener {
         let state = shared.world.levels[self.level].block(hit.pos);
         if !state.block().is_enabled() {
             return Used::Fail;
+        }
+        if nearby.decision.block==calcite_plugins::Use::Deny{
+            if self.game_mode==SPECTATOR||nearby.decision.item!=calcite_plugins::Use::Allow{return Used::Fail;}
+            return self.use_held_on(hit,hand_slot(request.hand),nearby,commands,shared,scores);
         }
         if self.game_mode == SPECTATOR {
             let used = self.spectate_menu_block(state, hit.pos, commands, shared, scores, followups);
@@ -323,6 +320,7 @@ impl PlayListener {
                 Ok(_) => {}
             }
         }
+        if nearby.decision.item==calcite_plugins::Use::Deny{return Used::Fail;}
         self.use_held_on(hit, slot, nearby, commands, shared, scores)
     }
 

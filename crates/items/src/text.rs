@@ -1,9 +1,8 @@
 use std::sync::OnceLock;
 
-use calcite_brigadier::StringReader;
 use calcite_codec::DataResult;
 use calcite_nbt::{Compound, Tag};
-use calcite_snbt::Problem;
+pub use calcite_snbt::parse_snbt;
 
 pub type TextCodec = for<'a> fn(&'a Tag) -> DataResult<'a, Tag>;
 
@@ -26,16 +25,6 @@ pub fn validated(tag: &Tag) -> DataResult<'_, Tag> {
     } else {
         DataResult::error(move || format!("Not a text component: {tag}"))
     }
-}
-
-pub fn parse_snbt(text: &str) -> Result<Tag, String> {
-    let mut reader = StringReader::new(text);
-    let tag = calcite_snbt::parse::<Problem>(&mut reader).map_err(|error| format!("{:?}", error.message))?;
-    reader.skip_whitespace();
-    if reader.can_read() {
-        return Err(format!("Trailing data in {text}"));
-    }
-    Ok(tag)
 }
 
 pub fn valid(tag: &Tag) -> bool {

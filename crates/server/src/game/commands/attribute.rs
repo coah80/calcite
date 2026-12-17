@@ -85,7 +85,7 @@ fn scale(context: &Ctx) -> f64 {
     context.argument(SCALE).map_or(DEFAULT_SCALE, |_| double(context, SCALE))
 }
 
-fn attributes_of(game: &Game, selected: Selected) -> Option<&Attributes> {
+pub(in crate::game) fn attributes_of(game: &Game, selected: Selected) -> Option<&Attributes> {
     match selected {
         Selected::Player(id) => game.player(id).map(PlayListener::attributes),
         Selected::Entity(level, id) => match &game.entities[level].get(id)?.behavior {
@@ -95,8 +95,8 @@ fn attributes_of(game: &Game, selected: Selected) -> Option<&Attributes> {
     }
 }
 
-fn attributes_mut<'a>(game: &'a mut Game, target: &Target) -> Option<&'a mut Attributes> {
-    match target.selected {
+pub(in crate::game) fn attributes_mut(game: &mut Game, selected: Selected) -> Option<&mut Attributes> {
+    match selected {
         Selected::Player(id) => match &mut game.peers.get_mut(&id)?.listener {
             Listener::Play(player) => Some(player.attributes_mut()),
             _ => None,
@@ -114,12 +114,12 @@ fn with_attribute(game: &Game, target: &Target) -> Result<(), CommandError> {
 }
 
 fn instance(game: &mut Game, target: &Target) -> Result<(), CommandError> {
-    let created = attributes_mut(game, target).is_some_and(|attributes| attributes.ensure(target.attribute));
+    let created = attributes_mut(game, target.selected).is_some_and(|attributes| attributes.ensure(target.attribute));
     if created { Ok(()) } else { Err(no_attribute(target)) }
 }
 
 fn change<T>(game: &mut Game, target: &Target, apply: impl FnOnce(&mut Attributes) -> T) -> T {
-    apply(attributes_mut(game, target).expect("selected living entities have attributes"))
+    apply(attributes_mut(game, target.selected).expect("selected living entities have attributes"))
 }
 
 fn get_value(game: &mut Game, context: &Ctx) -> Result<i32, CommandError> {

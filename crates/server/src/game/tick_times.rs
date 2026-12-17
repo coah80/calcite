@@ -25,6 +25,10 @@ impl TickTimes {
         self.total / tick_count.clamp(1, SAMPLES as u64)
     }
 
+    pub fn samples(&self) -> &[u64] {
+        &self.samples
+    }
+
     pub fn sorted(&self) -> [u64; SAMPLES] {
         let mut samples = self.samples;
         samples.sort_unstable();

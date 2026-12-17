@@ -111,7 +111,9 @@ pub async fn run(properties: ServerProperties, config: &Config, options: &Option
     if options.has("safeMode") {
         log::warn_from(MAIN_THREAD, "Safe mode active, only vanilla datapack will be loaded");
     }
-    let Some(startup_packs) = crate::game::select_startup_packs((&world_dir, validator), has_world_data, &properties, (options, &config.configuration)) else {
+    let plugins = crate::game::plugins::bootstrap();
+    let data_packs = plugins.as_ref().map(|vm| vm.packs()).unwrap_or_default();
+    let Some(startup_packs) = crate::game::select_startup_packs((&world_dir, validator), has_world_data, &properties, (options, &config.configuration), data_packs) else {
         return ExitCode::SUCCESS;
     };
     let loaded = if has_world_data {
@@ -127,7 +129,7 @@ pub async fn run(properties: ServerProperties, config: &Config, options: &Option
             return ExitCode::SUCCESS;
         }
     };
-    let spawned = server_thread::spawn(startup_packs, (properties.function_permission_level, LOAD_FAILED), config.crash_report.clone(), |_| {});
+    let spawned = server_thread::spawn(startup_packs, (properties.function_permission_level, LOAD_FAILED), config.crash_report.clone(), move |game| game.load_plugins(plugins));
     let ServerThread { handle: server_thread, resources: resources_loaded, start, ready: loaded, announce, finished: game_finished } = match spawned {
         Ok(server_thread) => server_thread,
         Err(error) => {
@@ -260,6 +262,7 @@ java.lang.IllegalArgumentException: {error}"));
     };
     players.set_notifier(notifier.clone());
     let live = Arc::new(LiveFlags {
+        channel_listeners: AtomicBool::new(false),
         replies_to_status: AtomicBool::new(properties.enable_status),
         accepts_transfers: AtomicBool::new(properties.accepts_transfers),
     });

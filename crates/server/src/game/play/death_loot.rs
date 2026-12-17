@@ -64,6 +64,11 @@ impl PlayListener {
         Dying { experience: self.experience_reward(worn.as_deref(), arena), killer, blow }
     }
 
+    pub(super) fn death_reward(&mut self,source:&DamageSource,arena:&Arena)->i32{
+        if self.combat.experience_consumed{return 0;}
+        self.experience_reward(living_killer(source),arena)
+    }
+
     fn experience_reward(&mut self, killer: Option<&[(u32, i32)]>, arena: &Arena) -> i32 {
         let base = if arena.shared.world.rules.boolean(KEEP_INVENTORY) || self.game_mode == SPECTATOR {
             0
@@ -84,23 +89,33 @@ impl PlayListener {
         mob_experience(killer, entity_type_id(PLAYER).expect("vanilla has players"), &mut filter, base)
     }
 
-    pub(super) fn drop_all_death_loot(&mut self, consumed: bool, source: &DamageSource, arena: &mut Arena) {
+    pub(super) fn drop_all_death_loot(&mut self,consumed:bool,source:&DamageSource,death:Option<&calcite_plugins::Death>,arena:&mut Arena){
         let world = &arena.shared.world;
         if world.rules.boolean(MOB_DROPS)
             && let Some(sequence) = loot_table(PLAYER_LOOT).and_then(|table| table.random_sequence.clone())
         {
             world.random_sequences.lock().get(&sequence, world.seed);
         }
-        let keep = arena.shared.world.rules.boolean(KEEP_INVENTORY);
-        if !keep {
-            self.inventory.destroy_vanishing();
-            for stack in self.inventory.take_death_drops() {
-                let drop = self.scattered_drop(stack, arena);
-                self.spawn_dropped(drop, arena.commands);
+        let (drops,amount)=if let Some(death)=death&&let Some(player)=&death.player{
+            let mut state=player.respawn;
+            if !state.keep_inventory{
+                self.inventory.retain_death_items(&player.retain);
+                state.keep_inventory=!player.retain.is_empty();
             }
+            self.combat.respawn_state=Some(state);
+            let drops=death.drops.iter().filter_map(calcite_plugins::Item::stack).collect();
+            let amount=if consumed||!player.drop_experience{0}else{death.experience};
+            (drops,amount)
+        }else{
+            let drops=if arena.shared.world.rules.boolean(KEEP_INVENTORY){Vec::new()}else{self.inventory.take_death_drops()};
+            let amount=if consumed{0}else{self.death_reward(source,arena)};
+            (drops,amount)
+        };
+        for stack in drops{
+            let drop=self.scattered_drop(stack,arena);
+            self.spawn_dropped(drop,arena.commands);
         }
-        let amount = if consumed { 0 } else { self.experience_reward(living_killer(source), arena) };
-        if amount > 0 {
+        if amount>0{
             let (packets, reserved) = oneshot::channel();
             let _ = arena.commands.send(Command::Reserved(reserved));
             let position = self.movement.body.position;

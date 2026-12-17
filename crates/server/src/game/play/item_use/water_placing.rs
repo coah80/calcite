@@ -17,7 +17,7 @@ impl PlayListener {
         let above = Direction::Up.relative(clipped.pos);
         let cursor = [0, 1, 2].map(|axis| (clipped.location[axis] - f64::from(above[axis])) as f32);
         let hit = BlockHit { pos: above, direction: clipped.direction, cursor, inside: clipped.inside, world_border: clipped.world_border };
-        let used = self.use_block_item_on(stack, hit, (slot, origin.blockers), origin.commands, origin.shared, origin.scores);
+        let used = self.use_block_item_on(stack, hit, (slot, origin.blockers,&mut super::super::PlacementStage::Direct), origin.commands, origin.shared, origin.scores);
         if used.consumes() {
             self.award_item_used(item, origin.commands, origin.scores);
         } else {

@@ -1,16 +1,11 @@
 use std::cell::RefCell;
 use std::io::ErrorKind;
-use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 use serde_json::Value;
+pub use calcite_http::agent;
 use ureq::Agent;
-use ureq::config::Config;
-use ureq::http::Uri;
-use ureq::tls::{RootCerts, TlsConfig};
-use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
-use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
 use super::ordered_json::{Ordered, details, duplicate_key};
 use crate::log;
@@ -32,7 +27,6 @@ const EXCEPTIONS: &str = "com.mojang.authlib.exceptions";
 const UNAUTHORIZED: u16 = 401;
 const GSON_SYNTAX: &str = "com.google.gson.JsonSyntaxException";
 const END_OF_FILE: &str = "Unexpected end of file from server";
-const BUFFER_BYTES: usize = 16 * 1024;
 const HANGUPS: [ErrorKind; 4] = [ErrorKind::UnexpectedEof, ErrorKind::ConnectionReset, ErrorKind::ConnectionAborted, ErrorKind::BrokenPipe];
 
 pub enum Failure {
@@ -111,41 +105,6 @@ impl Failure {
                 response.as_ref().map_or_else(|| "null".to_owned(), ErrorResponse::java_string)
             ),
         }
-    }
-}
-
-pub fn agent(connect_timeout: Duration, read_timeout: Duration) -> Agent {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let tls = TlsConfig::builder()
-        .root_certs(RootCerts::PlatformVerifier)
-        .unversioned_rustls_crypto_provider(provider)
-        .build();
-    let config = Agent::config_builder()
-        .http_status_as_error(false)
-        .proxy(None)
-        .timeout_connect(Some(connect_timeout))
-        .timeout_recv_response(Some(read_timeout))
-        .timeout_recv_body(Some(read_timeout))
-        .tls_config(tls)
-        .input_buffer_size(BUFFER_BYTES)
-        .output_buffer_size(BUFFER_BYTES)
-        .build();
-    Agent::with_parts(config, DefaultConnector::new(), JavaAddressChoice::default())
-}
-
-#[derive(Debug, Default)]
-struct JavaAddressChoice {
-    resolver: DefaultResolver,
-}
-
-impl Resolver for JavaAddressChoice {
-    fn resolve(&self, uri: &Uri, config: &Config, timeout: NextTimeout) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        let resolved = self.resolver.resolve(uri, config, timeout)?;
-        let mut chosen = self.empty();
-        if let Some(&address) = resolved.iter().find(|address| address.is_ipv4()).or_else(|| resolved.first()) {
-            chosen.push(address);
-        }
-        Ok(chosen)
     }
 }
 

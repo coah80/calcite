@@ -6,7 +6,7 @@ use crate::reader::{DecodeError, MAX_STRING, Reader};
 
 pub(crate) const BRAND_CHANNEL: &str = "minecraft:brand";
 const MOD_LIST_CHANNEL: &str = "minecraft:mod_list";
-const MAX_DISCARDED_PAYLOAD: usize = 32767;
+const MAX_SERVERBOUND_PAYLOAD: usize = 32767;
 const MAX_MOD_ENTRIES: usize = 8192;
 const MAX_MOD_PROPERTIES: usize = 32;
 const MAX_PROPERTY_LENGTH: usize = 128;
@@ -17,7 +17,7 @@ pub type ModProperties = Vec<(String, String)>;
 pub enum Payload {
     Brand(String),
     ModList(Vec<(String, ModProperties)>),
-    Discarded,
+    Plugin { channel: String, data: Vec<u8> },
 }
 
 pub(crate) fn read(reader: &mut Reader) -> Result<Payload, DecodeError> {
@@ -26,8 +26,11 @@ pub(crate) fn read(reader: &mut Reader) -> Result<Payload, DecodeError> {
         MOD_LIST_CHANNEL => Ok(Payload::ModList(read_map(reader, MAX_MOD_ENTRIES, |reader| {
             read_map(reader, MAX_MOD_PROPERTIES, |reader| reader.utf(MAX_PROPERTY_LENGTH))
         })?)),
-        _ if reader.rest().len() > MAX_DISCARDED_PAYLOAD => Err(DecodeError::TooLarge),
-        _ => Ok(Payload::Discarded),
+        channel => {
+            let bytes = reader.rest();
+            if bytes.len() > MAX_SERVERBOUND_PAYLOAD { return Err(DecodeError::TooLarge); }
+            Ok(Payload::Plugin { channel: channel.to_owned(), data: bytes.to_vec() })
+        }
     }
 }
 

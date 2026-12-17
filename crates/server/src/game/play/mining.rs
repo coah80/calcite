@@ -72,10 +72,13 @@ pub fn holder_set_contains(set: &Value, state: BlockState) -> bool {
     }
 }
 
+pub(in crate::game) fn correct_tool(state:BlockState,item:Option<&ItemStack>)->bool{
+    !state.block().requires_correct_tool()||item.and_then(Tool::of).is_some_and(|tool|tool.correct_for_drops(state))
+}
+
 impl PlayListener {
     pub(super) fn has_correct_tool_for_drops(&self, state: BlockState) -> bool {
-        !state.block().requires_correct_tool()
-            || self.main_hand().and_then(Tool::of).is_some_and(|tool| tool.correct_for_drops(state))
+        correct_tool(state,self.main_hand())
     }
 
     fn destroy_speed(&mut self, state: BlockState) -> f32 {

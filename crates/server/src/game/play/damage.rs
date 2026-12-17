@@ -9,6 +9,7 @@ use calcite_data::damage_type_ids::{ENDER_PEARL, PLAYER_ATTACK, THORNS};
 use calcite_data::effect_ids::{FIRE_RESISTANCE, INFESTED, RESISTANCE};
 use calcite_data::game_rule_ids::{DROWNING_DAMAGE, FALL_DAMAGE, FIRE_DAMAGE, FREEZE_DAMAGE};
 use calcite_items::EquipmentSlot;
+use calcite_plugins::{Damage,DamageModifier,HitStyle};
 use calcite_java::mth::{atan2, rad_to_deg};
 use calcite_protocol::play::{self, DamageEvent};
 use calcite_random::RandomSource;
@@ -42,6 +43,44 @@ const STAT_SCALE: f32 = 10.0;
 pub const DEATH_SOUND: &str = "minecraft:entity.player.death";
 const THORNS_SOUND: &str = "minecraft:enchant.thorns.hit";
 const PLAYER_TYPE: &str = "minecraft:player";
+
+pub enum HitInput {
+    Vanilla(f32),
+    Approved(Box<Damage>),
+    Cancelled,
+}
+
+impl HitInput {
+    fn adjust(&self,modifier:DamageModifier,before:f32,after:f32)->f32{
+        match self{
+            Self::Approved(change)=>change.adjusted(modifier,before,after),
+            _=>after,
+        }
+    }
+
+    pub(super) fn adjust_reduction(&self,modifier:DamageModifier,before:f32,reduction:f32)->f32{
+        if let Self::Approved(change)=self&&change.overrides(modifier){
+            (before-change.adjusted(modifier,before,before-reduction)).max(0.)
+        }else{reduction}
+    }
+}
+
+enum Mitigation<'a>{
+    Preview(&'a mut Damage),
+    Apply(&'a HitInput),
+}
+
+impl Mitigation<'_>{
+    fn step(&mut self,modifier:DamageModifier,before:f32,after:f32)->f32{
+        match self{
+            Self::Preview(result)=>{
+                result.step(modifier,before,after);
+                after
+            }
+            Self::Apply(input)=>input.adjust(modifier,before,after),
+        }
+    }
+}
 
 fn rules_protect(source: &DamageSource, arena: &Arena) -> bool {
     let rules = &arena.shared.world.rules;
@@ -149,32 +188,93 @@ impl PlayListener {
         self.pulse = self.pulse.wrapping_add(1);
     }
 
-    pub fn hurt(&mut self, source: &DamageSource, amount: f32, arena: &mut Arena) -> bool {
+    pub fn hurt(&mut self,source:&DamageSource,amount:f32,arena:&mut Arena)->bool{
+        self.hurt_from(source,amount,HitStyle::Normal,None,arena)
+    }
+
+    pub(super) fn hurt_from(&mut self,source:&DamageSource,amount:f32,style:HitStyle,block:Option<[i32;3]>,arena:&mut Arena)->bool{
+        if arena.shared.combat_hooks.damage{
+            if self.dead_or_dying(){return false;}
+            self.signal(Signal::IncomingDamage(Box::new(source.clone()),amount,style,block));
+            true
+        }else{
+            self.receive_hit(source,HitInput::Vanilla(amount),arena)
+        }
+    }
+
+    fn can_hurt(&self,source:&DamageSource,arena:&Arena)->bool{
+        !self.invulnerable_to(source,arena)
+            && !source.causing.as_ref().is_some_and(|attacker|!self.may_be_harmed_by(attacker,arena))
+            && !(self.abilities.invulnerable()&&!source.is(BYPASSES_INVULNERABILITY))
+            && !self.dead_or_dying()
+    }
+
+    fn scaled(&self,source:&DamageSource,amount:f32,arena:&Arena)->f32{
+        if !source.scales_with_difficulty(){return amount;}
+        match arena.shared.difficulty(){
+            PEACEFUL=>0.,
+            EASY=>(amount/2.+1.).min(amount),
+            HARD=>amount*3./2.,
+            _=>amount,
+        }
+    }
+
+    fn ignores(&self,source:&DamageSource,damage:f32)->bool{
+        damage==0.&&!source.knocks_back_at_zero_damage()||source.is(IS_FIRE)&&self.effects.has(FIRE_RESISTANCE)
+    }
+
+    fn strikes_helmet(&self,source:&DamageSource)->bool{
+        source.is(DAMAGES_HELMET)&&self.inventory.item_by_slot(EquipmentSlot::Head).is_some_and(|stack|!stack.is_empty())
+    }
+
+    fn reduces_for_cooldown(&self,source:&DamageSource)->bool{
+        self.combat.damage_cooldown>COOLDOWN_THRESHOLD&&!source.is(BYPASSES_COOLDOWN)
+    }
+
+    pub(in crate::game) fn preview_hit(&mut self,source:&DamageSource,amount:f32,arena:&mut Arena)->Option<Damage>{
+        if !self.can_hurt(source,arena){return None;}
+        let scaled=self.scaled(source,amount,arena);
+        if self.ignores(source,scaled){return None;}
+        self.preview_modifiers(source,scaled,arena)
+    }
+
+    pub(in crate::game) fn preview_modifiers(&mut self,source:&DamageSource,base:f32,arena:&mut Arena)->Option<Damage>{
+        let mut damage=base.clamp(0.,f32::MAX);
+        let mut parts=Damage::new(damage);
+        if let Some(blocked)=self.preview_blocking(source,damage){
+            parts.step(DamageModifier::Blocking,damage,damage-blocked);
+            damage-=blocked;
+        }
+        if self.strikes_helmet(source){
+            parts.step(DamageModifier::HardHat,damage,damage*HELMET_FACTOR);
+            damage*=HELMET_FACTOR;
+        }
+        if self.reduces_for_cooldown(source){
+            if damage<=self.combat.last_hurt{return None;}
+            parts.step(DamageModifier::InvulnerabilityReduction,damage,damage-self.combat.last_hurt);
+            damage-=self.combat.last_hurt;
+        }
+        let random=self.random.clone();
+        self.mitigate(source,damage,Mitigation::Preview(&mut parts),arena);
+        self.random=random;
+        Some(parts)
+    }
+
+    pub(in crate::game) fn player_killer(&self)->Option<u128>{
+        self.combat.kill_credit().filter(|credit|credit.player).map(|credit|credit.uuid)
+    }
+
+    pub(in crate::game) fn receive_hit(&mut self,source:&DamageSource,input:HitInput,arena:&mut Arena)->bool{
+        if matches!(input,HitInput::Cancelled){return false;}
         self.stir();
-        if self.invulnerable_to(source, arena) {
-            return false;
-        }
-        if let Some(attacker) = &source.causing
-            && !self.may_be_harmed_by(attacker, arena)
-        {
-            return false;
-        }
-        if self.abilities.invulnerable() && !source.is(BYPASSES_INVULNERABILITY) || self.dead_or_dying() {
-            return false;
-        }
+        if !self.can_hurt(source,arena){return false;}
         self.remove_entities_on_shoulder(arena.shared);
-        let mut damage = amount;
-        if source.scales_with_difficulty() {
-            match arena.shared.difficulty() {
-                PEACEFUL => damage = 0.0,
-                EASY => damage = (damage / 2.0 + 1.0).min(damage),
-                HARD => damage = damage * 3.0 / 2.0,
-                _ => {}
-            }
-        }
-        if damage == 0.0 && !source.knocks_back_at_zero_damage() || source.is(IS_FIRE) && self.effects.has(FIRE_RESISTANCE) {
-            return false;
-        }
+        let mut damage=match &input{
+            HitInput::Vanilla(amount)=>self.scaled(source,*amount,arena),
+            HitInput::Approved(damage)=>damage.base(),
+            HitInput::Cancelled=>return false,
+        };
+        if self.ignores(source,damage){return false;}
         if self.is_sleeping() {
             self.rise_before_harm(arena.shared);
             self.signal(Signal::WakeUp { forceful: true, risen: true });
@@ -182,28 +282,29 @@ impl PlayListener {
         }
         damage = damage.max(0.0);
         let original = damage;
-        let blocked = self.apply_item_blocking(source, damage, arena);
+        let blocked = self.apply_item_blocking(source,damage,&input,arena);
         let blocked_amount = blocked.as_ref().map(|blocked| blocked.amount);
         damage -= blocked_amount.unwrap_or(0.0);
         let blocking = blocked.is_some();
-        if source.is(DAMAGES_HELMET) && self.inventory.item_by_slot(EquipmentSlot::Head).is_some_and(|stack| !stack.is_empty()) {
+        if self.strikes_helmet(source) {
             self.hurt_helmet(source, damage, arena);
-            damage *= HELMET_FACTOR;
+            damage=input.adjust(DamageModifier::HardHat,damage,damage*HELMET_FACTOR);
         }
         if !damage.is_finite() {
             damage = f32::MAX;
         }
-        let full = !(self.combat.damage_cooldown > COOLDOWN_THRESHOLD && !source.is(BYPASSES_COOLDOWN));
+        let full = !self.reduces_for_cooldown(source);
         if full {
             self.combat.last_hurt = damage;
             self.combat.damage_cooldown = COOLDOWN_TICKS;
-            self.actually_hurt(source, damage, arena);
+            self.actually_hurt(source,damage,&input,arena);
             self.timers.hurt_time = HURT_TICKS;
         } else {
             if damage <= self.combat.last_hurt {
                 return false;
             }
-            self.actually_hurt(source, damage - self.combat.last_hurt, arena);
+            let amount=input.adjust(DamageModifier::InvulnerabilityReduction,damage,damage-self.combat.last_hurt);
+            self.actually_hurt(source,amount,&input,arena);
             self.combat.last_hurt = damage;
         }
         if let Some(attacker) = &source.causing {
@@ -225,11 +326,11 @@ impl PlayListener {
         }
         if self.dead_or_dying() {
             if !self.check_totem_death_protection(source, arena) {
-                if full {
-                    self.play_voice(DEATH_SOUND, arena);
-                    self.play_secondary_hurt_sound(source, arena);
+                if arena.shared.combat_hooks.death{
+                    self.signal(Signal::LethalDamage(Box::new(source.clone()),full));
+                }else{
+                    self.finish_death(source,full,None,arena);
                 }
-                self.die(source, arena);
             }
         } else if full {
             self.play_hurt_sound(source, arena);
@@ -268,26 +369,43 @@ impl PlayListener {
         }
     }
 
-    fn actually_hurt(&mut self, source: &DamageSource, amount: f32, arena: &mut Arena) {
-        if self.invulnerable_to(source, arena) {
-            return;
+    fn mitigate(&mut self,source:&DamageSource,amount:f32,mut phase:Mitigation,arena:&mut Arena)->f32{
+        let mut damage=amount;
+        let applying=matches!(phase,Mitigation::Apply(_));
+        if !source.is(BYPASSES_ARMOR){
+            if applying{self.hurt_armor(source,damage,arena);}
+            let armor=self.attributes.value(ARMOR).floor() as f32;
+            let toughness=self.attributes.value(ARMOR_TOUGHNESS) as f32;
+            let weapon=source.direct.as_ref().and_then(|direct|direct.weapon.as_ref());
+            let mitigated=damage_after_armor(damage,(armor,toughness),(weapon,|enchantments:&[(u32,i32)],fraction|
+                self.struck_value((source,&*arena),(enchantments,ARMOR_EFFECTIVENESS),fraction)));
+            damage=phase.step(DamageModifier::Armor,damage,mitigated);
         }
-        let mut damage = amount;
-        if !source.is(BYPASSES_ARMOR) {
-            self.hurt_armor(source, damage, arena);
-            let armor = self.attributes.value(ARMOR).floor() as f32;
-            let toughness = self.attributes.value(ARMOR_TOUGHNESS) as f32;
-            let weapon = source.direct.as_ref().and_then(|direct| direct.weapon.as_ref());
-            damage = damage_after_armor(damage, (armor, toughness), (weapon, |enchantments: &[(u32, i32)], fraction| self.struck_value((source, &*arena), (enchantments, ARMOR_EFFECTIVENESS), fraction)));
+        if !source.is(BYPASSES_EFFECTS){
+            if let Some(amplifier)=self.effects.amplifier(RESISTANCE)&&!source.is(BYPASSES_RESISTANCE){
+                let before=damage;
+                damage=phase.step(DamageModifier::Resistance,damage,damage_after_resistance(damage,amplifier));
+                if applying&&let Some(resisted)=stat_amount(before-damage){
+                    self.award_stat(Custom::DamageResisted,resisted,arena.commands,arena.scores);
+                }
+            }
+            damage=phase.step(DamageModifier::Magic,damage,self.after_protection(source,arena,damage));
         }
-        damage = self.after_magic_absorb(source, damage, arena);
-        let original = damage;
-        let absorption = self.entity_data.absorption();
-        damage = (damage - absorption).max(0.0);
-        self.set_absorption(absorption - (original - damage));
-        if let Some(absorbed) = stat_amount(original - damage) {
-            self.award_stat(Custom::DamageAbsorbed, absorbed, arena.commands, arena.scores);
+        let original=damage;
+        let absorption=self.entity_data.absorption();
+        damage=phase.step(DamageModifier::Absorption,damage,(damage-absorption).max(0.));
+        if applying{
+            self.set_absorption(absorption-(original-damage).max(0.));
+            if let Some(absorbed)=stat_amount(original-damage){
+                self.award_stat(Custom::DamageAbsorbed,absorbed,arena.commands,arena.scores);
+            }
         }
+        damage
+    }
+
+    fn actually_hurt(&mut self, source:&DamageSource, amount:f32,input:&HitInput,arena:&mut Arena){
+        if self.invulnerable_to(source,arena){return;}
+        let damage=self.mitigate(source,amount,Mitigation::Apply(input),arena);
         if damage != 0.0 {
             self.food
                 .cause_exhaustion(source.data().exhaustion, self.abilities.invulnerable());
@@ -299,23 +417,6 @@ impl PlayListener {
             }
             self.vibrate(ENTITY_DAMAGE);
         }
-    }
-
-    fn after_magic_absorb(&mut self, source: &DamageSource, amount: f32, arena: &mut Arena) -> f32 {
-        if source.is(BYPASSES_EFFECTS) {
-            return amount;
-        }
-        let mut damage = amount;
-        if let Some(amplifier) = self.effects.amplifier(RESISTANCE)
-            && !source.is(BYPASSES_RESISTANCE)
-        {
-            let before = damage;
-            damage = damage_after_resistance(damage, amplifier);
-            if let Some(resisted) = stat_amount(before - damage) {
-                self.award_stat(Custom::DamageResisted, resisted, arena.commands, arena.scores);
-            }
-        }
-        self.after_protection(source, arena, damage)
     }
 
     fn record_damage(&mut self, source: &DamageSource, damage: f32, arena: &mut Arena) {
@@ -361,7 +462,7 @@ impl PlayListener {
     }
 
     pub(in crate::game) fn send_touched_health(&mut self, arena: &Arena) {
-        self.vitals.send_health(arena.commands, &self.entity_data, &self.food);
+        self.send_health(arena.commands);
     }
 
     pub(super) fn set_absorption(&mut self, absorption: f32) {
@@ -401,10 +502,14 @@ impl PlayListener {
         self.play_event_to_others(sound_id(sound).into(), volume, pitch, shared);
     }
 
-    pub(super) fn play_event_to_others(&mut self, event: calcite_data::SoundEvent, volume: f32, pitch: f32, shared: &Shared) {
+    pub(super) fn play_event_to_others(&mut self,event:calcite_data::SoundEvent,volume:f32,pitch:f32,shared:&Shared){
+        self.play_categorized_event(event,PLAYERS,volume,pitch,shared)
+    }
+
+    pub(super) fn play_categorized_event(&mut self,event:calcite_data::SoundEvent,source:i32,volume:f32,pitch:f32,shared:&Shared){
         let position = self.movement.body.position;
         let seed = shared.world.levels[self.level].sound_seeds.borrow_mut().next_long();
-        let (packet, range) = event_packet(event, &Sound { source: PLAYERS, position, volume, pitch, seed });
+        let (packet, range) = event_packet(event, &Sound { source, position, volume, pitch, seed });
         self.signal(Signal::Announce(Broadcast::Sound(PlacedSound {
             range,
             level: self.level,
@@ -420,7 +525,7 @@ impl PlayListener {
         }
     }
 
-    fn play_secondary_hurt_sound(&mut self, source: &DamageSource, arena: &Arena) {
+    pub(super) fn play_secondary_hurt_sound(&mut self, source: &DamageSource, arena: &Arena) {
         if self.entity_data.silent() || source.kind != THORNS.get() {
             return;
         }

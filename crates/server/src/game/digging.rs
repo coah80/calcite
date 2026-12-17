@@ -4,15 +4,46 @@ use crate::messages::ConnectionId;
 
 impl Game {
     pub(super) fn hit_block_then_dig(&mut self, origin: ConnectionId, dig: &DigStart) {
-        self.player_hit_block(origin, dig.pos, dig.state);
+        let Some(player)=self.player(origin)else{return;};
+        let level=player.level_index();
+        let mut decision=calcite_plugins::Interaction::default();
+        if self.shared.block_hooks.interacting{
+            let uuid=player.uuid();
+            let hit=calcite_plugins::BlockHit{world:level,block:dig.pos,face:dig.direction.offset(),cursor:None};
+            let input=calcite_plugins::Interact{left:true,offhand:false,hit:Some(hit)};
+            decision=self.with_plugins(|plugins,game|plugins.interact(game,uuid,input));
+            if !self.player(origin).is_some_and(|p|p.level_index()==level)
+                ||self.shared.world.levels[level].block(dig.pos)!=dig.state{
+                decision=calcite_plugins::Interaction::CANCELLED;
+            }
+            if decision.item==calcite_plugins::Use::Deny{calcite_plugins::Inventory::sync_inventory(self,uuid);}
+        }
+        if decision.block!=calcite_plugins::Use::Deny&&self.player(origin).is_some_and(|p|p.can_attack_block(dig,&self.shared)){
+            self.player_hit_block(origin, dig.pos, dig.state);
+        }
         let mut others = Vec::new();
         if let Some(peer) = self.peers.get_mut(&origin)
             && let Listener::Play(player) = &mut peer.listener
         {
             let mut scores = Scores { board: &mut self.scoreboard, to_others: &mut others };
-            player.resume_destroying(dig, &peer.commands, &mut self.shared, &mut scores);
+            player.resume_destroying(dig, &peer.commands, &mut self.shared, &mut scores, decision);
         }
         self.flush_signals(origin);
         self.broadcast_from(origin, &others);
+    }
+
+    pub(super) fn finish_block_break(&mut self,origin:ConnectionId,level:usize,pos:[i32;3],state:calcite_data::BlockState,xp:i32){
+        let Some(id)=self.player(origin).map(|p|p.profile.id)else{return};
+        let result=self.with_plugins(|plugins,game|plugins.break_block(game,id,level,pos,xp));
+        let mut others=Vec::new();
+        if let Some(peer)=self.peers.get_mut(&origin)
+            && let Listener::Play(player)=&mut peer.listener
+            && player.level_index()==level
+        {
+            let mut scores=Scores{board:&mut self.scoreboard,to_others:&mut others};
+            player.finish_break(pos,state,result,&peer.commands,&mut self.shared,&mut scores);
+        }
+        self.flush_signals(origin);
+        self.broadcast_from(origin,&others);
     }
 }

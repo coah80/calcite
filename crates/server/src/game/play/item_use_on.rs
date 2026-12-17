@@ -62,7 +62,7 @@ impl PlayListener {
         }
         let before = stack.clone();
         let used = match item_interaction(stack.item).use_on {
-            ItemUseOnRule::Block => self.use_block_item_on(stack, hit, (slot, nearby.players), commands, shared, scores),
+            ItemUseOnRule::Block => self.use_block_item_on(stack, hit, (slot, nearby.players,&mut nearby.placement), commands, shared, scores),
             ItemUseOnRule::Plain => self.transform_with(stack, hit, (slot, nearby.players), commands, shared, scores),
             ItemUseOnRule::Honeycomb => self.wax_block(stack, hit, commands, shared, scores.board),
             ItemUseOnRule::FlintAndSteel => self.ignite(Igniter::FlintAndSteel, stack, hit, slot, commands, shared, scores),
@@ -86,7 +86,7 @@ impl PlayListener {
                 None => self.transform_with(stack, hit, (slot, nearby.players), commands, shared, scores),
             },
             ItemUseOnRule::SolidBucket => {
-                let used = self.use_block_item_on(stack, hit, (slot, nearby.players), commands, shared, scores);
+                let used = self.use_block_item_on(stack, hit, (slot, nearby.players,&mut nearby.placement), commands, shared, scores);
                 if used.consumes() && !self.has_infinite_materials() {
                     *stack = ItemStack::new(empty_bucket(), 1, Patch::default());
                 }
@@ -116,12 +116,13 @@ impl PlayListener {
         &mut self,
         stack: &mut ItemStack,
         hit: BlockHit,
-        (slot, obstacles): (EquipmentSlot, &[Aabb]),
+        (slot, obstacles,stage): (EquipmentSlot, &[Aabb],&mut super::PlacementStage),
         commands: &Outbox,
         shared: &mut Shared,
         scores: &mut Scores,
     ) -> Used {
-        match self.place_block_item(stack, hit, obstacles, commands, shared, scores.board) {
+        match self.place_block_item(stack, (hit,stage), obstacles, commands, shared, scores.board) {
+            Placed::Deferred=>Used::Fail,
             Placed::Done => Used::Success { to_self: false },
             Placed::Unported => Used::Fail,
             Placed::Failed => match self.transform_with(stack, hit, (slot, obstacles), commands, shared, scores) {

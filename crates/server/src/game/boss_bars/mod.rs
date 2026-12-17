@@ -1,4 +1,5 @@
 mod save;
+mod plugins;
 
 pub use save::BOSS_BARS_FILE;
 
@@ -215,6 +216,7 @@ fn fraction(value: i32, max: i32) -> f32 {
 #[derive(Default)]
 pub struct BossBars {
     bars: JavaHashMap<BarId, BossBar>,
+    temporary: std::collections::HashMap<usize,(usize,BossBar)>,
     dirty: bool,
 }
 
@@ -261,6 +263,9 @@ impl BossBars {
     }
 
     pub fn player_left(&mut self, connection: ConnectionId) {
+        for (_,bar) in self.temporary.values_mut() {
+            bar.hide_from(connection);
+        }
         for bar in self.bars.values_mut() {
             bar.hide_from(connection);
         }

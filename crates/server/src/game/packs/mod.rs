@@ -74,7 +74,7 @@ impl Position {
 pub enum Contents {
     BuiltIn(&'static [PackFile]),
     Folder { root: PathBuf, overlays: Vec<String> },
-    Zip { file: PathBuf, overlays: Vec<String> },
+    Zip { file: PathBuf, prefix: String, overlays: Vec<String> },
 }
 
 #[derive(Debug, Clone)]
@@ -142,6 +142,7 @@ pub struct PackRepository {
     folder: PathBuf,
     validator: DirectoryValidator,
     available: BTreeMap<String, Pack>,
+    plugin_packs: Vec<calcite_plugins::DataPack>,
     selected: Vec<String>,
 }
 
@@ -151,6 +152,7 @@ impl PackRepository {
             folder: world_dir.join(&PACKS.folder),
             validator,
             available: BTreeMap::new(),
+            plugin_packs: Vec::new(),
             selected: Vec::new(),
         }
     }
@@ -161,7 +163,7 @@ impl PackRepository {
 
     pub fn reload(&mut self) {
         let current = std::mem::take(&mut self.selected);
-        self.available = discover::discover(&self.folder, &self.validator);
+        self.available = discover::discover(&self.folder, &self.validator, &self.plugin_packs);
         self.set_selected(&current);
     }
 

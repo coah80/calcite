@@ -8,6 +8,24 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+calcite-database = { path = "crates/database" }
+turso_parser = "0.8.4"
+turso_core = { version = "=0.8.0", default-features = false, features = ["fs", "json", "time", "uuid", "pure-rust-crypto"] }
+calcite-http = { path = "crates/http" }
+calcite-archive = { path = "crates/archive" }
+calcite-plugins = { path = "crates/plugins" }
+ristretto_classfile = "0.34"
+bigdecimal = "0.4"
+i_overlay = "9.3"
+image = { version = "0.25.10", default-features = false, features = ["bmp", "ico", "jpeg", "png"] }
+glob = "0.3.4"
+icu_locale_core = { version = "2.4", features = ["alloc"] }
+idna = "1.1"
+unicode-blocks = "=0.1.10"
+unicode-general-category = "1.1"
+unicode_names2 = "=3.0.0"
+unicode-normalization = "0.1.26"
+serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize", "serialize"] }
 calcite-math = { path = "crates/math" }
 calcite-random = { path = "crates/random" }
 calcite-nbt = { path = "crates/nbt" }
@@ -20,6 +38,7 @@ calcite-data = { path = "crates/data" }
 calcite-protocol = { path = "crates/protocol" }
 calcite-items = { path = "crates/items" }
 calcite-java = { path = "crates/java" }
+calcite-java-core = { path = "crates/java-core" }
 calcite-brigadier = { path = "crates/brigadier" }
 calcite-bot = { path = "crates/bot" }
 calcite-vanilla = { path = "crates/vanilla" }
@@ -40,25 +59,27 @@ calcite-console = { path = "crates/console" }
 calcite-reparse = { path = "crates/reparse" }
 calcite-allocator = { path = "crates/allocator" }
 calcite-mark = { path = "crates/mark" }
-core-math = "1.4"
+pxfm = "0.1.30"
 libm = "0.2.16"
 md-5 = "0.10"
 sha2 = "0.11"
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "std", "getrandom"] }
 eframe = { version = "0.37", default-features = false, features = ["glow", "x11", "clipboard"] }
 winit = { version = "0.30.13", default-features = false, features = ["x11"] }
 toml = "0.9"
 serde_json = "1"
-fancy-regex = "0.14"
+fancy-regex = "0.21"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
-libdeflater = "1"
+zlib-rs = { version = "0.6", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "macros", "sync", "signal"] }
 serde = { version = "1", features = ["derive"] }
+quick-xml = { version = "0.41", features = ["serialize"] }
 jiff = { version = "0.2", features = ["tzdb-bundle-always"] }
 backtrace = "0.3"
 getrandom = { version = "0.4", features = ["sys_rng"] }
 socket2 = "0.6"
-mimalloc = { version = "0.1", default-features = false }
-libmimalloc-sys = { version = "0.1", default-features = false, features = ["extended"] }
+rusty_alloc = "2.6"
+rusty_alloc-api = "2.6"
 smallvec = "1"
 rustix = { version = "1", default-features = false, features = ["std", "fs", "process", "thread"] }
 windows = { version = "0.62", features = ["System_Diagnostics"] }
@@ -67,6 +88,7 @@ gethostname = "1.1"
 file-id = "0.2"
 sha1 = "0.11"
 crc32fast = "1"
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
 aes = "0.8"
 cbc = "0.1"
 hmac = "0.13"
@@ -74,8 +96,10 @@ x25519-dalek = { version = "3", features = ["static_secrets"] }
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 cfb8 = "0.8"
 rsa = { version = "0.10", features = ["getrandom", "pkcs1v15"] }
+rustls-rustcrypto = "=0.1.0-pre.0"
+percent-encoding = "2"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

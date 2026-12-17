@@ -56,7 +56,7 @@ impl ItemStack {
         if amount == 0 {
             return false;
         }
-        self.set_damage_value(self.damage_value() + amount);
+        self.set_damage_value(self.damage_value().saturating_add(amount));
         let broken = self.is_broken();
         if broken {
             self.count -= 1;

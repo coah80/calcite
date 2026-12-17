@@ -7,7 +7,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-calcite-java.workspace = true
+calcite-java-core.workspace = true
 
 [lints]
 workspace = true

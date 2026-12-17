@@ -37,30 +37,7 @@ pub fn install_dialog_hasher(hasher: DialogHasher) {
     let _ = DIALOG_HASHER.set(hasher);
 }
 
-const CASTAGNOLI: u32 = 0x82F6_3B78;
-static TABLE: [u32; 256] = table();
-
-const fn table() -> [u32; 256] {
-    let mut table = [0u32; 256];
-    let mut index = 0;
-    while index < 256 {
-        let mut crc = index as u32;
-        let mut bit = 0;
-        while bit < 8 {
-            crc = if crc & 1 == 1 { (crc >> 1) ^ CASTAGNOLI } else { crc >> 1 };
-            bit += 1;
-        }
-        table[index] = crc;
-        index += 1;
-    }
-    table
-}
-
-fn crc(bytes: &[u8]) -> u32 {
-    !bytes
-        .iter()
-        .fold(!0u32, |crc, byte| TABLE[((crc ^ u32::from(*byte)) & 0xFF) as usize] ^ (crc >> 8))
-}
+use calcite_java::crc32c::hash as crc;
 
 fn tagged(tag: u8, payload: &[u8]) -> u32 {
     let mut bytes = Vec::with_capacity(payload.len() + 1);

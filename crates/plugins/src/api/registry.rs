@@ -1,0 +1,248 @@
+pub(super) mod game;
+pub(super) mod blocks;
+use super::inventory::{material_id,MATERIAL};
+use crate::java::arg;
+use crate::vm::{Data, Execution, Fault, Member, Result, Value};
+
+pub(crate) const REGISTRY: &str = "org/bukkit/Registry";
+pub(super) const KEY:&str="io/papermc/paper/registry/RegistryKey";
+pub(super) const TYPED:&str="io/papermc/paper/registry/TypedKey";
+pub(super) const ACCESS:&str="io/papermc/paper/registry/RegistryAccess";
+pub(super) const SOUND: &str = "org/bukkit/Sound";
+
+pub(crate) const TYPES: &[(&str, &str, &str)] = &[
+    ("SOUND_EVENT", "minecraft:sound_event", SOUND),
+    ("ENTITY_TYPE", "minecraft:entity_type", "org/bukkit/entity/EntityType"),
+    ("MATERIAL", "minecraft:item", MATERIAL),
+    ("ITEM", "minecraft:item", "org/bukkit/inventory/ItemType"),
+    ("BLOCK", "minecraft:block", "org/bukkit/block/BlockType"),
+    ("BANNER_PATTERN","minecraft:banner_pattern","org/bukkit/block/banner/PatternType"),
+    ("ENCHANTMENT", "minecraft:enchantment", "org/bukkit/enchantments/Enchantment"),
+    ("MOB_EFFECT", "minecraft:mob_effect", super::potions::TYPE),
+    ("POTION", "minecraft:potion", "org/bukkit/potion/PotionType"),
+    ("BIOME", "minecraft:worldgen/biome", "org/bukkit/block/Biome"),
+    ("ATTRIBUTE", "minecraft:attribute", "org/bukkit/attribute/Attribute"),
+    ("JUKEBOX_SONG", "minecraft:jukebox_song","org/bukkit/JukeboxSong"),
+    ("PARTICLE_TYPE", "minecraft:particle_type", "org/bukkit/Particle"),
+    ("DAMAGE_TYPE", "minecraft:damage_type", "org/bukkit/damage/DamageType"),
+    ("GAME_EVENT", "minecraft:game_event", "org/bukkit/GameEvent"),
+    ("STRUCTURE", "minecraft:worldgen/structure", "org/bukkit/generator/structure/Structure"),
+    ("ART", "minecraft:painting_variant", "org/bukkit/Art"),
+    ("VILLAGER_PROFESSION", "minecraft:villager_profession", "org/bukkit/entity/Villager$Profession"),
+    ("VILLAGER_TYPE", "minecraft:villager_type", "org/bukkit/entity/Villager$Type"),
+    ("TRIM_MATERIAL", "minecraft:trim_material", "org/bukkit/inventory/meta/trim/TrimMaterial"),
+    ("TRIM_PATTERN", "minecraft:trim_pattern", "org/bukkit/inventory/meta/trim/TrimPattern"),
+    ("CAT_VARIANT","minecraft:cat_variant","org/bukkit/entity/Cat$Type"),
+    ("CAT_SOUND_VARIANT","minecraft:cat_sound_variant","org/bukkit/entity/Cat$SoundVariant"),
+    ("CHICKEN_VARIANT","minecraft:chicken_variant","org/bukkit/entity/Chicken$Variant"),
+    ("CHICKEN_SOUND_VARIANT","minecraft:chicken_sound_variant","org/bukkit/entity/Chicken$SoundVariant"),
+    ("COW_VARIANT","minecraft:cow_variant","org/bukkit/entity/Cow$Variant"),
+    ("COW_SOUND_VARIANT","minecraft:cow_sound_variant","org/bukkit/entity/Cow$SoundVariant"),
+    ("FROG_VARIANT","minecraft:frog_variant","org/bukkit/entity/Frog$Variant"),
+    ("PIG_VARIANT","minecraft:pig_variant","org/bukkit/entity/Pig$Variant"),
+    ("PIG_SOUND_VARIANT","minecraft:pig_sound_variant","org/bukkit/entity/Pig$SoundVariant"),
+    ("WOLF_VARIANT","minecraft:wolf_variant","org/bukkit/entity/Wolf$Variant"),
+    ("WOLF_SOUND_VARIANT","minecraft:wolf_sound_variant","org/bukkit/entity/Wolf$SoundVariant"),
+    ("ZOMBIE_NAUTILUS_VARIANT","minecraft:zombie_nautilus_variant","org/bukkit/entity/ZombieNautilus$Variant"),
+    ("SULFUR_CUBE_ARCHETYPE","minecraft:sulfur_cube_archetype","org/bukkit/entity/SulfurCube$Archetype"),
+    ("DATA_COMPONENT_TYPE","minecraft:data_component_type",super::inventory::components::TYPE),
+    ("DECORATED_POT_PATTERN","minecraft:decorated_pot_pattern","io/papermc/paper/block/pot/PotPatternType"),
+    ("DIALOG","minecraft:dialog","io/papermc/paper/dialog/Dialog"),
+    ("MEMORY_MODULE_TYPE","minecraft:memory_module_type","org/bukkit/entity/memory/MemoryKey"),
+    ("POINT_OF_INTEREST_TYPE","minecraft:point_of_interest_type","io/papermc/paper/entity/poi/PoiType"),
+    ("WORLD_CLOCK","minecraft:world_clock","io/papermc/paper/world/WorldClock"),
+    ("TIMELINE","minecraft:timeline","io/papermc/paper/world/Timeline"),
+    ("MAP_DECORATION_TYPE","minecraft:map_decoration_type","org/bukkit/map/MapCursor$Type"),
+    ("MENU","minecraft:menu","org/bukkit/inventory/MenuType"),
+    ("FLUID","minecraft:fluid","org/bukkit/Fluid"),
+    ("INSTRUMENT","minecraft:instrument","org/bukkit/MusicInstrument"),
+    ("STRUCTURE_TYPE","minecraft:worldgen/structure_type","org/bukkit/generator/structure/StructureType"),
+    ("GAME_RULE","minecraft:game_rule","org/bukkit/GameRule"),
+];
+
+pub(crate) fn entry_type(ty: &str) -> bool {
+    super::inventory::components::subtype(ty)||TYPES.iter().any(|t| t.2 == ty)
+}
+
+fn enchantment_symbol(name:&str)->&str{
+    match name{
+        "DURABILITY"=>"UNBREAKING",
+        "DAMAGE_ALL"=>"SHARPNESS",
+        "DAMAGE_ARTHROPODS"=>"BANE_OF_ARTHROPODS",
+        "DAMAGE_UNDEAD"=>"SMITE",
+        "DIG_SPEED"=>"EFFICIENCY",
+        "LOOT_BONUS_BLOCKS"=>"FORTUNE",
+        "LOOT_BONUS_MOBS"=>"LOOTING",
+        "ARROW_DAMAGE"=>"POWER",
+        "ARROW_FIRE"=>"FLAME",
+        "ARROW_INFINITE"=>"INFINITY",
+        "ARROW_KNOCKBACK"=>"PUNCH",
+        "PROTECTION_ENVIRONMENTAL"=>"PROTECTION",
+        "PROTECTION_EXPLOSIONS"=>"BLAST_PROTECTION",
+        "PROTECTION_FALL"=>"FEATHER_FALLING",
+        "PROTECTION_FIRE"=>"FIRE_PROTECTION",
+        "PROTECTION_PROJECTILE"=>"PROJECTILE_PROTECTION",
+        "WATER_WORKER"=>"AQUA_AFFINITY",
+        "OXYGEN"=>"RESPIRATION",
+        "LUCK"=>"LUCK_OF_THE_SEA",
+        _=>name,
+    }
+}
+
+pub(super) fn particle_data(name:&str)->&'static str{
+    match name {
+        "EFFECT"|"INSTANT_EFFECT"=>"org/bukkit/Particle$Spell",
+        "ENTITY_EFFECT"|"FLASH"|"TINTED_LEAVES"=>super::color::COLOR,
+        "DUST"=>"org/bukkit/Particle$DustOptions",
+        "DUST_COLOR_TRANSITION"=>"org/bukkit/Particle$DustTransition",
+        "ITEM"=>super::inventory::STACK,
+        "BLOCK"|"FALLING_DUST"|"DUST_PILLAR"|"BLOCK_CRUMBLE"|"BLOCK_MARKER"=>super::block_data::BLOCK_DATA,
+        "DRAGON_BREATH"|"SCULK_CHARGE"=>"java/lang/Float",
+        "VIBRATION"=>"org/bukkit/Vibration",
+        "SHRIEK"=>"java/lang/Integer",
+        "TRAIL"=>"org/bukkit/Particle$Trail",
+        _=>"java/lang/Void"
+    }
+}
+
+fn symbol(key: &str) -> String {
+    key.trim_start_matches("minecraft:").replace(['.', '/'], "_").to_ascii_uppercase()
+}
+
+impl Execution<'_> {
+    fn registry_elements(&mut self,op:&str,items:Vec<Value>)->Result<Value>{
+        if op=="iterator"{
+            let list=self.list(items)?;
+            self.virtual_call(list,"iterator","()Ljava/util/Iterator;",&[])
+        }else{ self.value_stream("java/util/stream/Stream",items) }
+    }
+
+    pub(super) fn registry_key(&mut self,field:&str)->Result<Value>{
+        let field=match field{
+            "PAINTING_VARIANT"=>"ART",
+            other=>other,
+        };
+        let (_,id,_)=TYPES.iter().find(|t|t.0==field).ok_or_else(||Fault::new("java/lang/NoSuchFieldError",field))?;
+        let key=self.named(KEY,id)?;
+        if self.field(key,"registry")==Value::Null{
+            let registry=self.registry(field)?;
+            self.put(key,"registry",registry)?;
+        }
+        Ok(key)
+    }
+
+    pub(super) fn registry(&mut self, field: &str) -> Result<Value> {
+        let field=match field {
+            "SOUNDS"=>"SOUND_EVENT",
+            "EFFECT"|"POTION_EFFECT_TYPE"=>"MOB_EFFECT",
+            "ENTITY_TYPES"=>"ENTITY_TYPE",
+            _=>field
+        };
+        if !TYPES.iter().any(|t| t.0 == field) {
+            return Err(Fault::new("java/lang/NoSuchFieldError", field));
+        }
+        self.named(REGISTRY, field)
+    }
+
+    pub(super) fn registry_entry(&mut self, class: &str, key: &str) -> Result<Value> {
+        if class==super::rules::RULE{return self.rule_constant(key);}
+        let class=if class==super::inventory::components::TYPE {
+            super::inventory::components::class_for(key)
+        }else{class};
+        let name=symbol(key);
+        let value = self.named(class, &name)?;
+        if super::enum_class(class)&&self.field(value,"ordinal")==Value::Null {
+            let index=if class==MATERIAL {
+                let ordinals=&mut self.vm.bindings.material_ordinals;
+                if ordinals.is_empty(){
+                    ordinals.extend(self.vm.environment.materials().enumerate().map(|(index,key)|(key,index)));
+                }
+                ordinals.get(key).copied()
+            }else{
+                TYPES.iter().find(|t|t.2==class).and_then(|t|(self.vm.environment.entry_id)(t.1,key)).map(|id|id as usize)
+            };
+            if let Some(index)=index{self.set_enum_identity(value,&name,index)?;}
+        }
+        if self.field(value, "registryKey") == Value::Null {
+            let key = self.key(key)?;
+            self.put(value, "registryKey", key)?;
+        }
+        Ok(value)
+    }
+
+    pub(super) fn registry_constant(&mut self, class: &str, name: &str) -> Result<Value> {
+        let id = TYPES.iter().find(|t| t.2 == class).ok_or_else(|| Fault::invalid("unknown registry type"))?.1;
+        let name=if id=="minecraft:enchantment"{enchantment_symbol(name)}else{name};
+        let key = (self.vm.environment.registry)(id).iter().find(|key| symbol(key) == name)
+            .ok_or_else(|| Fault::new("java/lang/IllegalArgumentException", name))?;
+        self.registry_entry(class, key)
+    }
+
+    pub(super) fn registry_api(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
+        use Value::Null;
+        let first = || arg(args, 0);
+        match (m.class,m.name) {
+            (ACCESS,"registryAccess")=>return self.named(ACCESS,"server").map(Some),
+            (KEY|TYPED,"key")=>return self.key(&self.text(this)?.to_owned()).map(Some),
+            (TYPED,"registryKey")=>return Ok(Some(self.field(this,"registryKey"))),
+            (TYPED,"create")|(KEY,"typedKey")=>{
+                let (registry,value)=if m.class==KEY{(this,first()?)}else{(first()?,arg(args,1)?)};
+                let key=self.key_class(&self.text(value)?.to_owned(),TYPED)?;
+                self.put(key,"registryKey",registry)?;
+                return Ok(Some(key))
+            }
+            _=>{}
+        }
+        if m.name == "getRegistry" {
+            if self.vm.heap.class(first()?)?==KEY{return Ok(Some(self.field(first()?,"registry")));}
+            let class = self.text(first()?)?;
+            return match TYPES.iter().find(|t| t.2 == class) {
+                Some(t) => self.registry(t.0).map(Some),
+                None => Ok(Some(Null)),
+            };
+        }
+        if m.class != REGISTRY {
+            let value = match m.name {
+                "getKey" | "key" => {
+                    let key = self.field(this, "registryKey");
+                    if key != Null { key } else { self.key(&material_id(self.text(this)?))? }
+                }
+                "getDataType" if m.class=="org/bukkit/Particle"=>{
+                    let class=particle_data(self.text(this)?);
+                    self.vm.heap.class_object(self.owner,class)?
+                }
+                "name" => self.string(self.text(this)?.to_owned())?,
+                "valueOf" => self.registry_constant(m.class, &self.text(first()?)?.to_owned())?,
+                "values" => {
+                    let Some(t) = TYPES.iter().find(|t| t.2 == m.class) else { return Ok(None) };
+                    let items = (self.vm.environment.registry)(t.1).iter()
+                        .map(|name| self.registry_entry(m.class, name)).collect::<Result<_>>()?;
+                    self.allocate(m.result(), Data::Values(items))?
+                }
+                _ => return Ok(None),
+            };
+            return Ok(Some(value));
+        }
+        let name = self.text(this)?;
+        let &(_, registry, class) = TYPES.iter().find(|t| t.0 == name).ok_or_else(|| Fault::missing(&m))?;
+        let result = match m.name {
+            "get" | "getOrThrow" | "getOrNull" | "match" => {
+                let id = material_id(self.text(first()?)?);
+                if (self.vm.environment.entry_id)(registry, &id).is_some() || class==MATERIAL && self.vm.environment.is_material(&id) { self.registry_entry(class, &id)? }
+                else if m.name == "getOrThrow" { return Err(Fault::new("java/util/NoSuchElementException", id)); }
+                else { Null }
+            }
+            "getKey" | "getKeyOrThrow" => self.field(first()?, "registryKey"),
+            "keyStream" | "stream" | "iterator" => {
+                let keys = if class == MATERIAL { self.vm.environment.materials().collect::<Vec<_>>() }
+                    else { (self.vm.environment.registry)(registry).to_vec() };
+                let items = keys.into_iter().map(|id| {
+                    if m.name == "keyStream" { self.key(id) } else { self.registry_entry(class, id) }
+                }).collect::<Result<Vec<_>>>()?;
+                self.registry_elements(m.name,items)?
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(result))
+    }
+}

@@ -184,7 +184,7 @@ fn generate(manifest_dir: &Path, root: &Path, vanilla: &Vanilla, out_dir: &Path)
     for jar in vanilla.classpath() {
         inputs::watch(&jar);
     }
-    inputs::watch(&cache::java_release(vanilla));
+    inputs::watch(&cache::table_source(vanilla));
 }
 
 pub(crate) fn read_json(path: &Path) -> Map<String, Value> {

@@ -84,13 +84,31 @@ pub fn load_tree(kind: usize, tag: &Compound, at: Option<[f64; 3]>, host: &mut d
     tree
 }
 
+pub(in crate::game) fn load_reserved(kind:usize,id:i32,tag:&Compound,at:[f64;3],host:&mut dyn LoadHost)->Option<Entity>{
+    if tag.contains_key("Passengers"){return None;}
+    let mut problems=Problems::new("");
+    let tree=load_reserved_tree(kind,id,tag,(Some(at),host),&mut problems);
+    report_problems(ENTITY_TYPE_LOGGER,&problems);
+    tree?.pop()
+}
+
 pub fn load_tree_reporting(
     kind: usize,
     tag: &Compound,
     (at, host): (Option<[f64; 3]>, &mut dyn LoadHost),
     problems: &mut Problems,
 ) -> Option<Vec<Entity>> {
-    let mut root = create_entity(kind, host.next_id())?;
+    load_reserved_tree(kind, host.next_id(), tag, (at, host), problems)
+}
+
+fn load_reserved_tree(
+    kind: usize,
+    id: i32,
+    tag: &Compound,
+    (at, host): (Option<[f64; 3]>, &mut dyn LoadHost),
+    problems: &mut Problems,
+) -> Option<Vec<Entity>> {
+    let mut root = create_entity(kind, id)?;
     for _ in 0..super::mob::dragon::part_count(kind) {
         host.next_id();
     }

@@ -1,0 +1,175 @@
+mod commands;
+pub(super) mod scheduler;
+mod lifecycle;
+mod network;
+mod messages;
+mod bungee;
+pub(super) mod players;
+
+use super::{PROXY_PLUGIN,audience,config};
+use crate::java::arg;
+use crate::vm::{Data,Execution,Fault,Member,Result,Value};
+use crate::{Platform,Plugins,Server,Sender};
+
+const V_SERVER:&str="com/velocitypowered/api/proxy/ProxyServer";
+const V_PLUGIN:&str="com/velocitypowered/api/plugin/PluginContainer";
+const V_MANAGER:&str="com/velocitypowered/api/plugin/PluginManager";
+const V_INFO:&str="com/velocitypowered/api/plugin/PluginDescription";
+const V_VERSION:&str="com/velocitypowered/api/util/ProxyVersion";
+const B_SERVER:&str="net/md_5/bungee/api/ProxyServer";
+const B_MANAGER:&str="net/md_5/bungee/api/plugin/PluginManager";
+const B_INFO:&str="net/md_5/bungee/api/plugin/PluginDescription";
+pub(super) const EVENT_TASK:&str="com/velocitypowered/api/event/EventTask";
+const EVENTS:&str="com/velocitypowered/api/event/EventManager";
+const CHANNELS:&str="com/velocitypowered/api/proxy/messages/ChannelRegistrar";
+
+pub(super) fn applies(class:&str)->bool{
+    class.starts_with("com/google/inject/")||class.starts_with("com/velocitypowered/api/")||class.starts_with("net/md_5/bungee/")
+}
+
+pub(super) fn native(class:&str)->bool{
+    matches!(class,V_SERVER|V_MANAGER|V_INFO|V_VERSION|V_PLUGIN|B_SERVER|B_MANAGER|B_INFO|PROXY_PLUGIN|
+        EVENT_TASK|EVENTS|CHANNELS|config::B_CONFIG|config::B_YAML|config::B_PROVIDER|config::B_JSON|lifecycle::INITIALIZE|lifecycle::SHUTDOWN|"com/velocitypowered/api/plugin/Plugin"|
+        "com/velocitypowered/api/event/Subscribe"|"net/md_5/bungee/event/EventHandler"|"net/md_5/bungee/api/plugin/Listener")
+        ||lifecycle::native(class)||scheduler::native(class)||network::native(class)||messages::native(class)||commands::native(class)||players::native(class)
+}
+
+pub(super) fn assignable(name:&str,target:&str)->bool{
+    (name=="net/md_5/bungee/api/chat/TextComponent"&&target=="net/md_5/bungee/api/chat/BaseComponent")||players::assignable(name,target)||commands::assignable(name,target)||network::assignable(name,target)||messages::assignable(name,target)
+        ||target==audience::AUDIENCE&&name==V_SERVER
+        ||target=="net/md_5/bungee/api/plugin/Event"&&name.starts_with("net/md_5/bungee/api/event/")&&name.ends_with("Event")
+}
+
+impl Plugins{
+    pub(super) fn proxy_notice(&mut self,server:&mut dyn Server,id:u128,join:bool){
+        let classes=if join{players::JOIN}else{players::QUIT};
+        for &class in classes{
+            self.event(server,class,|exec,event|{
+                let player=exec.proxy_sender(Sender::Player(id),class.starts_with("com/velocitypowered/"))?;
+                exec.put(event,"player",player)?;
+                exec.fire(event)
+            });
+        }
+    }
+}
+
+impl Execution<'_>{
+    fn proxy_metadata(&mut self,owner:usize,class:&str)->Result<Value>{
+        self.vm.heap.allocate(owner,class,Data::Empty)
+    }
+
+    fn proxy_module(&mut self,owner:usize,velocity:bool)->Result<Value>{
+        if velocity{self.proxy_metadata(owner,V_PLUGIN)}else{Ok(self.vm.plugins[owner].instance)}
+    }
+
+    fn proxy_plugins(&mut self,m:Member<'_>,args:&[Value])->Result<Option<Value>>{
+        use Value::Null;
+        let velocity=m.class==V_MANAGER;
+        let kind=if velocity{Platform::Velocity}else{Platform::Waterfall};
+        let value=match m.name{
+            "getPlugin"|"isLoaded"|"fromInstance"=>{
+                let target=arg(args,0)?;
+                let id=if m.name=="fromInstance"{Some(self.module(target)).filter(|&i|self.vm.plugins[i].instance==target)}
+                    else{self.vm.names.get(&kind.key(self.text(target)?)).copied()};
+                let id=id.filter(|&id|self.vm.plugins[id].info.platform==kind&&self.vm.plugins[id].loaded);
+                if m.name=="isLoaded"{id.is_some().into()}else{
+                    let value=if let Some(id)=id{self.proxy_module(id,velocity)?}else{Null};
+                    if velocity{self.boxed("java/util/Optional",value)?}else{value}
+                }
+            }
+            "getPlugins"=>{
+                let mut values=Vec::new();
+                for id in 0..self.vm.plugins.len(){
+                    let plugin=&self.vm.plugins[id];
+                    if plugin.info.platform==kind&&plugin.loaded{values.push(self.proxy_module(id,velocity)?);}
+                }
+                self.list(values)?
+            }
+            _=>return Ok(None)
+        };
+        Ok(Some(value))
+    }
+
+    fn velocity_info(&mut self,object:Value,name:&str)->Result<Option<Value>>{
+        let owner=self.module(object);
+        let info=&self.vm.plugins[owner].info;
+        let value=match name{
+            "getId"=>self.string(info.name.clone())?,
+            "getAuthors"=>{
+                let names=crate::manifest::strings(&info.metadata["authors"]);
+                let values=names.into_iter().map(|name|self.string(name)).collect::<Result<_>>()?;
+                self.list(values)?
+            }
+            "getName"|"getVersion"|"getDescription"|"getUrl"|"getSource"=>{
+                let value=if name=="getSource"{
+                    let path=self.vm.classes.loaders[owner].jar.path.to_string_lossy().into_owned();
+                    self.allocate("java/nio/file/Path",Data::Text(path))?
+                }else if let Some(text)=crate::manifest::text(&info.metadata[name[3..].to_ascii_lowercase()]){
+                    self.string(text)?
+                }else{Value::Null};
+                self.boxed("java/util/Optional",value)?
+            }
+            _=>return Ok(None)
+        };
+        Ok(Some(value))
+    }
+
+    pub(super) fn proxy_server_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        use Value::Null;
+        let first=||arg(args,0);
+        if m.class.starts_with("com/google/inject/"){return self.injector_api(m,this,args);}
+        if let Some(value)=self.proxy_scheduler(m,this,args)?{return Ok(Some(value));}
+        if let Some(value)=self.proxy_command_api(m,this,args)?{return Ok(Some(value));}
+        if let Some(value)=self.proxy_message_api(m,this,args)?{return Ok(Some(value));}
+        if let Some(value)=self.proxy_network(m,this,args)?{return Ok(Some(value));}
+        if let Some(value)=self.proxy_players(m,this,args)?{return Ok(Some(value));}
+        let value=match (m.class,m.name){
+            ("net/md_5/bungee/api/plugin/Event","<init>"|"postCall")=>Null,
+            (EVENT_TASK,"async")=>{
+                let task=self.new_object(EVENT_TASK)?;
+                self.object(first()?)?;
+                self.put(task,"runnable",first()?)?;
+                task
+            }
+            (EVENT_TASK,"requiresAsync")=>true.into(),
+            (config::B_CONFIG,_)=>return self.configuration(m,this,args),
+            (config::B_PROVIDER|config::B_YAML|config::B_JSON,_)=>return self.configuration_provider(m,this,args),
+            (V_SERVER,"getPluginManager")=>self.named(V_MANAGER,"Calcite")?,
+            (V_SERVER,"getCommandManager")=>self.named(commands::MANAGER,"Calcite")?,
+            (V_SERVER,"getEventManager")=>self.named(EVENTS,"Calcite")?,
+            (V_SERVER,"getChannelRegistrar")=>self.named(CHANNELS,"Calcite")?,
+            (V_SERVER,"getVersion")=>self.named(V_VERSION,"Calcite")?,
+            (V_VERSION|B_SERVER,"getName")=>self.string("Calcite")?,
+            (V_VERSION|B_SERVER,"getVersion")=>self.string(self.vm.environment.version)?,
+            (V_VERSION,"getVendor")=>self.string("Calcite")?,
+            (V_SERVER|B_SERVER,"broadcast"|"sendMessage")=>return self.audience_api(m,this,args,true),
+            (PROXY_PLUGIN,"getProxy")|(B_SERVER,"getInstance")=>self.named(B_SERVER,"Calcite")?,
+            (PROXY_PLUGIN,"getResourceAsStream")=>self.resource(self.module(this),&self.text(first()?)?.to_owned())?,
+            (B_SERVER,"getPluginManager")=>self.named(B_MANAGER,"Calcite")?,
+            (EVENTS,"register")|(B_MANAGER,"registerListener") if args.len()==2=>{
+                let owner=self.module(first()?);
+                if owner!=self.owner{return Err(Fault::invalid("cannot register for another plugin"));}
+                self.register_listener(arg(args,1)?,owner)?;
+                Null
+            }
+            (B_MANAGER,"unregisterListener")=>{self.unregister_listeners(self.owner,Some(first()?));Null}
+            (EVENTS|B_MANAGER,"unregisterListeners"|"unregisterListener")=>{
+                let owner=self.module(first()?);
+                if owner==self.owner{self.unregister_listeners(owner,args.get(1).copied());}
+                Null
+            }
+            (EVENTS,"fire"|"fireAndForget")|(B_MANAGER,"callEvent")=>{
+                self.fire(first()?)?;
+                if m.name=="fire"{self.completed_future(first()?)?}else if m.name=="callEvent"{first()?}else{Null}
+            }
+            (B_MANAGER|V_MANAGER,_)=>return self.proxy_plugins(m,args),
+            (B_INFO,"getAuthor")=>self.string(crate::manifest::text(&self.vm.plugins[self.module(this)].info.metadata["author"]).unwrap_or_default())?,
+            (B_INFO,_)=>return self.plugin_metadata(m,this),
+            (V_PLUGIN,"getDescription")=>self.proxy_metadata(self.module(this),V_INFO)?,
+            (V_PLUGIN,"getInstance")=>self.boxed("java/util/Optional",self.vm.plugins[self.module(this)].instance)?,
+            (V_INFO,_)=>return self.velocity_info(this,m.name),
+            _=>return Ok(None)
+        };
+        Ok(Some(value))
+    }
+}

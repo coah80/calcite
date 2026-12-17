@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::inputs;
 
-const SOURCES: [&str; 9] = [
+const SOURCES: [&str; 10] = [
     "vanilla.toml",
     "Cargo.toml",
     "Cargo.lock",
@@ -18,6 +18,7 @@ const SOURCES: [&str; 9] = [
     "crates/data/build",
     "crates/nbt",
     "crates/java",
+    "crates/java-core",
     "crates/math",
     "crates/vanilla",
 ];
@@ -41,7 +42,7 @@ impl Cache {
         let dir = PathBuf::from(home).join(".cache/calcite-data");
         let mut sources: Vec<PathBuf> = SOURCES.iter().map(|source| root.join(source)).collect();
         sources.extend(vanilla.classpath());
-        sources.push(java_release(vanilla));
+        sources.push(table_source(vanilla));
         let list = dir.join(LISTS).join(digest(root, &sources));
         Some(Cache { root: root.to_owned(), dir, sources, list })
     }
@@ -106,7 +107,9 @@ pub fn clear(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)
 }
 
-pub fn java_release(vanilla: &Vanilla) -> PathBuf {
+pub fn table_source(vanilla: &Vanilla) -> PathBuf {
+    let tables = vanilla.table_dir(&vanilla.repository().join("crates/data"));
+    if tables.is_dir() { return tables; }
     let java = vanilla.java();
     let home = java.ancestors().nth(2).expect("java sits in the JDK's bin folder");
     let release = home.join("release");

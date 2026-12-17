@@ -6,16 +6,11 @@ use std::net::SocketAddr;
 use std::process::exit;
 use std::time::{Duration, Instant};
 
-use calcite_bot::{Client, Event};
-use calcite_data::packets::configuration::clientbound as configuration_out;
-use calcite_data::packets::configuration::serverbound as configuration_in;
-use calcite_data::packets::login::clientbound as login_out;
+use calcite_bot::session::{Session, teleport};
 use calcite_data::packets::play::clientbound as play_out;
-use calcite_data::{BlockState, NO_MAP_COLOR, PROTOCOL_VERSION, water_map_color};
-use calcite_protocol::configuration::{self, ClientInformation};
-use calcite_protocol::handshake::{Intent, Intention};
-use calcite_protocol::play::{self, MovePlayer, Position};
-use calcite_protocol::{Reader, login};
+use calcite_data::{BlockState, NO_MAP_COLOR, water_map_color};
+use calcite_protocol::play::{self, MovePlayer};
+use calcite_protocol::Reader;
 
 const TICK: Duration = Duration::from_millis(50);
 const VIEW_DISTANCE: i8 = 32;
@@ -25,13 +20,6 @@ const WORLD_SURFACE: i32 = 1;
 const MIN_Y: i32 = -64;
 const SECTION_ENTRIES: usize = 4096;
 const MAX_INDIRECT_BITS: u8 = 8;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum State {
-    Login,
-    Configuration,
-    Play,
-}
 
 struct Flight {
     speed: f64,
@@ -148,38 +136,9 @@ fn columns(reader: &mut Reader) -> Option<(i32, i32, Vec<Column>)> {
     Some((x, z, found))
 }
 
-fn information() -> ClientInformation {
-    ClientInformation {
-        language: "en_us".to_owned(),
-        view_distance: VIEW_DISTANCE,
-        chat_visibility: 0,
-        chat_colors: true,
-        model_customisation: 0x7f,
-        main_hand: 1,
-        text_filtering: false,
-        allows_listing: true,
-        particle_status: 0,
-    }
-}
-
-fn teleport(reader: &mut Reader) -> Option<(i32, Position)> {
-    let id = reader.varint().ok()?;
-    let mut values = [0.0; 6];
-    for value in &mut values {
-        *value = reader.f64().ok()?;
-    }
-    let (yaw, pitch, relatives) = (reader.f32().ok()?, reader.f32().ok()?, reader.i32().ok()?);
-    Some((id, Position { x: values[0], y: values[1], z: values[2], yaw, pitch, relatives }))
-}
-
 fn fly(address: SocketAddr, flight: &Flight, out: &mut impl Write) -> Result<(), String> {
-    let mut client = Client::connect(address).map_err(|error| error.to_string())?;
-    let intention = Intention { protocol_version: PROTOCOL_VERSION, host: "localhost".to_owned(), port: address.port(), intent: Intent::Login };
-    let send = |client: &mut Client, packet: &[u8]| client.send(packet).map_err(|error| error.to_string());
+    let mut session = Session::login(address, "Flyer", VIEW_DISTANCE, CHUNKS_PER_TICK)?;
     let bad = |what: &str| format!("bad {what} packet");
-    send(&mut client, &intention.encode().map_err(|error| format!("{error:?}"))?)?;
-    send(&mut client, &login::hello("Flyer", 0).map_err(|error| format!("{error:?}"))?)?;
-    let mut state = State::Login;
     let mut start: Option<(f64, f64)> = None;
     let mut height = 0.0;
     let mut takeoff: Option<Instant> = None;
@@ -196,7 +155,7 @@ fn fly(address: SocketAddr, flight: &Flight, out: &mut impl Write) -> Result<(),
                 return Ok(());
             }
         }
-        let event = client.next(next_tick.saturating_duration_since(Instant::now())).map_err(|error| error.to_string())?;
+        let packet = session.poll(next_tick.saturating_duration_since(Instant::now()))?;
         if Instant::now() >= next_tick {
             next_tick += TICK;
             if let (Some(origin), Some(at)) = (start, takeoff) {
@@ -205,63 +164,22 @@ fn fly(address: SocketAddr, flight: &Flight, out: &mut impl Write) -> Result<(),
                 height = flight.altitude.min(height + CLIMB_PER_TICK);
                 writeln!(out, "p {} {x:.2} {z:.2}", since(takeoff)).map_err(|error| error.to_string())?;
                 let movement = play::move_player(&MovePlayer { position: Some([x, height, z]), rotation: Some([-90.0, 0.0]), on_ground: false, horizontal_collision: false });
-                client.send_together(&[movement, play::client_tick_end()]).map_err(|error| error.to_string())?;
+                session.client.send_together(&[movement, play::client_tick_end()]).map_err(|error| error.to_string())?;
             }
         }
-        let packet = match event {
-            Event::Packet(packet) => packet,
-            Event::Quiet => continue,
-            other => return Err(format!("{other:?}")),
-        };
+        let Some(packet) = packet else { continue };
         let mut reader = Reader::new(&packet);
         let id = reader.varint().map_err(|_| bad("unnumbered"))?;
-        match (state, id) {
-            (State::Login, login_out::SETUP_COMPRESSION) => {
-                let threshold = reader.varint().map_err(|_| bad("compression"))?;
-                client.setup_compression(usize::try_from(threshold).unwrap_or(0));
-            }
-            (State::Login, login_out::LOGIN_FINISHED) => {
-                client.finish_login(&packet).map_err(|error| error.to_string())?;
-                send(&mut client, &configuration::client_information(&information()).map_err(|error| format!("{error:?}"))?)?;
-                state = State::Configuration;
-            }
-            (State::Login, login_out::LOGIN_DISCONNECT) | (State::Configuration, configuration_out::DISCONNECT) | (State::Play, play_out::DISCONNECT) => {
-                return Err(format!("kicked {}", String::from_utf8_lossy(&packet[1..])));
-            }
-            (State::Configuration, configuration_out::KEEP_ALIVE) => {
-                let challenge = reader.i64().map_err(|_| bad("keep alive"))?;
-                send(&mut client, &configuration::keep_alive_reply(challenge))?;
-            }
-            (State::Configuration, configuration_out::PING) => {
-                let mut reply = vec![configuration_in::PONG as u8];
-                reply.extend_from_slice(&reader.i32().map_err(|_| bad("ping"))?.to_be_bytes());
-                send(&mut client, &reply)?;
-            }
-            (State::Configuration, configuration_out::SELECT_KNOWN_PACKS) => {
-                let mut reply = packet.clone();
-                reply[0] = configuration_in::SELECT_KNOWN_PACKS as u8;
-                send(&mut client, &reply)?;
-            }
-            (State::Configuration, configuration_out::FINISH_CONFIGURATION) => {
-                send(&mut client, &configuration::finish_configuration_reply())?;
-                state = State::Play;
-            }
-            (State::Play, play_out::KEEP_ALIVE) => {
-                let challenge = reader.i64().map_err(|_| bad("keep alive"))?;
-                send(&mut client, &play::keep_alive_reply(challenge))?;
-            }
-            (State::Play, play_out::SET_TIME) => {
+        match id {
+            play_out::SET_TIME => {
                 let time = reader.i64().map_err(|_| bad("time"))?;
                 writeln!(out, "g {} {time}", since(takeoff)).map_err(|error| error.to_string())?;
             }
-            (State::Play, play_out::CHUNK_BATCH_FINISHED) => {
-                send(&mut client, &play::chunk_batch_received(CHUNKS_PER_TICK))?;
-            }
-            (State::Play, play_out::PLAYER_POSITION) => {
+            play_out::PLAYER_POSITION => {
                 let (teleport_id, position) = teleport(&mut reader).ok_or_else(|| bad("teleport"))?;
-                send(&mut client, &play::accept_teleportation(teleport_id, &position))?;
+                session.send(&play::accept_teleportation(teleport_id, &position))?;
                 if start.is_none() {
-                    send(&mut client, &play::player_loaded())?;
+                    session.send(&play::player_loaded())?;
                     start = Some((position.x, position.z));
                     height = position.y;
                     takeoff = Some(Instant::now() + flight.settle);
@@ -275,7 +193,7 @@ fn fly(address: SocketAddr, flight: &Flight, out: &mut impl Write) -> Result<(),
                     writeln!(out, "t {} {:.2} {:.2}", since(takeoff), position.x, position.z).map_err(|error| error.to_string())?;
                 }
             }
-            (State::Play, play_out::LEVEL_CHUNK_WITH_LIGHT) => {
+            play_out::LEVEL_CHUNK_WITH_LIGHT => {
                 let (x, z, found) = columns(&mut reader).ok_or_else(|| bad("chunk"))?;
                 let mut line = format!("c {} {x} {z} ", since(takeoff));
                 for column in found {

@@ -9,7 +9,7 @@ use calcite_data::recipes;
 use calcite_java::uuid::uuid_to_string;
 use calcite_java::double_to_string;
 use calcite_nbt::Tag;
-use calcite_protocol::{Component, plain_text};
+use calcite_protocol::Component;
 use calcite_protocol::play::{self, Login, PlayerEntry, Position};
 use calcite_world::{Spawn, load_advancements};
 
@@ -180,7 +180,7 @@ pub fn place_new_player(
     send(commands, abilities.packet());
     send(commands, play::set_held_slot(inventory.selected_slot()));
     send(commands, play::update_recipes(&recipes().update_recipes));
-    send_permission_level(commands, entity_id, shared.players.op_level(profile.id));
+    send_permission_level(commands, entity_id, shared.players.op_level(profile.id), &Default::default());
     stats.mark_all_dirty();
     let recipe_book = RecipeBook::load(
         spawn
@@ -195,7 +195,6 @@ pub fn place_new_player(
         send(commands, packet);
     }
     let joined = joined_message(&profile, old_name.as_deref(), present.scoreboard.team_of(&profile.name));
-    log::info(&format!("System chat: {}", plain_text(&joined)));
     send(
         commands,
         play::player_position(
@@ -230,11 +229,13 @@ pub fn place_new_player(
         chat_session: None,
         game_type: i32::from(game_mode),
         latency,
+        display_name: None,
+        list_order: 0,
         skin_parts: information.model_customisation,
     };
     let own_info = play::player_info_add(&[own_entry]).expect("player names are short");
     send(commands, own_info.clone());
-    send_level_info(commands, shared, spawn.level);
+    send_level_info(commands, shared, spawn.level, Default::default(),None,None);
     let distance = view_distance(information.view_distance, properties.view_distance);
     let mut chunks = ChunkView::new(&shared.settings.play);
     let center = chunk_of(spawn.position);
@@ -246,6 +247,17 @@ pub fn place_new_player(
     let mut body = Body::load(spawn.position, [spawn.yaw, spawn.pitch], spawn.saved.as_ref());
     body.delta = [0.0; 3];
     let listener = PlayListener {
+        played_before: saved.is_some(),
+        sleeping_ignored: false,
+        max_air: super::entity_data::MAX_AIR,
+        health_scale: 20.0,
+        health_scaled: false,
+        compass_target: None,
+        player_time: Default::default(),
+        player_rain: None,
+        affects_spawning: true,
+        list_name: None,
+        list_order: 0,
         pulse: 0,
         inside_outcomes: Vec::new(),
         levitation_start: None,
@@ -282,6 +294,8 @@ pub fn place_new_player(
         carried,
         chatting: Chatting::new(connection),
         suggestions: SuggestionRequests::default(),
+        hidden_entities: Default::default(),
+        plugin_commands: Default::default(),
         debug_subscriptions: Vec::new(),
         swinging: Swinging::default(),
         attacking: Default::default(),
@@ -352,11 +366,7 @@ pub fn spawn_position(spawn: &Spawn) -> Vec<u8> {
     .expect("dimension names fit a packet")
 }
 
-pub fn pack_block_position(x: i32, y: i32, z: i32) -> i64 {
-    ((i64::from(x) & 0x3ff_ffff) << 38)
-        | ((i64::from(z) & 0x3ff_ffff) << 12)
-        | (i64::from(y) & 0xfff)
-}
+pub use calcite_data::pack_block_position;
 
 pub fn chunk_of(position: [f64; 3]) -> (i32, i32) {
     (

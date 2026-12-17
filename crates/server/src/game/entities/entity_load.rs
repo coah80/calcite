@@ -88,6 +88,10 @@ impl Entity {
         } else {
             self.custom_data = input.read_kept(CUSTOM_DATA_KEY, custom_data, None).map(Tag::Compound);
         }
+        if !untouched.keeps(calcite_world::PLUGIN_VALUES) {
+            self.plugin_values = input.read_kept(calcite_world::PLUGIN_VALUES, custom_data, None)
+                .filter(|values| !values.is_empty()).map(Box::new);
+        }
         if !untouched.keeps(TAGS_KEY) {
             let tags = input.read_kept(TAGS_KEY, tag_list, None).unwrap_or_default();
             if *self.tags != *tags {

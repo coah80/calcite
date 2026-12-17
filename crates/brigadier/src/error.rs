@@ -1,6 +1,6 @@
 use std::ops::{Deref, DerefMut};
 
-use calcite_java::character::utf16_len;
+use calcite_java_core::character::utf16_len;
 
 use crate::reader::StringReader;
 

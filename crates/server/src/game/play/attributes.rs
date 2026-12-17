@@ -1,5 +1,5 @@
 use calcite_data::attribute_ids::{
-    BLOCK_INTERACTION_RANGE, ENTITY_INTERACTION_RANGE, MOVEMENT_SPEED, SCALE,
+    BLOCK_INTERACTION_RANGE, ENTITY_INTERACTION_RANGE, MAX_HEALTH, MOVEMENT_SPEED, SCALE,
     WAYPOINT_TRANSMIT_RANGE,
 };
 use calcite_data::{attribute_supplier, attributes, entity_type_id};
@@ -273,7 +273,13 @@ impl Attributes {
         self.may_update |= 1 << id;
     }
 
-    pub fn take_dirty(&mut self, entity_id: i32) -> Option<Vec<u8>> {
+    pub fn resend_max_health(&mut self) {
+        if let Some(health) = self.instance(MAX_HEALTH) {
+            health.to_sync = true;
+        }
+    }
+
+    pub fn take_dirty(&mut self, entity_id: i32, scale: Option<f64>) -> Option<crate::game::tracking::DirtyAttributes> {
         let watched = std::mem::take(&mut self.may_sync);
         if watched == 0 {
             return None;
@@ -288,7 +294,31 @@ impl Attributes {
             }
         }
         let changed: Vec<(usize, &Instance)> = changed_ids.into_iter().filter_map(|id| Some((id, self.instances.get(id)?))).collect();
-        snapshot(entity_id, &changed)
+        let shared = snapshot(entity_id, &changed)?;
+        let personal = scale.filter(|_| changed.iter().any(|(id, _)| *id == MAX_HEALTH)).and_then(|scale| {
+            encode_attributes(entity_id, changed.iter().map(|&(id, instance)| {
+                if id == MAX_HEALTH {
+                    (id, scale, &[][..])
+                } else {
+                    (id, instance.base, instance.modifiers.as_slice())
+                }
+            }))
+        });
+        Some(crate::game::tracking::DirtyAttributes { shared, personal })
+    }
+
+    pub(in crate::game) fn plugin_attribute(&self, id: usize) -> Option<calcite_plugins::Attribute> {
+        let definition = attributes().get(id)?;
+        if !self.has_attribute(id) {
+            return None;
+        }
+        Some(calcite_plugins::Attribute {
+            id,
+            default: self.supplied(id).unwrap_or(definition.default),
+            base: self.base(id),
+            value: self.value(id),
+            modifiers: self.instances.get(id).map(|instance| instance.modifiers.clone()).unwrap_or_default(),
+        })
     }
 
     pub fn syncable(&self, entity_id: i32) -> Option<Vec<u8>> {
@@ -322,28 +352,25 @@ fn snapshot(entity_id: i32, changed: &[(usize, &Instance)]) -> Option<Vec<u8>> {
     if changed.is_empty() {
         return None;
     }
-    let modifiers: Vec<Vec<AttributeModifier>> = changed
-        .iter()
-        .map(|(_, instance)| {
-            instance
-                .modifiers
-                .iter()
-                .map(|modifier| AttributeModifier {
-                    id: &modifier.id,
-                    amount: modifier.amount,
-                    operation: i32::from(modifier.operation),
-                })
-                .collect()
-        })
-        .collect();
-    let snapshots: Vec<AttributeSnapshot> = changed
-        .iter()
-        .zip(&modifiers)
-        .map(|(&(id, instance), modifiers)| AttributeSnapshot {
-            attribute: id as i32,
-            base: instance.base,
-            modifiers,
-        })
-        .collect();
-    Some(play::update_attributes(entity_id, &snapshots).expect("modifier ids are short"))
+    encode_attributes(entity_id, changed.iter().map(|&(id, instance)| (id, instance.base, instance.modifiers.as_slice())))
+}
+
+pub(in crate::game) fn encode_attributes<'a>(
+    entity_id: i32,
+    values: impl Iterator<Item = (usize, f64, &'a [Modifier])>,
+) -> Option<Vec<u8>> {
+    let entries = values.map(|(attribute, base, modifiers)| {
+        let modifiers = modifiers.iter().map(|modifier| AttributeModifier {
+            id: &modifier.id,
+            amount: modifier.amount,
+            operation: i32::from(modifier.operation),
+        }).collect::<Vec<_>>();
+        (attribute as i32, base, modifiers)
+    }).collect::<Vec<_>>();
+    let snapshots = entries.iter().map(|(attribute, base, modifiers)| AttributeSnapshot {
+        attribute: *attribute,
+        base: *base,
+        modifiers,
+    }).collect::<Vec<_>>();
+    play::update_attributes(entity_id, &snapshots).ok()
 }

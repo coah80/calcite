@@ -1,0 +1,176 @@
+use super::{HTTP,REQUEST,RESPONSE,HEADERS,IO,ILLEGAL,OPTIONAL,TIMEOUT,Reply,arg};
+use crate::java::charset::{encode,decode};
+use crate::vm::{Data,Execution,Fault,Member,Result,Value};
+use std::time::Duration;
+
+const CLIENT_BUILDER:&str="java/net/http/HttpClient$Builder";
+const REQUEST_BUILDER:&str="java/net/http/HttpRequest$Builder";
+const PUBLISHERS:&str="java/net/http/HttpRequest$BodyPublishers";
+const HANDLERS:&str="java/net/http/HttpResponse$BodyHandlers";
+const REDIRECT:&str="java/net/http/HttpClient$Redirect";
+const VERSION:&str="java/net/http/HttpClient$Version";
+
+impl Execution<'_>{
+    pub(super) fn http_response(&mut self,req:Value,handler:Value,reply:Reply)->Result<Value>{
+        use Value::Null;
+        let response=reply.map_err(|msg|Fault::new(IO,msg))?;
+        let status=Value::Int(i32::from(response.status().as_u16()));
+        let headers=self.response_headers(response.headers())?;
+        let bytes=response.into_body();
+        let body=match self.text(handler)?{
+            "discarding"=>Null,
+            "ofInputStream"=>self.allocate("java/io/ByteArrayInputStream",Data::Bytes(bytes))?,
+            "ofByteArray"=>self.allocate("[B",Data::Bytes(bytes))?,
+            "ofString"|"ofLines"=>{
+                let charset=self.text(self.field(handler,"charset")).unwrap_or("UTF-8");
+                let text=decode(&bytes,charset)?;
+                if self.text(handler)?=="ofLines" {
+                    let items=text.lines().map(|s|self.string(s)).collect::<Result<_>>()?;
+                    self.value_stream("java/util/stream/Stream",items)?
+                }else{self.string(text)?}
+            }
+            "replacing"=>self.field(handler,"replacement"),
+            _=>return Err(Fault::new(ILLEGAL,"unsupported HTTP body handler")),
+        };
+        let reply=self.new_object(RESPONSE)?;
+        self.put(reply,"request",req)?;
+        self.put(reply,"uri",self.field(req,"uri"))?;
+        self.put(reply,"headers",headers)?;
+        self.put(reply,"body",body)?;
+        self.put(reply,"statusCode",status)?;
+        Ok(reply)
+    }
+
+    fn copy_http_request(&mut self,source:Value,class:&str)->Result<Value>{
+        let output=self.copy_object(source,class)?;
+        let headers=self.field(source,"requestHeaders");
+        if headers!=Value::Null {
+            self.put(output,"requestHeaders",Value::Null)?;
+            for (k,values) in self.pairs(headers)?.to_vec() {
+                for v in self.vm.heap.values(values)?.to_vec() {self.add_header(output,k,v,false)?;}
+            }
+        }
+        Ok(output)
+    }
+
+    fn http_timeout(&mut self,req:Value,client:Value)->Result<Duration>{
+        let mut limit=TIMEOUT;
+        for field in [self.field(req,"timeout"),self.field(client,"connectTimeout")]{
+            if field!=Value::Null{
+                let ms=self.virtual_call(field,"toMillis","()J",&[])?.long()?;
+                if ms<0 {return Err(Fault::new(ILLEGAL,"negative HTTP timeout"));}
+                limit=limit.min(Duration::from_millis(ms.max(1) as u64));
+            }
+        }
+        Ok(limit)
+    }
+
+    pub(in crate::java) fn http_client(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        use Value::Null;
+        let first=||arg(args,0);
+        let second=||arg(args,1);
+        let result=match (m.class,m.name){
+            (HTTP,"newHttpClient")=>self.new_object(HTTP)?,
+            (HTTP,"newBuilder")=>self.new_object(CLIENT_BUILDER)?,
+            (CLIENT_BUILDER,"connectTimeout"|"followRedirects"|"executor"|"version"|"authenticator"|"proxy"|"cookieHandler"|"priority")=> {
+                self.put(this,m.name,first()?)?;
+                this
+            }
+            (CLIENT_BUILDER,"build")=>self.copy_object(this,HTTP)?,
+            (HTTP,"connectTimeout"|"executor"|"authenticator"|"proxy"|"cookieHandler") |(REQUEST,"timeout"|"bodyPublisher")
+                =>self.boxed(OPTIONAL,self.field(this,if m.name=="bodyPublisher"{"body"}else{m.name}))?,
+            (HTTP,"version"|"followRedirects")=>{
+                let value=self.field(this,m.name);
+                if value!=Null{value}else if m.name=="version"{self.named(VERSION,"HTTP_1_1")?}
+                else{self.named(REDIRECT,"NEVER")?}
+            }
+            (HTTP,"close"|"shutdown"|"shutdownNow")=>{self.put(this,"closed",true.into())?;Null}
+            (HTTP,"isTerminated")=>self.field(this,"closed").truth().into(),
+            (HTTP,"send"|"sendAsync")=>{
+                if self.field(this,"closed").truth(){return Err(Fault::new(IO,"HTTP client is closed"));}
+                let request=first()?;
+                let handler=second()?;
+                let follow=self.text(self.field(this,"followRedirects")).is_ok_and(|s|s!="NEVER");
+                let timeout=self.http_timeout(request,this)?;
+                let outbound=self.outbound(request,timeout,follow);
+                if m.name=="sendAsync" { self.send_async(request,handler,outbound)? }
+                else {self.http_response(request,handler,outbound?.send())?}
+            }
+            (REQUEST,"newBuilder")=>{
+                let builder=self.new_object(REQUEST_BUILDER)?;
+                if let Some(&uri)=args.first(){self.put(builder,"uri",uri)?;}
+                builder
+            }
+            (REQUEST_BUILDER,"uri"|"timeout"|"expectContinue"|"version")=>{self.put(this,m.name,first()?)?;this}
+            (REQUEST_BUILDER,"header"|"setHeader")=>{self.add_header(this,first()?,second()?,m.name=="setHeader")?;this}
+            (REQUEST_BUILDER,"headers")=>{
+                let values=self.vm.heap.values(first()?)?.to_vec();
+                if values.len()%2!=0{return Err(Fault::new(ILLEGAL,"unpaired HTTP headers"));}
+                for pair in values.chunks_exact(2){self.add_header(this,pair[0],pair[1],false)?;}
+                this
+            }
+            (REQUEST_BUILDER,"GET"|"POST"|"PUT"|"DELETE"|"HEAD"|"method")=>{
+                let (method,body)=if m.name=="method"{(first()?,second()?)}else{(self.string(m.name)?,args.first().copied().unwrap_or(Null))};
+                self.put(this,"method",method)?;
+                self.put(this,"body",body)?;
+                this
+            }
+            (REQUEST_BUILDER,"copy")=>self.copy_http_request(this,REQUEST_BUILDER)?,
+            (REQUEST_BUILDER,"build")=>{
+                if self.field(this,"uri")==Null{return Err(Fault::new("java/lang/IllegalStateException","HTTP request URI is missing"));}
+                self.copy_http_request(this,REQUEST)?
+            }
+            (REQUEST,"uri")|(RESPONSE,"request"|"uri"|"body"|"statusCode")=>self.field(this,m.name),
+            (REQUEST,"method")=>if self.field(this,"method")==Null {self.vm.heap.intern("GET")?}else{self.field(this,"method")},
+            (REQUEST,"expectContinue")=>self.field(this,m.name).truth().into(),
+            (REQUEST,"version")=>self.boxed(OPTIONAL,self.field(this,"version"))?,
+            (RESPONSE,"version")=>self.named(VERSION,"HTTP_1_1")?,
+            (RESPONSE,"previousResponse")=>self.boxed(OPTIONAL,Null)?,
+            (RESPONSE|REQUEST,"headers")=>{
+                let headers=if m.class==REQUEST{self.response_headers(&self.network_headers(this)?)?}else{self.field(this,"headers")};
+                let value=self.new_object(HEADERS)?;
+                self.put(value,"map",headers)?;
+                value
+            }
+            (HEADERS,"map")=>self.field(this,"map"),
+            (HEADERS,"allValues"|"firstValue"|"firstValueAsLong")=>{
+                let list=self.response_header(self.field(this,"map"),first()?)?;
+                if m.name=="allValues" {if list==Null {self.list(Vec::new())?}else{list}}
+                else{
+                    let first=self.vm.heap.values(list).ok().and_then(|v|v.first().copied()).unwrap_or_default();
+                    if m.name=="firstValueAsLong" {
+                        let n=if first==Null{Null}else{Value::Long(self.text(first)?.parse().map_err(|_|Fault::new("java/lang/NumberFormatException","non-integer header"))?)};
+                        self.boxed("java/util/OptionalLong",n)?
+                    }else{self.boxed(OPTIONAL,first)?}
+                }
+            }
+            (PUBLISHERS,"noBody"|"ofString"|"ofByteArray"|"ofFile")=>{
+                let bytes=match m.name{
+                    "ofByteArray"=>{
+                        let bytes=self.bytes(first()?)?;
+                        if args.len()==3{
+                            let start=second()?.int()? as usize;
+                            let end=start.saturating_add(args[2].int()? as usize);
+                            bytes.get(start..end).ok_or_else(||Fault::new("java/lang/IndexOutOfBoundsException","invalid body range"))?.to_vec()
+                        }else{bytes.to_vec()}
+                    }
+                    "ofString"=>{
+                        let charset=if args.len()>1 {self.text(second()?)?}else{"UTF-8"};
+                        encode(self.text(first()?)?,charset)?
+                    }
+                    "ofFile"=> self.read_file(&self.file_path(first()?)?)?,
+                    _=>Vec::new(),
+                };
+                self.allocate("java/net/http/HttpRequest$BodyPublisher",Data::Bytes(bytes))?
+            }
+            ("java/net/http/HttpRequest$BodyPublisher","contentLength")=>Value::Long(self.bytes(this)?.len() as i64),
+            (HANDLERS,"ofString"|"ofLines"|"ofInputStream"|"discarding"|"replacing"|"ofByteArray")=>{
+                let handler=self.allocate("java/net/http/HttpResponse$BodyHandler",Data::Text(m.name.into()))?;
+                if let Some(&value)=args.first(){self.put(handler,if m.name=="replacing"{"replacement"}else{"charset"},value)?;}
+                handler
+            }
+            _=>return Ok(None),
+        };
+        Ok(Some(result))
+    }
+}

@@ -6,7 +6,7 @@ use crate::writer::PacketWriter;
 
 const ON_GROUND: u8 = 1;
 const HORIZONTAL_COLLISION: u8 = 2;
-const SHIFT_INPUT: u8 = 32;
+pub const SHIFT_INPUT: u8 = 32;
 const FLYING_ABILITY: u8 = 2;
 
 #[derive(Debug, Clone, PartialEq)]

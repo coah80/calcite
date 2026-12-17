@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 flate2.workspace = true
-libdeflater.workspace = true
+calcite-archive.workspace = true
 
 [dev-dependencies]
 calcite-nbt.workspace = true

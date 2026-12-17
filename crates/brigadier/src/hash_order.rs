@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use calcite_java::{GrowingHashSet, JavaHash, string_hash};
+use calcite_java_core::{GrowingHashSet, JavaHash, string_hash};
 
 use crate::context::StringRange;
 use crate::suggestion::Suggestion;

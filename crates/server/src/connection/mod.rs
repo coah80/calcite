@@ -1,6 +1,8 @@
 mod authenticator;
 mod configuration;
 mod handshake;
+mod filter;
+pub use filter::PacketRequest;
 mod login;
 mod play;
 
@@ -37,7 +39,7 @@ fn closed_by_client() -> Component {
 
 enum Phase {
     Handshake,
-    Status { requested: bool },
+    Status { requested: bool, query:Option<Box<calcite_plugins::PingQuery>> },
     Login(LoginState),
     Configuration,
     Play,
@@ -62,6 +64,7 @@ struct Connection<'a> {
     phase: Phase,
     out: Vec<u8>,
     scratch: Vec<u8>,
+    pending_packets: Vec<Vec<u8>>,
     compression: Option<Compression>,
     commands: Option<Outbox>,
     joined: bool,
@@ -70,6 +73,7 @@ struct Connection<'a> {
     requested_name: Option<String>,
     exchange: Option<crate::session_keys::Exchange>,
     pending: Option<PendingEncryption>,
+    status: Option<tokio::sync::oneshot::Receiver<Option<Vec<u8>>>>,
     cipher: Option<Cipher>,
 }
 
@@ -96,14 +100,16 @@ pub async fn run(
         phase: Phase::Handshake,
         out: Vec::new(),
         scratch: Vec::new(),
+        pending_packets: Vec::new(),
         compression: None,
         commands: Some(outbox.clone()),
         joined: false,
-        link: Arc::new(Link::default()),
+        link: Arc::new(Link::new(id,stream.local_addr().unwrap_or(address),address,outbox.clone())),
         closed_by: None,
         requested_name: None,
         exchange: None,
         pending: None,
+        status: None,
         cipher: None,
     };
     let reason = connection.serve(stream, &outbox).await;
@@ -111,6 +117,9 @@ pub async fn run(
     if connection.joined {
         connection.link.close(reason.clone());
         let _ = state.events.send(Event::Closed { id, reason });
+    }
+    if connection.link.channel.initialized(){
+        let _=state.events.send(Event::ChannelClosed(connection.link.channel.clone()));
     }
 }
 
@@ -149,7 +158,7 @@ impl Connection<'_> {
                             return closed_by_client();
                         }
                     }
-                    self.receive_frames(&mut buffer)
+                    self.receive_frames(&mut buffer,deadline).await
                 }
                 () = outbox.ready() => {
                     outbox.swap(&mut taken);
@@ -157,6 +166,7 @@ impl Connection<'_> {
                     for command in taken.drain(..) {
                         if flow == Flow::Continue {
                             flow = self.command(command).await;
+                            if flow==Flow::Continue&&self.pending_packets.len()>=128{flow=self.flush_packets().await;}
                         }
                     }
                     flow
@@ -170,6 +180,7 @@ impl Connection<'_> {
                     }
                 }
             };
+            if self.flush_status(deadline).await==Flow::Close||self.link.channel.closed(){return closed_by_client();}
             if !self.out.is_empty() {
                 if stream.write_all(&self.out).await.is_err() {
                     return internal_exception(crate::log::connection_reset());
@@ -203,7 +214,7 @@ impl Connection<'_> {
         }))
     }
 
-    fn receive_frames(&mut self, buffer: &mut Vec<u8>) -> Flow {
+    async fn receive_frames(&mut self, buffer: &mut Vec<u8>,deadline:Instant) -> Flow {
         let mut consumed = 0;
         let mut flow = Flow::Continue;
         while flow == Flow::Continue {
@@ -213,7 +224,10 @@ impl Connection<'_> {
                 Ok(Some((header, length))) => {
                     let start = consumed + header;
                     consumed = start + length;
-                    flow = self.receive(&buffer[start..consumed]);
+                    flow = self.receive(&buffer[start..consumed]).await;
+                    if flow==Flow::Continue&&(self.status.is_some()||!self.pending_packets.is_empty()){
+                        flow=self.flush_status(deadline).await;
+                    }
                 }
             }
         }
@@ -222,7 +236,7 @@ impl Connection<'_> {
         flow
     }
 
-    fn receive(&mut self, body: &[u8]) -> Flow {
+    async fn receive(&mut self, body: &[u8]) -> Flow {
         let mut decompressed = Vec::new();
         let packet = match &mut self.compression {
             None => body,
@@ -240,9 +254,20 @@ impl Connection<'_> {
         if packet.is_empty() {
             return Flow::Continue;
         }
+        if self.reads_filtered(){
+            let Some(packets)=self.filter(vec![packet.to_vec()],true).await else{return Flow::Close;};
+            for packet in packets{
+                if self.receive_filtered(&packet)==Flow::Close{return Flow::Close;}
+            }
+            return Flow::Continue;
+        }
+        self.receive_filtered(packet)
+    }
+
+    fn receive_filtered(&mut self,packet:&[u8])->Flow{
         let flow = match self.phase {
             Phase::Handshake => self.receive_handshake(packet),
-            Phase::Status { requested } => self.receive_status(packet, requested),
+            Phase::Status { .. } => self.receive_status(packet),
             Phase::Login(state) => self.receive_login(packet, state),
             Phase::Configuration => self.receive_configuration(packet),
             Phase::Play => self.receive_play(packet),
@@ -255,6 +280,11 @@ impl Connection<'_> {
 
     async fn command(&mut self, command: Command) -> Flow {
         match command {
+            Command::Filtered{inbound,packet}=>{
+                if !self.pending_packets.is_empty()&&self.flush_packets().await==Flow::Close{return Flow::Close;}
+                if inbound{return self.receive_filtered(&packet);}
+                if let Err(error)=self.send_filtered(&packet){return self.fail(&error);}
+            }
             Command::Send(packet) => {
                 if let Err(error) = self.try_send(&packet) {
                     return self.fail(&error);
@@ -317,6 +347,15 @@ impl Connection<'_> {
     }
 
     fn try_send(&mut self, packet: &[u8]) -> Result<(), String> {
+        if self.link.channel.intercepts(false){
+            if packet.len()>MAX_UNCOMPRESSED{return Err(frame_too_large(packet.len()));}
+            self.pending_packets.push(packet.to_vec());
+            return Ok(());
+        }
+        self.send_filtered(packet)
+    }
+
+    fn send_filtered(&mut self,packet:&[u8])->Result<(),String>{
         let Some(compression) = &mut self.compression else {
             return self.push(packet);
         };
@@ -331,6 +370,7 @@ impl Connection<'_> {
     }
 
     fn send_shared(&mut self, packet: &SharedPacket) -> Result<(), String> {
+        if self.link.channel.intercepts(false){return self.try_send(packet.bytes());}
         let Some(compression) = &mut self.compression else {
             return self.push(packet.bytes());
         };

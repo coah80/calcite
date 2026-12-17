@@ -6,7 +6,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-core-math.workspace = true
+pxfm.workspace = true
 libm.workspace = true
 
 [dev-dependencies]

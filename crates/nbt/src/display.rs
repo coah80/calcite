@@ -1,6 +1,6 @@
 use std::fmt::{self, Display, Formatter, Write};
 
-use calcite_java::{double_to_string, float_to_string};
+use calcite_java_core::number::{double_to_string, float_to_string};
 
 use crate::quote::quote_and_escape;
 use crate::tag::{Compound, Tag, unsigned_zero, unsigned_zero_f32};

@@ -8,7 +8,7 @@ publish.workspace = true
 [dependencies]
 calcite-data.workspace = true
 flate2.workspace = true
-libdeflater.workspace = true
+calcite-archive.workspace = true
 calcite-java.workspace = true
 calcite-math.workspace = true
 calcite-nbt.workspace = true

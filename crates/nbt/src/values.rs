@@ -1,15 +1,6 @@
-use calcite_java::mth::floor;
+use calcite_java_core::number::floor;
 
 use crate::tag::{Compound, Tag};
-
-fn floor_f32(value: f32) -> i32 {
-    let truncated = value as i32;
-    if value < truncated as f32 {
-        truncated - 1
-    } else {
-        truncated
-    }
-}
 
 impl Tag {
     pub fn int_value(&self) -> Option<i32> {
@@ -18,7 +9,7 @@ impl Tag {
             Tag::Short(value) => i32::from(value),
             Tag::Int(value) => value,
             Tag::Long(value) => value as i32,
-            Tag::Float(value) => floor_f32(value),
+            Tag::Float(value) => floor(f64::from(value)),
             Tag::Double(value) => floor(value),
             _ => return None,
         })

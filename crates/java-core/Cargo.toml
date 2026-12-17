@@ -1,0 +1,15 @@
+[package]
+name = "calcite-java-core"
+description = "Rust string, number, UUID, collections and file format support shared by the parser and plugins"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+getrandom.workspace = true
+md-5.workspace = true
+unicode-general-category.workspace = true
+unicode_names2.workspace = true
+
+[lints]
+workspace = true

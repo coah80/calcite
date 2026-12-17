@@ -50,8 +50,9 @@ impl Game {
         let knockback = WeaponKnockback { weapon: main_hand.as_ref(), base, bonus: 0.0 };
         let shoves = if knocks_back { Shoves { push: Some(STAB_KNOCKBACK), weapon: Some(knockback), direction } } else { Shoves { push: None, weapon: None, direction } };
         let dealt = match target {
-            Member::Player(connection) => self.player_suffers(connection, |player, arena| {
-                let hurt = damages && player.hurt(&source, damage, arena);
+            Member::Player(connection) => self.apply_player_hit(connection,&source,damages.then_some(damage),calcite_plugins::HitStyle::Normal,None,|player,arena,input|{
+                if damages&&matches!(input,super::play::HitInput::Cancelled){return (false,0);}
+                let hurt=damages&&player.receive_hit(&source,input,arena);
                 let struck = player.struck_victim((&source, arena), shoves.reads_loot());
                 let shoves = shoves.resolve(&struck, player.random());
                 for shove in shoves.iter().filter(|shove| shove.power > 0.0) {

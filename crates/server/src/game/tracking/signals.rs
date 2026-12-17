@@ -107,6 +107,7 @@ impl Game {
                     self.with_waypoints(level, Lens::Current, |waypoints, lookout| waypoints.add_player(lookout, id));
                 }
                 Signal::Nearby { position, range, packet } => self.send_nearby(level, id, position, range, &packet),
+                Signal::BreakBlock(pos,state,xp)=>self.finish_block_break(id,level,pos,state,xp),
                 Signal::DropResources(drop) => self.drop_resources(level, *drop),
                 Signal::Beacon(event) => self.beacon_event(level, event),
                 Signal::Crafted(crafted) => self.crafter_crafted(level, crafted),
@@ -173,6 +174,12 @@ impl Game {
                 Signal::SpinAttack(strike) => self.spin_attack(id, &strike),
                 Signal::ShieldSound(sound) => self.play_shield_sound(level, &sound),
                 Signal::BlockedMob(attacker) => self.mob_blocked(level, attacker, id),
+                Signal::LethalDamage(source,full)=>{
+                    self.queue_death(crate::game::plugins::PendingDeath::Player(id,source,full));
+                }
+                Signal::IncomingDamage(source,amount,style,block)=>{
+                    self.apply_player_hit(id,&source,Some(amount),style,block,|player,arena,input|player.receive_hit(&source,input,arena));
+                }
                 Signal::Struck(hurt, blocked_stat) => self.struck(id, &hurt, blocked_stat),
                 Signal::HurtByPlayer(player, hurt) => self.hurt_by_player(player, &hurt, crate::game::commands::Target::Player(id)),
                 Signal::Stab => self.stab(id),

@@ -23,6 +23,16 @@ impl Problem {
     }
 }
 
+pub fn parse_snbt(text: &str) -> Result<Tag, String> {
+    let mut reader = StringReader::new(text);
+    let tag = parse::<Problem>(&mut reader).map_err(|error| format!("{:?}", error.message))?;
+    reader.skip_whitespace();
+    if reader.can_read() {
+        return Err(format!("Trailing data in {text}"));
+    }
+    Ok(tag)
+}
+
 pub fn parse<M: From<Problem>>(reader: &mut StringReader) -> Result<Tag, SyntaxError<M>> {
     let mut state = State::new(reader.string(), reader.cursor());
     if let Some(tag) = grammar::literal(&mut state) {

@@ -71,7 +71,7 @@ impl Game {
         if sting.state <= 0 {
             return;
         }
-        let hurt = self.player_suffers(connection, |player, arena| player.hurt(&sting.source, (1 + sting.state) as f32, arena));
+        let hurt = self.hurt_player(connection, &sting.source, (1 + sting.state) as f32);
         if hurt != Some(true) {
             return;
         }

@@ -101,8 +101,8 @@ impl Game {
         let weapon = blow.knockback.map(|base| WeaponKnockback { weapon: main_hand.as_ref(), base, bonus: 0.0 });
         let shoves = Shoves { push: None, weapon, direction: swing_direction(attack.yaw) };
         let hurt = match connection {
-            Some(connection) => self.player_suffers(connection, |player, arena| {
-                let hurt = player.hurt(&source, damage, arena);
+            Some(connection) => self.apply_player_hit(connection,&source,Some(damage),calcite_plugins::HitStyle::Normal,None,|player,arena,input|{
+                let hurt = player.receive_hit(&source,input,arena);
                 let shoves = match hurt {
                     true => shoves.resolve(&player.struck_victim((&source, arena), shoves.reads_loot()), player.random()),
                     false => Vec::new(),
@@ -112,7 +112,7 @@ impl Game {
                 }
                 (hurt, pushing(&shoves))
             }),
-            None => self.affect_mob(level, attack.target, |entity, place, effects| {
+            None => self.entity_hit(level,attack.target,&source,damage,calcite_plugins::HitStyle::Normal).and_then(|damage|self.affect_mob(level, attack.target, |entity, place, effects| {
                 let hurt = mob::hurt(entity, &source, damage, place, effects);
                 let shoves = match hurt {
                     true => shoves.resolve(&StruckVictim::of_entity(entity, &place.world.levels[level], &source, shoves.reads_loot()), &mut entity.random),
@@ -123,7 +123,7 @@ impl Game {
                     mob::knock_back(entity, &source, (f64::from(shove.power), x, z), (damage, shove.from_effect), effects);
                 }
                 (hurt, pushing(&shoves))
-            }),
+            })),
         };
         let Some((true, pushes)) = hurt else {
             if !attack.own_strike {

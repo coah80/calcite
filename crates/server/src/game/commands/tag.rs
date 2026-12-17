@@ -67,23 +67,7 @@ fn change(game: &mut Game, context: &Ctx, [failed, single, multiple]: [&'static 
     let name = string(context, NAME);
     let mut tracker = Tracker::shown_to(game, &context.source);
     for &target in targets {
-        let changed = match target {
-            Target::Player(id) => game.player_mut(id).map(|player| {
-                if adding { player.add_tag(name) } else { player.remove_tag(name) }
-            }),
-            Target::Entity(level, id) => game.entities[level].member_or_limb_mut(id).map(|entity| {
-                if adding { entity.add_tag(name) } else { entity.remove_tag(name) }
-            }),
-        };
-        if adding && changed == Some(true) {
-            let id = match target {
-                Target::Player(id) => game.player(id).map(|player| player.entity_id()),
-                Target::Entity(_, id) => Some(id),
-            };
-            if let Some(id) = id {
-                crate::game::entities::tag_index::note_tags(id, [name]);
-            }
-        }
+        let changed = game.change_entity_tag(target,name,adding);
         let Some(changed) = changed else {
             continue;
         };
@@ -140,4 +124,27 @@ fn list(game: &mut Game, context: &Ctx) -> Result<i32, CommandError> {
         );
     }
     Ok(size)
+}
+
+impl Game{
+    pub(in crate::game) fn change_entity_tag(&mut self,target:Target,name:&str,adding:bool)->Option<bool>{
+        let changed = match target {
+            Target::Player(id) => self.player_mut(id).map(|player| {
+                if adding { player.add_tag(name) } else { player.remove_tag(name) }
+            }),
+            Target::Entity(level, id) => self.entities[level].member_or_limb_mut(id).map(|entity| {
+                if adding { entity.add_tag(name) } else { entity.remove_tag(name) }
+            }),
+        };
+        if adding && changed == Some(true) {
+            let id = match target {
+                Target::Player(id) => self.player(id).map(|player| player.entity_id()),
+                Target::Entity(_, id) => Some(id),
+            };
+            if let Some(id) = id {
+                crate::game::entities::tag_index::note_tags(id, [name]);
+            }
+        }
+        changed
+    }
 }

@@ -74,17 +74,21 @@ fn dismount(game: &mut Game, context: &Ctx) -> Result<i32, CommandError> {
     let Some(vehicle) = vehicle_of(game, target) else {
         return Err(failure("commands.ride.not_riding", vec![game.display_name_of(target)]));
     };
-    match (target, vehicle) {
-        (Target::Player(connection), _) => game.stop_player_riding(connection),
-        (Target::Entity(level, rider), Target::Entity(_, carrier)) => game.dismount_entity(level, rider, carrier),
-        (Target::Entity(..), Target::Player(_)) => {}
-    }
+    leave_vehicle(game, target, vehicle);
     let names = vec![game.display_name_of(target), game.display_name_of(vehicle)];
     game.send_success(&context.source, || Text::translatable("commands.ride.dismount.success", names).into_tag(), true);
     Ok(1)
 }
 
-fn vehicle_of(game: &Game, target: Target) -> Option<Target> {
+pub(in crate::game) fn leave_vehicle(game: &mut Game, target: Target, vehicle: Target) {
+    match (target, vehicle) {
+        (Target::Player(connection), _) => game.stop_player_riding(connection),
+        (Target::Entity(level, rider), Target::Entity(_, carrier)) => game.dismount_entity(level, rider, carrier),
+        (Target::Entity(..), Target::Player(_)) => {}
+    }
+}
+
+pub(in crate::game) fn vehicle_of(game: &Game, target: Target) -> Option<Target> {
     match target {
         Target::Player(connection) => {
             let player = game.player(connection)?;

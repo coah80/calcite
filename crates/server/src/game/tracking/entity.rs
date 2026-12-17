@@ -12,6 +12,12 @@ const TRUNCATION_STEPS: f64 = 4096.0;
 pub enum Audience {
     Trackers,
     TrackersAndSelf,
+    SelfOnly,
+}
+
+pub struct DirtyAttributes {
+    pub shared: Vec<u8>,
+    pub personal: Option<Vec<u8>>,
 }
 
 pub struct Pace<'a> {
@@ -35,7 +41,7 @@ pub trait Subject {
     fn update_data_before_sync(&mut self);
     fn data_dirty(&self) -> bool;
     fn take_dirty_data(&mut self) -> Option<DirtyData>;
-    fn take_dirty_attributes(&mut self) -> Option<Vec<u8>>;
+    fn take_dirty_attributes(&mut self) -> Option<DirtyAttributes>;
     fn clear_needs_sync(&mut self);
     fn take_sync_velocity(&mut self) -> bool;
     fn take_sync_position(&mut self) -> bool;
@@ -344,8 +350,13 @@ impl Synced {
             self.tracked_data = dirty.pairing;
             out.push((Audience::TrackersAndSelf, dirty.packet));
         }
-        if let Some(packet) = subject.take_dirty_attributes() {
-            out.push((Audience::TrackersAndSelf, packet));
+        if let Some(dirty) = subject.take_dirty_attributes() {
+            if let Some(personal) = dirty.personal {
+                out.push((Audience::Trackers, dirty.shared));
+                out.push((Audience::SelfOnly, personal));
+            } else {
+                out.push((Audience::TrackersAndSelf, dirty.shared));
+            }
         }
     }
 }

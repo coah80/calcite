@@ -144,7 +144,8 @@ impl PlayListener {
                 let Some(target) = self.menu_item(acting, destination) else {
                     continue;
                 };
-                if !target.same_item_same_components(stack) {
+                if self.menus.active().contents.plugin.get(destination).is_some_and(|slot| !slot.place)
+                    || !target.same_item_same_components(stack) {
                     continue;
                 }
                 let max = self.slot_max_stack_size(destination, target);

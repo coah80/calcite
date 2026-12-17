@@ -1,4 +1,4 @@
-use calcite_java::code_point_of;
+use calcite_java_core::code_point_of;
 
 use crate::Problem;
 use crate::state::{Hint, State};

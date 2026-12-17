@@ -47,7 +47,30 @@ impl Used {
     }
 }
 
+#[derive(Clone,Copy)]
+pub struct Placement{
+    pub pos:[i32;3],
+    pub state:BlockState,
+    previous:BlockState,
+    item:u32,
+    raise:Option<(BlockState,BlockState)>,
+}
+
+pub enum PlacementStage{
+    Direct,
+    Check,
+    Prepared(Placement),
+    Approved(Placement),
+}
+
+impl PlacementStage{
+    pub fn pending(&self)->bool{
+        matches!(self,Self::Prepared(_))
+    }
+}
+
 pub enum Placed {
+    Deferred,
     Done,
     Failed,
     Unported,
@@ -66,65 +89,92 @@ impl PlayListener {
     pub(super) fn place_block_item(
         &mut self,
         stack: &mut ItemStack,
-        hit: BlockHit,
+        (hit,stage): (BlockHit,&mut PlacementStage),
         obstacles: &[Aabb],
         commands: &Outbox,
         shared: &mut Shared,
         board: &Scoreboard,
     ) -> Placed {
-        match self.try_place(stack, hit, obstacles, commands, shared, board) {
-            Ok(true) => Placed::Done,
-            Ok(false) => Placed::Failed,
-            Err(NotPorted) => Placed::Unported,
+        let plan=if let PlacementStage::Approved(plan)=stage{
+            if plan.item!=stack.item || shared.world.levels[self.level].block(plan.pos)!=plan.previous{
+                return Placed::Deferred;
+            }
+            *plan
+        }else{
+            match self.prepare_placement(stack,hit,obstacles,commands,shared){
+                Ok(Some(plan))=>plan,
+                Ok(None)=>return Placed::Failed,
+                Err(NotPorted)=>return Placed::Unported,
+            }
+        };
+        if matches!(stage,PlacementStage::Check){
+            *stage=PlacementStage::Prepared(plan);
+            return Placed::Deferred;
+        }
+        match self.commit_placement(stack,plan,commands,shared,board){
+            Ok(true)=>Placed::Done,
+            Ok(false)=>Placed::Failed,
+            Err(NotPorted)=>Placed::Unported,
         }
     }
 
-    fn try_place(
+    fn prepare_placement(
         &mut self,
         stack: &mut ItemStack,
         hit: BlockHit,
         obstacles: &[Aabb],
         commands: &Outbox,
         shared: &mut Shared,
-        board: &Scoreboard,
-    ) -> Result<bool, NotPorted> {
+    ) -> Result<Option<Placement>, NotPorted> {
         let interaction = item_interaction(stack.item);
         let block = u16::try_from(interaction.block).ok().and_then(Block::from_id).ok_or(NotPorted)?;
         if !block.is_enabled() {
-            return Ok(false);
+            return Ok(None);
         }
         let level = &shared.world.levels[self.level];
         let mut context = PlaceContext::new(level, hit, stack, self.looking(), self.entity_data.shift_key_down())?;
         context.game_master = self.can_use_game_master_blocks(shared);
         if !context.can_place(level)? {
-            return Ok(false);
+            return Ok(None);
         }
         if interaction.place == ItemPlaceRule::Scaffolding {
             context = match extend_scaffolding(level, context)? {
                 Extended::At(extended) => extended,
                 Extended::AboveLimit => {
                     self.send_build_limit(commands, true, level.max_y());
-                    return Ok(false);
+                    return Ok(None);
                 }
-                Extended::Refused => return Ok(false),
+                Extended::Refused => return Ok(None),
             };
         }
+        let mut raise=None;
         if interaction.place == ItemPlaceRule::Block {
             roll_for_placement(&mut shared.world.levels[self.level], block, &mut context);
             if block.place_rule() == PlaceRule::DirtPath
                 && let Some(dirt) = state_for_placement(&shared.world.levels[self.level], block, &context)?.filter(|state| pushes_up(block, *state))
             {
-                let level = &mut shared.world.levels[self.level];
-                level.push_entities_up(block.default_state(), dirt, context.pos());
-                let mut pushed = Vec::new();
-                level.drain_events(&mut pushed);
-                self.apply_effects(commands, pushed);
+                raise=Some((block.default_state(),dirt));
             }
         }
         let Some(state) = self.placement_state(stack.item, block, &context, obstacles, shared)? else {
-            return Ok(false);
+            return Ok(None);
         };
         let pos = context.pos();
+        Ok(Some(Placement{pos,state,previous:shared.world.levels[self.level].block(pos),item:stack.item,raise}))
+    }
+
+    fn commit_placement(
+        &mut self,stack:&mut ItemStack,plan:Placement,commands:&Outbox,shared:&mut Shared,board:&Scoreboard
+    )->Result<bool,NotPorted>{
+        let Placement{pos,state,raise,..}=plan;
+        let interaction=item_interaction(stack.item);
+        if let Some((from,to))=raise{
+            let level=&mut shared.world.levels[self.level];
+            level.push_entities_up(from,to,pos);
+            let mut pushed=Vec::new();
+            level.drain_events(&mut pushed);
+            self.apply_effects(commands,pushed);
+        }
         let game_master = self.can_use_game_master_blocks(shared);
         let peaceful = shared.world.difficulty == PEACEFUL;
         let command_feedback = shared.world.rules.boolean(SEND_COMMAND_FEEDBACK);

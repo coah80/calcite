@@ -41,9 +41,9 @@ impl PlayListener {
         if amount == 0 {
             return None;
         }
-        let damage = stack.damage_value() + amount;
+        let damage = stack.damage_value().saturating_add(amount);
         self.trigger(arena, |advancements, rewards| advancements.item_durability_changed(stack, damage, rewards));
-        stack.set_damage_value(stack.damage_value() + amount);
+        stack.set_damage_value(damage);
         if !stack.is_broken() {
             return None;
         }

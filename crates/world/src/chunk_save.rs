@@ -23,6 +23,9 @@ pub fn serialize(chunk: &Chunk, dimension: &DimensionType, parts: SavedParts, ga
     tag.insert("yPos".to_owned(), Tag::Int(dimension.min_section()));
     tag.insert("zPos".to_owned(), Tag::Int(chunk.z));
     tag.insert("LastUpdate".to_owned(), Tag::Long(game_time));
+    if let Some(values) = &chunk.kept.plugin_values {
+        tag.insert("ChunkBukkitValues".to_owned(), Tag::Compound((**values).clone()));
+    }
     tag.insert("InhabitedTime".to_owned(), Tag::Long(chunk.kept.inhabited_time));
     tag.insert(STATUS.to_owned(), Tag::String(FULL.to_owned()));
     if let Some(blending) = &chunk.kept.blending_data {

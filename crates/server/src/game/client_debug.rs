@@ -15,7 +15,7 @@ impl ClientDebugInfo {
         match payload {
             Payload::Brand(brand) => self.set_brand(brand).map_err(|exception| PayloadFailure::new(&format!("BrandPayload[brand={brand}]"), exception)),
             Payload::ModList(entries) => self.append_mod_info(entries).map_err(|exception| PayloadFailure::new(&describe_mod_list(entries), exception)),
-            Payload::Discarded => Ok(()),
+            Payload::Plugin { .. } => Ok(()),
         }
     }
 

@@ -39,6 +39,7 @@ pub struct Used {
 pub enum Stage {
     Start,
     Ticked(Used),
+    Swim(Used, bool),
     Placed(Used),
     Used(Used),
     Equipped(Used),
@@ -173,9 +174,13 @@ impl PlayListener {
         scores: &mut Scores,
         reach: &mut Reach,
     ) -> Stage {
+        let check_swimming = matches!(stage, Stage::Ticked(_));
         match stage {
             Stage::Start => self.tick_enchanted(commands, shared, scores, reach),
-            Stage::Ticked(used) => {
+            Stage::Ticked(used) | Stage::Swim(used, _) => {
+                if check_swimming && let Some(swimming) = self.tick_fluids(shared, commands) {
+                    return Stage::Swim(used, swimming);
+                }
                 self.tick_until_placed(commands, shared, scores, reach);
                 Stage::Placed(used)
             }
@@ -214,7 +219,6 @@ impl PlayListener {
     }
 
     fn tick_until_placed(&mut self, commands: &Outbox, shared: &mut Shared, scores: &mut Scores, reach: &mut Reach) {
-        self.tick_fluids(shared, commands);
         self.burn(&mut Arena { commands, shared, scores });
         self.timers.tick_base(&mut self.entity_data);
         self.check_below_world(&mut Arena { commands, shared, scores });
@@ -298,8 +302,7 @@ impl PlayListener {
             self.finish_player_tick(&before_travel, ai, &regeneration, (commands, &mut *shared, &mut *scores, &mut *announcements, followups), reach);
         }
         self.send_map_updates(commands, &mut shared.world.maps.lock());
-        self.vitals
-            .send_health(commands, &self.entity_data, &self.food);
+        self.send_health(commands);
         self.record_vitals(commands, scores);
         self.vitals.send_experience(commands);
         if self.timers.age.is_multiple_of(LOCATION_INTERVAL) {

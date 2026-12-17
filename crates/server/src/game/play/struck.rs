@@ -82,11 +82,12 @@ impl PlayListener {
         self.effects.has(effect)
     }
 
-    pub fn take_blow(&mut self, source: &DamageSource, damage: f32, (shoves, unhurt): (&Shoves, bool), arena: &mut Arena) -> Blow {
+    pub fn take_blow(&mut self, source: &DamageSource, damage: super::HitInput, (shoves, unhurt): (&Shoves, bool), arena: &mut Arena) -> Blow {
         let old_health = self.health();
         let old_movement = self.movement.body.delta;
-        let hurt = self.hurt(source, damage, arena);
-        let pushes = if hurt || unhurt { self.take_knockback((shoves, source), old_movement, arena) } else { 0 };
+        let cancelled=matches!(damage,super::HitInput::Cancelled);
+        let hurt = self.receive_hit(source, damage, arena);
+        let pushes = if hurt || unhurt&&!cancelled { self.take_knockback((shoves, source), old_movement, arena) } else { 0 };
         Blow {
             hurt,
             position: self.position(),

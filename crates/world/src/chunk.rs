@@ -113,6 +113,7 @@ impl HeightmapKind {
 
 #[derive(Clone, Default)]
 pub struct Kept {
+    pub plugin_values: Option<Box<Compound>>,
     pub inhabited_time: i64,
     pub light_correct: bool,
     pub blending_data: Option<Tag>,
@@ -312,6 +313,7 @@ fn parse_full(
         })
         .collect();
     let kept = Kept {
+        plugin_values: nbt.compound("ChunkBukkitValues").cloned().map(Box::new),
         inhabited_time: nbt.long("InhabitedTime").unwrap_or(0),
         light_correct: nbt.boolean("isLightOn").unwrap_or(false),
         blending_data: nbt.get("blending_data").cloned(),

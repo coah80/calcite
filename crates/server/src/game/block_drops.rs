@@ -1,5 +1,5 @@
 use calcite_data::game_rule_ids::BLOCK_DROPS;
-use calcite_data::{AfterBreakRule, ExperienceRange, entity_type_id};
+use calcite_data::{AfterBreakRule, entity_type_id};
 use calcite_items::{ItemStack, Patch};
 use calcite_random::RandomSource;
 
@@ -21,6 +21,17 @@ const BLOCK_EXPERIENCE: &str = "minecraft:block_experience";
 const SPREAD: f64 = 0.2;
 const LIFT: f64 = 0.2;
 pub(in crate::game) const PICKUP_DELAY: i32 = 10;
+
+pub(super) fn mining_experience(place:&mut Level,rule:AfterBreakRule,tool:&ItemStack)->i32{
+    match rule{
+        AfterBreakRule::Experience(range)=>{
+            let sampled=sample_experience(range,&mut place.random);
+            block_experience(place,tool,sampled)
+        }
+        AfterBreakRule::Spawner=>spawner_experience(&mut place.random),
+        _=>0,
+    }
+}
 
 fn block_experience(place: &Level, tool: &ItemStack, amount: i32) -> i32 {
     weapon_value(tool, BLOCK_EXPERIENCE, &item_scene(tool.item), &mut tool_checks(place, tool), amount as f32) as i32
@@ -73,16 +84,20 @@ pub fn item_entity(shared: &Shared, position: [f64; 3], delta: Option<[f64; 3]>,
 
 impl Game {
     pub(super) fn drop_resources(&mut self, level: usize, drop: BlockDrop) {
-        let BlockDrop { state, pos, tool, block_entity, mut breaker } = drop;
+        let BlockDrop { state, pos, tool, block_entity, mut breaker, drops } = drop;
         self.resolve_loot_texts(&mut breaker);
         let tool = tool.unwrap_or_else(|| ItemStack::new(0, 0, Patch::default()));
-        self.shared.world.levels[level].drop_block_loot(state, pos, &tool, LootBreaker::Known(&breaker), block_entity.as_ref());
-        self.spawn_block_drops(level);
-        match state.block().after_break_rule() {
-            AfterBreakRule::Experience(range) => self.drop_experience(level, pos, &tool, range),
-            AfterBreakRule::Spawner => self.drop_spawner_experience(level, pos),
-            AfterBreakRule::Infestation if !has_enchantment_tagged(&tool, PREVENTS_INFESTED_SPAWNS) => self.spawn_infestation(level, pos),
-            AfterBreakRule::Infestation | AfterBreakRule::Nothing => {}
+        if drops.is_none_or(|d|d.items){
+            self.shared.world.levels[level].drop_block_loot(state, pos, &tool, LootBreaker::Known(&breaker), block_entity.as_ref());
+            self.spawn_block_drops(level);
+        }
+        let rule=state.block().after_break_rule();
+        if matches!(rule,AfterBreakRule::Infestation)&&!has_enchantment_tagged(&tool,PREVENTS_INFESTED_SPAWNS){
+            self.spawn_infestation(level,pos);
+        }
+        let experience=drops.map_or_else(||mining_experience(&mut self.shared.world.levels[level],rule,&tool),|d|d.experience);
+        if experience>0{
+            self.pop_block_experience(level,pos,experience);
         }
     }
 
@@ -121,19 +136,6 @@ impl Game {
         }
         if let Some(entity) = item_entity(&self.shared, position, delta, stack, pickup_delay) {
             self.spawn_entity(level, entity);
-        }
-    }
-
-    fn drop_spawner_experience(&mut self, level: usize, pos: Pos) {
-        let experience = spawner_experience(&mut self.shared.world.levels[level].random);
-        self.pop_block_experience(level, pos, experience);
-    }
-
-    fn drop_experience(&mut self, level: usize, pos: Pos, tool: &ItemStack, range: ExperienceRange) {
-        let sampled = sample_experience(range, &mut self.shared.world.levels[level].random);
-        let experience = block_experience(&self.shared.world.levels[level], tool, sampled);
-        if experience > 0 {
-            self.pop_block_experience(level, pos, experience);
         }
     }
 

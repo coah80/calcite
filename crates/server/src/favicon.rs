@@ -6,7 +6,6 @@ const IHDR_LENGTH: i32 = 13;
 const IHDR: i32 = 0x4948_4452;
 const ICON_SIZE: i32 = 64;
 const PREFIX: &str = "data:image/png;base64,";
-const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const END_OF_FILE: &str = "java.io.EOFException";
 
 pub fn load(world_dir: &Path) -> Result<Option<Vec<u8>>, String> {
@@ -25,7 +24,7 @@ pub fn load(world_dir: &Path) -> Result<Option<Vec<u8>>, String> {
 }
 
 pub fn data_url(bytes: &[u8]) -> String {
-    format!("{PREFIX}{}", base64(bytes))
+    format!("{PREFIX}{}", calcite_java::base64::encode(bytes))
 }
 
 fn check_png(bytes: &[u8]) -> Result<(), String> {
@@ -78,24 +77,3 @@ fn take<'a>(rest: &mut &'a [u8], count: usize) -> Result<&'a [u8], String> {
     Ok(taken)
 }
 
-fn base64(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let group = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |group, (index, &byte)| {
-                group | u32::from(byte) << (16 - 8 * index)
-            });
-        for index in 0..4 {
-            if index <= chunk.len() {
-                out.push(char::from(
-                    BASE64[(group >> (18 - 6 * index) & 63) as usize],
-                ));
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}

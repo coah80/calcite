@@ -49,6 +49,7 @@ pub const OFFHAND_SLOT: usize = 45;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Storage {
+    Plugin,
     Block(Pos),
     Double(Pos, Pos),
     Ender(Pos),
@@ -75,6 +76,7 @@ pub enum Kind {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Place {
+    Plugin(usize),
     Result,
     Craft(usize),
     Inventory(usize),
@@ -118,6 +120,7 @@ fn standard(offset: usize) -> Place {
 impl Storage {
     fn place(self, index: usize) -> Place {
         match self {
+            Storage::Plugin => Place::Plugin(index),
             Storage::Block(pos) => Place::Block(pos, index),
             Storage::Double(first, _) if index < CHEST_SIZE => Place::Block(first, index),
             Storage::Double(_, second) => Place::Block(second, index - CHEST_SIZE),
@@ -130,7 +133,7 @@ impl Storage {
         match self {
             Storage::Block(pos) | Storage::Ender(pos) => vec![pos],
             Storage::Double(first, second) => vec![first, second],
-            Storage::Entity(_) => Vec::new(),
+            Storage::Entity(_) | Storage::Plugin => Vec::new(),
         }
     }
 }

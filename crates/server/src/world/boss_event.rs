@@ -41,6 +41,10 @@ impl BossEvent {
         &self.name
     }
 
+    pub fn progress(&self) -> f32 {
+        self.progress
+    }
+
     pub fn properties(&self) -> u8 {
         self.properties
     }

@@ -1,0 +1,134 @@
+use super::{PLAYER,inventory::material_id};
+use crate::{PlayerUpdate,PotionEffect,java::arg,vm::{Execution,Fault,Member,Result,Value}};
+
+pub(super) const TYPE:&str="org/bukkit/potion/PotionEffectType";
+pub(super) const EFFECT:&str="org/bukkit/potion/PotionEffect";
+pub(super) const MOB_EFFECT:&str="net/minecraft/world/effect/MobEffect";
+pub(super) const EFFECTS:&str="net/minecraft/world/effect/MobEffects";
+pub(super) const INSTANCE:&str="net/minecraft/world/effect/MobEffectInstance";
+pub(super) const REGISTRY:&str="minecraft:mob_effect";
+
+pub(super) fn legacy(name:&str)->&str{
+    match name{
+        "SLOW"=>"SLOWNESS","FAST_DIGGING"=>"HASTE","SLOW_DIGGING"=>"MINING_FATIGUE",
+        "INCREASE_DAMAGE"=>"STRENGTH","HEAL"=>"INSTANT_HEALTH","HARM"=>"INSTANT_DAMAGE",
+        "JUMP"=>"JUMP_BOOST","CONFUSION"=>"NAUSEA","DAMAGE_RESISTANCE"=>"RESISTANCE",
+        _=>name,
+    }
+}
+
+impl Execution<'_>{
+    pub(super) fn potion_id(&self,ty:Value)->Result<usize>{
+        let held=self.field(ty,"value");
+        if held!=Value::Null&&self.vm.heap.class(held).ok()==Some(MOB_EFFECT){
+            return (self.vm.environment.entry_id)(REGISTRY,self.text(held)?).map(|n|n as usize).ok_or_else(||Fault::invalid("unknown effect"));
+        }
+        let name=self.text(ty)?;
+        (self.vm.environment.entry_id)(REGISTRY,&material_id(legacy(name))).map(|n|n as usize)
+            .ok_or_else(||Fault::new("java/lang/IllegalArgumentException",format!("Unknown effect {name}")))
+    }
+
+    pub(super) fn potion_fields(&mut self,value:Value,e:PotionEffect)->Result<Value>{
+        let name=(self.vm.environment.registry)(REGISTRY).get(e.id).ok_or_else(||Fault::invalid("invalid effect id"))?;
+        let ty=if self.vm.heap.class(value)?==INSTANCE{self.effect_holder(name)?}else{self.registry_entry(TYPE,name)?};
+        self.put(value,"effect",ty)?;
+        self.put(value,"duration",Value::Int(e.duration))?;
+        self.put(value,"amplifier",Value::Int(e.amplifier))?;
+        self.put(value,"ambient",e.ambient.into())?;
+        self.put(value,"particles",e.particles.into())?;
+        self.put(value,"icon",e.icon.into())?;
+        Ok(value)
+    }
+
+    pub(super) fn potion_data(&self,value:Value)->Result<PotionEffect>{
+        Ok(PotionEffect{
+            id:self.potion_id(self.field(value,"effect"))?,
+            duration:self.field(value,"duration").int()?,
+            amplifier:self.field(value,"amplifier").int()?,
+            ambient:self.field(value,"ambient").truth(),
+            particles:self.field(value,"particles").truth(),
+            icon:self.field(value,"icon").truth(),
+        })
+    }
+
+    pub(super) fn effect_holder(&mut self,key:&str)->Result<Value>{
+        let effect=self.named(MOB_EFFECT,key)?;
+        self.named_holder(REGISTRY,key,effect)
+    }
+
+    pub(super) fn potions(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        let class=self.vm.heap.class(this).unwrap_or(m.class);
+        let native_player=class==super::inventory::NMS_PLAYER;
+        let first=||arg(args,0);
+        let result=match(class,m.name){
+            (TYPE,"getName")=>self.string(self.text(this)?.to_owned())?,
+            (TYPE,"getByName")=>{
+                let key=material_id(legacy(&self.text(first()?)?.to_ascii_uppercase()));
+                if (self.vm.environment.entry_id)(REGISTRY,&key).is_some(){self.registry_entry(TYPE,&key)?}else{Value::Null}
+            }
+            (TYPE,"createEffect")|(EFFECT|INSTANCE,"<init>")=>{
+                let construct=class!=TYPE;
+                let args=if construct{args.get(1..).ok_or_else(Fault::null)?}else{args};
+                let id=self.potion_id(if construct{first()?}else{this})?;
+                let particles=args.get(3).is_none_or(|v|v.truth());
+                let data=PotionEffect{id,duration:args.first().copied().unwrap_or(Value::Int(0)).int()?,amplifier:args.get(1).copied().unwrap_or(Value::Int(0)).int()?,
+                    ambient:args.get(2).map_or(class!=INSTANCE,|v|v.truth()),particles,icon:args.get(4).map_or(particles,|v|v.truth())};
+                let value=if construct{this}else{self.new_object(EFFECT)?};
+                self.potion_fields(value,data)?;
+                if construct{Value::Null}else{value}
+            }
+            (EFFECT,"getType")|(INSTANCE,"getEffect")=>self.field(this,"effect"),
+            (EFFECT|INSTANCE,"getDuration")=>self.field(this,"duration"),
+            (EFFECT|INSTANCE,"getAmplifier")=>self.field(this,"amplifier"),
+            (EFFECT|INSTANCE,"isAmbient")=>self.field(this,"ambient"),
+            (EFFECT,"hasIcon")|(INSTANCE,"showIcon")=>self.field(this,"icon"),
+            (EFFECT,"hasParticles")|(INSTANCE,"isVisible")=>self.field(this,"particles"),
+            (EFFECT|INSTANCE,"isInfinite")=>(self.field(this,"duration")==Value::Int(-1)).into(),
+            (EFFECT,"apply")|(PLAYER,"addPotionEffect")|(super::inventory::NMS_PLAYER,"addEffect")=>{
+                let (target,effect)=if class==EFFECT{(first()?,this)}else{(this,first()?)};
+                let id=self.id(target)?;
+                let effect=self.potion_data(effect)?;
+                self.server_mut()?.update_player(id,PlayerUpdate::AddEffect(effect)).into()
+            }
+            (PLAYER,"addPotionEffects")=>{
+                let id=self.id(this)?;
+                let mut added=true;
+                for v in self.iterable_items(first()?)?{
+                    let effect=self.potion_data(v)?;
+                    added&=self.server_mut()?.update_player(id,PlayerUpdate::AddEffect(effect));
+                }
+                added.into()
+            }
+            (PLAYER,"removePotionEffect"|"clearActivePotionEffects")|(super::inventory::NMS_PLAYER,"removeEffect"|"removeAllEffects")=>{
+                let id=self.id(this)?;
+                let update=if matches!(m.name,"removePotionEffect"|"removeEffect"){PlayerUpdate::RemoveEffect(self.potion_id(first()?)?)}else{PlayerUpdate::ClearEffects};
+                let changed=self.server_mut()?.update_player(id,update);
+                if m.result()=="V"{Value::Null}else{changed.into()}
+            }
+            (PLAYER,"hasPotionEffect"|"getPotionEffect"|"getActivePotionEffects")|(super::inventory::NMS_PLAYER,"hasEffect"|"getEffect"|"getActiveEffects"|"getActiveEffectsMap")=>{
+                let effects=self.server()?.active_effects(self.id(this)?);
+                let class=if native_player{INSTANCE}else{EFFECT};
+                if matches!(m.name,"getActivePotionEffects"|"getActiveEffects"|"getActiveEffectsMap"){
+                    let mut values=Vec::with_capacity(effects.len());
+                    for e in effects{
+                        let value=self.new_object(class)?;
+                        values.push(self.potion_fields(value,e)?);
+                    }
+                    if m.name=="getActiveEffectsMap"{
+                        let pairs=values.into_iter().map(|value|(self.field(value,"effect"),value)).collect();
+                        self.allocate("java/util/HashMap",crate::vm::Data::Map(pairs))?
+                    }else{self.list(values)?}
+                }else{
+                    let id=self.potion_id(first()?)?;
+                    let effect=effects.into_iter().find(|e|e.id==id);
+                    if matches!(m.name,"hasPotionEffect"|"hasEffect"){effect.is_some().into()}else if let Some(e)=effect{
+                        let value=self.new_object(class)?;
+                        self.potion_fields(value,e)?
+                    }else{Value::Null}
+                }
+            }
+            _=>return Ok(None),
+        };
+        Ok(Some(result))
+    }
+}

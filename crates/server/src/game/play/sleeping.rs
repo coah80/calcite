@@ -75,6 +75,10 @@ impl PlayListener {
         self.entity_data.sleeping_pos().is_some()
     }
 
+    pub(in crate::game) fn counts_as_sleeping(&self)->bool{
+        self.sleeping_ignored || self.is_sleeping()
+    }
+
     pub fn is_sleeping_long_enough(&self) -> bool {
         self.is_sleeping() && self.timers.sleep_timer >= SLEEP_LONG_ENOUGH
     }
@@ -206,7 +210,7 @@ impl PlayListener {
         if !can_sleep_through_nights(&shared.world.rules) {
             overlay(commands, &translated(NOT_POSSIBLE));
         }
-        if let Some(packet) = dormitory.update(commands, self.is_sleeping(), &shared.world.rules) {
+        if let Some(packet) = dormitory.update(commands, self.counts_as_sleeping(), &shared.world.rules) {
             self.signal(Signal::Roommates(packet));
         }
     }
@@ -302,7 +306,7 @@ impl PlayListener {
         self.set_pose(Pose::Standing);
         self.entity_data.set_sleeping_pos(None);
         if let Some(dormitory) = dormitory
-            && let Some(packet) = dormitory.update(commands, false, &shared.world.rules)
+            && let Some(packet) = dormitory.update(commands, self.sleeping_ignored, &shared.world.rules)
         {
             self.signal(Signal::Roommates(packet));
         }

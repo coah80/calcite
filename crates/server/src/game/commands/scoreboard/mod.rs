@@ -83,9 +83,7 @@ pub fn suggest_holders(game: &Game, context: &Ctx, builder: Builder) -> Suggesti
 
 impl Game {
     pub(in crate::game) fn scoreboard_packets(&self, packets: Packets) {
-        for packet in packets {
-            self.broadcast(&packet);
-        }
+        self.board_packets(0, packets);
     }
 
     pub(in crate::game) fn objective_named(&self, context: &Ctx, name: &str) -> Result<&Objective, CommandError> {

@@ -16,15 +16,20 @@ impl Connection<'_> {
         }
     }
 
-    pub(super) fn receive_status(&mut self, packet: &[u8], requested: bool) -> Flow {
+    pub(super) fn receive_status(&mut self, packet: &[u8]) -> Flow {
         match status::Serverbound::decode(packet) {
-            Ok(status::Serverbound::StatusRequest) if !requested => {
-                self.phase = Phase::Status { requested: true };
+            Ok(status::Serverbound::StatusRequest) => {
+                let Phase::Status{requested,query}=&mut self.phase else{return Flow::Close;};
+                if std::mem::replace(requested,true){return Flow::Close;}
+                if let Some(query)=query.take(){
+                    let (reply,rx)=tokio::sync::oneshot::channel();
+                    let Some(request)=self.state.replies.request(*query,reply)else{return Flow::Close;};
+                    if self.state.events.send(Event::Status(Box::new(request))).is_err(){return Flow::Close;}
+                    self.status=Some(rx);
+                    return Flow::Continue;
+                }
                 match &self.state.replies.current().status {
-                    Some(reply) => {
-                        self.out.extend_from_slice(reply);
-                        Flow::Continue
-                    }
+                    Some(reply) => self.queue_status(reply),
                     None => Flow::Close,
                 }
             }
@@ -46,7 +51,13 @@ impl Connection<'_> {
         }
         match intention.intent {
             Intent::Status if self.state.live.replies_to_status() => {
-                self.phase = Phase::Status { requested: false };
+                let query=self.state.replies.watched().then(||Box::new(calcite_plugins::PingQuery{
+                    address:self.address,
+                    host:intention.host.clone(),
+                    port:intention.port,
+                    protocol:intention.protocol_version,
+                }));
+                self.phase = Phase::Status { requested: false, query };
                 Flow::Continue
             }
             Intent::Status => Flow::Close,
@@ -56,7 +67,7 @@ impl Connection<'_> {
             Intent::Login | Intent::Transfer => {
                 let version = intention.protocol_version;
                 if version == PROTOCOL_VERSION {
-                    return self.start_login(intention.intent == Intent::Transfer);
+                    return self.start_login(intention);
                 }
                 let key = if version < FIRST_MODERN_PROTOCOL {
                     "multiplayer.disconnect.outdated_client"
@@ -68,7 +79,7 @@ impl Connection<'_> {
         }
     }
 
-    fn start_login(&mut self, transferred: bool) -> Flow {
+    fn start_login(&mut self, intention: &Intention) -> Flow {
         self.phase = Phase::Login(LoginState::Hello);
         let Some(commands) = self.commands.clone() else {
             return Flow::Close;
@@ -79,7 +90,8 @@ impl Connection<'_> {
             address: self.address,
             commands,
             link: std::sync::Arc::clone(&self.link),
-            transferred,
+            transferred: intention.intent == Intent::Transfer,
+            hostname: format!("{}:{}", intention.host, intention.port).into_boxed_str(),
         })
     }
 

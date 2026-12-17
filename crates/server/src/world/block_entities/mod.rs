@@ -275,6 +275,7 @@ pub struct BlockEntity {
     pub state: BlockState,
     pub data: Data,
     pub components: ComponentMap,
+    pub plugin_values: Option<Box<Compound>>,
     pub serial: u64,
 }
 
@@ -331,12 +332,13 @@ impl BlockEntity {
             state,
             data,
             components: ComponentMap::new(),
+            plugin_values: None,
             serial: SERIALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         }
     }
 
     pub fn load(&mut self, tag: &Compound, loading: Loading) {
-        self.data = self.load_data(tag, &loading);
+        self.load_custom_data(tag, &loading);
         self.components = components::load(tag);
     }
 
@@ -345,7 +347,12 @@ impl BlockEntity {
     }
 
     pub fn load_custom_only(&mut self, tag: &Compound) {
-        self.data = self.load_data(tag, &Loading::InLevel);
+        self.load_custom_data(tag, &Loading::InLevel);
+    }
+
+    fn load_custom_data(&mut self, tag: &Compound, loading: &Loading) {
+        self.data = self.load_data(tag, loading);
+        self.plugin_values = tag.compound("PublicBukkitValues").cloned().map(Box::new);
     }
 
     fn auto_in_level(&self, loading: &Loading) -> Option<bool> {
@@ -496,6 +503,14 @@ impl BlockEntity {
     }
 
     pub fn save_custom_only(&self) -> Compound {
+        let mut tag = self.save_synced_data();
+        if let Some(values) = &self.plugin_values {
+            tag.insert("PublicBukkitValues".to_owned(), Tag::Compound((**values).clone()));
+        }
+        tag
+    }
+
+    fn save_synced_data(&self) -> Compound {
         let mut tag = Compound::new();
         match &self.data {
             Data::Empty | Data::Bell(_) | Data::Statue => {}
@@ -572,7 +587,7 @@ impl BlockEntity {
     pub fn update_tag(&self) -> Compound {
         match self.data {
             Data::Sign(_) | Data::MovingPiston(_) | Data::Beacon(_) | Data::Skull(_) | Data::Pot(_) | Data::Shelf(_) | Data::Gateway(_) | Data::TestBlock(_) | Data::Jigsaw(_) | Data::StructureBlock(_) | Data::TestInstance(_) | Data::Conduit(_) | Data::CreakingHeart(_) => {
-                self.save_custom_only().into_java_order()
+                self.save_synced_data().into_java_order()
             }
             Data::Campfire(ref campfire) => campfire.update_tag().into_java_order(),
             Data::Spawner(ref spawner) => spawner.update_tag(),

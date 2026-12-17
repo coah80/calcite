@@ -171,6 +171,10 @@ impl Worldgen {
         }
     }
 
+    pub fn noise_settings_name(&self) -> Option<&'static str> {
+        self.noise_terrain().map(|noise| noise.generator.settings().name)
+    }
+
     pub fn flat_terrain(&self) -> Option<&FlatTerrain> {
         match &self.terrain {
             Terrain::Flat(flat) => Some(&flat.terrain),

@@ -1,0 +1,597 @@
+mod rays;
+mod angle;
+mod mth;
+mod damage;
+pub(crate) mod commands;
+pub(crate) mod internals;
+pub(crate) mod worldedit;
+mod permissions;
+mod help;
+pub(crate) mod brigadier;
+pub(crate) mod config;
+mod color;
+mod profiles;
+mod proxy;
+mod players;
+mod packets;
+mod potions;
+mod player_list;
+mod metadata;
+pub(crate) mod nbt;
+mod tiles;
+pub(crate) mod codecs;
+mod performance;
+mod serialization;
+mod adventure;
+mod audience;
+mod events;
+mod ping;
+pub use ping::{PingQuery,PingReply,SampleEntry};
+mod login;
+pub use login::Login;
+mod enums;
+pub(crate) use enums::{BUNGEE_COLOR, CHAT_COLOR};
+mod lifecycle;
+mod messaging;
+pub(crate) mod registry;
+mod effects;
+pub(crate) mod entities;
+mod keys;
+pub(crate) mod inventory;
+pub use inventory::{InventoryClick,InventoryInput,MenuAction};
+mod worlds;
+mod scoreboards;
+mod bossbars;
+mod rules;
+pub(crate) mod features;
+mod snapshot;
+mod block_data;
+mod signs;
+mod block_events;
+pub use block_events::{BlockDrops,BlockHooks,Placement};
+mod tags;
+mod location;
+mod bounds;
+mod attributes;
+mod services;
+mod settings;
+pub(crate) mod scheduler;
+
+pub use events::{Respawn,Motion,Change,ChatInput,ChatOutput};
+mod interact;
+mod loot;
+mod enchantments;
+pub use interact::{BlockHit,Interact,Interaction,Use};
+pub(crate) use events::{base_event_field,has_event_handlers};
+
+use std::collections::HashMap;
+
+use crate::java::arg;
+use crate::manifest::{strings, text};
+use crate::vm::{Data, Execution, Fault, Member, Result, Value, reference_type};
+use crate::Sender;
+use commands::Command;
+
+pub(crate) const CRAFT_SERVER:&str="org/bukkit/craftbukkit/CraftServer";
+pub(crate) const MINECRAFT_SERVER:&str="net/minecraft/server/MinecraftServer";
+const SERVER: &str = "org/bukkit/Server";
+const BUKKIT: &str = "org/bukkit/Bukkit";
+const PLAYER: &str = "org/bukkit/craftbukkit/entity/CraftPlayer";
+const PLAYER_API:&str="org/bukkit/entity/Player";
+const CONSOLE: &str = "org/bukkit/command/ConsoleCommandSender";
+const REMOTE: &str = "org/bukkit/command/RemoteConsoleCommandSender";
+pub(crate) const SIMPLE_MANAGER:&str="org/bukkit/plugin/SimplePluginManager";
+const MANAGER: &str = "org/bukkit/plugin/PluginManager";
+const METADATA: &str = "org/bukkit/plugin/PluginDescriptionFile";
+const PAPER_META: &str = "io/papermc/paper/plugin/configuration/PluginMeta";
+pub(crate) const PLUGIN: &str = "org/bukkit/plugin/Plugin";
+pub(crate) const JAVA_PLUGIN: &str = "org/bukkit/plugin/java/JavaPlugin";
+pub(crate) const PROXY_PLUGIN: &str = "net/md_5/bungee/api/plugin/Plugin";
+const CONFIGURATION:&str="io/papermc/paper/configuration/ServerConfiguration";
+const COMPONENT: &str = "net/kyori/adventure/text/Component";
+
+#[derive(Default)]
+pub(crate) struct Bindings {
+    bars: bossbars::Bars,
+    material_ordinals: HashMap<&'static str,usize>,
+    placement: Option<block_events::Placement>,
+    messaging: messaging::Channels,
+    channels: packets::channel::Channels,
+    metadata:metadata::Metadata,
+    permissions: permissions::Permissions,
+    commands: HashMap<String, Command>,
+    help:help::Help,
+    command_updates: std::collections::HashSet<u128>,
+    hidden_commands: HashMap<u128,std::collections::HashSet<String>>,
+    lifecycle: Vec<lifecycle::Handler>,
+    registrar:Option<usize>,
+    reloading:bool,
+    events: events::Events,
+    scheduler: scheduler::Scheduler,
+    rates: performance::TickRates,
+    services: Vec<services::Registration>,
+    windows: HashMap<u128, inventory::Window>,
+    senders: HashMap<u128, Value>,
+    serializers: HashMap<String,(usize,String)>,
+}
+
+impl Bindings {
+    pub fn remove(&mut self, owner: usize) {
+        self.serializers.retain(|_,(id,_)|*id!=owner);
+        self.services.retain(|s| s.owner != owner);
+        self.bars.remove(owner);
+        self.permissions.remove(owner);
+        self.messaging.remove(owner);
+        self.channels.remove(owner);
+        self.metadata.remove(owner);
+        self.scheduler.remove(owner);
+        self.events.remove(owner);
+        self.lifecycle.retain(|h| h.owner != owner);
+        self.help.remove(owner);
+        self.commands.retain(|_, command| command.owner != owner);
+    }
+
+    pub fn roots(&self, roots: &mut Vec<Value>) {
+        roots.extend(self.services.iter().map(|s| s.object));
+        self.bars.roots(roots);
+        self.permissions.roots(roots);
+        self.messaging.roots(roots);
+        self.channels.roots(roots);
+        self.metadata.roots(roots);
+        self.scheduler.roots(roots);
+        self.events.roots(roots);
+        roots.extend(self.lifecycle.iter().map(|h| h.handler));
+        self.help.roots(roots);
+        roots.extend(self.commands.values().map(|c| c.object));
+        roots.extend(self.senders.values().copied());
+        for window in self.windows.values(){window.roots(roots);}
+    }
+}
+
+pub(crate) fn enum_class(class:&str)->bool{matches!(class,inventory::MATERIAL|entities::ENTITY_TYPE|"org/bukkit/potion/PotionType"|"org/bukkit/Particle")||enums::variants(class).is_some()}
+
+pub(crate) fn assignable(name: &str, target: &str) -> bool {
+    if target==codecs::RESULT&&matches!(name,codecs::SUCCESS|codecs::ERROR){return true;}
+    if name==codecs::CODEC&&matches!(target,codecs::VALUE_ENCODER|codecs::VALUE_DECODER){return true;}
+    if name==rays::ITERATOR&&target=="java/util/Iterator"{return true;}
+    if proxy::assignable(name,target){return true;}
+    if target=="java/util/Comparator"&&matches!(name,help::COMPARATOR|help::NAME_COMPARATOR){return true;}
+    if registry::blocks::assignable(name,target)||packets::assignable(name,target)||nbt::assignable(name,target)||internals::assignable(name,target){return true;}
+    if worldedit::assignable(name,target){return true;}
+    match target {
+        "com/google/common/collect/Multimap"=>name==profiles::auth::PROPERTY_MAP,
+        registry::game::HOLDER=>name==registry::game::REFERENCE,
+        registry::game::ACCESS=>name==registry::game::FROZEN,
+        registry::game::PROVIDER=>matches!(name,registry::game::ACCESS|registry::game::FROZEN),
+        registry::game::LOOKUP|registry::game::HOLDER_LOOKUP=>matches!(name,registry::game::REGISTRY|registry::game::DEFAULTED)||(target==registry::game::HOLDER_LOOKUP&&name==registry::game::LOOKUP),
+        registry::game::REGISTRY=>name==registry::game::DEFAULTED,
+        bossbars::BUKKIT=>name==bossbars::KEYED,
+        audience::SENDER_SPIGOT=>name==audience::PLAYER_SPIGOT,
+        "java/lang/Iterable" => matches!(name,registry::REGISTRY|registry::game::REGISTRY|registry::game::DEFAULTED),
+        SERVER=>name==CRAFT_SERVER,
+        profiles::API_PROFILE=>name==profiles::PROFILE,
+        keys::ADVENTURE_KEY => name == keys::KEY,
+        serialization::SERIALIZABLE => matches!(name,location::LOCATION|location::VECTOR|color::COLOR|inventory::STACK|inventory::CRAFT_STACK)||inventory::assignable(name,target),
+        "java/lang/Enum" => enum_class(name),
+        "io/papermc/paper/entity/TeleportFlag"=>matches!(name,"io/papermc/paper/entity/TeleportFlag$EntityState"|"io/papermc/paper/entity/TeleportFlag$Relative"),
+        "org/bukkit/entity/Entity" => entities::is_entity(name),
+        features::HOLDER=>features::holder(name),
+        features::DEPENDENT=>features::dependent(name),
+        "org/bukkit/Keyed" => name==features::FLAG||name==rules::RULE||registry::entry_type(name) || matches!(name,worlds::WORLD|worlds::WORLD_API),
+        PLUGIN => matches!(name, JAVA_PLUGIN | "org/bukkit/plugin/PluginBase"),
+        "org/bukkit/command/CommandExecutor" | "org/bukkit/command/TabCompleter"
+        | "org/bukkit/command/TabExecutor" => name == JAVA_PLUGIN,
+        "org/bukkit/entity/LivingEntity" | "org/bukkit/entity/Damageable" => name == entities::MOB,
+        audience::AUDIENCE=>matches!(name,SERVER|CRAFT_SERVER|worlds::WORLD|worlds::WORLD_API),
+        "org/bukkit/command/Command" => matches!(name,commands::FORMATTED|commands::PLUGIN_COMMAND|"org/bukkit/command/defaults/BukkitCommand"),
+        MANAGER=>name==SIMPLE_MANAGER,
+        "org/bukkit/command/CommandMap"=>name=="org/bukkit/command/SimpleCommandMap",
+        "org/bukkit/command/PluginIdentifiableCommand"=>name==commands::PLUGIN_COMMAND,
+        "net/kyori/adventure/text/ComponentBuilder"=>name.starts_with("net/kyori/adventure/text/")&&name.ends_with("Component$Builder"),
+        "net/kyori/adventure/text/ComponentLike" if name=="net/kyori/adventure/text/TranslationArgument"=>true,
+        COMPONENT | "net/kyori/adventure/text/ComponentLike" | "net/kyori/adventure/text/BuildableComponent" =>
+            name.ends_with("Component"),
+        "net/kyori/adventure/text/minimessage/tag/resolver/TagResolver" => name.ends_with("TagResolver$Single"),
+        "net/kyori/adventure/text/format/StyleBuilderApplicable"=>matches!(name,adventure::DECORATION|adventure::DECORATION_STATE|adventure::NAMED_COLOR|"net/kyori/adventure/text/format/TextColor"|"net/kyori/adventure/text/format/Style"|"net/kyori/adventure/text/event/ClickEvent"|"net/kyori/adventure/text/event/HoverEvent"),
+        "net/kyori/adventure/text/format/TextColor" => name.ends_with("NamedTextColor"),
+        "org/bukkit/event/Event" => name.ends_with("Event"),
+        _ => lifecycle::assignable(name,target)||block_data::assignable(name,target)||metadata::assignable(name,target)||brigadier::assignable(name, target) || worlds::assignable(name, target) || inventory::assignable(name, target) || config::assignable(name, target) || events::assignable(name, target),
+    }
+}
+
+impl Execution<'_> {
+    pub(crate) fn native_class(&self, class: &str) -> bool {
+        class.starts_with("net/minecraft/")&&calcite_data::vanilla_class(class).is_some()||config::configuration_class(class)||effects::particles::native(class)||lifecycle::native(class)||block_data::native(class)||signs::native(class)||rays::native(class)||damage::native(class)||class==adventure::DECORATION_STATE||adventure::pointers::native(class)||events::chat::native(class)||codecs::native(class)||inventory::vanilla::native(class)||adventure::json::native(class)||ping::native(class)||proxy::native(class)||attributes::native(class)||class==angle::ANGLE||matches!(class,bounds::BOX|bounds::SHAPE|features::FLAG|features::HOLDER|features::DEPENDENT)||matches!(class,scheduler::TASK|scheduler::PAPER_TASK|scheduler::WORKER|scheduler::RUNNABLE|scheduler::SCHEDULER)||bossbars::native(class)||scoreboards::native(class)||profiles::auth::native(class)||registry::blocks::native(class)||packets::native(class)||!self.data_accessors(class).is_empty()||nbt::native(class)||registry::game::native(class)||self.is_entity_class(class) || internals::superclass(class).is_some() || crate::java::native_class(class) || brigadier::native(class) || registry::entry_type(class) || inventory::native(class) || enums::variants(class).is_some() || matches!(class, worldedit::ADAPTER | CRAFT_SERVER | MINECRAFT_SERVER | SERVER | BUKKIT | PLAYER | PLAYER_API | permissions::BASE | "org/bukkit/permissions/Permissible" | "org/bukkit/permissions/ServerOperator" | profiles::storage::LIST | profiles::storage::STORAGE | rules::RULE | rules::RULES | profiles::TEXTURES | profiles::PROFILE | profiles::API_PROFILE | profiles::PROPERTY | profiles::OFFLINE | JAVA_PLUGIN | PLUGIN | COMPONENT | audience::AUDIENCE | MANAGER | SIMPLE_MANAGER
+            | enums::BUNGEE_COLOR | commands::tab::ASYNC | commands::tab::COMPLETE | commands::tab::ENTRY | events::PAPER_CHAT | audience::PLAYER_SPIGOT | audience::SENDER_SPIGOT | settings::EXTENSIONS | settings::PAPER | settings::SPIGOT | events::MOUNT | events::DISMOUNT | events::SNEAK | events::SWIM | events::HANDLERS | events::REGISTERED | interact::EVENT | events::FOOD | events::REGAIN | potions::EFFECT | potions::MOB_EFFECT | potions::EFFECTS | potions::INSTANCE | tags::TAG | "org/bukkit/UnsafeValues" | color::AWT | color::COLOR | effects::SOUND_GROUP | location::BLOCK | location::CRAFT_BLOCK | worlds::ACCESSOR | worlds::WORLD_API | worlds::WORLD | worlds::LEVEL | "org/bukkit/Material" | "org/bukkit/Location" | "org/bukkit/ChatColor"
+            | "org/bukkit/command/Command" | commands::FORMATTED | commands::PLUGIN_COMMAND | "org/bukkit/command/SimpleCommandMap"
+            | "org/bukkit/help/HelpMap" | "org/bukkit/help/HelpTopic" | "org/bukkit/help/HelpTopicFactory" | "org/bukkit/event/Listener"
+            | registry::KEY | registry::TYPED | registry::ACCESS | registry::REGISTRY | registry::SOUND | keys::CRAFT_KEY | keys::KEY | keys::ADVENTURE_KEY
+            | CONFIGURATION | keys::BUILD_INFO | PAPER_META | messaging::MESSENGER | "org/bukkit/command/CommandMap"
+            | "org/bukkit/event/Event" | "org/bukkit/entity/Entity" | "org/bukkit/entity/LivingEntity")
+    }
+
+    pub fn api_field(&mut self, field: Member<'_>) -> Result<Option<Value>> {
+        if field.class.starts_with("net/minecraft/world/level/block/")&&let Some(value)=self.block_constant(field)?{return Ok(Some(value));}
+        if let Some(value)=self.codec_field(field)?{return Ok(Some(value));}
+        if inventory::vanilla::native(field.class)&&let Some(value)=self.vanilla_field(field)?{return Ok(Some(value));}
+        if let Some(value) = self.packet_field(field)? { return Ok(Some(value)); }
+        let value = match field.class {
+            worlds::LEVEL if field.name=="ENTITY_COUNTER"=>self.entity_counter()?,
+            attributes::GROUP=>self.slot_group(field.name)?,
+            features::FLAG=>self.feature_constant(field.name)?,
+            settings::PAPER|settings::SPIGOT if field.name=="config"=>self.legacy_configuration(field.class)?,
+            enums::CHAT_COLOR|enums::BUNGEE_COLOR if field.name=="COLOR_CHAR"=>Value::Int('§' as i32),
+            class if field.name=="NAMES"&&field.descriptor=="Lnet/kyori/adventure/util/Index;"&&class.starts_with("net/kyori/adventure/")
+                =>self.named(adventure::INDEX,class)?,
+            class if enums::variants(class).is_some() => self.enum_value(class, field.name)?,
+            potions::EFFECTS=>{
+                let key=format!("minecraft:{}",field.name.to_ascii_lowercase());
+                if (self.vm.environment.entry_id)("minecraft:mob_effect",&key).is_none(){return Err(Fault::new("java/lang/NoSuchFieldError",field.name));}
+                self.effect_holder(&key)?
+            }
+            inventory::components::TYPES=>self.registry_constant(inventory::components::TYPE,field.name)?,
+            potions::TYPE=>self.registry_constant(field.class,potions::legacy(field.name))?,
+            tags::TAG=>self.tag_constant(field.name)?,
+            brigadier::registry::INFOS if field.name=="BY_CLASS"=>self.argument_types()?,
+            registry::game::BUILTIN|registry::game::REGISTRIES|registry::game::ENTITY_TYPE|registry::game::ENTITY_TYPES|registry::game::ATTRIBUTES|registry::game::GAME_EVENT=>self.built_in_registry(field)?,
+            registry::REGISTRY => self.registry(field.name)?,
+            registry::KEY=> self.registry_key(field.name)?,
+            scoreboards::CRITERIA=>self.criteria_constant(field.name)?,
+            rules::RULE|rules::RULES=>self.rule_constant(field.name)?,
+            damage::EFFECT if calcite_data::damage_effect_sound(&field.name.to_ascii_lowercase()).is_some()=>self.named(field.class,field.name)?,
+            effects::ADVENTURE_SOURCE => self.named(field.class, field.name)?,
+            class if registry::entry_type(class)&&!matches!(class,"org/bukkit/Material"|"org/bukkit/entity/EntityType") => self.registry_constant(field.class, field.name)?,
+            brigadier::SYNTAX if field.name == "BUILT_IN_EXCEPTIONS" => self.named(brigadier::EXCEPTIONS, "exceptions")?,
+            keys::BUILD_INFO if field.name == "BRAND_PAPER_ID" => self.key("papermc:paper")?,
+            keys::BUILD_INFO if field.name == "BRAND_FOLIA_ID" => self.key("papermc:folia")?,
+            lifecycle::TYPES if matches!(field.name, "DATAPACK_DISCOVERY" | "COMMANDS") => {
+                let ty = reference_type(field.descriptor).ok_or_else(|| Fault::missing(&field))?;
+                self.named(ty, field.name)?
+            }
+            enums::BUNGEE_COLOR=>self.bungee_color(field.name)?,
+            "net/kyori/adventure/text/event/HoverEvent$Action" if matches!(field.name,"SHOW_ITEM"|"SHOW_ENTITY"|"SHOW_TEXT")=>self.named(field.class,field.name)?,
+            "net/kyori/adventure/text/minimessage/tag/ParserDirective" if field.name=="RESET"=>self.named(adventure::TAG,"reset")?,
+            adventure::ORDER if matches!(field.name,"DEPTH_FIRST"|"BREADTH_FIRST")=>self.named(field.class,field.name)?,
+            "net/minecraft/world/inventory/InventoryMenu" if field.name.starts_with("EMPTY_")=>{
+                let icon=format!("minecraft:container/{}",field.name.to_ascii_lowercase());
+                self.named(keys::IDENTIFIER,&icon)?
+            }
+            inventory::MENU_TYPE if matches!(field.name,"GENERIC_9x1"|"GENERIC_9x2"|"GENERIC_9x3"|"GENERIC_9x4"|"GENERIC_9x5"|"GENERIC_9x6")=>self.named(field.class,field.name)?,
+            inventory::NMS_STACK if field.name=="EMPTY"=>self.empty_native_stack()?,
+            angle::ANGLE if field.name=="ZERO"=>self.euler_angle([0.;3])?,
+            color::COLOR|color::AWT=>self.color_constant(field.class,field.name)?,
+            inventory::MATERIAL=>self.material_constant(field.name)?,
+            inventory::DATA_TYPE=>self.data_type(field.name)?,
+            "org/bukkit/entity/EntityType"=>self.named(field.class,field.name)?,
+            adventure::NAMED_COLOR=>self.named(field.class,&field.name.to_ascii_lowercase())?,
+            _ => return Ok(None),
+        };
+        Ok(Some(value))
+    }
+
+    pub(crate) fn module(&self, this: Value) -> usize {
+        self.object(this).map_or(self.owner, |o| o.owner)
+    }
+
+    fn is_plugin(&self, this: Value) -> bool {
+        this != Value::Null && self.vm.plugins[self.module(this)].instance == this
+    }
+
+    fn plugin_metadata(&mut self, m: Member<'_>, this: Value) -> Result<Option<Value>> {
+        let id = self.module(this);
+        let plugin = &self.vm.plugins[id];
+        let info = &plugin.info;
+        let result = match m.name {
+            "getName" | "getDisplayName" => self.string(info.name.clone())?,
+            "getVersion" => self.string(info.version.clone())?,
+            "getLoad"|"getLoadOrder"=>self.enum_value("org/bukkit/plugin/PluginLoadOrder",if info.metadata["load"]=="STARTUP"{"STARTUP"}else{"POSTWORLD"})?,
+            "getMain" | "getMainClass" => self.string(info.main.replace('/', "."))?,
+            "getFullName" => self.string(format!("{} v{}", info.name, info.version))?,
+            "getDescription" | "getWebsite" | "getAPIVersion" | "getApiVersion" | "getPrefix" => {
+                let key = match m.name {
+                    "getDescription" => "description",
+                    "getWebsite" => "website",
+                    "getPrefix" => "prefix",
+                    _ => "api-version",
+                };
+                if let Some(s) = text(&info.metadata[key]) { self.string(s)? } else { Value::Null }
+            }
+            "getCommands" => {
+                if let Some(value) = self.object(this)?.get("commands") {
+                    value
+                } else if info.metadata["commands"].is_object() {
+                    let commands = self.decode_data(info.metadata["commands"].clone(), "java/util/LinkedHashMap")?;
+                    self.put(commands, "immutable", true.into())?;
+                    self.put(this, "commands", commands)?;
+                    commands
+                } else {
+                    Value::Null
+                }
+            }
+            "getLibraries" | "getAuthors" | "getContributors" | "getDepend" | "getSoftDepend" | "getLoadBefore" | "getProvides" => {
+                let field = m.name[3..].to_ascii_lowercase();
+                let mut values = strings(&info.metadata[&field]);
+                if field == "authors" { values.extend(strings(&info.metadata["author"])); }
+                let list = values.into_iter().map(|v| self.string(v)).collect::<Result<Vec<_>>>()?;
+                self.list(list)?
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(result))
+    }
+
+    pub fn api(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
+        use Value::{Int, Null};
+        let first = || arg(args, 0);
+        if matches!(m.name,"getHealth"|"getMaxHealth"|"getAbsorptionAmount"|"setHealth"|"setMaxHealth"|"resetMaxHealth"|"setAbsorptionAmount"|"damage"|"getKiller"|"getLastDamageCause"|"clearLastDamageCause"|"setLastDamageCause")&&m.class.starts_with("org/bukkit/entity/")&&let Some(value)=self.entity_combat_api(m,this,args)?{return Ok(Some(value));}
+        if rays::applies(m)&&let Some(value)=self.ray_api(m,this,args)?{return Ok(Some(value));}
+        if damage::native(m.class)&&let Some(value)=self.damage_api(m,this,args)?{return Ok(Some(value));}
+        if (events::chat::native(m.class)||matches!(m.class,events::PAPER_CHAT|"org/bukkit/event/player/AsyncPlayerChatEvent"|"org/bukkit/event/player/PlayerChatEvent"))&&let Some(result)=self.chat_method(m,this,args)?{return Ok(Some(result));}
+        if m.class.starts_with("net/kyori/option/"){return self.option_api(m,this,args);}
+        if adventure::json::native(m.class)&&let Some(value)=self.component_codec(m,this,args)?{return Ok(Some(value));}
+        if ping::applies(m.class)&&let Some(value)=self.ping_api(m,this,args)?{return Ok(Some(value));}
+        if proxy::applies(m.class)&&let Some(value)=self.proxy_server_api(m,this,args)?{return Ok(Some(value));}
+        if matches!(m.name,"isEnabled"|"requiredFeatures"|"getFeatureFlags"|"getKey"|"key")&&let Some(value)=self.feature_api(m,this,args)?{return Ok(Some(value));}
+        if (registry::blocks::native(m.class)||m.name=="getBlockState")&&let Some(value)=self.native_blocks(m,this,args)?{return Ok(Some(value));}
+        let m=if m.class==SIMPLE_MANAGER{Member::new(MANAGER,m.name,m.descriptor)}else{m};
+        let id = self.module(this);
+        let ty = self.vm.heap.class(this).unwrap_or_default().to_owned();
+        if ty==effects::SOUND_BUILDER&&m.name=="build"{return self.effects(m,this,args);}
+        if (attributes::native(m.class)||matches!(m.name,"getAttribute"|"getAttributes"|"getAttributeBaseValue"|"getAttributeValue"))&&let Some(value)=self.attribute_api(m,this,args)?{return Ok(Some(value));}
+        if matches!(m.class,bounds::BOX|bounds::SHAPE){return self.bounds_api(m,this,args);}
+        if matches!(m.class,commands::tab::ASYNC|commands::tab::COMPLETE|commands::tab::ENTRY)&&let Some(value)=self.tab_api(m,this,args)?{return Ok(Some(value));}
+        if matches!(m.class,CRAFT_SERVER|MINECRAFT_SERVER|profiles::storage::LIST|profiles::storage::DEDICATED|profiles::storage::STORAGE)
+            &&let Some(value)=self.player_storage(m,args)?{return Ok(Some(value));}
+        if profiles::auth::native(m.class) {return self.auth_profile(m,this,args);}
+        if (packets::native(m.class)||m.class==worlds::LEVEL||ty==packets::CONNECTION) && let Some(value)=self.packet_api(m,this,args)? {
+            return Ok(Some(value));
+        }
+        if inventory::vanilla::native(m.class)&&let Some(value)=self.vanilla_value_api(m,this,args)?{return Ok(Some(value));}
+        if (codecs::native(m.class)||ty==inventory::NMS_STACK||m.name=="createSerializationContext")
+            &&let Some(value)=self.codec_api(m,this,args)?{return Ok(Some(value));}
+        if tiles::applies(m.class)&&let Some(value)=self.tile_api(m,this,args)?{return Ok(Some(value));}
+        if nbt::native(m.class)||nbt::native(&ty){return self.nbt_api(m,this,args);}
+        if ty.starts_with("io/calcite/worldedit/"){return self.worldedit_api(m,this,args);}
+        if matches!(ty.as_str(),login::PRE|login::LOGIN)&&let Some(v)=self.login_api(m,this,args)?{return Ok(Some(v));}
+        let server = matches!(m.class, BUKKIT | SERVER | CRAFT_SERVER) || matches!(ty.as_str(),SERVER|CRAFT_SERVER);
+        if bossbars::native(m.class)||server&&matches!(m.name,"createBossBar"|"getBossBar"|"getBossBars"|"removeBossBar")||m.name=="getKey"&&ty==bossbars::KEYED {
+            return self.boss_bar_api(m,this,args,server);
+        }
+        if scoreboards::native(m.class)||server&&m.name=="getScoreboardManager"||ty==PLAYER&&matches!(m.name,"setScoreboard"|"getScoreboard")
+            ||m.name=="getScoreboardEntryName"&&self.is_entity_class(&ty){
+            return self.scoreboard_api(m,this,args);
+        }
+        if (server || m.class==settings::EXTENSIONS) && let Some(value)=self.settings_api(m)? {return Ok(Some(value));}
+        let plugin = self.is_plugin(this) || matches!(m.class, JAVA_PLUGIN | PLUGIN | PROXY_PLUGIN);
+        if m.class==angle::ANGLE||ty==angle::ANGLE{return self.euler_angle_api(m,this,args);}
+        if m.class==mth::MTH{return self.mth_api(m,args);}
+        if matches!(m.class,color::COLOR|color::DYE|color::AWT)||matches!(ty.as_str(),color::COLOR|color::AWT){
+            if let Some(value)=self.color_api(m,this,args)?{return Ok(Some(value));}
+        }
+        if audience::applies(m)&&let Some(value)=self.audience_api(m,this,args,server)?{return Ok(Some(value));}
+        if matches!(m.name,"createBlockData"|"sendBlockChange"|"sendMultiBlockChange")||ty.starts_with("org/bukkit/block/data/")||ty==inventory::MATERIAL{
+            if let Some(value)=self.block_data_api(m,this,args,server)?{return Ok(Some(value));}
+        }
+        if (m.class==enchantments::ENCHANTMENT||ty==enchantments::ENCHANTMENT)&&let Some(value)=self.enchantment_api(m,this,args)?{return Ok(Some(value));}
+        if m.class==loot::LOOT_TABLES&&let Some(value)=self.loot_tables_api(m,this,args)?{return Ok(Some(value));}
+        if let Some(variants) = enums::variants(m.class)
+            && let Some(value) = self.enum_api(m, this, args, variants)?
+        { return Ok(Some(value)); }
+        if (m.class.starts_with("org/bukkit/permissions/")||m.class==MANAGER||self.as_sender(this).is_some())
+            && let Some(value)=self.permissions_api(m,this,args)? {return Ok(Some(value));}
+        if m.class.starts_with("org/bukkit/help/")||server&&m.name=="getHelpMap"{
+            return self.help_api(m,this,args);
+        }
+        let result = match (m.class, m.name) {
+            (rules::RULE,_)=>return self.rule_api(m,this,args),
+            (tags::TAG,_)=>return self.tag_api(m,this,args),
+            (_,"getTag"|"getTags") if server=>return self.tag_api(m,this,args),
+            (class,_) if class.starts_with("org/bukkit/metadata/")&&class!="org/bukkit/metadata/Metadatable"=>return self.metadata_value(m,this,args),
+            (_,"getMetadata"|"hasMetadata"|"setMetadata"|"removeMetadata") if this!=Null=>return self.metadata_api(m,this,args),
+            (serialization::REGISTRY | serialization::SERIALIZABLE,_) |
+            (location::LOCATION | location::VECTOR | inventory::STACK | inventory::CRAFT_STACK, "serialize" | "deserialize")=>return self.serialization_api(m,this,args),
+            (class, _) if class.starts_with("org/bukkit/configuration/") =>
+                return self.configuration(m, this, args),
+            (JAVA_PLUGIN | PROXY_PLUGIN, "<init>") => {
+                self.vm.plugins[id].instance = this;
+                Null
+            }
+            (JAVA_PLUGIN | PROXY_PLUGIN, "onLoad" | "onEnable" | "onDisable") => Null,
+            (JAVA_PLUGIN | PLUGIN, "getDefaultWorldGenerator" | "getDefaultBiomeProvider") if plugin => Null,
+            (JAVA_PLUGIN, "getProvidingPlugin" | "getPlugin") => {
+                let name = self.text(first()?)?.to_owned();
+                let ty = self.vm.classes.required(self.owner, &name)?;
+                self.vm.plugins[ty.owner].instance
+            }
+            ("org/bukkit/Particle","builder")=>return self.particle_builder(this).map(Some),
+            (ty,_) if effects::particles::native(ty)||m.name=="spawnParticle"=>return self.particles_api(m,this,args),
+            (effects::SOUND_GROUP | effects::EMITTER | effects::EFFECT | effects::ADVENTURE_SOUND | effects::SOUND_BUILDER, _) | (_, "playEffect" | "playSound") => return self.effects(m, this, args),
+            (entities::ENTITY_TYPE,"getEntityClass"|"getName"|"fromName"|"isAlive"|"isSpawnable")=>return self.entity_type_api(m,this,args).map(Some),
+            (class,_) if matches!(class,registry::REGISTRY|registry::KEY|registry::TYPED|registry::ACCESS) || (registry::entry_type(class) && class!="org/bukkit/Material" && matches!(m.name,"name"|"getKey"|"getDataType"|"key"|"values"|"valueOf")) => return self.registry_api(m, this, args),
+            (_, "selectEntities") if server=>{
+                let sender=self.as_sender(first()?).ok_or_else(Fault::null)?;
+                self.select_entities(sender,arg(args,1)?,false,false,false)?
+            }
+            (_, "getRegistry") if server => return self.registry_api(m, this, args),
+            (registry::game::CRAFT_REGISTRY,"getMinecraftRegistry")|(MINECRAFT_SERVER,"registryAccess")=>self.named(registry::game::FROZEN,"server")?,
+            (registry::game::FROZEN|registry::game::ACCESS|registry::game::PROVIDER,_)=>return self.registry_lookup(m,args),
+            (registry::game::RESOURCE_KEY,_)=>return self.resource_key_api(m,this,args),
+            (registry::game::HOLDER|registry::game::REFERENCE,_)=>return self.holder_api(m,this,args),
+            (registry::game::REGISTRY|registry::game::DEFAULTED|registry::game::LOOKUP|registry::game::HOLDER_LOOKUP,_)=>return self.game_registry_api(m,this,args),
+            (keys::KEY | keys::CRAFT_KEY | keys::ADVENTURE_KEY | keys::BUILD_INFO | keys::IDENTIFIER, _) => return self.keys(m, this, args),
+            (services::MANAGER | services::REGISTRATION, _) => return self.services(m, this, args),
+            (METADATA | PAPER_META, _) => return self.plugin_metadata(m, this),
+            (_, "getDescription" | "getPluginMeta") if plugin => {
+                let class = reference_type(m.result()).ok_or_else(|| Fault::missing(&m))?;
+                self.vm.heap.allocate(id, class, Data::Empty)?
+            }
+            (_, "getName") if plugin => self.string(self.vm.plugins[id].info.name.clone())?,
+            (_, "isEnabled") if plugin => self.vm.plugins[id].enabled.into(),
+            (_, "getFile" | "getDataFolder" | "getDataPath") if plugin => {
+                let path = if m.name == "getFile" {
+                    &self.vm.classes.loaders[id].jar.path
+                } else { &self.vm.plugins[id].data_dir };
+                let ty=if m.name=="getDataPath"{"java/nio/file/Path"}else{"java/io/File"};
+                self.allocate(ty, Data::Text(path.to_string_lossy().into_owned()))?
+            }
+            (_, "getResource") if plugin => self.resource(id, &self.text(first()?)?.to_owned())?,
+            (_, "getClassLoader") if plugin => self.loader_object(id)?,
+            (_, "getLogger") if plugin && self.field(this, "org/bukkit/plugin/java/JavaPlugin.logger") != Null =>
+                self.field(this, "org/bukkit/plugin/java/JavaPlugin.logger"),
+            (_, "getLogger" | "getSLF4JLogger" | "getComponentLogger") if plugin || server => {
+                let class = reference_type(m.result()).ok_or_else(|| Fault::missing(&m))?;
+                let name = if plugin { self.vm.plugins[id].info.name.clone() } else { "Calcite".into() };
+                self.named(class, &name)?
+            }
+            (MINECRAFT_SERVER|CRAFT_SERVER,"getServer") if m.result()=="Lnet/minecraft/server/MinecraftServer;"=>
+                self.named(MINECRAFT_SERVER, "Calcite")?,
+            (_,"getTPS") if server=>self.tps()?,
+            (_,"getAverageTickTime") if server=>Value::Double(self.server()?.average_tick_ms()),
+            (_,"getTickTimes") if server=>self.tick_times()?,
+            (_, "getServer") if server || plugin || this != Null && self.as_sender(this).is_some() =>
+                self.named(CRAFT_SERVER, "Calcite")?,
+            (_,"reloadData") if server=>{self.reload_data()?;Null},
+            (_,"isStopping") if server=>(self.vm.stopping||self.server()?.is_stopping()).into(),
+            (_,"shutdown") if server=>{self.server_mut()?.shutdown();Value::Null}
+            (_,"savePlayers") if server=>{self.server()?.save_players();Value::Null}
+            ("net/minecraft/SharedConstants","getCurrentVersion")=>self.named("net/minecraft/WorldVersion",self.vm.environment.version)?,
+            ("net/minecraft/SharedConstants","getProtocolVersion")|("net/minecraft/WorldVersion","protocolVersion"|"getProtocolVersion")|("org/bukkit/UnsafeValues","getProtocolVersion")=>Int(self.vm.environment.protocol),
+            ("net/minecraft/WorldVersion","id"|"name")=>self.string(self.vm.environment.version)?,
+            ("net/minecraft/WorldVersion","dataVersion")=>self.named("net/minecraft/world/level/storage/DataVersion","server")?,
+            ("net/minecraft/world/level/storage/DataVersion","version"|"getVersion")=>Int(self.vm.environment.data_version),
+            ("net/minecraft/world/level/storage/DataVersion","series"|"getSeries")=>self.string("main")?,
+            (MINECRAFT_SERVER,"getConnection")=>self.server_listener()?,
+            (MINECRAFT_SERVER,"isRunning")=>(!self.vm.stopping).into(),
+            (_, "getName") if server => self.string("Calcite")?,
+            (_, "getUnsafe") if server=>self.named("org/bukkit/UnsafeValues","server")?,
+            ("org/bukkit/UnsafeValues","nextEntityId")=>{
+                if let Some(&world)=args.first(){self.level_index(world)?;}
+                Int(self.server_mut()?.next_entity_id())
+            }
+            ("org/bukkit/UnsafeValues","getDataVersion")=>Int(self.vm.environment.data_version),
+            ("org/bukkit/UnsafeValues","serializeItem")=>self.serialize_item(first()?)?,
+            ("org/bukkit/UnsafeValues","deserializeItem")=>self.deserialize_item(first()?)?,
+            (_, "getVersion" | "getBukkitVersion" | "getMinecraftVersion") if server => {
+                let version = self.vm.environment.version;
+                self.string(match m.name {
+                    "getVersion" => format!("Calcite (MC: {version})"),
+                    "getBukkitVersion" => format!("{version}-R0.1-SNAPSHOT"),
+                    _ => version.to_owned(),
+                })?
+            }
+            (_, "getPluginsFolder") if server=>{
+                let path=self.vm.plugins[self.owner].data_dir.parent().ok_or_else(Fault::null)?;
+                self.allocate("java/io/File",Data::Text(path.to_string_lossy().into_owned()))?
+            }
+            (_, "getPluginManager") if server => self.named(SIMPLE_MANAGER, "plugins")?,
+            (_, "getServicesManager" | "getScheduler" | "getGlobalRegionScheduler" | "getRegionScheduler"
+                | "getAsyncScheduler" | "getMessenger") if server => {
+                let class = reference_type(m.result()).ok_or_else(|| Fault::missing(&m))?;
+                self.named(class, m.name)?
+            }
+            (_, "getCurrentTick") if server => self.current_tick(),
+            (_, "getDefaultGameMode") if server => {
+                let mode=self.server()?.default_game_mode().to_ascii_uppercase();
+                self.enum_value("org/bukkit/GameMode",&mode)?
+            }
+            (_, "getSpawnRadius") if server=>Int(self.server()?.spawn_radius()),
+            (_, "setSpawnRadius") if server=>{self.server_mut()?.set_spawn_radius(arg(args,0)?.int()?);Null}
+            (_, "getMaxPlayers") if server => Int(self.server()?.max_players()),
+            (_,"getServerConfig") if server=>self.named(CONFIGURATION,"server")?,
+            (CONFIGURATION,"isProxyEnabled")=>false.into(),
+            (CONFIGURATION,"isProxyOnlineMode")=>self.server()?.online_mode().into(),
+            (_, "getOnlineMode") if server => self.server()?.online_mode().into(),
+            (_, "isPrimaryThread") if server => (!self.background && self.active_worker().is_none()).into(),
+            (_, "getConsoleSender") if server => self.sender(Sender::Console)?,
+            (_, "getOnlinePlayers") if server => {
+                let online = self.server()?.online().into_iter()
+                    .map(|uuid| self.sender(Sender::Player(uuid))).collect::<Result<Vec<_>>>()?;
+                self.list(online)?
+            }
+            (_, "dispatchCommand") if server => {
+                let sender = self.as_sender(first()?).ok_or_else(|| Fault::missing(&m))?;
+                let command = self.text(arg(args, 1)?)?.to_owned();
+                self.dispatch_command(sender, &command)?.into()
+            }
+            (PLAYER,"addChannel"|"removeChannel")|(messaging::MESSENGER | messaging::REGISTRATION, _) | (_, "sendPluginMessage" | "getListeningPluginChannels") =>
+                return self.messaging(m, this, args),
+            (MANAGER, "isPluginEnabled" | "getPlugin") => {
+                let input = first()?;
+                let plugin = if self.is_plugin(input) {
+                    Some(&self.vm.plugins[self.module(input)])
+                } else {
+                    let key = self.text(input)?.to_ascii_lowercase();
+                    self.vm.names.get(&key).map(|&i| &self.vm.plugins[i])
+                };
+                if m.name == "isPluginEnabled" {
+                    plugin.is_some_and(|p| p.enabled).into()
+                } else {
+                    plugin.map_or(Null, |p| p.instance)
+                }
+            }
+            (MANAGER, "getPlugins") => {
+                let plugins = self.vm.plugins.iter().filter(|p|!p.info.platform.proxy()).map(|p| p.instance).filter(|&v| v != Null).collect();
+                self.allocate("[Lorg/bukkit/plugin/Plugin;", Data::Values(plugins))?
+            }
+            (MANAGER,"disablePlugin"|"enablePlugin")=>{
+                let plugin=first()?;
+                if !self.is_plugin(plugin){return Err(Fault::new("java/lang/IllegalArgumentException","not a plugin"));}
+                self.change_enabled(self.module(plugin),m.name=="enablePlugin")?;
+                Null
+            }
+            (_,"setEnabled") if plugin=>{self.change_enabled(id,first()?.truth())?;Null}
+            (enums::CHAT_COLOR | enums::BUNGEE_COLOR, "translateAlternateColorCodes" | "stripColor") => {
+                let translate = m.name.starts_with("translate");
+                let prefix = if translate { char::from_u32(first()?.int()? as u32).ok_or_else(|| Fault::missing(&m))? }
+                    else { '§' };
+                let input=arg(args,usize::from(translate))?;
+                if input==Null&&!translate{return Ok(Some(Null));}
+                let source = self.text(input)?;
+                self.string(colors(source, prefix, translate))?
+            }
+            (enums::BUNGEE_COLOR,_)=>return self.bungee_color_api(m,this,args),
+            (class, _) if class.starts_with("net/kyori/adventure/") && self.as_sender(this).is_none() =>
+                return self.adventure(m, this, args),
+            (_, "getKey" | "key") if registry::entry_type(&ty) => return self.registry_api(m, this, args),
+            (_, "name") if ty.starts_with("org/bukkit/") && self.object(this)?.string().is_some() =>
+                self.string(self.text(this)?.to_owned())?,
+            _ => {
+                if plugin && let Some(value) = self.plugin_configuration(id, m.name, args)? {
+                    return Ok(Some(value));
+                }
+                if let Some(value) = self.brigadier(m, this, args, plugin)? { return Ok(Some(value)); }
+                if let Some(value) = self.player_list(m,this,args)? { return Ok(Some(value)); }
+                if let Some(value) = self.profiles(m,this,args,server)? {return Ok(Some(value));}
+                if (matches!(m.class,potions::TYPE|potions::EFFECT|potions::INSTANCE)||matches!(ty.as_str(),PLAYER|inventory::NMS_PLAYER))&&let Some(value)=self.potions(m,this,args)?{return Ok(Some(value));}
+                if let Some(value)=self.player_state(m,this,args)?{return Ok(Some(value));}
+                if let Some(value) = self.entities(m, this, args, server)? { return Ok(Some(value)); }
+                if let Some(value) = self.worlds(m, this, args, server)? { return Ok(Some(value)); }
+                if let Some(value) = self.inventory_api(m, this, args)? { return Ok(Some(value)); }
+                if let Some(value) = self.scheduler_api(m, this, args)? { return Ok(Some(value)); }
+                if let Some(value) = self.event_api(m, this, args)? { return Ok(Some(value)); }
+                if let Some(value) = self.lifecycle_api(m, this, args, plugin)? { return Ok(Some(value)); }
+                return self.command_api(m, this, args, plugin, server);
+            }
+        };
+        Ok(Some(result))
+    }
+}
+
+fn colors(text: &str, prefix: char, translate: bool) -> String {
+    let mut result = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == prefix && let Some(&code) = chars.peek()
+            && "0123456789abcdefklmnorx".contains(code.to_ascii_lowercase())
+        {
+            chars.next();
+            if translate {
+                result.push('§');
+                result.push(code.to_ascii_lowercase());
+            }
+        } else {
+            result.push(c);
+        }
+    }
+    result
+}

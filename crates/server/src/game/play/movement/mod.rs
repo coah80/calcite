@@ -43,6 +43,7 @@ pub struct Movement {
     first_good: [f64; 3],
     last_good: [f64; 3],
     awaiting_position: Option<[f64; 3]>,
+    pub(in crate::game::play) plugin_teleport:bool,
     awaiting_teleport: i32,
     awaiting_teleport_time: i32,
     tick_count: i32,
@@ -94,6 +95,7 @@ impl Movement {
             first_good: [0.0; 3],
             last_good: [0.0; 3],
             awaiting_position: Some(position),
+            plugin_teleport:false,
             awaiting_teleport: first_teleport,
             awaiting_teleport_time: 0,
             tick_count: 0,
@@ -183,7 +185,7 @@ impl Movement {
         self.received_movement_this_tick = true;
     }
 
-    fn reset_position(&mut self) {
+    pub(in crate::game::play) fn reset_position(&mut self) {
         self.first_good = self.body.position;
         self.last_good = self.body.position;
     }

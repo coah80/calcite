@@ -23,11 +23,12 @@ fn kick_with_reason(game: &mut Game, context: &Ctx) -> Result<i32, CommandError>
 
 fn kick(game: &mut Game, context: &Ctx, targets: Vec<ConnectionId>, reason: calcite_nbt::Tag) -> Result<i32, CommandError> {
     let mut count = 0;
+    let mut cancelled=false;
     for target in targets {
         let Some(name) = game.player(target).map(|player| player.display_name(&game.scoreboard)) else {
             continue;
         };
-        game.disconnect(target, Component::Tag(reason.clone()));
+        if !game.disconnect_for(target,Component::Tag(reason.clone()),"KICK_COMMAND"){cancelled=true;continue;}
         game.send_success(
             &context.source,
             || Text::translatable("commands.kick.success", vec![name, reason.clone()]).into_tag(),
@@ -35,7 +36,7 @@ fn kick(game: &mut Game, context: &Ctx, targets: Vec<ConnectionId>, reason: calc
         );
         count += 1;
     }
-    if count == 0 {
+    if count == 0 && !cancelled {
         return Err(failure("commands.kick.owner.failed", Vec::new()));
     }
     Ok(count)

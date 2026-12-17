@@ -39,12 +39,10 @@ pub struct UseItemRequest {
     pub pitch: f32,
 }
 
-pub fn unpack_block_position(packed: i64) -> [i32; 3] {
-    [(packed >> 38) as i32, ((packed << 52) >> 52) as i32, ((packed << 26) >> 38) as i32]
-}
+pub use calcite_data::unpack_block_position;
 
 pub fn pack_position([x, y, z]: [i32; 3]) -> i64 {
-    ((i64::from(x) & 0x3ff_ffff) << 38) | ((i64::from(z) & 0x3ff_ffff) << 12) | (i64::from(y) & 0xfff)
+    calcite_data::pack_block_position(x,y,z)
 }
 
 fn wrapped_direction(index: i32) -> Direction {

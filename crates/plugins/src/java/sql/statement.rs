@@ -1,0 +1,141 @@
+use calcite_database::{Cell,ResultSet};
+use super::{arg, invalid,sql_error,PREPARED};
+use crate::vm::{Data, Execution, Member, Result, Value};
+
+impl Execution<'_>{
+    fn sql_param(&mut self,value:Value)->Result<Cell>{
+        Ok(match value{
+            Value::Null=>Cell::Null,
+            Value::Int(n)=>Cell::Integer(i64::from(n)),
+            Value::Long(n)=>Cell::Integer(n),
+            Value::Double(n)=>Cell::Real(n),
+            Value::Float(n)=>Cell::Real(f64::from(n)),
+            Value::Ref(_)=>match self.vm.heap.class(value)?{
+                class if super::super::time::sql_date(class)||class=="java/util/Date"=>Cell::Integer(self.field(value,"millis").long()?),
+                "[B"=>Cell::Blob(self.bytes(value)?.to_vec()),
+                "java/lang/String"=>Cell::Text(self.text(value)?.to_owned()),
+                "java/lang/Boolean"|"java/lang/Integer"|"java/lang/Short"|"java/lang/Byte"|"java/lang/Long"|
+                "java/lang/Float"|"java/lang/Double"=>{
+                    let inner=self.field(value,"value");
+                    if matches!(inner,Value::Ref(_)|Value::Null){return Err(invalid("invalid numeric parameter"));}
+                    self.sql_param(inner)?
+                }
+                _=>Cell::Text(self.describe(value,"")?),
+            }
+        })
+    }
+
+    fn execute_statement(&mut self,stmt:Value,query:Value,bindings:Value)->Result<(bool,i64)>{
+        let db=self.database(self.field(stmt,"connection"))?;
+        let previous=self.field(stmt,"result");
+        if previous!=Value::Null{self.close_result(previous)?;}
+        self.put(stmt,"result",Value::Null)?;
+        let mut params=Vec::new();
+        if bindings!=Value::Null{
+            for value in self.vm.heap.values(bindings)?.to_vec(){
+                params.push(self.sql_param(value)?);
+            }
+        }
+        let max=self.field(stmt,"MaxRows").int().unwrap_or_default();
+        let result=db.execute(self.text(query)?,params,max as usize).map_err(sql_error)?;
+        let has_rows=!result.columns.is_empty();
+        let changed=if has_rows{-1}else{result.changed};
+        self.put(stmt,"updateCount",Value::Long(changed))?;
+        self.put(stmt,"rowId",Value::Long(result.last_row_id))?;
+        if has_rows{
+            let data=self.new_result(stmt,result)?;
+            self.put(stmt,"result",data)?;
+        }
+        Ok((has_rows,changed))
+    }
+
+    pub(super) fn statement_method(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        use Value::{Int,Long,Null};
+        let first=||arg(args,0);
+        let closed=self.field(this,"closed").truth()||self.database(self.field(this,"connection")).is_err();
+        if m.name=="isClosed"{return Ok(Some(closed.into()));}
+        if m.name=="close"{
+            let data=self.field(this,"result");
+            if data!=Null{self.close_result(data)?;}
+            self.put(this,"closed",true.into())?;
+            self.put(this,"result",Null)?;
+            self.put(this,"batch",Null)?;
+            self.object_mut(this)?.data=Data::Empty;
+            return Ok(Some(Null));
+        }
+        if closed{return Err(invalid("statement closed"));}
+        let prepared=self.vm.heap.class(this)?==PREPARED;
+        let sql=if prepared{self.field(this,"sql")}else{args.first().copied().unwrap_or_default()};
+        let value=match m.name{
+            "getConnection"=>self.field(this,"connection"),
+            "getWarnings"|"clearWarnings"=>Null,
+            "setMaxRows"|"setFetchSize"=>{
+                let n=first()?.int()?;
+                if n<0{return Err(invalid("negative row count"));}
+                self.put(this,&m.name[3..],Int(n))?;
+                Null
+            }
+            "getMaxRows"|"getFetchSize"=>Int(self.field(this,&m.name[3..]).int().unwrap_or_default()),
+            "setNull"|"setObject"|"setString"|"setNString"|"setBytes"|"setBoolean"|"setByte"|"setShort"|
+            "setInt"|"setLong"|"setFloat"|"setDouble"|"setBigDecimal"|"setTimestamp"|"setDate"|"setTime" if prepared=>{
+                let i=first()?.int()?.checked_sub(1).ok_or_else(||invalid("parameter index out of bounds"))?;
+                let value=if m.name=="setNull"{Null}else{arg(args,1)?};
+                *self.vm.heap.values_mut(this)?.get_mut(i as usize).ok_or_else(||invalid("parameter index out of bounds"))?=value;
+                Null
+            }
+            "clearParameters" if prepared=>{self.vm.heap.values_mut(this)?.fill(Null);Null}
+            "getResultSet"=>self.field(this,"result"),
+            "getUpdateCount"=>Int(self.field(this,"updateCount").long()? as i32),
+            "getLargeUpdateCount"=>self.field(this,"updateCount"),
+            "getGeneratedKeys"=>{
+                let rows=self.field(this,"rowId").long().ok().map(|n|vec![Cell::Integer(n)]).into_iter().collect();
+                self.new_result(this,ResultSet{columns:vec!["last_insert_rowid()".into()],column_types:vec![Some("INTEGER".into())],rows,changed:0,last_row_id:0})?
+            }
+            "getMoreResults"=>{
+                let result=self.field(this,"result");
+                if result!=Null{self.close_result(result)?;}
+                self.put(this,"result",Null)?;
+                self.put(this,"updateCount",Long(-1))?;
+                false.into()
+            }
+            "execute"|"executeQuery"|"executeUpdate"|"executeLargeUpdate"=>{
+                let (has_rows,changed)=self.execute_statement(this,sql,if prepared{this}else{Null})?;
+                match m.name{
+                    "execute"=>has_rows.into(),
+                    "executeQuery" if has_rows=>self.field(this,"result"),
+                    "executeUpdate" if !has_rows=>Int(changed as i32),
+                    "executeLargeUpdate" if !has_rows=>Long(changed),
+                    _=>return Err(invalid("unexpected statement result kind")),
+                }
+            }
+            "addBatch"=>{
+                let mut list=self.field(this,"batch");
+                if list==Null{
+                    list=self.list(Vec::new())?;
+                    self.put(this,"batch",list)?;
+                }
+                let value=if prepared{self.list(self.vm.heap.values(this)?.to_vec())?}else{sql};
+                self.add_element(list,value,false)?;
+                Null
+            }
+            "clearBatch"=>{self.put(this,"batch",Null)?;Null}
+            "executeBatch"|"executeLargeBatch"=>{
+                let batch=self.field(this,"batch");
+                self.put(this,"batch",Null)?;
+                let mut counts=Vec::new();
+                let large=m.name=="executeLargeBatch";
+                if batch!=Null{
+                    for row in self.vm.heap.values(batch)?.to_vec(){
+                        let (query,params)=if prepared{(sql,row)}else{(row,Null)};
+                        let (has_rows,changed)=self.execute_statement(this,query,params)?;
+                        if has_rows{return Err(invalid("batch generated rows"));}
+                        counts.push(if large{Long(changed)}else{Int(changed as i32)});
+                    }
+                }
+                self.allocate(m.result(),Data::Values(counts))?
+            }
+            _=>return Ok(None),
+        };
+        Ok(Some(value))
+    }
+}

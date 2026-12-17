@@ -1,0 +1,135 @@
+use super::{B_SERVER,V_SERVER,CHANNELS,players::{self,B_PLAYER,V_PLAYER}};
+use crate::api::messaging::{wire,logical,valid_channel,MAX_PAYLOAD};
+use crate::java::arg;
+use crate::vm::{Data,Execution,Member,Result,Fault,Value};
+use crate::Sender;
+
+const V_REGISTERED:&str="com/velocitypowered/api/proxy/server/RegisteredServer";
+pub(super) const V_LINK:&str="com/velocitypowered/api/proxy/ServerConnection";
+const V_DEST:&str="com/velocitypowered/api/proxy/messages/ChannelMessageSink";
+pub(super) const V_ID:&str="com/velocitypowered/api/proxy/messages/ChannelIdentifier";
+pub(super) const V_KEY:&str="com/velocitypowered/api/proxy/messages/MinecraftChannelIdentifier";
+pub(super) const V_LEGACY:&str="com/velocitypowered/api/proxy/messages/LegacyChannelIdentifier";
+const V_BACKEND:&str="com/velocitypowered/api/proxy/server/ServerInfo";
+pub(super) const B_LINK:&str="net/md_5/bungee/api/connection/Server";
+const B_BACKEND:&str="net/md_5/bungee/api/config/ServerInfo";
+pub(super) const LOCAL:&str="Calcite";
+
+pub(super) fn native(class:&str)->bool{
+    matches!(class,V_ID|V_KEY|V_LEGACY|V_DEST|V_REGISTERED|V_LINK|V_BACKEND|B_LINK|B_BACKEND)
+}
+
+pub(super) fn assignable(name:&str,target:&str)->bool{
+    matches!((name,target),(V_PLAYER|V_LINK|V_REGISTERED,V_DEST)|(V_KEY|V_LEGACY,V_ID))
+}
+
+impl Execution<'_>{
+    pub(super) fn player_backend(&mut self,player:Value,velocity:bool)->Result<Value>{
+        let class=if velocity{V_LINK}else{B_LINK};
+        let link=self.proxy_link(player,class)?;
+        if velocity{self.boxed("java/util/Optional",link)}else{Ok(link)}
+    }
+
+    pub(super) fn proxy_link(&mut self,player:Value,class:&str)->Result<Value>{
+        let mut link=self.field(player,class);
+        if link==Value::Null{
+            link=self.allocate(class,Data::Id(self.id(player)?))?;
+            self.put(link,"player",player)?;
+            self.put(player,class,link)?;
+        }
+        Ok(link)
+    }
+
+    fn backend_message(&mut self,m:Member<'_>,target:Value,args:&[Value])->Result<Value>{
+        let name=logical(self.text(arg(args,0)?)?).to_owned();
+        let data=arg(args,1)?;
+        if self.bytes(data)?.len()>MAX_PAYLOAD{return Err(Fault::invalid("plugin message exceeds 1 MiB"));}
+        let object=self.vm.heap.class(target)?;
+        let Some(id)=self.id(target).ok().or_else(||self.server().ok()?.online().first().copied())else{
+            return Ok(if m.result()=="Z"{false.into()}else{Value::Null});
+        };
+        if matches!(object,V_PLAYER|B_PLAYER){
+            if !valid_channel(&name){return Err(Fault::invalid("invalid client channel"));}
+            let payload=self.bytes(data)?.to_vec();
+            self.server_mut()?.plugin_message(id,wire(&name),&payload);
+        }else{
+            let source=self.sender(Sender::Player(id))?;
+            self.deliver_backend(&name,source,data)?;
+        }
+        Ok(if m.result()=="Z"{true.into()}else{Value::Null})
+    }
+
+    pub(super) fn proxy_network(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        use Value::Null;
+        let first=||arg(args,0);
+        let value=match (m.class,m.name){
+            (CHANNELS,"register"|"unregister")|(B_SERVER,"registerChannel"|"unregisterChannel")=>{
+                let channels=if m.class==CHANNELS{self.vm.heap.values(first()?)?.to_vec()}else{vec![first()?]};
+                for channel in channels{
+                    let name=logical(self.text(channel)?).to_owned();
+                    if !valid_channel(&name){return Err(Fault::new("java/lang/IllegalArgumentException",name));}
+                    let entry=(self.owner,name);
+                    if m.name.starts_with("un"){self.vm.bindings.messaging.proxy.remove(&entry);}
+                    else{self.vm.bindings.messaging.proxy.insert(entry);}
+                }
+                Null
+            }
+            (B_SERVER,"getChannels")=>{
+                let names=self.vm.bindings.messaging.proxy.iter().map(|(_,n)|n.clone()).collect::<Vec<_>>();
+                let values=names.into_iter().map(|n|self.string(n)).collect::<Result<_>>()?;
+                self.set(values)?
+            }
+            (V_KEY,"from"|"create")=>{
+                let key=if args.len()==2{format!("{}:{}",self.text(first()?)?,self.text(arg(args,1)?)?)}else{self.text(first()?)?.to_owned()};
+                if !valid_channel(&key){return Err(Fault::new("java/lang/IllegalArgumentException",key));}
+                self.named(V_KEY,&key)?
+            }
+            (V_LEGACY,"<init>")=>{
+                let key=self.text(first()?)?.to_owned();
+                self.object_mut(this)?.data=Data::Text(key);
+                Null
+            }
+            (V_KEY|V_ID|V_LEGACY,"getId"|"getNamespace"|"getName")=>{
+                let key=self.text(this)?;
+                let (ns,name)=key.split_once(':').unwrap_or(("",key));
+                self.string(match m.name{"getNamespace"=>ns,"getName"=>name,_=>key}.to_owned())?
+            }
+            (V_REGISTERED|V_LINK|V_DEST|V_PLAYER,"sendPluginMessage")|
+            (B_LINK|B_BACKEND|B_PLAYER,"sendData")=>self.backend_message(m,this,args)?,
+            (V_SERVER,"getAllServers")=>{
+                let local=self.named(V_REGISTERED,LOCAL)?;
+                self.list(vec![local])?
+            }
+            (V_SERVER,"getServer")=>{
+                let backend=if self.text(first()?)?.eq_ignore_ascii_case(LOCAL){self.named(V_REGISTERED,LOCAL)?}else{Null};
+                self.boxed("java/util/Optional",backend)?
+            }
+            (B_SERVER,"getServers"|"getServersCopy")=>{
+                let key=self.string(LOCAL)?;
+                let local=self.named(B_BACKEND,LOCAL)?;
+                self.allocate("java/util/LinkedHashMap",Data::Map(vec![(key,local)]))?
+            }
+            (B_SERVER,"getServerInfo")=>if self.text(first()?)?.eq_ignore_ascii_case(LOCAL){self.named(B_BACKEND,LOCAL)?}else{Null},
+            (V_LINK,"getServer")=>self.named(V_REGISTERED,LOCAL)?,
+            (V_REGISTERED|V_LINK,"getServerInfo")=>self.named(V_BACKEND,LOCAL)?,
+            (B_LINK,"getInfo")=>self.named(B_BACKEND,LOCAL)?,
+            (V_BACKEND|B_BACKEND,"getName")=>self.string(LOCAL)?,
+            (V_BACKEND|B_BACKEND|V_SERVER,"getAddress"|"getSocketAddress"|"getBoundAddress")=>{
+                let settings=self.server()?.settings();
+                let host=settings.host.parse().unwrap_or(std::net::Ipv4Addr::UNSPECIFIED.into());
+                self.socket_address(std::net::SocketAddr::new(host,settings.port as u16))?
+            }
+            (V_REGISTERED,"getPlayersConnected")=>self.proxy_online(true)?,
+            (B_BACKEND,"getPlayers")=>self.proxy_online(false)?,
+            (B_BACKEND,"getMotd")=>self.string(self.server()?.settings().motd.to_owned())?,
+            (V_LINK,"getPlayer")=>self.field(this,"player"),
+            (event,"getFrom"|"getPreviousServer") if players::JOIN.contains(&event)=>{
+                if m.result()=="Ljava/util/Optional;"{self.boxed("java/util/Optional",Null)?}else{Null}
+            }
+            ("com/velocitypowered/api/event/player/ServerConnectedEvent","getServer")=>self.named(V_REGISTERED,LOCAL)?,
+            ("net/md_5/bungee/api/event/ServerConnectedEvent","getServer")=>self.player_backend(self.field(this,"player"),false)?,
+            _=>return Ok(None)
+        };
+        Ok(Some(value))
+    }
+}

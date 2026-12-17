@@ -131,10 +131,14 @@ impl Aabb {
 
     #[inline]
     pub fn clip(&self, from: [f64; 3], to: [f64; 3]) -> Option<[f64; 3]> {
+        self.clip_face(from,to).map(|(point,_)|point)
+    }
+
+    pub fn clip_face(&self,from:[f64;3],to:[f64;3])->Option<([f64;3],Direction)>{
         let delta = each(|axis| to[axis] - from[axis]);
         let mut scale_reached = 1.0;
-        clip_direction(self, from, &mut scale_reached, None, delta)?;
-        Some(add(from, scale(delta, scale_reached)))
+        let face=clip_direction(self, from, &mut scale_reached, None, delta)?;
+        Some((add(from, scale(delta, scale_reached)),face))
     }
 }
 

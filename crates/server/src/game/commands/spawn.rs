@@ -97,7 +97,10 @@ impl Game {
             || old.yaw.to_bits() != spawn.yaw.to_bits()
             || old.pitch.to_bits() != spawn.pitch.to_bits();
         if changed {
-            self.broadcast(&spawn_position(&spawn));
+            let packet=spawn_position(&spawn);
+            for (id,player) in self.in_game(){
+                if player.compass_target.is_none(){super::super::send(&self.peers[&id].commands,packet.clone());}
+            }
             self.shared.world.data.spawn = spawn;
             self.shared.world.update_respawn_data();
         }

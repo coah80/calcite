@@ -96,7 +96,10 @@ const ENTITY_TAGS: &str = "Tags";
 pub const MAX_ENTITY_TAGS: usize = 1024;
 const KEPT_FLAGS: [&str; 4] = ["CustomNameVisible", "Silent", "Glowing", "HasVisualFire"];
 const ATTACHED_KEYS: [&str; 2] = ["ender_pearls", "RootVehicle"];
-pub const KEPT_KEYS: [&str; 21] = [
+pub const PLUGIN_VALUES: &str = "BukkitValues";
+
+pub const KEPT_KEYS: [&str; 22] = [
+    PLUGIN_VALUES,
     "CustomName",
     "CustomNameVisible",
     "Silent",
@@ -244,7 +247,7 @@ fn kept(data: &Compound) -> Compound {
             }
         } else {
             match tag {
-                Tag::Compound(values) if values.is_empty() && key == "data" => continue,
+                Tag::Compound(values) if values.is_empty() && matches!(key, "data" | PLUGIN_VALUES) => continue,
                 _ => tag.clone(),
             }
         };

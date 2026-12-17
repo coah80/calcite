@@ -156,7 +156,7 @@ pub use breath::dismounts_underwater;
 pub use infested::{Launch, launches as infested_launches};
 pub use chicken::{LAY_TABLE, VARIANTS as CHICKEN_VARIANTS, make_jockey};
 pub use conversion::{Conversion, Shearing, Shorn, convert, convert_common};
-pub use death::{DeathLoot, MobKill, death_table, describe, loot_facts, perish};
+pub use death::{DeathPlan,DeathLoot, MobKill, death_table, describe, loot_facts, perish};
 pub use brain_mob::{mob_living, player_living};
 pub use allay::{VIBRATION_RADIUS as ALLAY_VIBRATION_RADIUS, duplicated, is_allay};
 pub use alliance::{Stance, allied};
@@ -184,7 +184,7 @@ pub use interact::{EggBaby, EggOffspring, Held, egg_wasted, Interacted, Interact
 pub use gear_shearing::shear_equipment;
 pub use wear::{equipment_broken, hurt_and_break};
 pub use wearing::{can_equip_with_dispenser, equip_with_dispenser, pick_up_banner, set_item_slot, slot_for_item, worn_value_enchantments};
-pub use living::{Living, health, left_handed, no_ai, set_aggressive, set_no_ai};
+pub use living::{Living, set_health, health, left_handed, no_ai, set_aggressive, set_no_ai};
 use navigation::Navigation;
 pub use offspring::pass_on;
 pub use hostile::charge as charge_creeper;

@@ -1,0 +1,424 @@
+use super::profiles::storage;
+use super::inventory::{NMS_PLAYER,HUMAN as PLAYER_HANDLE,MAIN,SLOT,ABSTRACT};
+use super::{CRAFT_SERVER, JAVA_PLUGIN, MINECRAFT_SERVER, SIMPLE_MANAGER,brigadier,permissions};
+use crate::vm::{Execution,Fault,Member,Result,Value};
+
+const HUMAN:&str="org/bukkit/craftbukkit/entity/CraftHumanEntity";
+const LIVING:&str="org/bukkit/craftbukkit/entity/CraftLivingEntity";
+const ENTITY:&str="org/bukkit/craftbukkit/entity/CraftEntity";
+
+const PLAYER: &str = super::PLAYER_API;
+const HUMAN_API: &str = "org/bukkit/entity/HumanEntity";
+const LIVING_API: &str = "org/bukkit/entity/LivingEntity";
+const DAMAGEABLE: &str = "org/bukkit/entity/Damageable";
+const ENTITY_API: &str = "org/bukkit/entity/Entity";
+const SENDER: &str = "org/bukkit/command/CommandSender";
+const PERMISSIBLE: &str = "org/bukkit/permissions/Permissible";
+const OPERATOR: &str = "org/bukkit/permissions/ServerOperator";
+
+pub(crate) fn interfaces(class: &str) -> Option<&'static [&'static str]> {
+    Some(match class {
+        "io/papermc/paper/network/ChannelInitializeListener"|"io/netty/channel/Channel"|"io/netty/channel/ChannelHandler"
+        |"io/netty/channel/ChannelHandlerContext"|"io/netty/channel/ChannelPipeline"=>&[],
+        super::worlds::WORLD => &[super::worlds::WORLD_API],
+        super::PLAYER => &[PLAYER],
+        HUMAN => &[HUMAN_API],
+        LIVING => &[LIVING_API],
+        ENTITY => &[ENTITY_API],
+        PLAYER => &[HUMAN_API, "org/bukkit/conversations/Conversable", super::profiles::OFFLINE,
+            "org/bukkit/plugin/messaging/PluginMessageRecipient", "net/kyori/adventure/identity/Identified",
+            "net/kyori/adventure/bossbar/BossBarViewer", "com/destroystokyo/paper/network/NetworkClient"],
+        HUMAN_API => &[LIVING_API, "org/bukkit/entity/AnimalTamer", "org/bukkit/inventory/InventoryHolder"],
+        LIVING_API => &["org/bukkit/attribute/Attributable", DAMAGEABLE, "org/bukkit/projectiles/ProjectileSource",
+            "io/papermc/paper/entity/Frictional"],
+        DAMAGEABLE => &[ENTITY_API],
+        ENTITY_API => &["org/bukkit/metadata/Metadatable", SENDER, "org/bukkit/Nameable",
+            "org/bukkit/persistence/PersistentDataHolder",
+            "net/kyori/adventure/text/event/HoverEventSource<Lnet/kyori/adventure/text/event/HoverEvent$ShowEntity;>",
+            "net/kyori/adventure/sound/Sound$Emitter", "io/papermc/paper/datacomponent/DataComponentView"],
+        super::profiles::OFFLINE => &[OPERATOR, "org/bukkit/entity/AnimalTamer", super::serialization::SERIALIZABLE,
+            "io/papermc/paper/persistence/PersistentDataViewHolder",
+            "net/kyori/adventure/text/object/PlayerHeadObjectContents$SkinSource"],
+        SENDER => &[super::audience::AUDIENCE, PERMISSIBLE],
+        PERMISSIBLE => &[OPERATOR],
+        OPERATOR => &[],
+        super::CONSOLE => &[SENDER, "org/bukkit/conversations/Conversable"],
+        super::REMOTE => &[SENDER],
+        super::audience::AUDIENCE => &["net/kyori/adventure/pointer/Pointered"],
+        _ => return None,
+    })
+}
+
+pub(crate) fn interface(class: &str) -> bool {
+    !matches!(class, super::PLAYER | HUMAN | LIVING | ENTITY | super::worlds::WORLD) && interfaces(class).is_some()
+}
+
+fn inherits(class: &str, target: &str) -> bool {
+    interfaces(class).is_some_and(|interfaces| interfaces.iter().any(|name| {
+        let name = name.split('<').next().unwrap_or(name);
+        name == target || inherits(name, target)
+    }))
+}
+
+pub(crate) fn superclass(class:&str)->Option<&'static str>{
+    Some(match class{
+        "java/io/FilterReader"=>"java/io/Reader",
+        "java/io/FilterInputStream"=>"java/io/InputStream",
+        "java/io/FilterWriter"=>"java/io/Writer",
+        super::worlds::LEVEL=>super::packets::spawn::BASE_LEVEL,
+        super::packets::spawn::CLOUD=>super::packets::entity::ENTITY,
+        super::packets::spawn::ARMOR_STAND|super::packets::spawn::SHULKER=>super::packets::entity::LIVING,
+        super::help::INDEX|super::help::GENERIC=>super::help::TOPIC,
+        super::packets::CONNECTION=>super::packets::channel::COMMON,
+        NMS_PLAYER=>PLAYER_HANDLE,
+        PLAYER_HANDLE=>super::packets::entity::AVATAR,
+        super::packets::entity::AVATAR=>super::packets::entity::LIVING,
+        super::packets::entity::LIVING=>super::packets::entity::ENTITY,
+        super::packets::entity::ENTITY=>"java/lang/Object",
+        storage::DEDICATED=>storage::LIST,
+        brigadier::LITERAL_NODE|brigadier::ARGUMENT_NODE=>brigadier::COMMAND,
+        super::PLAYER=>HUMAN,
+        HUMAN=>LIVING,
+        LIVING=>ENTITY,
+        ENTITY=>"java/lang/Object",
+        _=>return None,
+    })
+}
+
+pub(super) fn assignable(mut name:&str,target:&str)->bool{
+    if name==permissions::BASE && matches!(target,"org/bukkit/permissions/Permissible"|"org/bukkit/permissions/ServerOperator"){return true;}
+    if (target.starts_with("org/bukkit/") || target.starts_with("net/kyori/") ||
+        target.starts_with("io/papermc/") || target.starts_with("com/destroystokyo/"))
+        && inherits(name, target) { return true; }
+    while let Some(parent)=superclass(name){
+        if target==parent{return true;}
+        name=parent;
+    }
+    false
+}
+
+const COMMAND_MAP:&str="org/bukkit/command/SimpleCommandMap";
+
+pub(crate) fn nested(class:&str)->&'static [&'static str]{
+    match class{
+        super::packets::SYNC=>&["net/minecraft/network/syncher/SynchedEntityData$DataItem","net/minecraft/network/syncher/SynchedEntityData$DataValue","net/minecraft/network/syncher/SynchedEntityData$Builder"],
+        "net/minecraft/network/protocol/game/ClientboundPlayerInfoUpdatePacket"=>&[
+            "net/minecraft/network/protocol/game/ClientboundPlayerInfoUpdatePacket$Entry",
+            "net/minecraft/network/protocol/game/ClientboundPlayerInfoUpdatePacket$Action",
+        ],
+        "net/minecraft/world/scores/Team"=>&["net/minecraft/world/scores/Team$Visibility","net/minecraft/world/scores/Team$CollisionRule"],
+        "java/util/Map"=>&["java/util/Map$Entry"],
+        _=>&[]
+    }
+}
+
+const REFERENCE_SET:&str="it/unimi/dsi/fastutil/objects/ReferenceOpenHashSet";
+const SYNCHRONIZED_REFERENCES:&str="it/unimi/dsi/fastutil/objects/ReferenceCollections$SynchronizedCollection";
+
+pub(crate) fn fields(class:&str)->&'static [(&'static str,&'static str,u16)]{
+    match class{
+        REFERENCE_SET=>&[("key","[Ljava/lang/Object;",128)],
+        SYNCHRONIZED_REFERENCES=>&[("collection","Lit/unimi/dsi/fastutil/objects/ReferenceCollection;",20)],
+        brigadier::COMMANDS=>&[("invalid","Z",2)],
+        super::brigadier::registry::INFOS=>&[("BY_CLASS","Ljava/util/Map;",26)],
+        super::inventory::CRAFT_META=>&[("unhandledTags","Ljava/util/Map;",18)],
+        super::inventory::CRAFT_STACK=>&[("handle","Lnet/minecraft/world/item/ItemStack;",1)],
+        crate::java::loaders::URL_LOADER=>&[("ucp","Ljdk/internal/loader/URLClassPath;",18)],
+        crate::java::loaders::URL_PATH=>&[("path","Ljava/util/ArrayList;",18),("unopenedUrls","Ljava/util/ArrayDeque;",18)],
+        "sun/misc/Unsafe"=>&[("theUnsafe","Lsun/misc/Unsafe;",26)],
+        "java/io/FilterReader"=>&[("in","Ljava/io/Reader;",4)],
+        "java/io/FilterInputStream"=>&[("in","Ljava/io/InputStream;",68)],
+        "java/io/FilterWriter"=>&[("out","Ljava/io/Writer;",4)],
+        "java/io/Reader"|"java/io/Writer"=>&[("lock","Ljava/lang/Object;",4)],
+        super::worlds::LEVEL=>&[("entityManager","Lnet/minecraft/world/level/entity/PersistentEntitySectionManager;",18)],
+        super::packets::entity::ENTITY=>&[("vehicle","Lnet/minecraft/world/entity/Entity;",2),("passengers","Lcom/google/common/collect/ImmutableList;",1),("persist","Z",1),("yRotO","F",1),("xRotO","F",1)],
+        super::help::TOPIC=>&[("name","Ljava/lang/String;",4),("shortText","Ljava/lang/String;",4),("fullText","Ljava/lang/String;",4),("amendedPermission","Ljava/lang/String;",4)],
+        super::help::INDEX=>&[("allTopics","Ljava/util/Collection;",4),("preamble","Ljava/lang/String;",4)],
+        super::packets::channel::COMMON=>&[("connection","Lnet/minecraft/network/Connection;",20)],
+        super::packets::channel::NETWORK=>&[("channel","Lio/netty/channel/Channel;",1)],
+        super::packets::SYNC=>&[("itemsById","[Lnet/minecraft/network/syncher/SynchedEntityData$DataItem;",18)],
+        crate::java::vectors::VECTOR=>&[("x","F",1),("y","F",1),("z","F",1)],
+        crate::java::vectors::QUATERNION=>&[("x","F",1),("y","F",1),("z","F",1),("w","F",1)],
+        super::settings::PAPER|super::settings::SPIGOT=>&[("config","Lorg/bukkit/configuration/file/YamlConfiguration;",9)],
+        super::commands::FORMATTED=>&[("formatStrings","[Ljava/lang/String;",18)],
+        storage::LIST=>&[
+            ("playerIo","Lnet/minecraft/world/level/storage/PlayerDataStorage;",17),
+            ("players","Ljava/util/List;",17),
+        ],
+        PLAYER_HANDLE=>&[
+            ("gameProfile","Lcom/mojang/authlib/GameProfile;",1),
+            ("inventoryMenu","Lnet/minecraft/world/inventory/InventoryMenu;",17),
+            ("containerMenu","Lnet/minecraft/world/inventory/AbstractContainerMenu;",1),
+        ],
+        NMS_PLAYER=>&[
+            ("containerSynchronizer","Lnet/minecraft/world/inventory/ContainerSynchronizer;",18),
+            ("gameMode","Lnet/minecraft/server/level/ServerPlayerGameMode;",17),
+            ("listName","Lnet/minecraft/network/chat/Component;",1),
+            ("connection","Lnet/minecraft/server/network/ServerGamePacketListenerImpl;",1),
+            ("server","Lnet/minecraft/server/MinecraftServer;",17),
+        ],
+        MAIN=>&[
+            ("player","Lnet/minecraft/world/entity/player/Player;",17),
+        ],
+        MINECRAFT_SERVER=>&[
+            ("server","Lorg/bukkit/craftbukkit/CraftServer;",17),
+            ("recentTps","[D",17),
+        ],
+        HUMAN=>&[
+            ("perm","Lorg/bukkit/permissions/PermissibleBase;",2),
+        ],
+        permissions::BASE=>&[
+            ("opable","Lorg/bukkit/permissions/ServerOperator;",18),
+            ("permissions","Ljava/util/Map;",18),
+            ("attachments","Ljava/util/List;",18),
+        ],
+        SIMPLE_MANAGER=>&[
+            ("permissions","Ljava/util/Map;",18),
+            ("permSubs","Ljava/util/Map;",18),
+            ("defaultPerms","Ljava/util/Map;",18),
+            ("defSubs","Ljava/util/Map;",18),
+            ("commandMap","Lorg/bukkit/command/SimpleCommandMap;",18),
+        ],
+        CRAFT_SERVER=>&[
+            ("console","Lnet/minecraft/server/MinecraftServer;",18),
+            ("commandMap","Lorg/bukkit/command/SimpleCommandMap;",18),
+        ],
+        COMMAND_MAP=>&[
+            ("knownCommands","Ljava/util/Map;",20),
+        ],
+        JAVA_PLUGIN=>&[
+            ("logger","Ljava/util/logging/Logger;",2),
+        ],
+        permissions::PERMISSION=>&[
+            ("children","Ljava/util/Map;",18),
+            ("name","Ljava/lang/String;",2),
+            ("description","Ljava/lang/String;",2),
+        ],
+        brigadier::COMMAND=>&[
+            ("children","Ljava/util/Map;",18),
+            ("literals","Ljava/util/Map;",18),
+            ("arguments","Ljava/util/Map;",18),
+            ("command","Lcom/mojang/brigadier/Command;",2),
+            ("requirement","Ljava/util/function/Predicate;",18),
+            ("redirect","Lcom/mojang/brigadier/tree/CommandNode;",18),
+            ("modifier","Lcom/mojang/brigadier/RedirectModifier;",18),
+            ("fork","Z",18),
+        ],
+        brigadier::ARGUMENT_NODE=>&[
+            ("type","Lcom/mojang/brigadier/arguments/ArgumentType;",18),
+            ("customSuggestions","Lcom/mojang/brigadier/suggestion/SuggestionProvider;",18),
+        ],
+        SLOT=>&[
+            ("container","Lnet/minecraft/world/Container;",17),
+            ("index","I",1),
+            ("slot","I",18),
+            ("x","I",17),
+            ("y","I",17),
+        ],
+        ABSTRACT=>&[
+            ("containerId","I",17),
+            ("slots","Lnet/minecraft/core/NonNullList;",17),
+        ],
+        _=>&[],
+    }
+}
+
+impl Execution<'_>{
+    pub(crate) fn inherited_field(&mut self,member:Member<'_>,this:Value,write:Option<Value>)->Result<Option<Value>>{
+        let mut name=member.class.to_owned();
+        let mut seen=std::collections::HashSet::new();
+        let mut owner=self.owner;
+        while seen.insert(name.clone()){
+            if let Some(info)=self.vm.classes.find(owner,&name)?{
+                let Some(parent)=&info.parent else{break;};
+                owner=info.owner;
+                name=parent.clone();
+            }else if let Some(parent)=superclass(&name){name=parent.to_owned();}else{break;}
+            if fields(&name).iter().any(|&(n,d,_)|n==member.name&&d==member.descriptor){
+                return self.internal_field(Member::new(&name,member.name,member.descriptor),this,write);
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn internal_field(&mut self,m:Member<'_>,this:Value,write:Option<Value>)->Result<Option<Value>>{
+        let readonly=||Fault::new("java/lang/IllegalAccessException","final field");
+        Ok(Some(match (m.class,m.name){
+            (REFERENCE_SET,"key")|(SYNCHRONIZED_REFERENCES,"collection")=>{
+                if write.is_some(){return Err(readonly());}
+                if m.name=="collection"{this}else{
+                    let items=self.iterable_items(this)?;
+                    self.allocate("[Ljava/lang/Object;",crate::vm::Data::Values(items))?
+                }
+            }
+            (super::packets::protocol::CODEC,"toId"|"byId")=>{
+                if write.is_some(){return Err(readonly());}
+                self.field(this,m.name)
+            }
+            (crate::java::loaders::URL_LOADER,"ucp")|(crate::java::loaders::URL_PATH,"path"|"unopenedUrls")=>{
+                if write.is_some(){return Err(readonly());}
+                if m.name=="ucp"{self.loader_path(this)?}else{self.field(this,m.name)}
+            }
+            ("java/io/FilterReader"|"java/io/FilterInputStream","in")|("java/io/FilterWriter","out")|("java/io/Reader"|"java/io/Writer","lock")=>{
+                if let Some(value)=write{self.put(this,m.name,value)?;}
+                self.field(this,m.name)
+            }
+            (super::inventory::CRAFT_STACK,"handle")=>{
+                if let Some(handle)=write{
+                    let item=if handle==Value::Null{crate::Item::empty()}else{self.item_data(handle)?.clone()};
+                    self.put(this,"handle",handle)?;
+                    self.replace_item(this,item)?;
+                }
+                let handle=self.field(this,"handle");
+                if handle==Value::Null{
+                    let item=self.item_data(this)?.clone();
+                    if item.is_empty(){return Ok(Some(Value::Null));}
+                    let handle=self.native_stack(item)?;
+                    if self.field(this,"source")!=Value::Null{
+                        for name in ["source","slot"]{
+                            self.put(handle,name,self.field(this,name))?;
+                            self.put(this,name,Value::Null)?;
+                        }
+                    }
+                    self.put(this,"handle",handle)?;
+                    handle
+                }else{handle}
+            }
+            (super::inventory::CRAFT_META,"unhandledTags")=>{
+                let entries=self.field(this,m.name);
+                if let Some(value)=write{self.put(this,m.name,value)?;value}
+                else if entries!=Value::Null{entries}
+                else{
+                    let values=self.allocate("java/util/LinkedHashMap",crate::vm::Data::Map(Vec::new()))?;
+                    self.put(this,m.name,values)?;
+                    values
+                }
+            }
+            (super::worlds::LEVEL,"entityManager")=>{
+                if write.is_some(){return Err(readonly());}
+                self.level_store(this)?
+            }
+            (super::packets::entity::ENTITY,"passengers") if write.is_none()=>self.passenger_list(this)?,
+            (super::packets::entity::ENTITY,"vehicle") if write.is_none()=>self.native_vehicle(this)?,
+            (super::packets::entity::ENTITY,"persist"|"yRotO"|"xRotO"|"vehicle"|"passengers")=>{
+                if let Some(value)=write{self.put(this,m.name,value)?;}
+                self.field(this,m.name)
+            }
+            (super::help::TOPIC|super::help::GENERIC|super::help::INDEX,"name"|"shortText"|"fullText"|"amendedPermission"|"allTopics"|"preamble")=>{
+                if let Some(value)=write{self.put(this,m.name,value)?;}
+                self.field(this,m.name)
+            }
+            (super::packets::channel::COMMON,"connection")=>{
+                if write.is_some(){return Err(readonly());}
+                self.network_connection(self.id(this)?)?
+            }
+            (super::packets::channel::NETWORK,"channel")=>{
+                if write.is_some(){return Err(readonly());}
+                self.field(this,"channel")
+            }
+            (super::packets::SYNC,"itemsById")=>{
+                if write.is_some(){return Err(readonly());}
+                self.field(this,"itemsById")
+            }
+            (crate::java::vectors::VECTOR|crate::java::vectors::QUATERNION,"x"|"y"|"z"|"w")=>{
+                if let Some(value)=write{self.put(this,m.name,value)?;}
+                self.field(this,m.name)
+            }
+            (storage::LIST|storage::DEDICATED,"playerIo"|"players")=>{
+                if write.is_some(){return Err(readonly());}
+                if m.name=="players"{self.native_users()?}else{self.named(storage::STORAGE,"players")?}
+            }
+            (NMS_PLAYER|PLAYER_HANDLE,"gameProfile")=>{
+                if let Some(value)=write{self.put(this,m.name,value)?;}
+                self.game_profile(this)?
+            }
+            (NMS_PLAYER,"listName")=>{
+                if let Some(value)=write{self.put(this,m.name,value)?;}
+                self.field(this,m.name)
+            }
+            (NMS_PLAYER,"gameMode")=>{
+                if write.is_some(){return Err(readonly());}
+                let mode=self.field(this,m.name);
+                if mode!=Value::Null{mode}else{
+                    let value=self.new_object(super::packets::entity::MODE)?;
+                    self.put(value,"player",this)?;
+                    self.put(this,m.name,value)?;
+                    value
+                }
+            }
+            (NMS_PLAYER,"server")=>{
+                if write.is_some(){return Err(readonly());}
+                self.named(MINECRAFT_SERVER,"Calcite")?
+            }
+            (ABSTRACT,"containerId"|"slots")|(SLOT,"container"|"slot"|"index"|"x"|"y")=>{
+                if let Some(value)=write{self.put(this,m.name,value)?;}
+                self.field(this,m.name)
+            }
+            (CRAFT_SERVER,"console")=>{
+                if write.is_some(){return Err(readonly());}
+                self.named(MINECRAFT_SERVER,"Calcite")?
+            }
+            (MINECRAFT_SERVER,"connection")=>{
+                if write.is_some(){return Err(readonly());}
+                self.server_listener()?
+            }
+            (super::packets::channel::ACCEPTOR,"channels"|"connections"|"running"|"server")=>{
+                if let Some(value)=write{self.put(this,m.name,value)?;}
+                self.field(this,m.name)
+            }
+            (MINECRAFT_SERVER,"server")=>{
+                if write.is_some(){return Err(readonly());}
+                self.named(CRAFT_SERVER,"Calcite")?
+            }
+            (NMS_PLAYER,"containerSynchronizer")=>{
+                if write.is_some(){return Err(readonly());}
+                self.container_synchronizer(this)?
+            }
+            (super::codecs::SYNCHRONIZER,"cache"|"this$0")=>{
+                if write.is_some(){return Err(readonly());}
+                self.field(this,m.name)
+            }
+            (NMS_PLAYER|PLAYER_HANDLE,"inventoryMenu"|"containerMenu"|"connection")|(MAIN,"player")=>{
+                if let Some(value)=write{
+                    if !matches!(m.name,"containerMenu"|"connection"){return Err(readonly());}
+                    self.put(this,m.name,value)?;
+                }
+                if m.name=="containerMenu"&&write.is_none(){self.current_menu(this)?}else{self.field(this,m.name)}
+            }
+            (HUMAN,"perm")=>self.player_permissible(this,write)?,
+            (permissions::BASE,"permissions")=>self.permission_map(this,write)?,
+            (permissions::BASE,"opable"|"attachments")=>{
+                if let Some(value)=write{self.put(this,m.name,value)?;}
+                self.field(this,m.name)
+            }
+            (SIMPLE_MANAGER,"permissions"|"permSubs"|"defaultPerms"|"defSubs")=>self.manager_map(this,m.name,write)?,
+            (SIMPLE_MANAGER|CRAFT_SERVER,"commandMap")=>{
+                if write.is_some(){return Err(readonly());}
+                self.command_map_object()?
+            }
+            (COMMAND_MAP,"knownCommands")=>{
+                if write.is_some(){return Err(readonly());}
+                self.virtual_call(this,"getKnownCommands","()Ljava/util/Map;",&[])?
+            }
+            (MINECRAFT_SERVER,"recentTps") if m.descriptor=="[D"=>{
+                if write.is_some(){return Err(readonly());}
+                self.tps()?
+            }
+            (permissions::PERMISSION,"name")=>{
+                if write.is_some(){return Err(readonly());}
+                self.string(self.text(this)?.to_owned())?
+            }
+            (brigadier::COMMAND,"children"|"literals"|"arguments")=>{
+                if let Some(map)=write{self.put(this,m.name,map)?;}
+                self.node_map(this,m.name)?
+            }
+            (brigadier::COMMANDS,"invalid")|(permissions::PERMISSION,"children"|"description")|(brigadier::ARGUMENT_NODE,"customSuggestions"|"type")
+            |(brigadier::COMMAND,"command"|"requirement"|"redirect"|"modifier"|"fork")=>{
+                let key=match m.name{"customSuggestions"=>"suggests","type"=>"parser","command"=>"executes","requirement"=>"requires",name=>name};
+                if let Some(value)=write{self.put(this,key,value)?;}
+                self.field(this,key)
+            }
+            _=>return Ok(None),
+        }))
+    }
+}

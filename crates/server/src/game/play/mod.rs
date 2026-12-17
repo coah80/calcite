@@ -78,11 +78,12 @@ mod mob_use;
 mod omens;
 pub(in crate::game) mod packet_report;
 mod menu;
-mod mining;
+pub(super) mod mining;
 mod movement;
 mod permissions;
 mod pickup;
 mod player_facts;
+mod plugin_state;
 mod store_facts;
 mod placing;
 mod lodestone;
@@ -102,6 +103,7 @@ mod save;
 mod shoulders;
 mod post_effects;
 pub use save::Attached;
+pub(in crate::game) use save::saved_respawn;
 mod scores;
 mod selection;
 mod shearing;
@@ -145,7 +147,7 @@ pub use gliding::can_glide_using;
 pub use enchanted_disk::{disk_positions, disk_reach, place_disk};
 pub use enchanted_location::{Applied, Located, LootCheck, Stance, enchanted_particles, loaded_block, location_holds, modifier_id};
 pub use enchanted_location::Grounds;
-pub use damage::{catalyst_blow, catalyst_killer, living_killer, stat_amount};
+pub use damage::{HitInput,catalyst_blow, catalyst_killer, living_killer, stat_amount};
 pub use combat_tracker::{CombatTracker, Fall, FallLocation, Victim, localized_death_message};
 pub use death::{Kill, team_color};
 pub use dimension::{Arrival, Transition};
@@ -173,7 +175,7 @@ pub use blocking::{Rebound, ShieldSound, angle_to, rebound, shove_from, zero_dam
 pub use held_sound::{HeldSound, equip_sound_on, held_equip_sound, held_sound};
 pub use shoulders::ShoulderRespawn;
 pub use struck::{Blow, Shove, Shoves, pushing};
-pub use block_item::Used;
+pub use block_item::{Placement,PlacementStage,Used};
 pub use signs::SignStep;
 pub use attack::AttackRange;
 pub use swing::{ATTACK_ANIMATION, MAIN_HAND, OFF_HAND, SwingAnimation, Swinging, animation_of};
@@ -207,7 +209,7 @@ use food::Food;
 use interaction::{Interaction, digs};
 use inventory::Inventory;
 use menu::{Acting, Menus};
-pub use menu::{GearChange, MountScreen, Outgoing};
+pub use menu::{GearChange, MountScreen, Outgoing, PluginSlot};
 use movement::{Moved, Movement, Step};
 pub(in crate::game) use pose::Pose;
 use recipe_book::RecipeBook;
@@ -243,7 +245,7 @@ const GAME_MASTER_LEVEL: u8 = 2;
 const HIDDEN_CHAT: i32 = 2;
 const MILLIS_PER_MINUTE: u64 = 60_000;
 const LANDED_DRIFT: f32 = 1.0e-5;
-const HOTBAR_SIZE: i16 = 9;
+pub(super) const HOTBAR_SIZE: i16 = 9;
 const OFFHAND_SLOT: i32 = 40;
 const MALFORMED_TEST_ACTION: &str = "io.netty.handler.codec.DecoderException: Failed to decode packet 'serverbound/minecraft:test_instance_block_action'";
 const UNREQUESTED_CONFIGURATION: &str = "java.lang.IllegalStateException: Client acknowledged config, but none was requested";
@@ -262,6 +264,17 @@ fn accepts_system_chat(information: &ClientInformation) -> bool {
 
 pub struct PlayListener {
     pub profile: Profile,
+    pub(in crate::game) played_before: bool,
+    pub(in crate::game) sleeping_ignored: bool,
+    max_air: i32,
+    health_scale: f64,
+    health_scaled: bool,
+    pub(in crate::game) compass_target: Option<calcite_plugins::Location>,
+    pub(in crate::game) player_time: calcite_plugins::PlayerTime,
+    pub(in crate::game) player_rain: Option<bool>,
+    pub(in crate::game) affects_spawning: bool,
+    pub(in crate::game) list_name: Option<Box<calcite_nbt::Tag>>,
+    pub(in crate::game) list_order: i32,
     demo: Option<demo::Demo>,
     entity_id: i32,
     level: usize,
@@ -297,6 +310,8 @@ pub struct PlayListener {
     carried: Carried,
     chatting: Chatting,
     suggestions: SuggestionRequests,
+    pub(super) hidden_entities: super::plugins::HiddenEntities,
+    pub(super) plugin_commands: calcite_protocol::play::CommandChanges,
     debug_subscriptions: Vec<i32>,
     swinging: Swinging,
     attacking: Attacking,
@@ -321,6 +336,10 @@ impl PlayListener {
         self.information.allows_listing
     }
 
+    pub(in crate::game) fn previous_game_mode(&self) -> Option<i32> {
+        self.carried.previous_game_type()
+    }
+
     pub fn entry(&self) -> PlayerEntry<'_> {
         PlayerEntry {
             id: self.profile.id,
@@ -329,6 +348,8 @@ impl PlayListener {
             chat_session: self.chatting.session(),
             game_type: i32::from(self.game_mode),
             latency: self.keep_alive.latency,
+            display_name: self.list_name.as_deref(),
+            list_order: self.list_order,
             skin_parts: self.entity_data.skin_parts(),
         }
     }

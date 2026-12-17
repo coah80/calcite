@@ -9,7 +9,7 @@ use super::super::text::Text;
 use super::super::{Game, Listener};
 use super::arguments::{Parser, Value};
 use super::source::{Origin, Source};
-use super::{COMMANDS, Parse, parse_command};
+use super::{COMMANDS, Parse};
 use crate::log;
 use crate::messages::ConnectionId;
 
@@ -51,7 +51,7 @@ fn visit_node_arguments(context: &ContextBuilder<Source, Value>, command: &str, 
 
 impl Game {
     pub(in crate::game) fn perform_unsigned_player_command(&mut self, id: ConnectionId, source: Source, command: &str) {
-        let parse = parse_command(source, command);
+        let parse = self.parse_live_command(source, command);
         let enforced = self.shared.services.enforces_secure_profile(&self.shared.properties);
         if enforced && !signable_arguments(&parse, command).is_empty() {
             let name = self.player(id).map(|player| player.profile.name.clone()).unwrap_or_default();
@@ -71,7 +71,7 @@ impl Game {
         source: Source,
         request: &SignedCommandRequest,
     ) {
-        let mut parse = parse_command(source, &request.command);
+        let mut parse = self.parse_live_command(source, &request.command);
         let expected = signable_arguments(&parse, &request.command);
         match self.collect_signed_arguments(id, request, &expected) {
             Ok(signed) => {

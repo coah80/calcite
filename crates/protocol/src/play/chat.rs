@@ -144,7 +144,7 @@ pub struct PlayerChat<'a> {
 }
 
 pub struct BoundChatType<'a> {
-    pub chat_type: i32,
+    pub chat_type: Option<i32>,
     pub name: &'a Tag,
     pub target_name: Option<&'a Tag>,
 }
@@ -250,8 +250,16 @@ pub fn disguised_chat(content: &Tag, chat_type: &BoundChatType) -> Vec<u8> {
 }
 
 fn write_bound(packet: &mut PacketWriter, chat_type: &BoundChatType) {
+    if let Some(id) = chat_type.chat_type {
+        packet.varint(id + 1);
+    } else {
+        packet.varint(0);
+        for _ in 0..2 {
+            packet.utf("%s", 32767).expect("static chat format")
+                .varint(1).varint(2).nbt(&Tag::Compound(Default::default()));
+        }
+    }
     packet
-        .varint(chat_type.chat_type + 1)
         .nbt(chat_type.name)
         .bool(chat_type.target_name.is_some());
     if let Some(target) = chat_type.target_name {

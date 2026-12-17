@@ -5,12 +5,7 @@ const MAX_PROPERTY_NAME: usize = 64;
 const MAX_PROPERTY_VALUE: usize = 32767;
 const MAX_PROPERTY_SIGNATURE: usize = 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Property {
-    pub name: String,
-    pub value: String,
-    pub signature: Option<String>,
-}
+pub use calcite_java::ProfileProperty as Property;
 
 pub fn group_by_name(properties: Vec<Property>) -> Vec<Property> {
     let mut names: Vec<String> = Vec::new();

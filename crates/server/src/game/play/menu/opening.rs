@@ -110,9 +110,13 @@ impl PlayListener {
             self.close_menu(acting);
         }
         let id = self.menus.next_counter();
+        self.open_prepared_menu(Menu::new(id, kind), title, acting);
+    }
+
+    pub(super) fn open_prepared_menu(&mut self, mut menu: Menu, title: &Tag, acting: &mut Acting) {
+        let kind = menu.kind;
         self.start_open(kind, acting);
-        send(acting.commands, play::open_screen(id, kind.menu_type(), title));
-        let mut menu = Menu::new(id, kind);
+        send(acting.commands, play::open_screen(menu.id, kind.menu_type(), title));
         let level = acting.world_level();
         menu.owners = kind.owner_positions().into_iter().filter_map(|pos| level.block_entity(pos).map(|entity| (pos, entity.serial))).collect();
         self.menus.open = Some(menu);

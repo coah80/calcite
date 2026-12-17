@@ -152,7 +152,7 @@ pub fn enchanted_particles(spawn: &ParticleSpawn, ([x, y, z], [width, height], [
     let speed = spawn.speed.sample(random);
     let particle = particle_bytes(spawn.particle);
     let position = [at_x, at_y, at_z];
-    (position, play::level_particles(&Particles { particle, override_limiter: false, position, spread, speed, count: 0, always_show: false }))
+    (position, play::level_particles(&Particles { particle, override_limiter: false, position, spread, speed: [speed; 3], randomization: 0, count: 0, always_show: false }))
 }
 
 impl PlayListener {

@@ -28,6 +28,7 @@ impl Game {
         let Some(player) = self.player(id) else {
             return;
         };
+        let uuid=player.uuid();
         let keep_all = player.has_won_game();
         if !keep_all && !player.wants_respawn() {
             return;
@@ -38,8 +39,27 @@ impl Game {
         let rule = SpawnRule::of(self.shared.settings.default_game_mode);
         let mut destination = find_destination(&mut self.shared.world, config.as_ref(), size, rule, !keep_all);
         destination.rebirth.keep_all = keep_all;
+        let original=destination.rebirth.level;
+        let mut spawn=None;
+        if self.plugins.is_some(){
+            let birth=&mut destination.rebirth;
+            let role=config.as_ref().filter(|_|!birth.missing_block)
+                .and_then(|config|(self.shared.world.level_index(&config.dimension)==Some(original)).then(||self.shared.world.block_state(original,config.position).respawn_role()));
+            let mut info=calcite_plugins::Respawn{
+                destination:calcite_plugins::Location{world:original,position:birth.arrival.position,rotation:[birth.arrival.yaw,birth.arrival.pitch]},
+                bed:matches!(role,Some(calcite_data::RespawnRole::Bed(_))),
+                anchor:matches!(role,Some(calcite_data::RespawnRole::Anchor)),
+                missing:birth.missing_block,credits:keep_all
+            };
+            if let Some(to)=self.with_plugins(|vm,game|Some(vm.player_respawn(game,uuid,info,false))){
+                birth.level=to.world;
+                birth.arrival=Arrival{position:to.position,yaw:to.rotation[0],pitch:to.rotation[1]};
+                info.destination=to;
+            }
+            spawn=Some(info);
+        }
         if let Some((position, state)) = destination.depleted {
-            let level = destination.rebirth.level;
+            let level = original;
             self.shared.world.levels[level].set_block(position, state, UPDATE_ALL);
         }
         self.remove_body(id, !keep_all);
@@ -80,17 +100,21 @@ impl Game {
             return;
         };
         player.finish_respawn(commands, &self.shared);
+        if let Some(info)=spawn{
+            self.plugin_world_change(id,old_level);
+            self.with_plugins(|vm,game|{vm.player_respawn(game,uuid,info,true);});
+        }
         if keep_all {
             self.trigger_credits_return(id);
             return;
         }
-        if let Some(config) = player.respawn_config()
+        if let Some(config) = self.player(id).and_then(|player|player.respawn_config())
             && let Some(level) = self.shared.world.level_index(&config.dimension)
             && is_anchor(self.shared.world.block_state(level, config.position))
         {
             let [x, y, z] = config.position.map(f64::from);
             let seed = self.shared.world.levels[destination.rebirth.level].random.next_long();
-            send(commands, sound_packet(&ANCHOR_DEPLETE, [x, y, z], 1.0, 1.0, seed));
+            self.with_player(id,|_,commands,_|send(commands,sound_packet(&ANCHOR_DEPLETE,[x,y,z],1.0,1.0,seed)));
         }
         if self.shared.world.data.hardcore {
             self.set_game_mode(id, SPECTATOR);

@@ -19,6 +19,12 @@ const ENTITY_INTERACT: &str = "minecraft:entity_interact";
 const SHEARS: &str = "minecraft:shears";
 
 impl Game {
+    fn plugin_interaction(&mut self,id:u128,target:u128,request:&InteractRequest)->bool{
+        let cancel=self.with_plugins(|vm,server|vm.interact_entity(server,id,target,request.hand!=0,request.location));
+        if cancel{calcite_plugins::Inventory::sync_inventory(self,id);}
+        cancel
+    }
+
     pub(super) fn interact_with_entity(&mut self, origin: ConnectionId, request: &InteractRequest) {
         let Some(player) = self.player(origin) else {
             return;
@@ -36,6 +42,9 @@ impl Game {
         if !within_border(&self.shared.world.levels[level].border, entity.body.block_position()) || !player.within_interaction_range(&entity.bounding_box(), eye, INTERACT_BUFFER) {
             return;
         }
+        if self.shared.combat_hooks.interact&&self.plugin_interaction(player.uuid(),entity.uuid,request){return;}
+        let Some(player)=self.player(origin).filter(|p|p.level_index()==level)else{return;};
+        let Some(entity)=self.entities[level].visible(request.entity)else{return;};
         if player.is_spectator() {
             if vehicle::cargo(entity).is_some() {
                 self.open_chest_vehicle(level, request.entity, origin);
@@ -219,6 +228,9 @@ impl Game {
         {
             return;
         }
+        if self.shared.combat_hooks.interact&&self.plugin_interaction(player.uuid(),other.uuid(),request){return;}
+        let (Some(player),Some(other))=(self.player(origin),self.player(target))else{return;};
+        if player.level_index()!=level||other.level_index()!=level{return;}
         let held = player.held_in(request.hand);
         let (shearer, holder) = (player.entity_id(), other.entity_id());
         let slot = if request.hand == crate::game::play::MAIN_HAND { EquipmentSlot::MainHand } else { EquipmentSlot::OffHand };

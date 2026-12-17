@@ -7,16 +7,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use calcite_bot::{Client, Event};
-use calcite_data::PROTOCOL_VERSION;
-use calcite_data::packets::configuration::clientbound as configuration_out;
-use calcite_data::packets::configuration::serverbound as configuration_in;
-use calcite_data::packets::login::clientbound as login_out;
+use calcite_bot::session::{Session, teleported};
 use calcite_data::packets::play::clientbound as play_out;
-use calcite_protocol::configuration::{self, ClientInformation};
-use calcite_protocol::handshake::{Intent, Intention};
 use calcite_protocol::play::{self, MovePlayer, Position};
-use calcite_protocol::{Reader, login};
+use calcite_protocol::Reader;
 
 const TICK: Duration = Duration::from_millis(50);
 const WALK_PER_TICK: f64 = 0.2;
@@ -36,13 +30,6 @@ const SETTLE: Duration = Duration::from_secs(30);
 static PLAYING: AtomicUsize = AtomicUsize::new(0);
 static LOST: AtomicUsize = AtomicUsize::new(0);
 static DEATHS: AtomicUsize = AtomicUsize::new(0);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum State {
-    Login,
-    Configuration,
-    Play,
-}
 
 #[derive(Default)]
 struct Ground {
@@ -155,122 +142,43 @@ impl Walker {
     }
 }
 
-fn information() -> ClientInformation {
-    ClientInformation {
-        language: "en_us".to_owned(),
-        view_distance: VIEW_DISTANCE,
-        chat_visibility: 0,
-        chat_colors: true,
-        model_customisation: 0x7f,
-        main_hand: 1,
-        text_filtering: false,
-        allows_listing: true,
-        particle_status: 0,
-    }
-}
-
-fn teleported(earlier: Option<&Position>, reader: &mut Reader) -> Option<(i32, Position)> {
-    let id = reader.varint().ok()?;
-    let mut values = [0.0; 6];
-    for value in &mut values {
-        *value = reader.f64().ok()?;
-    }
-    let (yaw, pitch, relatives) = (reader.f32().ok()?, reader.f32().ok()?, reader.i32().ok()?);
-    let base = earlier.map_or(Position { x: 0.0, y: 0.0, z: 0.0, yaw: 0.0, pitch: 0.0, relatives: 0 }, |earlier| Position { x: earlier.x, y: earlier.y, z: earlier.z, yaw: earlier.yaw, pitch: earlier.pitch, relatives: 0 });
-    let pick = |bit: i32, base: f64, value: f64| if relatives & (1 << bit) != 0 { base + value } else { value };
-    Some((id, Position {
-        x: pick(0, base.x, values[0]),
-        y: pick(1, base.y, values[1]),
-        z: pick(2, base.z, values[2]),
-        yaw: pick(3, base.yaw.into(), yaw.into()) as f32,
-        pitch: pick(4, base.pitch.into(), pitch.into()) as f32,
-        relatives: 0,
-    }))
-}
-
 struct Clock {
     first: Option<(i64, Instant)>,
     last: Option<(i64, Instant)>,
 }
 
 fn run(address: SocketAddr, name: &str, index: u64, measure_from: Instant, until: Instant) -> Result<Clock, String> {
-    let mut client = Client::connect(address).map_err(|error| error.to_string())?;
-    let intention = Intention { protocol_version: PROTOCOL_VERSION, host: "localhost".to_owned(), port: address.port(), intent: Intent::Login };
-    let send = |client: &mut Client, packet: &[u8]| client.send(packet).map_err(|error| error.to_string());
-    send(&mut client, &intention.encode().map_err(|error| format!("{error:?}"))?)?;
-    send(&mut client, &login::hello(name, 0).map_err(|error| format!("{error:?}"))?)?;
-    let mut state = State::Login;
+    let mut session = Session::login(address, name, VIEW_DISTANCE, CHUNKS_PER_TICK)?;
     let mut walker = Walker { position: None, falling: 0.0, footing: 0.0, on_ground: true, dead: false, respawning: false, heading: 0.0, ticks: 0, seed: index };
     let mut ground = Ground::default();
     walker.heading = walker.random() * TAU;
     let mut next_tick = Instant::now() + TICK;
     let mut clock = Clock { first: None, last: None };
     while Instant::now() < until {
-        let event = client.next(next_tick.saturating_duration_since(Instant::now())).map_err(|error| error.to_string())?;
+        let packet = session.poll(next_tick.saturating_duration_since(Instant::now()))?;
         if Instant::now() >= next_tick {
             next_tick += TICK;
             if let Some(movement) = walker.step(&ground) {
-                client.send_together(&[movement, play::client_tick_end()]).map_err(|error| error.to_string())?;
+                session.client.send_together(&[movement, play::client_tick_end()]).map_err(|error| error.to_string())?;
             }
         }
-        let packet = match event {
-            Event::Packet(packet) => packet,
-            Event::Quiet => continue,
-            other => return Err(format!("{other:?}")),
-        };
+        let Some(packet) = packet else { continue };
         let mut reader = Reader::new(&packet);
         let id = reader.varint().map_err(|error| format!("{error:?}"))?;
-        match (state, id) {
-            (State::Login, login_out::SETUP_COMPRESSION) => {
-                let threshold = reader.varint().map_err(|error| format!("{error:?}"))?;
-                client.setup_compression(usize::try_from(threshold).unwrap_or(0));
-            }
-            (State::Login, login_out::LOGIN_FINISHED) => {
-                client.finish_login(&packet).map_err(|error| error.to_string())?;
-                send(&mut client, &configuration::client_information(&information()).map_err(|error| format!("{error:?}"))?)?;
-                state = State::Configuration;
-            }
-            (State::Login, login_out::LOGIN_DISCONNECT) | (State::Configuration, configuration_out::DISCONNECT) | (State::Play, play_out::DISCONNECT) => {
-                return Err(format!("kicked {}", String::from_utf8_lossy(&packet[1..])));
-            }
-            (State::Configuration, configuration_out::KEEP_ALIVE) => {
-                let challenge = reader.i64().map_err(|error| format!("{error:?}"))?;
-                send(&mut client, &configuration::keep_alive_reply(challenge))?;
-            }
-            (State::Configuration, configuration_out::PING) => {
-                let mut reply = vec![configuration_in::PONG as u8];
-                reply.extend_from_slice(&reader.i32().map_err(|error| format!("{error:?}"))?.to_be_bytes());
-                send(&mut client, &reply)?;
-            }
-            (State::Configuration, configuration_out::SELECT_KNOWN_PACKS) => {
-                let mut reply = packet.clone();
-                reply[0] = configuration_in::SELECT_KNOWN_PACKS as u8;
-                send(&mut client, &reply)?;
-            }
-            (State::Configuration, configuration_out::FINISH_CONFIGURATION) => {
-                send(&mut client, &configuration::finish_configuration_reply())?;
-                state = State::Play;
-            }
-            (State::Play, play_out::KEEP_ALIVE) => {
-                let challenge = reader.i64().map_err(|error| format!("{error:?}"))?;
-                send(&mut client, &play::keep_alive_reply(challenge))?;
-            }
-            (State::Play, play_out::SET_TIME) if Instant::now() >= measure_from => {
+        match id {
+            play_out::SET_TIME if Instant::now() >= measure_from => {
                 let reading = (reader.i64().map_err(|error| format!("{error:?}"))?, Instant::now());
                 clock.first.get_or_insert(reading);
                 clock.last = Some(reading);
             }
-            (State::Play, play_out::CHUNK_BATCH_FINISHED) => {
-                send(&mut client, &play::chunk_batch_received(CHUNKS_PER_TICK))?;
-            }
-            (State::Play, play_out::PLAYER_POSITION) => {
+            play_out::PLAYER_POSITION => {
                 let (teleport, position) = teleported(walker.position.as_ref(), &mut reader).ok_or("bad teleport")?;
-                send(&mut client, &play::accept_teleportation(teleport, &position))?;
+                session.send(&play::accept_teleportation(teleport, &position))?;
                 if walker.position.is_none() {
-                    send(&mut client, &play::player_loaded())?;
+                    session.send(&play::player_loaded())?;
                     PLAYING.fetch_add(1, Ordering::Relaxed);
                 } else if walker.respawning {
-                    send(&mut client, &play::player_loaded())?;
+                    session.send(&play::player_loaded())?;
                     walker.respawning = false;
                     walker.dead = false;
                 }
@@ -278,17 +186,17 @@ fn run(address: SocketAddr, name: &str, index: u64, measure_from: Instant, until
                 walker.position = Some(position);
                 walker.falling = 0.0;
             }
-            (State::Play, play_out::LEVEL_CHUNK_WITH_LIGHT) => {
+            play_out::LEVEL_CHUNK_WITH_LIGHT => {
                 ground.load(&mut reader).ok_or("bad chunk")?;
             }
-            (State::Play, play_out::FORGET_LEVEL_CHUNK) => {
+            play_out::FORGET_LEVEL_CHUNK => {
                 ground.forget(&mut reader).ok_or("bad forget")?;
             }
-            (State::Play, play_out::PLAYER_COMBAT_KILL) => {
+            play_out::PLAYER_COMBAT_KILL => {
                 walker.dead = true;
-                send(&mut client, &play::client_command(PERFORM_RESPAWN))?;
+                session.send(&play::client_command(PERFORM_RESPAWN))?;
             }
-            (State::Play, play_out::RESPAWN) => {
+            play_out::RESPAWN => {
                 walker.respawning = true;
                 DEATHS.fetch_add(1, Ordering::Relaxed);
             }

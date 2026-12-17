@@ -73,7 +73,7 @@ impl Game {
         }
         let mut tag = Compound::new();
         tag.insert(ATTACH.to_owned(), Tag::from_uuid(store.get(vehicle)?.uuid));
-        tag.insert(ENTITY.to_owned(), Tag::Compound(store.save_root(root).unwrap_or_default()));
+        tag.insert(ENTITY.to_owned(), Tag::Compound(store.save_root(root)?));
         Some(tag)
     }
 

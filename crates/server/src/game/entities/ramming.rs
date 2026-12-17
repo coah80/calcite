@@ -25,7 +25,7 @@ impl Game {
         };
         let connection = self.entities[level].player_connection(ram.target);
         let hurt = match connection {
-            Some(connection) => self.player_suffers(connection, |player, arena| player.hurt(&source, ram.damage, arena)),
+            Some(connection) => self.hurt_player(connection, &source, ram.damage),
             None => self.hurt_mob(level, ram.target, &source, ram.damage),
         };
         if hurt == Some(true) {

@@ -1,0 +1,317 @@
+mod exceptions;
+mod parser;
+mod nodes;
+mod dispatcher;
+mod reader;
+pub(super) mod registry;
+mod suggestions;
+pub(crate) mod selectors;
+pub(crate) mod coordinates;
+
+use super::{PLAYER, commands::PLUGIN_COMMAND};
+use crate::java::arg;
+use crate::vm::{Data, Execution, Fault, Member, Result, Value, reference_type};
+
+pub(super) const COMMANDS: &str = "io/papermc/paper/command/brigadier/Commands";
+const BASIC: &str = "io/papermc/paper/command/brigadier/BasicCommand";
+pub(crate) const VANILLA_WRAPPER:&str="org/bukkit/craftbukkit/command/VanillaCommandWrapper";
+pub(crate) const NATIVE_SOURCE:&str="net/minecraft/commands/CommandSourceStack";
+const SOURCE: &str = "io/papermc/paper/command/brigadier/CommandSourceStack";
+const LITERAL: &str = "com/mojang/brigadier/builder/LiteralArgumentBuilder";
+const REQUIRED: &str = "com/mojang/brigadier/builder/RequiredArgumentBuilder";
+const BUILDER: &str = "com/mojang/brigadier/builder/ArgumentBuilder";
+pub(crate) const COMMAND: &str = "com/mojang/brigadier/tree/CommandNode";
+pub(super) const LITERAL_NODE: &str = "com/mojang/brigadier/tree/LiteralCommandNode";
+pub(super) const ARGUMENT_NODE: &str = "com/mojang/brigadier/tree/ArgumentCommandNode";
+const CONTEXT: &str = "com/mojang/brigadier/context/CommandContext";
+const RANGE: &str = "com/mojang/brigadier/context/StringRange";
+const PARSED: &str = "com/mojang/brigadier/context/ParsedCommandNode";
+pub(super) const SYNTAX: &str = "com/mojang/brigadier/exceptions/CommandSyntaxException";
+pub(super) const EXCEPTIONS: &str = "com/mojang/brigadier/exceptions/BuiltInExceptionProvider";
+const BLOCK_PREDICATE:&str="net/minecraft/commands/arguments/blocks/BlockPredicateArgument";
+const ITEM_PREDICATE:&str="net/minecraft/commands/arguments/item/ItemPredicateArgument";
+const SUGGESTION:&str="net/minecraft/commands/suggestions/ServerOnlyCustomSuggestion";
+const ITEM_STACK:&str="io/calcite/brigadier/ItemStackArgument";
+const SIMPLE_EXCEPTION: &str = "com/mojang/brigadier/exceptions/SimpleCommandExceptionType";
+
+pub(super) fn native(class: &str) -> bool {
+    class==registry::INFOS||exceptions::native(class)||coordinates::native(class)||selectors::native(class)||matches!(class, ITEM_STACK | VANILLA_WRAPPER|NATIVE_SOURCE| COMMANDS | BASIC | SOURCE | LITERAL | REQUIRED | BUILDER | COMMAND | LITERAL_NODE
+        | ARGUMENT_NODE | CONTEXT | RANGE | PARSED | SYNTAX | EXCEPTIONS | SIMPLE_EXCEPTION
+        | dispatcher::DISPATCHER | dispatcher::ROOT_NODE | dispatcher::RESULTS | reader::READER
+        | suggestions::BUILDER | suggestions::RESULT | suggestions::ENTRY
+        | "com/mojang/brigadier/Command" | "com/mojang/brigadier/Message"
+        | "com/mojang/brigadier/suggestion/SuggestionProvider")
+        || matches!(class.strip_prefix("com/mojang/brigadier/arguments/"),
+            Some("ArgumentType" | "BoolArgumentType" | "DoubleArgumentType" | "FloatArgumentType"
+                | "StringArgumentType" | "LongArgumentType" | "IntegerArgumentType"))
+}
+
+pub(super) fn assignable(name: &str, target: &str) -> bool {
+    if exceptions::assignable(name,target)||coordinates::assignable(name,target)||selectors::assignable(name,target){return true;}
+    match target {
+        BUILDER => matches!(name, LITERAL | REQUIRED),
+        SOURCE=>name==NATIVE_SOURCE,
+        COMMAND => matches!(name, LITERAL_NODE | ARGUMENT_NODE | dispatcher::ROOT_NODE),
+        "com/mojang/brigadier/arguments/ArgumentType" =>matches!(name,ITEM_STACK|BLOCK_PREDICATE|ITEM_PREDICATE)||name.starts_with("com/mojang/brigadier/arguments/"),
+        _ => false,
+    }
+}
+
+impl Execution<'_> {
+    pub(super) fn command_source(&mut self, sender: Value) -> Result<Value> {
+        if self.vm.plugins[self.owner].info.platform==crate::Platform::Velocity{
+            let actor=self.as_sender(sender).ok_or_else(Fault::null)?;
+            return self.proxy_sender(actor,true);
+        }
+        let source = self.new_object(NATIVE_SOURCE)?;
+        self.put(source, "sender", sender)?;
+        Ok(source)
+    }
+
+    fn register_paper_command(&mut self, m: Member<'_>, args: &[Value]) -> Result<Value> {
+        use Value::Null;
+        let mut tree = Null;
+        let mut executor = Null;
+        let mut aliases = Vec::new();
+        let mut label = Null;
+        let mut description = Null;
+        for (desc, &v) in m.arguments().zip(args) {
+            match reference_type(desc) {
+                Some("java/util/Set") if m.name=="registerWithFlags"=>{
+                    for flag in self.vm.heap.values(v)?.as_ref(){
+                        if self.text(*flag)?!="FLATTEN_ALIASES"{return Err(Fault::invalid("unsupported command registration flag"));}
+                    }
+                }
+                Some(LITERAL_NODE) => { tree = v; label = self.field(tree, "name"); }
+                Some("java/lang/String") if label == Null => label = v,
+                Some("java/lang/String") => description = v,
+                Some("java/util/Collection" | "java/util/List" | "java/util/Set") if v != Null => {
+                    aliases = self.vm.heap.values(v)?.iter().map(|&alias| self.text(alias).map(str::to_owned)).collect::<Result<Vec<_>>>()?;
+                }
+                Some(BASIC) => executor = v,
+                _ => (),
+            }
+        }
+        if label == Null || tree == Null && executor == Null { return Err(Fault::missing(&m)); }
+        let name = self.text(label)?.to_owned();
+        if name.is_empty() || name.contains(char::is_whitespace) { return Err(Fault::new("java/lang/IllegalArgumentException", "invalid command name")); }
+        let object = self.allocate(PLUGIN_COMMAND, Data::Text(name.clone()))?;
+        self.put(object,"tree",tree)?;
+        self.put(object,"reloadable",(self.vm.bindings.registrar==Some(self.owner)).into())?;
+        self.put(object,"basic",executor)?;
+        self.put(object,"plugin",self.vm.plugins[self.owner].instance)?;
+        self.put(object,"description",description)?;
+        let mut names = aliases.iter().map(|s| self.string(s)).collect::<Result<Vec<_>>>()?;
+        let list = self.list(names.clone())?;
+        self.put(object,"aliases",list)?;
+        self.bind(object, &name, &aliases)?;
+        if m.result() == "V" { return Ok(Null); }
+        names.push(label);
+        let namespace = self.vm.plugins[self.owner].info.name.to_ascii_lowercase();
+        for alias in std::iter::once(&name).chain(aliases.iter()) {
+            names.push(self.string(format!("{namespace}:{alias}"))?);
+        }
+        self.set(names)
+    }
+
+    pub(super) fn run_paper_command(&mut self, object: Value, label: &str, sender: Value, line: &str) -> Result<bool> {
+        let tree = self.field(object,"tree");
+        if tree != Value::Null {
+            match self.run_tree(tree,label,sender,line) {
+                Err(e) if e.class == SYNTAX => {
+                    let actor = self.as_sender(sender).ok_or_else(Fault::null)?;
+                    self.server_mut()?.send(actor, &e.message);
+                }
+                Err(e) => return Err(e),
+                _ => (),
+            }
+            return Ok(true);
+        }
+        let basic = self.field(object,"basic");
+        if basic == Value::Null { return Ok(false); }
+        let allowed = self.basic_permission(basic, sender)?;
+        if allowed {
+            let source = self.command_source(sender)?;
+            let args = self.strings_array(line.split_whitespace().skip(1))?;
+            self.virtual_call(basic, "execute", "(Lio/papermc/paper/command/brigadier/CommandSourceStack;[Ljava/lang/String;)V", &[source,args])?;
+        } else {
+            let actor = self.as_sender(sender).ok_or_else(Fault::null)?;
+            self.server_mut()?.send(actor,"You do not have permission to use this command.");
+        }
+        Ok(true)
+    }
+
+    pub(super) fn basic_permission(&mut self, basic: Value, sender: Value) -> Result<bool> {
+        if let Some(allowed) = self.override_call(basic,"canUse","(Lorg/bukkit/command/CommandSender;)Z",&[sender])? {
+            return Ok(allowed.truth());
+        }
+        let Some(node) = self.override_call(basic,"permission","()Ljava/lang/String;",&[])? else { return Ok(true) };
+        let actor = self.as_sender(sender).ok_or_else(Fault::null)?;
+        Ok(node == Value::Null || self.allowed(actor,&self.text(node)?.to_owned())?)
+    }
+
+    fn command_builder(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
+        use Value::Null;
+        let first = || arg(args,0);
+        let result = match m.name {
+            "literal" | "argument" => {
+                let ty = if m.name == "literal" { LITERAL } else { REQUIRED };
+                let builder = self.allocate(ty, Data::Values(Vec::new()))?;
+                self.put(builder, "name", first()?)?;
+                if ty == REQUIRED { self.put(builder,"parser",arg(args,1)?)?; }
+                builder
+            }
+            "requires" | "executes" | "suggests" | "redirect" if args.len() == 1 => {
+                self.put(this, m.name, first()?)?;
+                this
+            }
+            "then" | "addChild" => {
+                self.add_child(this,first()?)?;
+                if m.result() == "V" { Null } else { this }
+            }
+            "build" => self.build_node(this)?,
+            "createBuilder" => self.builder_from_node(this)?,
+            "getName" | "getLiteral" => self.field(this,"name"),
+            "getCommand" => self.field(this,"executes"),
+            "getRequirement" => self.field(this,"requires"),
+            "getRedirect" => self.field(this,"redirect"),
+            "getRedirectModifier" => self.field(this,"modifier"),
+            "isFork" => self.field(this,"fork").truth().into(),
+            "getCustomSuggestions"=>self.field(this,"suggests"),
+            "getType" => self.field(this,"parser"),
+            "getChildren" | "getArguments" => self.list(self.child_nodes(this)?)?,
+            "removeCommand"=>{
+                let name=first()?;
+                if self.field(this,"liveRoot").truth(){
+                    let key=self.text(name)?.to_ascii_lowercase();
+                    if self.vm.bindings.commands.remove(&key).is_some(){self.refresh_commands();}
+                }
+                for group in ["children","literals","arguments"]{
+                    let map=if group=="children"{self.node_map(this,group)?}else{self.field(this,group)};
+                    if map!=Null{self.virtual_call(map,"remove","(Ljava/lang/Object;)Ljava/lang/Object;",&[name])?;}
+                }
+                Null
+            }
+            "getChild" => {
+                let name = first()?;
+                self.named_child(this,name)?.unwrap_or_default()
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(result))
+    }
+
+    pub(super) fn brigadier(&mut self,m: Member<'_>,this: Value,args: &[Value],plugin: bool) -> Result<Option<Value>> {
+        use Value::{Int,Null};
+        let first = || arg(args,0);
+        let result = match (m.class,m.name) {
+            (class,_) if exceptions::native(class)||matches!(class,SYNTAX|SIMPLE_EXCEPTION)=>return self.brigadier_exception(m,this,args),
+            ("net/minecraft/commands/arguments/SerializableArgument","toBrigadier") if self.is_instance(this,"com/mojang/brigadier/arguments/ArgumentType")?=>this,
+            (selectors::FACTORY,"itemStack")=>self.new_object(ITEM_STACK)?,
+            (BLOCK_PREDICATE,"blockPredicate")|(ITEM_PREDICATE,"itemPredicate")=>self.new_object(m.class)?,
+            (_,"parse") if matches!(self.vm.heap.class(this).ok(),Some(BLOCK_PREDICATE|ITEM_PREDICATE))=>{
+                let reader=first()?;
+                let input=self.command_remaining(reader)?;
+                let block=self.vm.heap.class(this)?==BLOCK_PREDICATE;
+                let length=self.server()?.parse_predicate(input,block).map_err(|e|Fault::new(SYNTAX,e))?;
+                let token=input.get(..length).ok_or_else(||Fault::invalid("invalid parsed predicate"))?.to_owned();
+                self.advance_command_reader(reader,length)?;
+                self.allocate(if block{"net/minecraft/commands/arguments/blocks/BlockPredicateArgument$Result"}else{"net/minecraft/commands/arguments/item/ItemPredicateArgument$Result"},Data::Text(token))?
+            }
+            (SUGGESTION,"toBrigadier")=>{
+                let provider=self.new_object("com/mojang/brigadier/suggestion/SuggestionProvider")?;
+                self.put(provider,"generate",this)?;
+                provider
+            }
+            (_,"getSuggestions") if self.field(this,"generate")!=Null=>{
+                let server=self.named(super::MINECRAFT_SERVER,"Calcite")?;
+                self.virtual_call(self.field(this,"generate"),"generate","(Lnet/minecraft/server/MinecraftServer;Lcom/mojang/brigadier/context/CommandContext;Lcom/mojang/brigadier/suggestion/SuggestionsBuilder;)Ljava/util/concurrent/CompletableFuture;",&[server,first()?,arg(args,1)?])?
+            }
+            (_,"parse") if self.vm.heap.class(this).ok()==Some(ITEM_STACK)=>{
+                let reader=first()?;
+                let (item,consumed)=self.server()?.parse_item(self.command_remaining(reader)?).map_err(|e|Fault::new(SYNTAX,e))?;
+                self.advance_command_reader(reader,consumed)?;
+                self.item_value(item)?
+            }
+            (ty,_) if coordinates::native(ty)||coordinates::native(self.vm.heap.class(this).unwrap_or_default())||ty==selectors::FACTORY&&matches!(m.name,"blockPosition"|"finePosition")=>return self.coordinate_argument(m,this,args),
+            (ty,_) if selectors::native(ty)||selectors::native(self.vm.heap.class(this).unwrap_or_default())=>return self.selector_argument(m,this,args),
+            (dispatcher::DISPATCHER|dispatcher::RESULTS,_)=>return self.command_dispatcher(m,this,args),
+            (LITERAL_NODE|ARGUMENT_NODE|COMMAND,"<init>")=>self.init_node(m,this,args)?,
+            (dispatcher::ROOT_NODE,"<init>")=>{
+                self.object_mut(this)?.data=Data::Values(Vec::new());
+                Null
+            }
+            (reader::READER | "com/mojang/brigadier/ImmutableStringReader", _) => return self.command_reader(m,this,args),
+            (ty, _) if ty.starts_with("com/mojang/brigadier/suggestion/") => return self.suggestion_api(m,this,args),
+            (COMMANDS,"getDispatcher"|"register"|"registerWithFlags") if self.field(this,"invalid").truth()=>
+                return Err(Fault::new("java/lang/IllegalStateException","command registration event has finished")),
+            (COMMANDS,"getDispatcher")=>self.paper_dispatcher(this)?,
+            (COMMANDS, "register"|"registerWithFlags") => self.register_paper_command(m,args)?,
+            (_, "registerCommand") if plugin => self.register_paper_command(m,args)?,
+            (COMMANDS | LITERAL | BUILDER | REQUIRED | COMMAND | ARGUMENT_NODE | LITERAL_NODE | dispatcher::ROOT_NODE, _) =>
+                return self.command_builder(m,this,args),
+            (ty, "integer" | "longArg" | "floatArg" | "doubleArg" | "bool" | "word" | "string" | "greedyString")
+                if (ty.starts_with("com/mojang/brigadier/arguments/")||ty.starts_with("net/minecraft/commands/arguments/")) => {
+                let parser = self.allocate(ty,Data::Text(m.name.into()))?;
+                if let Some(&min) = args.first() { self.put(parser,"min",min)?; }
+                if let Some(&max) = args.get(1) { self.put(parser,"max",max)?; }
+                parser
+            }
+            (ty, name) if (ty.starts_with("com/mojang/brigadier/arguments/")||ty.starts_with("net/minecraft/commands/arguments/")) && name.starts_with("get") && args.len() == 2 => {
+                let key = self.text(arg(args,1)?)?;
+                let v = self.field(first()?,&format!("arg.{key}"));
+                if v == Null { return Err(Fault::new("java/lang/IllegalArgumentException",key)); }
+                self.adapt(v,m.result())?
+            }
+            (VANILLA_WRAPPER,"getListener")=>self.command_source(first()?)?,
+            (NATIVE_SOURCE,"getServer")=>self.named(super::MINECRAFT_SERVER,"Calcite")?,
+            (NATIVE_SOURCE,"sendSystemMessage")=>{
+                let to=self.as_sender(self.field(this,"sender")).ok_or_else(Fault::null)?;
+                let text=self.message(first()?)?;
+                self.server_mut()?.send_rich(to,&text,false);
+                Null
+            }
+            (SOURCE|NATIVE_SOURCE, "getSender"|"getBukkitSender") => self.field(this,"sender"),
+            (SOURCE|NATIVE_SOURCE, "getExecutor") => {
+                let sender = self.field(this,"sender");
+                if self.vm.heap.class(sender)? == PLAYER { sender } else { Null }
+            }
+            (SOURCE|NATIVE_SOURCE, "getLocation") => {
+                let sender = self.field(this,"sender");
+                let loc = if self.vm.heap.class(sender)? == PLAYER {
+                    self.server()?.location(self.id(sender)?)
+                } else { self.server()?.world(0).map(|w| w.spawn) };
+                self.location_object(loc.ok_or_else(Fault::null)?,None)?
+            }
+            (CONTEXT, "getCommand") => self.field(this,"command"),
+            (CONTEXT, "getInput") => self.field(this,"input"),
+            (CONTEXT, "getNodes") => self.field(this,"nodes"),
+            (CONTEXT, "getSource") => self.field(this,"source"),
+            (CONTEXT, "getLastChild") => this,
+            (CONTEXT, "getChild") => Null,
+            (CONTEXT, "getArgument") => {
+                let name = self.text(first()?)?;
+                let v = self.field(this,&format!("arg.{name}"));
+                if v == Null { return Err(Fault::new("java/lang/IllegalArgumentException",name)); }
+                v
+            }
+            (PARSED, "getRange") => self.field(this,"range"),
+            (PARSED, "getNode") => self.field(this,"node"),
+            (RANGE, "get")=>{
+                let input=first()?;
+                let line=self.text(self.field(input,"input")).or_else(|_|self.text(input))?;
+                let start=reader::byte_offset(line,self.field(this,"start").int()?)?;
+                let end=reader::byte_offset(line,self.field(this,"end").int()?)?;
+                self.string(line.get(start..end).ok_or_else(||Fault::invalid("invalid string range"))?.to_owned())?
+            }
+            (RANGE, "isEmpty")=>(self.field(this,"start")==self.field(this,"end")).into(),
+            (RANGE, "getStart") => self.field(this,"start"),
+            (RANGE, "getEnd") => self.field(this,"end"),
+            (RANGE, "getLength") => Int(self.field(this,"end").int()?.saturating_sub(self.field(this,"start").int()?)),
+            (EXCEPTIONS,"dispatcherUnknownCommand" | "dispatcherUnknownArgument") =>
+                self.named(SIMPLE_EXCEPTION, if m.name.ends_with("Command") { "Unknown command" } else { "Incorrect argument" })?,
+            _ => return Ok(None),
+        };
+        Ok(Some(result))
+    }
+}

@@ -1,0 +1,2159 @@
+[control]
+status
+expect status "description":"A Minecraft Server"
+expect status "online":0
+join Sam
+join Alex
+wait 800
+Sam /list
+expect Sam Sam
+memory
+quit Alex
+quit Sam
+wait 250
+
+[combined simpletpaplugin vaultunlocked joinmessages simplehats discord-command chunkyborder skippy-pearls voidgen lmd armor-stand-arms no-enderman-grief no-creeper-grief sleep mob-heads ping-players simple-combatlog]
+join Sam
+join Alex
+wait 800
+Sam /list
+expect Sam Sam
+memory
+console op Sam
+Sam /plugins
+expect Sam Plugins (17)
+Sam /ping Alex
+expect Sam Alex's latency is
+Alex /tpa Sam
+expect Sam sent you a TPA-Request!
+Sam /tpaccept
+expect Alex You got teleported
+Sam /chunky help
+expect Sam Chunky Commands
+Sam /vault-info
+expect Sam Vault v2.21.0 Information
+Alex /discord
+expect Alex https://example.com
+quit Alex
+quit Sam
+wait 250
+
+[join joinmessages]
+join Sam
+expect Sam Welcome!
+expect Sam (NEW)
+console op Sam
+Sam /plugins
+expect Sam Plugins (1): Join-Messages
+join Alex
+expect Sam (NEW)
+expect Sam Alex
+expect Alex Welcome!
+reject Sam Welcome!
+quit Alex
+expect Sam red
+join Alex
+expect Sam Alex
+reject Sam (NEW)
+expect Alex Welcome!
+quit Sam
+quit Alex
+
+[silent comengoremover]
+join Sam
+join Alex
+reject Sam multiplayer.player.joined
+quit Alex
+reject Sam multiplayer.player.left
+quit Sam
+
+[datapacks armor-stand-arms no-enderman-grief no-creeper-grief sleep mob-heads]
+console datapack list enabled
+expect console armor-stand-arms/pack
+expect console no-enderman-grief/pack
+console gamerule minecraft:players_sleeping_percentage
+expect console set to 101
+console function sleep:app/tick_sprint_stop
+expect console Running function
+console scoreboard players get &armor_stand_arms_advancements jodek.config
+expect console has 1
+join Sam
+console setblock 0 -56 0 dirt
+console execute unless block 0 -56 0 #minecraft:enderman_holdable run say plugin tag active
+expect console plugin tag active
+console reload
+wait 2000
+console datapack list enabled
+expect console no-creeper-grief/pack
+console op Sam
+Sam /plugins
+expect Sam Plugins (5)
+quit Sam
+
+[pregen chunky]
+join Sam
+Sam /chunky start
+expect Sam permission
+console op Sam
+Sam /chunky help
+expect Sam Chunky Commands
+Sam /cy world minecraft:overworld
+expect Sam World changed to
+Sam /chunky radius 16
+expect Sam Radius changed to 16
+Sam /chunky center 1600 1600
+expect Sam Center changed to 1600, 1600
+Sam /chunky selection
+expect Sam World: minecraft:overworld
+expect Sam Radius: 16
+Sam /chunky start
+expect Sam Task started
+wait 600
+expect Sam Processed: 9 chunks
+Sam /chunky progress
+expect Sam No tasks running
+quit Sam
+chunks minecraft:overworld 99 99 101 101
+
+[border chunkyborder]
+join Sam
+Sam payload minecraft:register chunky:border
+console chunky world minecraft:overworld
+console chunky center 0 0
+console chunky radius 16
+console chunky border add
+expect Sam payload chunky:border 94 bytes
+expect console Added square world border
+console chunky border list
+expect console square with center 0, 0 and radius 16.
+restart
+console chunky border list
+expect console square with center 0, 0 and radius 16.
+join Sam
+console tp Sam 0.0 -60 0.0
+wait 850
+console tp Sam 21 -60 0
+expect Sam You have reached the edge of this world.
+expect Sam position 13.00 -60.00 0.30
+wait 850
+Sam move 19.0 -60 0.3
+expect Sam effect 2003
+expect Sam sound minecraft:entity.enderman.teleport
+expect Sam position 13.00 -60.00 0.30
+console data get entity Sam Pos
+expect console [13.0008109204
+console chunky border remove
+expect console Removed world border
+quit Sam
+
+[mounted chunkyborder]
+join Sam
+console tp Sam 21 -60 0
+console summon minecraft:pig 21 -60 0 {NoAI:1b,Tags:["tester"]}
+console ride Sam mount @e[tag=tester,limit=1]
+console chunky world minecraft:overworld
+console chunky center 0 0
+console chunky radius 16
+console chunky border add
+expect Sam You have reached the edge of this world.
+expect Sam sound minecraft:entity.enderman.teleport
+wait 500
+console data get entity Sam Pos
+console data get entity @e[tag=tester,limit=1] Pos
+expect console Pig has the following entity data: [0.0d, -60.0d, 0.0d]
+console execute as Sam on vehicle run say still-mounted
+expect console [Pig] still-mounted
+quit Sam
+
+[teleport simpletpaplugin]
+join Sam
+join Alex
+console tp Sam -12.5 -60.0 1.5
+console tp Alex 18.5 -60.0 4.5
+Sam /tpa Sam
+expect Sam cannot send
+Sam /tpa Alex
+expect Sam You sent a TPA-Request
+expect Alex sent you a TPA-Request!
+expect Sam sound minecraft:entity.experience_orb.pickup
+expect Alex sound minecraft:entity.player.levelup
+expect Alex click_event:{action:"run_command",command:"/tpaccept"}
+expect Alex click_event:{action:"run_command",command:"/tpdeny"}
+expect Alex Click to accept the TPA!
+expect Alex Click to deny the TPA!
+Alex /tpaccept
+expect Alex You accepted
+expect Alex sound minecraft:entity.enderman.teleport
+expect Sam sound minecraft:entity.enderman.teleport
+expect Sam You got teleported
+expect Sam position 18.50 -60.00 4.50
+console data get entity Sam Pos
+expect console [18.5d, -60.0d, 4.5d]
+Alex /tpa Sam
+expect Sam sent you a TPA-Request!
+Sam /tpdeny
+expect Sam You denied
+expect Alex denied your TPA-Request.
+expect Alex sound minecraft:entity.villager.no
+expect Sam sound minecraft:entity.villager.no
+quit Alex
+quit Sam
+restart
+join Sam
+console op Sam
+console tp Sam -17.5 -60.0 11.5
+Sam /tpo Alex
+expect Sam last known location
+expect Sam position 18.50 -60.00 4.50
+quit Sam
+
+[requests simpletpaplugin]
+join Sam
+join Alex
+Alex /tpatoggle
+expect Alex no longer receive
+Sam /tpa Alex
+expect Sam is not currently accepting
+Alex /tpatoggle
+expect Alex You can now receive
+Sam /tpa Alex
+expect Alex sent you a TPA-Request
+Sam /tpacancel Alex
+expect Alex cancelled their TPA-Request
+expect Sam Your TPA-Request was cancelled
+Alex /tpaccept
+expect Alex pending TPA-Requests
+Sam /tpa Alex
+expect Sam Seconds, before sending
+Alex /tphere Sam
+expect Alex required Permissions
+console op Alex
+console tp Alex 2.5 -60 2.5
+Alex /tphere Sam
+expect Sam position 2.50 -60.00 2.50
+expect Sam You were teleported
+quit Alex
+quit Sam
+
+[hats simplehats]
+join Sam
+Sam /hat
+expect Sam You need to hold
+console give Sam minecraft:diamond_block[custom_name='Lucky'] 3
+Sam /hat
+expect Sam wearing a DIAMOND_BLOCK
+console data get entity Sam equipment
+expect console {head: {components: {"minecraft:custom_name": "Lucky"}, count: 3, id: "minecraft:diamond_block"}}
+console data get entity Sam Inventory
+expect console entity data: []
+Sam /hat
+expect Sam Your hat has been removed
+console data get entity Sam equipment
+expect console entity data: {}
+console data get entity Sam Inventory
+expect console [{components: {"minecraft:custom_name": "Lucky"}, count: 3, Slot: 0b, id: "minecraft:diamond_block"}]
+quit Sam
+
+[discord discord-command]
+join Sam
+Sam /discord
+expect Sam color:"gray",text:"Link to the server discord: "
+expect Sam color:"red",text:"https://example.com"
+quit Sam
+
+[vault vaultunlocked]
+join Sam
+Sam /vault-info
+expect Sam do not have permission
+console op Sam
+Sam /vault-info
+expect Sam [Vault] Vault v2.21.0 Information
+expect Sam [Vault] Economy Modern: None
+console vault-info
+expect console [Vault] Permission Modern: None
+quit Sam
+
+[ping lmd ping-players]
+join Sam
+expect Sam tab name {extra:["Sam",{color:"green"
+join Alex
+expect Sam tab name {extra:["Alex",{color:"green"
+expect Alex ms]
+Sam /ping
+expect Sam Sam's latency is
+Sam /ping Alex
+expect Sam Alex's latency is
+console gamemode spectator Alex
+expect console Set Alex's game mode to Spectator Mode
+wait 1500
+console gamemode creative Alex
+expect console Set Alex's game mode to Creative Mode
+wait 1500
+quit Alex
+quit Sam
+
+[completion chunky vaultunlocked simpletpaplugin ping-players]
+join Sam
+join Alex
+Sam suggest /chun
+reject Sam suggestions chunky
+Sam suggest /chunky w
+reject Sam worldborder
+Sam suggest /tp
+expect Sam tpa tpacancel tpaccept
+Sam suggest /tpa A
+expect Sam suggestions Alex
+Sam suggest /ping A
+expect Sam suggestions Alex
+Sam suggest /vau
+reject Sam vault-info
+console op Sam
+Sam suggest /chun
+expect Sam suggestions chunky chunky:chunky chunky:cy
+Sam suggest /chunky w
+expect Sam suggestions world worldborder
+Sam suggest /chunky world m
+expect Sam suggestions minecraft:overworld minecraft:the_end minecraft:the_nether
+Sam suggest /chunky shape 
+expect Sam suggestions circle diamond ellipse hexagon pentagon rectangle square star triangle
+Sam suggest /vau
+expect Sam vault-convert vault-info
+console deop Sam
+Sam suggest /vau
+reject Sam vault-info
+quit Alex
+quit Sam
+
+[placeholders placeholderapi exp-player exp-server exp-localtime exp-changeoutput exp-statistic exp-math]
+join Sam
+wait 500
+Sam /papi version
+expect Sam You do not have permission
+console op Sam
+Sam /papi version
+expect Sam 2.12.3
+expect Sam HelpChat
+Sam /papi list
+expect Sam 6 placeholder hook(s) are active
+Sam /papi parse me %player_name%_%server_online%_%player_gamemode%_%missing_hook%
+expect Sam Sam_1_SURVIVAL_%missing_hook%
+join Alex
+Sam /papi parse Alex %player_name%_%server_online%_%player_uuid%
+expect Sam Alex_2_36532b5e-c442-3dbb-a24c-c7e55d0f979a
+console gamemode creative Alex
+Sam /papi parse Alex %player_name%_%player_gamemode%
+expect Sam Alex_CREATIVE
+quit Alex
+Sam /papi parse me online=%server_online%
+expect Sam online=1
+console experience set Sam 7 levels
+Sam /papi parse me %player_health%_%player_food_level%_%player_level%
+expect Sam 20.0_20_7
+console damage Sam 3
+Sam /papi parse me %player_health%
+expect Sam 17.0
+Sam /papi parse me %math_(5+7)*3%
+expect Sam 36.000
+Sam /papi parse me %math_10/4%
+expect Sam 2.500
+Sam /papi parse me year=%localtime_time_yyyy%
+expect Sam year=20
+Sam /papi parse me %changeoutput_equals_input:one_matcher:one_ifmatch:yes_else:no%
+expect Sam yes
+Sam /papi parse me damage=%statistic_damage_taken%
+expect Sam damage=30
+Sam /papi parse me version=%server_version%
+expect Sam version=26.4
+Sam /papi ecloud info Player
+expect Sam HelpChat
+Sam /papi reload
+expect Sam placeholder hook(s) registered!
+Sam /papi parse me %player_name%
+expect Sam Sam
+quit Sam
+restart
+join Sam
+wait 600
+Sam /papi parse me damage=%statistic_damage_taken%_level=%player_level%
+expect Sam damage=30_level=7
+quit Sam
+
+[allowlist commandwhitelist]
+join Sam
+join Alex
+Sam /list
+expect Sam CommandWhitelist > No such command.
+reject Sam players online
+console cw reload
+wait 500
+Sam /msg Alex allowed
+expect Alex allowed
+console op Sam
+Sam /list
+expect Sam players online
+Sam /plugins
+expect Sam CommandWhitelist
+console deop Sam
+Sam /list
+expect Sam No such command.
+quit Alex
+quit Sam
+restart
+join Sam
+join Alex
+Sam /msg Alex again
+expect Alex again
+Sam /list
+expect Sam No such command.
+quit Sam
+quit Alex
+
+[claims griefprevention]
+join Sam
+join Alex
+console tp Sam 10 -60 10
+console tp Alex 11 -60 10
+console gamemode creative Alex
+console setblock 12 -61 10 stone
+expect console Changed the block
+Sam /claim 5
+expect Sam golden shovel
+console give Sam minecraft:golden_shovel
+console adjustbonusclaimblocks Sam 200
+Sam /claimslist
+expect Sam 300 total.
+Sam /claim 5
+expect Sam Claim created!
+expect Sam block minecraft:gold_block
+expect Sam block minecraft:glowstone
+reject Alex block minecraft:gold_block
+wait 1000
+Sam /claimslist
+expect Sam 179 blocks left
+Alex dig 12 -61 10
+expect Alex You don't have Sam's permission
+expect Alex block minecraft:stone at 12 -61 10
+reject Sam block minecraft:air at 12 -61 10
+console gamemode survival Alex
+console give Alex cobblestone 2
+Alex place 12 -61 10
+expect Alex You don't have Sam's permission
+expect Alex block minecraft:air at 12 -60 10
+reject Sam block minecraft:cobblestone at 12 -60 10
+console clear Alex cobblestone 0
+expect console Found 2
+Sam /trust Alex
+expect Sam Granted Alex
+Alex place 12 -61 10
+expect Sam block minecraft:cobblestone at 12 -60 10
+console clear Alex cobblestone 0
+expect console Found 1
+console gamemode creative Alex
+Alex dig 12 -61 10
+expect Sam block minecraft:air at 12 -61 10
+Sam /trustlist
+expect Sam >Alex
+quit Alex
+quit Sam
+restart
+join Sam
+Sam /claimslist
+expect Sam 179 blocks left
+Sam /trustlist
+expect Sam >Alex
+Sam /abandonclaim
+expect Sam 300 available
+quit Sam
+
+[editing worldedit]
+join Sam
+console op Sam
+console tp Sam 10 -60 8
+Sam /we version
+expect Sam WorldEdit version
+console setblock 10 -60 10 minecraft:chest
+console item replace block 10 -60 10 container.0 with minecraft:diamond 3
+expect console Replaced 1 slot
+Sam //pos1 10,-60,10
+expect Sam First position set
+Sam //pos2 14,-60,14
+expect Sam Second position set
+Sam //set stone
+expect Sam Operation completed (25 blocks affected)
+console execute if block 10 -60 10 minecraft:stone if block 14 -60 14 minecraft:stone run say cleared-chest
+expect Sam cleared-chest
+Sam //undo
+expect Sam Undid 1 available edits
+console data get block 10 -60 10 Items
+expect console minecraft:diamond
+expect console count: 3
+console execute if block 14 -60 14 minecraft:air run say reverted
+expect Sam reverted
+Sam //redo
+expect Sam Redid 1 available edits
+console execute if block 10 -60 10 minecraft:stone run say redo-ok
+expect Sam redo-ok
+Sam //set oak_stairs[facing=south,waterlogged=false]
+expect Sam Operation completed (25 blocks affected)
+console execute if block 14 -60 14 minecraft:oak_stairs[facing=south,waterlogged=false] run say stairs-ok
+expect Sam stairs-ok
+quit Sam
+
+[greeting wrujoin]
+join Sam
+expect Sam actionbar [+] Sam
+expect Sam Welcome, Sam!
+expect Sam title Welcome, Sam!
+expect Sam subtitle Sam have a good time!
+expect Sam sound minecraft:entity.player.levelup
+join Alex
+expect Sam actionbar [+] Alex
+expect Alex title Welcome, Alex!
+expect Alex subtitle Alex have a good time!
+reject Sam title Welcome, Alex!
+quit Alex
+expect Sam actionbar [-] Alex
+quit Sam
+
+[regions worldguard]
+join Sam
+console op Sam
+console tp Sam 10 -60 8
+join Alex
+console tp Alex 11 -60 10
+console gamemode creative Alex
+console setblock 12 -61 10 minecraft:stone
+Sam //pos1 10,-63,8
+expect Sam First position set
+Sam //pos2 14,-57,14
+expect Sam Second position set
+Sam /rg define spawn
+expect Sam A new region has been made named 'spawn'
+Sam /rg info spawn
+expect Sam Region Info
+Alex dig 12 -61 10
+expect Alex can't break that block here
+expect Alex block minecraft:stone at 12 -61 10
+reject Sam block minecraft:air at 12 -61 10
+console execute if block 12 -61 10 minecraft:stone run say protected
+expect Sam protected
+console give Alex cobblestone 2
+Alex place 12 -61 10
+expect Alex can't place that block here
+expect Alex block minecraft:air at 12 -60 10
+console execute if block 12 -60 10 minecraft:air run say empty
+expect Sam empty
+Sam /rg flag spawn build allow
+expect Sam Region flag build set on 'spawn' to 'ALLOW'
+Alex place 12 -61 10
+expect Sam block minecraft:cobblestone at 12 -60 10
+console execute if block 12 -60 10 minecraft:cobblestone run say allowed
+expect Sam allowed
+Sam /rg flag spawn build deny
+expect Sam Region flag build set on 'spawn' to 'DENY'
+quit Alex
+quit Sam
+restart
+join Sam
+join Alex
+Sam /rg info spawn
+expect Sam Region Info
+expect Sam build: DENY
+Alex dig 12 -60 10
+expect Alex can't break that block here
+expect Alex block minecraft:cobblestone at 12 -60 10
+Sam /rg remove spawn
+expect Sam Successfully removed spawn
+Alex dig 12 -60 10
+expect Sam block minecraft:air at 12 -60 10
+quit Alex
+quit Sam
+
+[permissions luckperms simplehats]
+join Sam
+join Alex
+console op Sam
+Sam /lp info
+expect Sam Running LuckPerms
+Alex /plugins
+expect Alex You do not have permission
+wait 1300
+Sam /lp user Alex permission set bukkit.command.plugins true
+expect Sam Set bukkit.command.plugins to true
+Alex /plugins
+expect Alex Plugins (2)
+Alex /hat
+expect Alex You need to hold
+wait 1300
+Sam /lp user Alex permission set simplehats.use false
+expect Sam Set simplehats.use to false
+console give Alex minecraft:diamond_block 1
+Alex /hat
+expect Alex You do not have permission
+console data get entity Alex equipment
+expect console entity data: {}
+quit Alex
+quit Sam
+restart
+join Alex
+Alex /plugins
+expect Alex Plugins (2)
+Alex /hat
+expect Alex You do not have permission
+console lp user Alex permission set simplehats.use true
+expect console Set simplehats.use to true
+Alex /hat
+expect Alex wearing a DIAMOND_BLOCK
+console data get entity Alex equipment
+expect console id: "minecraft:diamond_block"
+wait 1300
+console lp user Alex permission set bukkit.command.plugins false
+expect console Set bukkit.command.plugins to false
+Alex /plugins
+expect Alex You do not have permission
+quit Alex
+
+[inventory invsee-plus-plus]
+join Sam
+join Alex
+console op Sam
+quit Sam
+wait 500
+join Sam
+wait 400
+console give Alex minecraft:diamond 9
+console item replace entity Alex enderchest.0 with minecraft:emerald 7
+Sam suggest /invsee Al
+expect Sam suggestions Alex
+Sam /invsee Alex
+expect Sam window slots 90
+expect Sam minecraft:diamond x9
+Sam click 0 right
+expect Sam cursor minecraft:diamond x5
+console clear Alex diamond 0
+expect console Found 4 matching item
+Sam click 81
+expect Sam slot 81 minecraft:diamond x5
+console clear Sam diamond 0
+expect console Found 5 matching item
+Sam close
+Sam /endersee Alex
+expect Sam slot 0 minecraft:emerald x7
+Sam click 0 shift
+expect Sam slot 0 empty
+console clear Sam emerald 0
+expect console Found 7 matching item
+Sam close
+console data get entity Alex EnderItems
+expect console entity data: []
+quit Alex
+quit Sam
+restart
+join Sam
+wait 850
+Sam suggest /invsee Al
+expect Sam suggestions Alex
+join Alex
+console clear Alex diamond 0
+expect console Found 4 matching item
+console clear Sam diamond 0
+expect console Found 5 matching item
+console clear Sam emerald 0
+expect console Found 7 matching item
+quit Sam
+quit Alex
+
+[inventory-access invsee-plus-plus luckperms lib-configurate-core lib-configurate-yaml]
+configure LuckPerms storage-method: yaml
+join Sam
+join Alex
+Sam /invsee Alex
+expect Sam You do not have permission
+console lp user Sam permission set invseeplusplus.invsee.view true
+expect console Set invseeplusplus.invsee.view to true
+console give Alex minecraft:diamond 9
+Sam /invsee Alex
+expect Sam slot 0 minecraft:diamond x9
+Sam click 0 right
+expect Sam cursor empty
+expect Sam slot 0 minecraft:diamond x9
+Sam click 0 shift
+expect Sam slot 0 minecraft:diamond x9
+console clear Alex diamond 0
+expect console Found 9 matching item
+console lp user Sam permission set invseeplusplus.invsee.edit true
+expect console Set invseeplusplus.invsee.edit to true
+Sam click 0 right
+expect Sam cursor minecraft:diamond x5
+Sam click 81
+expect Sam slot 81 minecraft:diamond x5
+console clear Alex diamond 0
+expect console Found 4 matching item
+console lp user Sam permission set invseeplusplus.invsee.edit false
+expect console Set invseeplusplus.invsee.edit to false
+Sam click 0 shift
+expect Sam slot 0 minecraft:diamond x4
+Sam close
+quit Alex
+quit Sam
+restart
+join Sam
+join Alex
+Sam /invsee Alex
+expect Sam slot 0 minecraft:diamond x4
+Sam click 0 right
+expect Sam cursor empty
+console clear Sam diamond 0
+expect console Found 5 matching item
+Sam close
+quit Alex
+quit Sam
+
+[trades infinite-villager-trading]
+join Sam
+console op Sam
+file InstantRestock/config.json "disablePricePenalty": true
+Sam /instantrestock config maxTrades 19
+expect Sam Config updated successfully!
+file InstantRestock/config.json "maxTrades": 19
+Sam /instantrestock reload
+expect Sam Reloaded!
+quit Sam
+restart
+join Sam
+Sam /instantrestock config disablePricePenalty false
+expect Sam Config updated successfully!
+file InstantRestock/config.json "maxTrades": 19
+file InstantRestock/config.json "disablePricePenalty": false
+quit Sam
+
+[essentials essentialsx-dev]
+configure Essentials update-check: false
+memory
+join Sam
+console op Sam
+join Alex
+wait 1100
+Sam /essentials:balance
+expect Sam Balance: $0
+Sam /essentials:give Alex diamond 3
+expect Sam Giving 3 of diamond to Alex
+console data get entity Alex Inventory
+expect console count: 3, Slot: 0b, id: "minecraft:diamond"
+console tp Sam 8.5 -60 10.5
+Sam /essentials:sethome house
+expect Sam Home set to current location
+console tp Sam 26.5 -60 12.5
+Sam /essentials:home house
+expect Sam Teleporting to house
+console data get entity Sam Pos
+expect console [8.5d, -60.0d, 10.5d]
+Sam /essentials:msg Alex hello from Sam
+expect Alex [Sam -> me] hello from Sam
+expect Sam [me -> Alex] hello from Sam
+Sam /essentials:eco give Alex 20
+expect Alex $20 has been added to your account
+Sam /essentials:balance Alex
+expect Sam Balance of Alex: $20
+console gamerule natural_health_regeneration false
+console damage Alex 4
+console effect give Alex minecraft:slowness 90
+console data get entity Alex Health
+expect console 16.0f
+console data get entity Alex active_effects
+expect console minecraft:slowness
+Sam /essentials:heal Alex
+expect Alex You have been healed
+expect Sam Healed Alex
+console data get entity Alex Health
+expect console 20.0f
+console data get entity Alex active_effects
+expect console Found no elements matching active_effects
+Sam /essentials:fly Alex
+expect Alex Set fly mode enabled
+console data get entity Alex abilities
+expect console mayfly: 1b
+Sam /essentials:feed Alex
+expect Sam You satiated the appetite of Alex
+Sam /essentials:time set day
+expect Sam The time was set to 0 ticks in: world
+wait 700
+memory
+quit Alex
+quit Sam
+restart
+join Sam
+join Alex
+wait 900
+Sam /essentials:balance Alex
+expect Sam Balance of Alex: $20
+console tp Sam 26.5 -60 12.5
+Sam /essentials:home house
+expect Sam Teleporting to house
+console data get entity Sam Pos
+expect console [8.5d, -60.0d, 10.5d]
+quit Alex
+quit Sam
+
+[visibility essentialsx-dev]
+configure Essentials update-check: false
+join Sam
+join Alex
+console op Sam
+console tp Sam 8 -60 9
+console tp Alex 10 -60 9
+wait 800
+Alex /minecraft:list
+expect Alex There are 2
+Alex suggest /minecraft:msg S
+expect Alex suggestions Sam
+Sam /essentials:vanish
+expect Sam Vanish for Sam: enabled
+expect Alex entity removed minecraft:player f532bcd77c7f3a67b5404530d9614222
+expect Alex tab removed f532bcd77c7f3a67b5404530d9614222
+Alex /minecraft:list
+expect Alex There are 1
+reject Alex Sam
+Alex suggest /minecraft:msg S
+expect Alex suggestions
+reject Alex suggestions Sam
+Sam /essentials:vanish
+expect Sam Vanish for Sam: disabled
+expect Alex tab added Sam
+expect Alex entity added minecraft:player f532bcd77c7f3a67b5404530d9614222
+Alex /minecraft:list
+expect Alex There are 2
+Alex suggest /minecraft:msg S
+expect Alex suggestions Sam
+quit Alex
+quit Sam
+
+[holograms fancyholograms]
+join Sam
+console op Sam
+join Alex
+console tp Sam 8 -60 8
+console tp Alex 11 -60 8
+wait 800
+Sam /hologram create lobby
+expect Sam Successfully created hologram lobby
+expect Sam entity added minecraft:text_display
+expect Alex entity added minecraft:text_display
+expect Alex display DATA_TEXT_ID
+Sam /hologram info lobby
+expect Sam Hologram info for lobby
+Sam /hologram edit lobby set_line 1 <red>Hello <bold>World
+expect Sam Successfully set line 1
+expect Sam bold:1b,color:"red",italic:0b,text:"World"
+expect Alex bold:1b,color:"red",italic:0b,text:"World"
+console data get entity Sam BukkitValues
+expect console fancyholograms_selected_hologram": "lobby"
+quit Alex
+quit Sam
+restart
+file FancyHolograms/data/holograms/lobby.json <red>Hello <bold>World
+join Alex
+expect Alex entity added minecraft:text_display
+expect Alex bold:1b,color:"red",italic:0b,text:"World"
+join Sam
+expect Sam entity added minecraft:text_display
+expect Sam bold:1b,color:"red",italic:0b,text:"World"
+Sam /hologram list
+expect Sam Holograms (1)
+console data get entity Sam BukkitValues
+expect console fancyholograms_selected_hologram": "lobby"
+Sam /hologram remove lobby
+expect Sam Successfully removed hologram lobby
+expect Sam entity removed minecraft:text_display
+expect Alex entity removed minecraft:text_display
+Sam /hologram list
+expect Sam There are no holograms
+quit Sam
+quit Alex
+
+[spawn essentialsx-spawn-dev]
+configure Essentials update-check: false
+join Sam
+console op Sam
+join Alex
+wait 1100
+console tp Sam 24.5 -60 18.5
+expect Sam position 24.50 -60.00 18.50
+Sam /setspawn
+expect Sam Spawn location set for group default
+Alex /spawn
+expect Alex You do not have access to that command
+console tp Sam 2.5 -60 20.5
+expect Sam position 2.50 -60.00 20.50
+Sam /spawn
+expect Sam position 24.50 -60.00 18.50
+console data get entity Sam Pos
+expect console [24.5d, -60.0d, 18.5d]
+quit Sam
+quit Alex
+restart
+file Essentials/spawn.yml 24.5
+join Sam
+wait 1100
+console tp Sam 0.5 -60 8.5
+expect Sam position 0.50 -60.00 8.50
+Sam /essentialsspawn:spawn
+expect Sam position 24.50 -60.00 18.50
+console data get entity Sam Pos
+expect console [24.5d, -60.0d, 18.5d]
+quit Sam
+
+[npcs fancynpcs]
+join Sam
+console op Sam
+join Alex
+console tp Sam 8 -60 8
+expect Sam position 8.50 -60.00 8.50
+console tp Alex 12 -60 9
+wait 5600
+Sam /npc create friendly
+expect Sam NPC friendly has been created
+expect Sam entity added minecraft:player
+expect Alex entity added minecraft:player
+expect Sam at 8.50 -60.00 8.50
+expect Alex at 8.50 -60.00 8.50
+expect Sam player DATA_PLAYER_MODE_CUSTOMISATION 127
+expect Alex player DATA_PLAYER_MODE_CUSTOMISATION 127
+expect Sam team prefix {extra:[{italic:0b,text:"friendly"}
+expect Alex team prefix {extra:[{italic:0b,text:"friendly"}
+Sam /npc displayname friendly <red>Red
+expect Sam team prefix {extra:[{color:"red",italic:0b,text:"Red"}
+expect Alex team prefix {extra:[{color:"red",italic:0b,text:"Red"}
+Sam /npc scale friendly 1.5
+expect Sam attribute minecraft:scale 1.5 on minecraft:player
+expect Alex attribute minecraft:scale 1.5 on minecraft:player
+Sam /npc glowing friendly blue
+expect Sam player DATA_SHARED_FLAGS_ID 64
+expect Alex player DATA_SHARED_FLAGS_ID 64
+expect Sam color Some(9) options 3 for npc-
+expect Alex color Some(9) options 3 for npc-
+Sam /npc equipment friendly set head diamond_helmet
+expect Sam Equipment slot Head has been set to diamond helmet
+expect Sam equipment 5 minecraft:diamond_helmet x1
+expect Alex equipment 5 minecraft:diamond_helmet x1
+Sam /npc list
+expect Sam 1. friendly (8.50, -60.00, 8.50 in world)
+quit Alex
+quit Sam
+restart
+file FancyNpcs/npcs.yml minecraft:diamond_helmet
+join Sam
+join Alex
+wait 5600
+expect Sam team prefix {extra:[{color:"red",italic:0b,text:"Red"}
+expect Alex team prefix {extra:[{color:"red",italic:0b,text:"Red"}
+expect Sam attribute minecraft:scale 1.5 on minecraft:player
+expect Alex attribute minecraft:scale 1.5 on minecraft:player
+expect Sam player DATA_SHARED_FLAGS_ID 64
+expect Alex player DATA_SHARED_FLAGS_ID 64
+expect Sam equipment 5 minecraft:diamond_helmet x1
+expect Alex equipment 5 minecraft:diamond_helmet x1
+Sam /npc remove friendly
+expect Sam NPC friendly has been removed
+expect Sam entity removed minecraft:player
+expect Alex entity removed minecraft:player
+Sam /npc list
+expect Sam 0 out of total
+quit Sam
+quit Alex
+
+[homes-menu sethome-gui]
+join Sam
+console op Sam
+wait 450
+console tp Sam 8.5 -60 10.5
+Sam /sethome house
+expect Sam Home house has been successfully saved!
+quit Sam
+restart
+join Sam
+wait 450
+console tp Sam 22.5 -60 8.5
+expect Sam position 22.50 -60.00 8.50
+Sam /home
+expect Sam SetHome GUI
+expect Sam slot 15 minecraft:book x1
+expect Sam sethomegui_action":"my-homes"
+Sam click 15
+expect Sam My Homes (1/1)
+expect Sam slot 10 minecraft:cyan_bed x1
+expect Sam color:"#F9A805",text:"house"
+expect Sam slot 45 minecraft:player_head x1
+expect Sam properties:[{name:"textures",value:"eyJ
+reject Sam cursor minecraft:book
+Sam click 10
+expect Sam position 8.50 -60.00 10.50
+expect Sam Successfully teleported!
+console data get entity Sam Pos
+expect console [8.5d, -60.0d, 10.5d]
+Sam /delhome house
+expect Sam Confirm Deletion (house)
+expect Sam slot 11 minecraft:green_stained_glass_pane x1
+Sam click 11
+expect Sam Home house has been successfully deleted.
+reject Sam cursor minecraft:green_stained_glass_pane
+Sam /home house
+expect Sam You do not have a home named house.
+quit Sam
+
+[scores scorez]
+join Sam
+expect Sam objective added scorez
+expect Sam objective slot 1 scorez
+expect Sam score scorez 11 §aPlayer: §fSam
+expect Sam §eOnline: §f1/20
+console op Sam
+join Alex
+expect Alex score scorez 11 §aPlayer: §fAlex
+expect Sam §eOnline: §f2/20
+reject Sam §aPlayer: §fAlex
+reject Alex §aPlayer: §fSam
+console tp Alex 17.5 -60 5.5
+expect Alex §eCoordinates: §f17, -60, 5
+console gamerule natural_health_regeneration false
+console damage Alex 3
+expect Alex §eHealth: §c❤ §f17.0/20.0
+reject Sam §eHealth: §c❤ §f17.0/20.0
+Sam /scorez toggle
+expect Sam Scoreboard disabled!
+expect Sam objective removed scorez
+console scoreboard objectives add points dummy
+console scoreboard objectives setdisplay sidebar points
+reject Alex objective slot 1 points
+Sam /scorez toggle
+expect Sam Scoreboard enabled!
+expect Sam objective added scorez
+quit Alex
+expect Sam §eOnline: §f1/20
+quit Sam
+
+[score-teams donutscoreboard]
+join Sam
+expect Sam objective added dsb_sidebar
+expect Sam objective slot 1 dsb_sidebar
+expect Sam color:"#007DFC",text:"D"
+expect Sam team joined §3§r dsb_l3
+expect Sam text:"Kills "
+expect Sam score dsb_sidebar 6 §a§r
+join Alex
+expect Alex objective added dsb_sidebar
+expect Alex team joined §8§r dsb_l7
+Sam /sb
+expect Sam objective removed dsb_sidebar
+expect Sam You have disabled scoreboard.
+reject Alex objective removed dsb_sidebar
+Sam /sb
+expect Sam objective added dsb_sidebar
+expect Sam You have enabled scoreboard.
+quit Alex
+quit Sam
+
+[worlds multiverse-core]
+join Sam
+console op Sam
+join Alex
+Sam /mv list
+expect Sam world_nether - NETHER
+expect Sam world_the_end - THE_END
+Sam /mv info world
+expect Sam World Key: minecraft:overworld
+expect Sam World Name: world
+expect Sam Spawn Location: X: 0 Y: -60 Z: 0
+Sam /mv who
+expect Sam world: Sam, Alex
+Sam /mvtp world_nether
+expect Sam Teleported you to world_nether.
+console data get entity Sam Dimension
+expect console Sam has the following entity data: "minecraft:the_nether"
+console data get entity Alex Dimension
+expect console Alex has the following entity data: "minecraft:overworld"
+Sam /mvtp world
+expect Sam Teleported you to world.
+console data get entity Sam Pos
+expect console [0.5d, -60.0d, 0.5d]
+quit Alex
+quit Sam
+
+[sitting gsit]
+join Sam
+console op Sam
+join Alex
+console tp Sam 8.5 -60 8.5
+wait 400
+Sam /sit
+expect Sam position 8.50 -60.58 8.50
+expect Alex entity added minecraft:armor_stand
+expect Alex armor_stand DATA_SHARED_FLAGS_ID 32
+expect Alex armor_stand DATA_NO_GRAVITY true
+expect Alex armor_stand DATA_CLIENT_FLAGS 25
+expect Alex passengers minecraft:armor_stand 1 minecraft:player f532bcd77c7f3a67b5404530d9614222
+console execute as Sam on vehicle run data get entity @s Tags
+expect console ["GSit_sit"]
+Sam sneak
+expect Alex entity removed minecraft:armor_stand
+expect Sam position 8.50 -60.00 8.50
+reject Sam position 8.50 -59.98
+Sam stand
+wait 250
+console data get entity @e[type=armor_stand,limit=1]
+expect console No entity was found
+Sam /sit
+expect Alex entity added minecraft:armor_stand
+wait 400
+Sam /sit
+expect Alex entity removed minecraft:armor_stand
+wait 400
+Sam /sit
+expect Alex entity added minecraft:armor_stand
+wait 350
+quit Sam
+wait 300
+console execute unless entity @e[type=armor_stand] run say seat gone
+expect Alex seat gone
+quit Alex
+restart
+join Alex
+join Sam
+console execute unless entity @e[type=armor_stand] run say seat gone
+expect Alex seat gone
+console data get entity Sam RootVehicle
+expect console Found no elements matching RootVehicle
+console data get entity Sam Pos
+expect console [8.5d, -60.0d, 8.5d]
+quit Sam
+quit Alex
+
+[crawling gsit]
+join Sam
+console op Sam
+join Alex
+console tp Sam 8.5 -60 8.5
+console tp Alex 9.5 -60 8.5
+wait 450
+Sam /crawl
+expect Alex player DATA_SHARED_FLAGS_ID 16
+expect Sam entity added minecraft:shulker
+expect Sam shulker DATA_SHARED_FLAGS_ID 32
+expect Sam shulker DATA_SILENT true
+expect Sam shulker DATA_NO_GRAVITY true
+reject Alex entity added minecraft:shulker
+console execute unless entity @e[type=shulker] run say no real shulker
+expect Alex no real shulker
+Sam /crawl
+expect Alex player DATA_SHARED_FLAGS_ID 0
+expect Sam entity removed minecraft:shulker
+reject Alex entity removed minecraft:shulker
+quit Sam
+quit Alex
+
+[lying gsit]
+join Sam
+console op Sam
+join Alex
+console tp Sam 8.5 -60 8.5
+console tp Alex 9.5 -60 8.5
+wait 450
+Sam /lay
+expect Alex entity added minecraft:player
+expect Sam entity added minecraft:player
+expect Alex block minecraft:white_bed at 8 -64 8
+expect Sam block minecraft:white_bed at 8 -64 8
+expect Alex player DATA_POSE 2
+expect Sam player DATA_POSE 2
+expect Alex player SLEEPING_POS_ID 2199023292352
+expect Alex player DATA_SHARED_FLAGS_ID 32
+expect Alex attribute minecraft:max_health 20 on minecraft:player
+expect Sam passengers minecraft:player 1 minecraft:area_effect_cloud
+reject Alex entity added minecraft:area_effect_cloud
+console execute if block 8 -64 8 minecraft:bedrock run say actual bedrock
+expect Alex actual bedrock
+console data get entity Sam Pos
+expect console [8.5d, -60.575d, 8.5d]
+Sam /lay
+expect Sam entity removed minecraft:area_effect_cloud
+expect Alex entity removed minecraft:player
+expect Sam entity removed minecraft:player
+expect Alex block minecraft:bedrock at 8 -64 8
+expect Sam block minecraft:bedrock at 8 -64 8
+expect Alex player DATA_SHARED_FLAGS_ID 0
+expect Alex entity removed minecraft:armor_stand
+console data get entity Sam Pos
+expect console [8.5d, -60.0d, 8.5d]
+console execute unless entity @e[type=armor_stand] run say no seats
+expect Alex no seats
+Sam /lay
+expect Sam player DATA_POSE 2
+wait 550
+Sam sneak
+expect Sam block minecraft:bedrock at 8 -64 8
+expect Alex entity removed minecraft:player
+Sam stand
+wait 300
+quit Sam
+quit Alex
+
+[containers griefprevention]
+join Sam
+join Alex
+console give Sam golden_shovel
+console adjustbonusclaimblocks Sam 300
+console tp Sam 10.5 -60 10.5
+wait 400
+Sam place 10 -61 11
+expect Sam Claim corner set!
+console tp Sam 20.5 -60 20.5
+wait 400
+Sam place 20 -61 21
+expect Sam Claim created!
+Sam /claimslist
+expect Sam 279 blocks left
+console setblock 12 -60 13 chest
+console item replace block 12 -60 13 container.0 with minecraft:diamond 7
+console tp Alex 12.5 -60 12.5
+wait 400
+Alex place 12 -60 13
+expect Alex You don't have Sam's permission to use that.
+reject Alex container.chest
+Sam /containertrust Alex
+expect Sam Granted Alex permission to access containers
+Alex place 12 -60 13
+expect Alex container.chest
+expect Alex slot 0 minecraft:diamond x7
+Alex click 0 shift
+wait 250
+Alex close
+console data get entity Alex Inventory
+expect console {count: 7, Slot: 8b, id: "minecraft:diamond"}
+console data get block 12 -60 13 Items
+expect console following block data: []
+Sam /untrust Alex
+expect Sam Revoked Alex's access
+Alex place 12 -60 13
+expect Alex You don't have Sam's permission
+reject Alex container.chest
+quit Alex
+quit Sam
+restart
+join Alex
+Alex place 12 -60 13
+expect Alex You don't have Sam's permission
+reject Alex container.chest
+console data get entity Alex Inventory
+expect console {count: 7, Slot: 8b, id: "minecraft:diamond"}
+quit Alex
+
+[scripts skript]
+setting skript.jar Skript/config.sk check for new version: false
+setting skript.jar Skript/config.sk load default aliases: false
+seed Skript/scripts/sample.sk command /harvest:
+seed Skript/scripts/sample.sk     trigger:
+seed Skript/scripts/sample.sk         add 1 to {harvest::%uuid of player%}
+seed Skript/scripts/sample.sk         send "Harvest %player% %{harvest::%uuid of player%}%" to player
+seed Skript/scripts/sample.sk         give 3 diamonds to player
+seed Skript/scripts/sample.sk on join:
+seed Skript/scripts/sample.sk     send "Welcome %player% to the field" to player
+wait 1000
+join Sam
+expect Sam Welcome Sam to the field
+console op Sam
+Sam /skript list
+expect Sam sample.sk
+Sam /harvest
+expect Sam Harvest Sam 1
+console data get entity Sam Inventory
+expect console {count: 3, Slot: 0b, id: "minecraft:diamond"}
+join Alex
+expect Alex Welcome Alex to the field
+Alex /harvest
+expect Alex Harvest Alex 1
+Sam /harvest
+expect Sam Harvest Sam 2
+console data get entity Sam Inventory
+expect console {count: 6, Slot: 0b, id: "minecraft:diamond"}
+console data get entity Alex Inventory
+expect console {count: 3, Slot: 0b, id: "minecraft:diamond"}
+quit Alex
+quit Sam
+restart
+wait 500
+join Sam
+expect Sam Welcome Sam to the field
+Sam /harvest
+expect Sam Harvest Sam 3
+console data get entity Sam Inventory
+expect console {count: 9, Slot: 0b, id: "minecraft:diamond"}
+join Alex
+expect Alex Welcome Alex to the field
+Alex /harvest
+expect Alex Harvest Alex 2
+console data get entity Alex Inventory
+expect console {count: 6, Slot: 0b, id: "minecraft:diamond"}
+quit Alex
+quit Sam
+
+[shared-chest skript]
+setting skript.jar Skript/config.sk check for new version: false
+setting skript.jar Skript/config.sk load default aliases: false
+seed Skript/scripts/sample.sk on right click on chest:
+seed Skript/scripts/sample.sk     add 3 diamonds to inventory of clicked block
+seed Skript/scripts/sample.sk     send "Added diamonds" to player
+wait 1000
+join Sam
+join Alex
+console tp Sam 12.5 -60 12.5
+console tp Alex 13.5 -60 12.5
+console setblock 12 -60 13 minecraft:chest
+console item replace block 12 -60 13 container.0 with minecraft:diamond 62
+wait 350
+Sam place 12 -60 13
+expect Sam Added diamonds
+expect Sam container.chest
+expect Sam slot 0 minecraft:diamond x64
+expect Sam slot 1 minecraft:diamond x1
+Alex place 12 -60 13
+expect Alex Added diamonds
+expect Alex slot 1 minecraft:diamond x4
+expect Sam slot 1 minecraft:diamond x4
+Alex click 1 shift
+expect Sam slot 1 empty
+Alex close
+Sam close
+console data get block 12 -60 13 Items
+expect console [{count: 64, Slot: 0b, id: "minecraft:diamond"}]
+console data get entity Alex Inventory
+expect console count: 4, Slot: 8b, id: "minecraft:diamond"
+quit Alex
+quit Sam
+
+[wand worldedit]
+join Sam
+console op Sam
+console gamemode creative Sam
+console tp Sam 10.5 -60 8.5
+Sam //wand
+expect Sam Left click: select pos #1
+console data get entity Sam Inventory
+expect console {count: 1, Slot: 0b, id: "minecraft:wooden_axe"}
+Sam dig 10 -61 10
+expect Sam First position set to (10, -61, 10)
+console execute if block 10 -61 10 grass_block run say selection-kept-block
+expect Sam selection-kept-block
+console item replace entity Sam weapon.mainhand with minecraft:wooden_axe[minecraft:custom_name='Selection Tool']
+Sam place 12 -61 10
+expect Sam Second position set to (12, -61, 10) (3)
+Sam //size
+expect Sam # of blocks: 3
+Sam //set gold_block
+expect Sam Operation completed (3 blocks affected)
+console execute if block 10 -61 10 gold_block if block 12 -61 10 gold_block run say wand-complete
+expect Sam wand-complete
+Sam //undo
+expect Sam Undid 1 available edits
+console execute if block 10 -61 10 grass_block if block 12 -61 10 grass_block run say wand-restored
+expect Sam wand-restored
+console data get entity Sam SelectedItem
+expect console Selection Tool
+quit Sam
+
+[proxy-ping velocityping-velocity]
+join Sam
+join Alex
+Sam /ping
+expect Sam You don’t have permission.
+console op Sam
+Sam /ping
+expect Sam actionbar Your latency is
+Sam /ping Alex
+expect Sam Alex's latency is
+Sam suggest /ping Al
+expect Sam suggestions Alex
+Sam /ping Nobody
+expect Sam That player is not online.
+Sam /ping reload
+expect Sam VelocityPing config reloaded!
+Alex /ping Sam
+expect Alex Sam's latency is
+quit Alex
+Sam /ping Alex
+expect Sam That player is not online.
+quit Sam
+
+[proxy-notices bettermessages bettermessages-bungee]
+setting bettermessages.jar BetterMessages/config.yml check-for-updates: false
+setting bettermessages.jar BetterMessages/config.yml bungeecord-mode: true
+join Sam
+expect Sam the server!
+expect Sam bold:1b,color:"white",text:"Sam "
+join Alex
+expect Sam the server!
+expect Alex the server!
+expect Sam bold:1b,color:"white",text:"Alex "
+quit Alex
+expect Sam Alex quit :(
+quit Sam
+
+[proxy-welcome rocketjoin-velocity]
+join Sam
+expect Sam title Welcome Sam!
+expect Sam subtitle Welcome in ServerName Server!
+expect Sam Sam joined!
+join Alex
+expect Alex title Welcome Alex!
+expect Sam Alex joined!
+expect Alex Alex joined!
+quit Alex
+expect Sam Alex left!
+quit Sam
+
+[proxy-history networkjoinmessages-bungee]
+join Sam
+expect Sam Sam (Sam) has connected to the network for the first time!!
+join Alex
+expect Alex Alex (Alex) has connected to the network for the first time!!
+expect Sam Alex (Alex) has connected to the network for the first time!!
+quit Alex
+expect Sam Alex has disconnected from the network!
+quit Sam
+restart
+join Sam
+expect Sam Sam (Sam) has connected to the network!
+reject Sam first time!!
+join Alex
+expect Sam Alex (Alex) has connected to the network!
+expect Alex Alex (Alex) has connected to the network!
+quit Sam
+expect Alex Sam has disconnected from the network!
+quit Alex
+
+[status-velocity minimotd-velocity]
+seed minimotd-velocity/main.conf motds=[{line1="<red>Welcome to Calcite",line2="<blue>Players <online_players>/<max_players>",icon=random}]
+seed minimotd-velocity/main.conf player-count-settings { max-players-enabled=true, max-players=37 }
+status
+expect status "color":"red"
+expect status Welcome to Calcite
+expect status "color":"blue"
+expect status Players 0/37
+expect status "max":37,"online":0
+join Sam
+status
+expect status Players 1/37
+expect status "name":"Sam"
+join Alex
+status localhost 761
+expect status Players 2/37
+expect status "max":37,"online":2
+expect status "name":"Alex"
+quit Alex
+status
+expect status Players 1/37
+reject status "name":"Alex"
+quit Sam
+
+[status-bungee minimotd-bungee]
+seed MiniMOTD/main.conf motds=[{line1="<red>Welcome to Calcite",line2="<blue>Players <online_players>/<max_players>",icon=random}]
+seed MiniMOTD/main.conf player-count-settings { max-players-enabled=true, max-players=37 }
+status
+expect status "color":"red"
+expect status Welcome to Calcite
+expect status "color":"blue"
+expect status Players 0/37
+expect status "max":37,"online":0
+join Sam
+status
+expect status Players 1/37
+expect status "name":"Sam"
+join Alex
+status localhost 761
+expect status Players 2/37
+expect status "max":37,"online":2
+expect status "name":"Alex"
+quit Alex
+status
+expect status Players 1/37
+reject status "name":"Alex"
+quit Sam
+
+[logs-velocity mclogs-velocity]
+seed mclogs/logs/fixture.log private example line
+join Sam
+console op Sam
+Sam suggest /mclogsp l
+expect Sam suggestions list
+Sam /mclogsp list
+expect Sam Logs:
+expect Sam fixture.log
+expect Sam /mclogsp share fixture.log
+reject Sam private example line
+quit Sam
+
+[logs-bungee mclogs-bungee]
+seed mclogs/logs/fixture.log private example line
+join Sam
+console op Sam
+Sam suggest /mclogsp l
+expect Sam suggestions list
+Sam /mclogsp list
+expect Sam Logs:
+expect Sam fixture.log
+expect Sam /mclogsp share fixture.log
+reject Sam private example line
+quit Sam
+
+[proxy-notices-velocity bettermessages bettermessages-velocity]
+setting bettermessages.jar BetterMessages/config.yml check-for-updates: false
+setting bettermessages.jar BetterMessages/config.yml bungeecord-mode: true
+join Sam
+expect Sam the server!
+expect Sam bold:1b,color:"white",text:"Sam "
+join Alex
+expect Sam the server!
+expect Alex the server!
+expect Sam bold:1b,color:"white",text:"Alex "
+quit Alex
+expect Sam Alex quit :(
+quit Sam
+
+[logs mclogs]
+seed mclogs/logs/fixture.log private example line
+join Sam
+console op Sam
+Sam suggest /mclogs l
+expect Sam suggestions list
+Sam /mclogs list
+expect Sam Logs:
+expect Sam fixture.log
+expect Sam /mclogs share fixture.log
+reject Sam private example line
+quit Sam
+
+[nbt nbtapi]
+expect console All Classes were able to link!
+expect console All Methods were able to link!
+expect console Success! This version of NBT-API is compatible with your server.
+join Sam
+console op Sam
+Sam /plugins
+expect Sam NBTAPI
+quit Sam
+restart
+expect console Success! This version of NBT-API is compatible with your server.
+
+[via viaversion]
+configure ViaVersion check-for-updates: false
+await console Finished mapping loading
+status
+expect status 26.4
+join Sam
+console op Sam
+Sam /viaversion list
+expect Sam Sam
+join Alex
+Sam /viaversion list
+expect Sam Alex
+quit Alex
+quit Sam
+
+[old-client viarewind]
+configure ViaVersion check-for-updates: false
+await console Finished mapping loading
+status localhost 777
+expect status 777
+join Sam
+console op Sam
+join Alex 777
+Sam /viaversion list
+expect Sam 26.3
+expect Sam Alex
+Alex /list
+expect Alex Sam
+quit Alex
+Sam /viaversion list
+reject Sam Alex
+quit Sam
+
+[packets packetevents]
+status
+expect status 26.4
+join Sam
+console op Sam
+Sam /plugins
+expect Sam packetevents
+join Alex
+Alex /list
+expect Alex Sam
+quit Alex
+quit Sam
+
+[strings strings]
+join Sam
+expect Sam chat completions add :100:
+join Alex
+expect Sam chat completions add @alex
+expect Alex chat completions add @sam
+Sam /msg Alex hello
+expect Sam (me » Alex) hello
+expect Alex (Sam » me) hello
+Sam /r more
+expect Alex (Sam » me) more
+Alex /msg Sam hi
+expect Sam (Alex » me) hi
+Sam hello world
+expect Alex player chat hello world
+expect Alex rendered chat [Sam head] Sam » hello world
+expect Sam Sam » hello world
+reject Alex <head:
+quit Alex
+expect Sam chat completions remove @alex
+quit Sam
+
+[husk huskhomes]
+join Sam
+console op Sam
+wait 500
+Sam /huskhomes
+expect Sam HuskHomes
+console tp Sam 10.5 -60 8.5
+wait 150
+Sam /sethome base
+expect Sam Successfully set a new home called base
+Sam /homes
+expect Sam base
+console tp Sam 40.5 -60 40.5
+wait 100
+Sam /home base
+wait 800
+console execute positioned 10.5 -60 8.5 if entity @a[name=Sam,distance=..1] run say home-arrived
+expect Sam home-arrived
+quit Sam
+restart
+join Sam
+wait 500
+Sam /homes
+expect Sam base
+quit Sam
+
+[veins veinminer]
+join Sam
+expect Sam veinminer:join
+console op Sam
+wait 400
+Sam /veinminer
+expect Sam 2.14.1
+expect Sam Download
+Sam /veinminer toggle
+expect Sam Veinminer functions disabled
+Sam /veinminer toggle
+expect Sam Veinminer functions enabled
+console gamemode survival Sam
+console tp Sam 10.5 -60 8.5
+console item replace entity Sam weapon.mainhand with diamond_pickaxe
+console fill 10 -60 10 12 -60 10 diamond_ore
+wait 400
+Sam dig 10 -60 10
+wait 920
+Sam finish 10 -60 10
+expect Sam entity added minecraft:item
+expect Sam entity added minecraft:experience_orb
+expect Sam at 11.50 -59.50 10.50
+expect Sam at 12.50 -59.50 10.50
+wait 600
+console execute if block 10 -60 10 air if block 12 -60 10 air run say mined-vein
+expect Sam mined-vein
+console execute if items entity Sam weapon.mainhand diamond_pickaxe[damage=3] run say tool-worn
+expect Sam tool-worn
+quit Sam
+
+[grim grimac]
+configure GrimAC check-for-updates: false
+status
+expect status 26.4
+join Sam
+console op Sam
+Sam /grim help
+expect Sam /grim profile <player> - View player info
+join Alex
+Sam /grim profile Alex
+expect Sam Profile for Alex
+expect Sam Version: 26.4
+expect Sam Client Brand: vanilla
+Sam /grim profile @p
+expect Sam Profile for Sam
+Sam /grim alerts
+expect Sam Alerts enabled
+Sam /grim history Alex
+expect Sam Showing session history for Alex
+expect Sam Session 1 duration current with 0 violations
+Alex /list
+expect Alex Sam
+memory
+quit Alex
+quit Sam
+
+[leaderboard ajleaderboards exp-player]
+join Sam
+console op Sam
+join Alex
+console experience set Sam 7 levels
+console experience set Alex 18 levels
+Sam /papi parse me %player_level%
+expect Sam 7
+Sam /ajlb add player_level
+expect Sam Board 'player_level' successfully created!
+Sam /ajlb updateplayer player_level Sam
+wait 500
+Sam /ajlb updateplayer player_level Alex
+wait 600
+Sam /ajlb list player_level
+expect Sam Top for player_level alltime
+expect Sam 1. Alex - 18
+expect Sam 2. Sam - 7
+memory
+Sam /papi parse me first=%ajlb_lb_player_level_1_alltime_name%_value=%ajlb_lb_player_level_1_alltime_value%
+wait 7500
+Sam /papi parse me first=%ajlb_lb_player_level_1_alltime_name%_value=%ajlb_lb_player_level_1_alltime_value%
+expect Sam first=Alex_value=18
+quit Alex
+quit Sam
+
+[combat simple-combatlog simpletpaplugin]
+join Sam
+join Alex
+console tp Sam 10.5 -60 10.5
+console tp Alex 10.5 -60 12.5
+wait 3600
+Alex attack Sam
+expect Sam health 19
+expect Alex actionbar 15/15
+expect Sam actionbar 15/15
+Sam /tpa Alex
+expect Sam You can't use this command in combat
+Alex /tpa Sam
+expect Alex You can't use this command in combat
+wait 650
+console damage Sam 80 minecraft:player_attack by Alex
+expect Sam death screen Sam was slain by Alex
+Sam respawn
+wait 500
+Alex /tpa Sam
+expect Alex You sent a TPA-Request to Sam
+expect Sam Alex sent you a TPA-Request
+quit Alex
+quit Sam
+
+[shop quickshop-hikari]
+configure Essentials update-check: false
+join Sam
+console op Sam
+console tp Sam 10.5 -60 10.5 0 34
+console gamemode survival Sam
+console setblock 10 -60 13 chest[facing=north]
+console give Sam diamond 3
+console minecraft:item replace block 10 -60 13 container.0 with minecraft:diamond 32
+console minecraft:data get block 10 -60 13 Items
+Sam /essentials:eco give Sam 500
+expect Sam New balance: $500
+Sam dig 10 -60 13
+expect Sam how much you wish to trade 1x Diamond
+Sam abort 10 -60 13
+Sam 10
+expect Sam block minecraft:oak_wall_sign at 10 -60 12
+wait 1300
+Sam /qs info
+expect Sam 1 shops in 1 chunks
+console minecraft:data get block 10 -60 12 front_text
+expect console Selling 32
+expect console $10 each
+join Alex
+Sam /essentials:eco give Alex 100
+expect Alex $100 has been added
+console tp Alex 10.5 -60 10.5 0 34
+wait 500
+Alex dig 10 -60 12
+expect Alex Price per Diamond - $10
+expect Alex how many you wish to BUY
+Alex abort 10 -60 12
+Alex 2
+expect Alex inventory 36 minecraft:diamond x2
+expect Alex 2 Diamond for $20
+expect Sam Alex purchased 2 Diamond
+Sam /essentials:balance Alex
+expect Sam Balance of Alex: $79
+Sam /essentials:balance
+expect Sam Balance: $520
+console minecraft:data get block 10 -60 13 Items
+expect console count: 30
+restart
+join Sam
+join Alex
+Sam /qs info
+expect Sam 1 shops in 1 chunks
+console tp Alex 10.5 -60 10.5 0 34
+wait 950
+Alex dig 10 -60 13
+expect Alex You can buy 7
+Alex abort 10 -60 13
+Alex 1
+expect Alex inventory 36 minecraft:diamond x3
+expect Sam Alex purchased 1 Diamond
+Sam /essentials:balance Alex
+expect Sam Balance of Alex: $68.50
+Sam /essentials:balance
+expect Sam Balance: $530
+console minecraft:data get block 10 -60 13 Items
+expect console count: 29
+quit Alex
+quit Sam
+
+[saved-home sethome]
+join Sam
+console op Sam
+console tp Sam 200 -60 10
+Sam /sethome base
+expect Sam You have created a home with the name, base
+quit Sam
+restart
+join Sam
+console tp Sam 0 -60 20
+Sam /home base
+expect Sam position 200.50 -60.00 10.50
+Sam /listhomes
+expect Sam base: world | X: 200.50 | Y: -60.00 | Z: 10.50
+Sam /delhome base
+wait 300
+Sam /listhomes
+reject Sam base: world
+quit Sam
+
+[kits playerkits-2]
+join Sam
+console op Sam
+Sam /kit
+expect Sam slot 20 minecraft:iron_axe x1
+expect Sam playerkits2:playerkits_kit
+wait 450
+Sam click 20
+expect Sam Kit iron received.
+expect Sam slot 81 minecraft:iron_axe x1
+expect Sam slot 83 minecraft:iron_sword x1
+Sam close
+console minecraft:data get entity Sam Inventory
+expect console Slot: 1b, id: "minecraft:iron_pickaxe"
+quit Sam
+restart
+join Sam
+console minecraft:data get entity Sam Inventory
+expect console Slot: 2b, id: "minecraft:iron_sword"
+quit Sam
+
+[vanish provanish]
+join Sam
+console op Sam
+join Alex
+expect Alex tab added Sam
+expect Alex entity added minecraft:player
+Sam /vanish
+expect Sam actionbar Vanish: ON
+expect Alex entity removed minecraft:player
+expect Alex tab removed f532bcd77c7f3a67b5404530d9614222
+Sam /vanish
+expect Sam You are no longer in vanish mode.
+expect Alex tab added Sam
+expect Alex entity added minecraft:player
+wait 1200
+quit Alex
+quit Sam
+
+[rollback inventoryrollbackplus]
+join Sam
+console op Sam
+join Alex
+console minecraft:give Alex minecraft:diamond 9
+console minecraft:experience set Alex 18 levels
+wait 350
+Sam /ir forcebackup player Alex
+wait 1800
+console minecraft:clear Alex
+expect Alex inventory 36 empty
+console minecraft:experience set Alex 2 levels
+expect Alex experience level 2
+quit Alex
+quit Sam
+restart
+join Sam
+join Alex
+Sam /ir restore Alex
+expect Sam open "Player Data"
+wait 150
+Sam click 6
+expect Sam slot 0 minecraft:chest x1
+Sam click 0
+expect Sam slot 27 minecraft:diamond x9
+expect Sam Level 18
+Sam click 53
+expect Alex experience level 18
+Sam click 48
+expect Alex inventory 36 minecraft:diamond x9
+Sam close
+quit Alex
+quit Sam
+
+[item-edit itemedit]
+join Sam
+console op Sam
+console give Sam minecraft:diamond_axe
+Sam /ie rename &6Sam's Axe
+expect Sam Sam's Axe
+Sam /ie lore add &aTreasure
+expect Sam Treasure
+Sam /ie enchant sharpness 5
+expect Sam "minecraft:sharpness":5
+Sam /ie unbreakable true
+expect Sam "minecraft:unbreakable":{}
+quit Sam
+restart
+join Sam
+console minecraft:data get entity Sam SelectedItem
+expect console Sam's Axe
+expect console Treasure
+expect console "minecraft:sharpness": 5
+expect console "minecraft:unbreakable": {}
+quit Sam
+
+[conditional conditionalevents]
+seed ConditionalEvents/events/benchevents.yml Events:
+seed ConditionalEvents/events/benchevents.yml   welcome:
+seed ConditionalEvents/events/benchevents.yml     type: player_join
+seed ConditionalEvents/events/benchevents.yml     actions:
+seed ConditionalEvents/events/benchevents.yml       default:
+seed ConditionalEvents/events/benchevents.yml         - 'message: &aWelcome %player% to the server'
+seed ConditionalEvents/events/benchevents.yml   reward:
+seed ConditionalEvents/events/benchevents.yml     type: player_command
+seed ConditionalEvents/events/benchevents.yml     conditions:
+seed ConditionalEvents/events/benchevents.yml       - '%main_command% == /givegem'
+seed ConditionalEvents/events/benchevents.yml       - '%player% == Sam'
+seed ConditionalEvents/events/benchevents.yml     actions:
+seed ConditionalEvents/events/benchevents.yml       default:
+seed ConditionalEvents/events/benchevents.yml         - 'cancel_event: true'
+seed ConditionalEvents/events/benchevents.yml         - 'console_command: give %player% emerald 3'
+seed ConditionalEvents/events/benchevents.yml         - 'message: &aCollected your gems'
+join Sam
+expect Sam Welcome Sam to the server
+join Alex
+expect Alex Welcome Alex to the server
+Sam /givegem
+expect Sam Collected your gems
+expect Sam inventory 36 minecraft:emerald x3
+Alex /givegem
+reject Alex Collected your gems
+reject Alex inventory 36 minecraft:emerald x3
+quit Alex
+quit Sam
+
+[menus deluxemenus exp-player]
+seed DeluxeMenus/config.yml debug: NORMAL
+seed DeluxeMenus/config.yml check_updates: false
+seed DeluxeMenus/config.yml gui_menus:
+seed DeluxeMenus/config.yml   prize:
+seed DeluxeMenus/config.yml     file: prize.yml
+seed DeluxeMenus/gui_menus/prize.yml menu_title: 'Rewards'
+seed DeluxeMenus/gui_menus/prize.yml open_command: rewards
+seed DeluxeMenus/gui_menus/prize.yml size: 9
+seed DeluxeMenus/gui_menus/prize.yml items:
+seed DeluxeMenus/gui_menus/prize.yml   'prize':
+seed DeluxeMenus/gui_menus/prize.yml     material: DIAMOND
+seed DeluxeMenus/gui_menus/prize.yml     slot: 4
+seed DeluxeMenus/gui_menus/prize.yml     display_name: '&aClaim'
+seed DeluxeMenus/gui_menus/prize.yml     left_click_commands:
+seed DeluxeMenus/gui_menus/prize.yml       - '[console] give %player_name% diamond 2'
+seed DeluxeMenus/gui_menus/prize.yml       - '[message] &bTwo diamonds for %player_name%'
+seed DeluxeMenus/gui_menus/prize.yml       - '[close]'
+join Sam
+join Alex
+Sam /rewards
+expect Sam Rewards
+expect Sam slot 4 minecraft:diamond
+expect Sam Claim
+Sam click 4
+expect Sam Two diamonds for Sam
+expect Sam slot 36 minecraft:diamond x2
+expect Sam inventory closed
+console data get entity Sam Inventory
+expect console count: 2
+expect console minecraft:diamond
+console data get entity Alex Inventory
+expect console Alex has the following entity data: []
+quit Alex
+quit Sam
+
+[mining minertrack]
+setting minertrack.jar MinerTrack/config.yml check_update: false
+join Sam
+console op Sam
+join Alex
+Sam /mt help
+expect Sam MinerTrack Help
+expect Sam Check player's history of violations
+Sam /mt verbose
+expect Sam Verbose Mode Enabled!
+console gamemode survival Alex
+console tp Alex 10.5 -60 8.5
+console item replace entity Alex weapon.mainhand with diamond_pickaxe
+console fill 10 -60 10 11 -60 10 diamond_ore
+wait 400
+Alex dig 10 -60 10
+wait 960
+Alex finish 10 -60 10
+expect Alex entity added minecraft:item
+expect Alex entity added minecraft:experience_orb
+Sam /mt check Alex
+expect Sam Alex's violation level is 0
+Sam /mt notify Mined a diamond
+expect Sam Mined a diamond
+Sam /mt reset Alex
+expect Sam Successfully reset Alex's violation record
+quit Alex
+quit Sam
+
+[world-inventories multiverse-inventories multiverse-netherportals multiverse-portals]
+seed Multiverse-Inventories/groups.yml groups:
+seed Multiverse-Inventories/groups.yml   default:
+seed Multiverse-Inventories/groups.yml     worlds:
+seed Multiverse-Inventories/groups.yml     - world
+seed Multiverse-Inventories/groups.yml     - world_the_end
+seed Multiverse-Inventories/groups.yml     shares:
+seed Multiverse-Inventories/groups.yml     - all
+seed Multiverse-Inventories/groups.yml   inferno:
+seed Multiverse-Inventories/groups.yml     worlds:
+seed Multiverse-Inventories/groups.yml     - world_nether
+seed Multiverse-Inventories/groups.yml     shares:
+seed Multiverse-Inventories/groups.yml     - all
+join Sam
+console op Sam
+join Alex
+Sam /mvinv list
+expect Sam Groups:
+expect Sam inferno
+Sam /mvinv info inferno
+expect Sam Config Worlds: world_nether
+Sam /mvp list
+expect Sam 0 Portals
+Sam /mvnp list
+expect Sam [nether] world <---> world_nether (auto)
+console give Sam diamond 7
+expect Sam inventory 36 minecraft:diamond x7
+console xp set Sam 11 levels
+expect Sam experience level 11
+Sam /mvtp world_nether
+expect Sam Teleported you to world_nether.
+console data get entity Sam Inventory
+expect console Sam has the following entity data: []
+console give Sam emerald 4
+expect Sam inventory 36 minecraft:emerald x4
+Sam /mvtp world
+expect Sam Teleported you to world.
+expect Sam inventory 36 minecraft:diamond x7
+expect Sam experience level 11
+quit Alex
+quit Sam
+restart
+join Sam
+Sam /mvtp world_nether
+expect Sam Teleported you to world_nether.
+expect Sam inventory 36 minecraft:emerald x4
+quit Sam
+
+[skills auraskills]
+await console Loaded 7 menus
+join Sam
+console op Sam
+expect Sam 20/20 Mana
+Sam /skills
+expect Sam open "Your Skills"
+expect Sam slot 22 minecraft:iron_pickaxe
+Sam click 22
+expect Sam open "Mining Levels - Page 1"
+expect Sam 20/20 Mana
+Sam close
+Sam /skills xp add Sam mining 60
+expect Sam [Skills] Added 60.0 Mining XP to player Sam
+expect Sam boss bar added +60 Mining XP (60%)
+expect Sam boss bar progress 0.6
+wait 400
+Sam /skills
+expect Sam 60/100 XP
+Sam close
+quit Sam
+restart
+await console Loaded 7 menus
+join Sam
+wait 900
+Sam /skills
+expect Sam 60/100 XP
+Sam close
+Sam /skills xp add Sam mining 40
+expect Sam title Mining Level Up
+expect Sam subtitle 0 ➜ 1
+expect Sam sound minecraft:entity.player.levelup
+expect Sam [Skills] Added 40.0 Mining XP to player Sam
+quit Sam
+
+[trading axtrade]
+seed AxTrade/assets/en_us.yml material.diamond: Diamond
+join Sam
+join Alex
+console op Sam
+console tp Sam 0.5 -60 0.5
+console tp Alex 2.5 -60 0.5
+console give Sam diamond 5
+wait 800
+Sam /trade Alex
+expect Sam You have successfully sent a trade request to Alex!
+expect Alex You have received a trade request from Sam!
+Alex /trade accept Sam
+expect Alex You have started a trade with Sam!
+expect Sam open
+expect Sam Trading with: 
+expect Sam Alex
+expect Alex Sam
+expect Sam slot 0 minecraft:red_concrete x1
+Sam click 81
+expect Sam cursor minecraft:diamond x5
+Sam click 9
+expect Sam slot 9 minecraft:diamond x5
+expect Alex slot 14 minecraft:diamond x5
+Sam click 0
+Alex click 0
+await Sam Your trade with
+expect Sam was completed!
+expect Alex was completed!
+wait 300
+console clear Alex diamond 0
+expect console Found 5 matching item(s) on player Alex
+quit Alex
+quit Sam
+
+[graves axgraves]
+join Sam
+console op Sam
+console tp Sam 4.5 -60 4.5
+console give Sam diamond 3
+wait 800
+console kill Sam
+expect Sam death screen
+Sam respawn
+wait 600
+Sam /axgraves list
+expect Sam === GRAVES ===
+expect Sam Sam
+expect Sam Overworld 4, -61, 4
+console tp Sam 6.5 -60 4.5
+wait 600
+Sam interact minecraft:armor_stand
+expect Sam Sam's Grave
+expect Sam minecraft:diamond x3
+quit Sam

@@ -1,0 +1,134 @@
+use std::collections::{BTreeMap,BTreeSet};
+use std::path::Path;
+use std::time::Instant;
+
+use super::{corpus,play};
+
+struct Case<'a> {
+    plugins: Vec<&'static str>,
+    steps: Vec<&'a str>,
+}
+
+fn scenarios()->BTreeMap<&'static str,Case<'static>>{
+    include_str!("scenarios.txt").trim().split("\n\n").map(|block|{
+        let mut lines = block.lines();
+        let header = lines.next().expect("scenario").strip_prefix('[').and_then(|s|s.strip_suffix(']')).expect("case header");
+        let mut fields = header.split_ascii_whitespace();
+        let name = fields.next().expect("case name");
+        (name,Case{plugins:fields.collect(),steps:lines.collect()})
+    }).collect()
+}
+
+fn dependencies(manifest:&BTreeMap<&'static str,corpus::Plugin>, roots:&[&str])->Result<Vec<&'static str>,String>{
+    let mut ordered=Vec::new();
+    let mut pending=roots.iter().rev().copied().collect::<Vec<_>>();
+    while let Some(slug)=pending.pop(){
+        if ordered.contains(&slug){continue;}
+        let input=manifest.get(slug).ok_or_else(||format!("unknown jar {slug}"))?;
+        ordered.push(input.name);
+        pending.extend(input.dependencies.iter().rev().copied());
+    }
+    Ok(ordered)
+}
+
+pub fn run(mode:&str,dir:&Path,selected:&[String])->Result<(),String>{
+    let manifest = corpus::manifest();
+    let cases = if mode=="play"{
+        let (roots,steps)=selected.split_first().ok_or("expected a comma-separated list of plugins")?;
+        if steps.is_empty(){return Err("expected at least one step".into());}
+        let plugins=dependencies(&manifest,&roots.split(',').collect::<Vec<_>>())?;
+        BTreeMap::from([("custom",Case{plugins,steps:steps.iter().map(String::as_str).collect()})])
+    }else if mode=="suite" {
+        scenarios()
+    } else {
+        manifest.values().filter(|plugin|mode=="fetch"||plugin.destination.is_none()).map(|plugin|{
+            let plugins=vec![plugin.name];
+            let steps = vec!["join Sam","console op Sam","Sam /plugins","wait 1000","memory","quit Sam"];
+            (plugin.name,Case{plugins,steps})
+        }).collect()
+    };
+    let selected=if mode=="play"{&[][..]}else{selected};
+    for name in selected {
+        if !cases.contains_key(name.as_str()){
+            return Err(format!("unknown {mode} entry {name}"));
+        }
+    }
+    let mut results = Vec::new();
+    let mut skipped=0;
+    let mut fetched = BTreeSet::new();
+    for (name,case) in cases {
+        if !selected.is_empty() && !selected.iter().any(|s|s==name){
+            continue;
+        }
+        if selected.is_empty() && mode=="suite" && std::env::var_os("CALCITE_BENCH_NETWORK").is_none()
+            && case.plugins.iter().any(|s|manifest[s].name.starts_with("exp-")){
+            skipped+=1;
+            println!("Skipping online case {name} with no network policy");
+            continue;
+        }
+        println!("\n=== {mode} {name} ===");
+        let start = Instant::now();
+        let result = (|| {
+            let mut files = Vec::new();
+            let mut extras=Vec::new();
+            for slug in dependencies(&manifest,&case.plugins)? {
+                let plugin = manifest.get(slug).ok_or_else(||format!("unknown jar {slug}"))?;
+                if mode=="fetch" {
+                    if !fetched.contains(slug){
+                        plugin.fetch(dir)?;
+                        fetched.insert(slug);
+                    }
+                }else{
+                    let jar=plugin.verified(dir)?;
+                    match plugin.destination{
+                        None=>files.push(jar),
+                        Some(path)=>extras.push((jar,path)),
+                    }
+                }
+            }
+            if mode=="fetch" { Ok(()) }else{ play(&files,&extras,&case.steps) }
+        })();
+        results.push((name,start.elapsed(),result));
+    }
+    let mut passed=0;
+    println!("\nmode\tname\tresult\tseconds\tdetail");
+    for (name,elapsed,result) in &results {
+        let (status,detail) = match result {
+            Ok(()) => {
+                passed+=1;
+                ("pass","")
+            }
+            Err(error)=>("fail",error.as_str()),
+        };
+        println!("{mode}\t{name}\t{status}\t{:.2}\t{detail}",elapsed.as_secs_f64());
+    }
+    let mut summary = format!("{mode} {passed}/{} passed",results.len());
+    if skipped!=0{summary.push_str(&format!(", {skipped} online cases skipped"));}
+    if passed==results.len(){
+        println!("{summary}");
+        Ok(())
+    }else{
+        Err(summary)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_scenario_has_inputs_and_assertions(){
+        let manifest = corpus::manifest();
+        let cases = scenarios();
+        assert_eq!(cases.len(),include_str!("scenarios.txt").trim().split("\n\n").count());
+        for (name,case) in cases {
+            let plugins=dependencies(&manifest,&case.plugins).unwrap();
+            for plugin in &plugins {
+                for dependency in &manifest[plugin].dependencies {
+                    assert!(plugins.contains(dependency),"{name} requires {dependency}");
+                }
+            }
+            assert!(case.steps.iter().any(|s|s.starts_with("expect ")||s.starts_with("reject ")),"{name}");
+        }
+    }
+}

@@ -9,7 +9,29 @@ pub struct AttributeDefinition {
     pub syncable: bool,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttributeModifier {
+    pub id: String,
+    pub amount: f64,
+    pub operation: u8,
+    pub permanent: bool,
+}
+
 impl AttributeDefinition {
+    pub fn apply<I: Iterator<Item = f64>>(&self, mut base: f64, amounts: impl Fn(u8) -> I) -> f64 {
+        for amount in amounts(0) {
+            base += amount;
+        }
+        let mut result = base;
+        for amount in amounts(1) {
+            result += base * amount;
+        }
+        for amount in amounts(2) {
+            result *= 1.0 + amount;
+        }
+        self.sanitize(result)
+    }
+
     pub fn sanitize(&self, value: f64) -> f64 {
         if value.is_nan() {
             self.min

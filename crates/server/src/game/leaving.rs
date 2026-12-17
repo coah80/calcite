@@ -15,11 +15,50 @@ use crate::messages::{Command, ConnectionId, internal_exception};
 const DISCONNECTION_HANDLED_TWICE: &str = "handleDisconnection() called twice";
 const UNKNOWN_DISCONNECT_PACKET: &str = "io.netty.handler.codec.EncoderException: Sending unknown packet 'clientbound/minecraft:disconnect'";
 
+fn cause(reason:&Component)->&'static str{
+    let Component::Translatable{key,..}=reason else{return "UNKNOWN"};
+    match *key{
+        "disconnect.spam"=>"SPAM",
+        "disconnect.timeout"=>"TIMEOUT",
+        "multiplayer.disconnect.banned"=>"BANNED",
+        "multiplayer.disconnect.chat_validation_failed"=>"CHAT_VALIDATION_FAILED",
+        "multiplayer.disconnect.duplicate_login"=>"DUPLICATE_LOGIN",
+        "multiplayer.disconnect.expired_public_key"=>"EXPIRED_PROFILE_PUBLIC_KEY",
+        "multiplayer.disconnect.flying"=>"FLYING_PLAYER",
+        "multiplayer.disconnect.idling"=>"IDLING",
+        "multiplayer.disconnect.illegal_characters"=>"ILLEGAL_CHARACTERS",
+        "multiplayer.disconnect.invalid_entity_attacked"=>"INVALID_ENTITY_ATTACKED",
+        "multiplayer.disconnect.invalid_player_movement"=>"INVALID_PLAYER_MOVEMENT",
+        "multiplayer.disconnect.invalid_public_key_signature"=>"INVALID_PUBLIC_KEY_SIGNATURE",
+        "multiplayer.disconnect.invalid_vehicle_movement"=>"INVALID_VEHICLE_MOVEMENT",
+        "multiplayer.disconnect.ip_banned"=>"IP_BANNED",
+        "multiplayer.disconnect.kicked"=>"KICKED",
+        "multiplayer.disconnect.not_whitelisted"=>"WHITELIST",
+        "multiplayer.disconnect.too_many_pending_chats"=>"TOO_MANY_PENDING_CHATS",
+        _=>"UNKNOWN",
+    }
+}
+
 impl Game {
     pub(super) fn disconnect(&mut self, id: ConnectionId, reason: Component) {
+        let code=cause(&reason);
+        self.disconnect_for(id,reason,code);
+    }
+
+    pub(super) fn disconnect_for(&mut self,id:ConnectionId,mut reason:Component,cause:&str)->bool{
+        if self.peers.get(&id).is_none_or(|p|p.closing.is_some()){return false;}
+        if self.plugins.is_some()&&let Some(player)=self.player(id){
+            let uuid=player.uuid();
+            let message=calcite_plugins::Message::from_tag(&reason.to_nbt());
+            match self.with_plugins(|vm,game|vm.player_kick(game,uuid,&message,cause)){
+                calcite_plugins::Change::Keep=>{}
+                calcite_plugins::Change::Cancel=>return false,
+                calcite_plugins::Change::Replace(text)=>reason=Component::Tag(super::plugins::component(&text)),
+            }
+        }
         let log_ips = self.shared.properties.log_ips;
         let Some(peer) = self.peers.get_mut(&id).filter(|peer| peer.closing.is_none()) else {
-            return;
+            return false;
         };
         let _ = peer.commands.send(Command::Disconnect(reason.clone()));
         if let Listener::Login(login) = &peer.listener {
@@ -32,6 +71,7 @@ impl Game {
         } else {
             peer.closing = Some(Closing::Kicked(reason));
         }
+        true
     }
 
     pub(super) fn remove_and_disconnect(&mut self, id: ConnectionId, reason: Component) {
@@ -64,6 +104,8 @@ impl Game {
     }
 
     pub(super) fn finish_closing(&mut self, id: ConnectionId) {
+        let left = self.player(id).map(|player| (player.uuid(), player.left_message(&self.scoreboard)))
+            .and_then(|(uuid, message)| self.plugin_notice(uuid, false, message));
         let Some(peer) = self.peers.remove(&id) else {
             return;
         };
@@ -72,10 +114,10 @@ impl Game {
         match peer.closing {
             Some(Closing::Handled) => log::warn(DISCONNECTION_HANDLED_TWICE),
             Some(Closing::Kicked(reason) | Closing::Lost(reason)) => {
-                self.lost_connection(id, (peer.address, peer.listener), &reason, &peer.commands, false);
+                self.lost_connection(id, (peer.address, peer.listener), &reason, &peer.commands, (false, left));
             }
             Some(Closing::Removed(reason)) => {
-                self.lost_connection(id, (peer.address, peer.listener), &reason, &peer.commands, true);
+                self.lost_connection(id, (peer.address, peer.listener), &reason, &peer.commands, (true, left));
             }
             None => {}
         }
@@ -87,7 +129,7 @@ impl Game {
         (address, listener): (SocketAddr, Listener),
         reason: &Component,
         commands: &Outbox,
-        removed_first: bool,
+        departure: (bool, Option<Tag>),
     ) {
         let reason = reason.plain_text();
         match listener {
@@ -105,20 +147,19 @@ impl Game {
             }
             Listener::Play(player) => {
                 log::info(&format!("{} lost connection: {reason}", player.profile.name));
-                self.leave(id, *player, commands, removed_first);
+                self.leave(id, *player, commands, departure);
             }
             Listener::Gone => {}
         }
     }
 
-    fn leave(&mut self, id: ConnectionId, mut player: PlayListener, commands: &Outbox, removed_first: bool) {
+    fn leave(&mut self, id: ConnectionId, mut player: PlayListener, commands: &Outbox, (removed_first, left): (bool, Option<Tag>)) {
         self.joined.retain(|&other| other != id);
         self.filter_left(id);
         self.rebind_kill_credits(player.uuid());
         self.shared.world.loot.scores.forget_player(player.uuid());
-        let left = player.left_message(&self.scoreboard);
-        if !removed_first {
-            self.broadcast_system_message(&left);
+        if !removed_first && let Some(message) = &left {
+            self.broadcast_system_message(message);
         }
         let mut others = Vec::new();
         player.stop_sleep_in_bed(true, None, commands, &mut self.shared);
@@ -147,7 +188,9 @@ impl Game {
         let removed = play::player_info_remove(&[player.profile.id]);
         self.send_to_players(&removed);
         if removed_first {
-            self.broadcast_system_message(&left);
+            if let Some(message) = &left {
+                self.broadcast_system_message(message);
+            }
             self.send_to_players(&removed);
         }
     }

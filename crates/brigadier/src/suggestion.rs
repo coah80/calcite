@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use calcite_java::character::compare_ignore_case;
+use calcite_java_core::character::compare_ignore_case;
 
 use crate::context::{ContextBuilder, StringRange};
 use crate::hash_order::hash_set_order;

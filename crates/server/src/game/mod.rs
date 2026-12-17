@@ -1,3 +1,4 @@
+pub(crate) mod plugins;
 mod advancement_rewards;
 mod problems;
 pub(crate) mod value_input;
@@ -230,6 +231,7 @@ enum Listener {
 struct Peer {
     address: SocketAddr,
     transferred: bool,
+    hostname: Box<str>,
     commands: Outbox,
     link: Arc<crate::messages::Link>,
     rate: rate_limit::PacketRate,
@@ -245,6 +247,10 @@ enum Closing {
 }
 
 pub struct Game {
+    plugins: Option<Box<calcite_plugins::Plugins>>,
+    plugin_boards: plugins::PlayerBoards,
+    pending_deaths: VecDeque<plugins::PendingDeath>,
+    plugin_spawns: Vec<Option<calcite_world::Spawn>>,
     events: Receiver<Event>,
     wake: Wake,
     queued: VecDeque<Event>,
@@ -315,6 +321,10 @@ impl Game {
         let scheduled = load_saved(log::SERVER_THREAD, &folder, functions::SCHEDULED_FILE, functions::TimerQueue::load);
         let profiles = profile_resolver::ProfileResolver::new(shared.settings.profile_cache_idle, shared.settings.profile_cache_size);
         let mut game = Game {
+            plugins: None,
+            plugin_boards: plugins::PlayerBoards::default(),
+            pending_deaths: VecDeque::new(),
+            plugin_spawns: Vec::new(),
             events,
             wake,
             queued: VecDeque::new(),
@@ -490,6 +500,10 @@ impl Game {
                 return;
             }
         }
+        if self.plugins.is_some() && let Some(reason) = self.plugin_login(id, &joining) {
+            self.disconnect(id, reason);
+            return;
+        }
         let [x, _, z] = joining.spawn.position.map(|axis| axis.floor() as i32);
         self.wait_for_entities(joining.spawn.level, (x >> 4, z >> 4), SPAWN_ENTITY_RADIUS);
         let entity_id = self.shared.next_entity_id();
@@ -515,7 +529,10 @@ impl Game {
             &mut self.shared,
         );
         drop(others);
-        self.send_system_message(&placed.joined);
+        let uuid = placed.player.profile.id;
+        if self.plugins.is_none() {
+            self.broadcast_system_message(&placed.joined);
+        }
         for other in &in_game {
             send(&self.peers[other].commands, placed.own_info.clone());
         }
@@ -554,6 +571,10 @@ impl Game {
         self.load_pearls(&mut saved);
         self.load_parent_vehicle(id, &mut saved);
         entities::report_problems(SPAWN_LOGGER, &tree);
+        if self.plugins.is_some() && let Some(message) = self.plugin_notice(uuid, true, placed.joined) {
+            self.broadcast_system_message(&message);
+        }
+        self.refresh_plugin_commands(id, true);
     }
 
     fn send_system_chat(&self, id: ConnectionId, chat: &SystemChat) {

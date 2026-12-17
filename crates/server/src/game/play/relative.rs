@@ -28,6 +28,10 @@ impl Relatives {
         Relatives(self.0 | other.0)
     }
 
+    pub fn from_bits(bits:i32)->Option<Relatives>{
+        (0..512).contains(&bits).then_some(Relatives(bits))
+    }
+
     pub fn bits(self) -> i32 {
         self.0
     }

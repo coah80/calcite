@@ -15,6 +15,7 @@ impl Game {
         let started = Moment::now();
         let now = self.shared.millis(started);
         self.send_low_disk_warnings();
+        self.with_plugins(|plugins, game| plugins.tick(game));
         if self.paused_while_empty() {
             self.tick_connections(now);
             self.handle_console_inputs();

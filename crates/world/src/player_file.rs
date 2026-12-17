@@ -201,7 +201,7 @@ impl PlayerSnapshot<'_> {
         if !self.tags.is_empty() {
             out.put("Tags", || strings(&self.tags));
         }
-        out.keep(&["data"]);
+        out.keep(&["data", crate::PLUGIN_VALUES]);
         out.put("Health", || Tag::Float(self.health));
         out.put("HurtTime", || Tag::Short(self.hurt_time as i16));
         out.put("DeathTime", || Tag::Short(self.death_time as i16));

@@ -3,11 +3,14 @@ name = "calcite-allocator"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-description = "Installs mimalloc as the global allocator and tunes it to hand freed memory back to the system."
+description = "Installs RustyAlloc as the global allocator and tunes it to hand freed memory back to the system."
 
 [dependencies]
-mimalloc.workspace = true
-libmimalloc-sys.workspace = true
+rusty_alloc.workspace = true
+rusty_alloc-api.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix.workspace = true
+
+[lints]
+workspace = true

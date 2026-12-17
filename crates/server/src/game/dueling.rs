@@ -54,6 +54,12 @@ impl Game {
             return;
         }
         let base_damage = player.attack_damage();
+        if self.shared.combat_hooks.attack {
+            let (id,uuid)=(player.uuid(),target.uuid());
+            if self.with_plugins(|vm,server|vm.pre_attack(server,id,uuid,true))
+                ||self.player(origin).is_none_or(|p|p.level_index()!=level)
+                ||self.player(victim).is_none_or(|p|p.level_index()!=level){return;}
+        }
         self.player_attack(origin, target_id, (weapon, EquipmentSlot::MainHand, base_damage));
     }
 

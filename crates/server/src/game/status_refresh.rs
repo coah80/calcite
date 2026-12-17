@@ -5,6 +5,7 @@ use calcite_random::{LegacyRandom, RandomSource, shuffle, unique_seed};
 
 use super::Game;
 use crate::favicon;
+use calcite_plugins::{Message,PingQuery,PingReply};
 use crate::status::{SampleEntry, StatusReplies, StatusSnapshot};
 
 const STATUS_EXPIRY: Duration = Duration::from_secs(5);
@@ -29,13 +30,13 @@ impl Game {
         let now = Moment::now();
         if !self.status_refresh.built.is_some_and(|built| now.duration_since(built) < STATUS_EXPIRY) {
             self.status_refresh.built = Some(now);
-            self.status_refresh.status = Some(self.build_status());
+            self.status_refresh.status = self.build_status(None);
             self.status_refresh.published = None;
         }
         self.publish_status();
     }
 
-    fn build_status(&mut self) -> Vec<u8> {
+    pub(super) fn build_status(&mut self,query:Option<&PingQuery>) -> Option<Vec<u8>> {
         let players: Vec<SampleEntry> = self
             .in_game()
             .map(|(_, player)| SampleEntry {
@@ -52,7 +53,25 @@ impl Game {
             sample: &sample,
             enforces_secure_chat: self.shared.services.enforces_secure_profile(&self.shared.properties),
         };
-        StatusReplies::build(&self.shared.properties, &snapshot, Vec::new()).status.unwrap_or_default()
+        let mut custom=None;
+        if let Some(query)=query{
+            let properties=&self.shared.properties;
+            let mut reply=PingReply{
+                motd:Message::legacy(&properties.motd,'§'),
+                max:properties.max_players,
+                online,
+                sample:sample.clone(),
+                version:calcite_data::VERSION_NAME.to_owned(),
+                protocol:calcite_data::PROTOCOL_VERSION,
+                hide_players:false,
+                favicon:favicon_url.clone(),
+                contact:properties.status_contact_details.clone(),
+            };
+            let cancelled=self.with_plugins(|vm,game|vm.server_ping(game,query,&mut reply));
+            if cancelled{return None;}
+            custom=Some(reply);
+        }
+        crate::status::status_reply(&self.shared.properties,&snapshot,custom.as_ref())
     }
 
     fn sample(&mut self, mut players: Vec<SampleEntry>) -> Vec<SampleEntry> {

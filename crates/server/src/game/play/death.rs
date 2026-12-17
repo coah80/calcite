@@ -1,4 +1,8 @@
-use calcite_data::entity_types;
+use calcite_data::{entity_types,attribute_ids::MAX_HEALTH,game_rule_ids::KEEP_INVENTORY};
+use calcite_plugins::{Death,Item,Message,PlayerDeath,RespawnState,Sound,message_tag};
+use calcite_nbt::Tag;
+use super::damage::DEATH_SOUND;
+use crate::game::sounds::{PLAYERS,SOUND_EVENTS};
 use calcite_items::EquipmentSlot;
 use calcite_data::game_rule_ids::{FORGIVE_DEAD_PLAYERS, SHOW_DEATH_MESSAGES};
 use calcite_loot::EntityFacts;
@@ -38,30 +42,71 @@ pub struct Kill {
 }
 
 impl PlayListener {
-    pub(super) fn die(&mut self, source: &DamageSource, arena: &mut Arena) {
-        let consumed = self.signal_death(source, arena);
-        let name = self.display_name(arena.scores.board);
-        if arena.shared.world.rules.boolean(SHOW_DEATH_MESSAGES) {
-            let credit = self.combat.kill_credit().cloned();
-            let victim = Victim {
-                name: &name,
-                alive: self.alive(),
-                age: self.timers.age,
-                kill_credit: credit.as_ref(),
-            };
-            let message = self.combat.tracker.death_message(&victim);
-            let _ = arena.commands.send(undelivered::combat_kill(self.entity_id, &message, name));
-            self.broadcast_death_message(&message, arena);
-        } else {
-            let _ = arena.commands.send(undelivered::combat_kill(self.entity_id, &Text::empty().into_tag(), name));
-        }
+    fn death_message(&self,name:&Tag)->Tag{
+        let victim=Victim{
+            name,
+            alive:self.alive(),
+            age:self.timers.age,
+            kill_credit:self.combat.kill_credit(),
+        };
+        self.combat.tracker.death_message(&victim)
+    }
+
+    pub(in crate::game) fn pending_death(&mut self,source:&DamageSource,full:bool,arena:&Arena)->Option<Death>{
+        if !self.dead_or_dying()||self.combat.removed{return None;}
+        let rules=&arena.shared.world.rules;
+        let keep=rules.boolean(KEEP_INVENTORY)||self.game_mode==SPECTATOR;
+        let drops=if keep{Vec::new()}else{self.inventory.death_items().filter_map(Item::from_stack).collect()};
+        let name=self.display_name(arena.scores.board);
+        let message=Message::from_tag(&self.death_message(&name));
+        Some(Death{
+            drops,experience:self.death_reward(source,arena),cancelled:false,
+            revive_health:self.attributes.value(MAX_HEALTH) as f32,
+            sound:Some(Sound{name:DEATH_SOUND.into(),source:PLAYERS,volume:1.,pitch:1.,seed:None}),
+            play_sound:full,
+            player:Some(PlayerDeath{
+                show_message:rules.boolean(SHOW_DEATH_MESSAGES),message:Some(message),screen:None,
+                retain:Vec::new(),drop_experience:!keep,
+                respawn:RespawnState{keep_inventory:keep,keep_level:keep,..Default::default()},
+            }),
+        })
+    }
+
+    pub(in crate::game) fn finish_death(&mut self,source:&DamageSource,full:bool,death:Option<&Death>,arena:&mut Arena){
+        if let Some(death)=death{
+            if death.cancelled{
+                self.set_health(death.revive_health);
+                self.combat.death_time=0;
+                self.send_touched_health(arena);
+                return;
+            }
+            if death.play_sound&&let Some(sound)=&death.sound
+                &&let Some(id)=calcite_data::entry_id(SOUND_EVENTS,&sound.name){
+                self.play_categorized_event(id.into(),sound.source,sound.volume,sound.pitch,arena.shared);
+            }
+        }else if full{self.play_voice(DEATH_SOUND,arena);}
+        if full{self.play_secondary_hurt_sound(source,arena);}
+        let consumed=self.signal_death(source,arena);
+        let name=self.display_name(arena.scores.board);
+        let player=death.and_then(|d|d.player.as_ref());
+        let show=player.map_or_else(||arena.shared.world.rules.boolean(SHOW_DEATH_MESSAGES),|p|p.show_message);
+        let message=if !show{None}else if let Some(player)=player{
+            player.message.as_ref().map(|text|{
+                let original=self.death_message(&name);
+                if *text==Message::from_tag(&original){original}else{message_tag(text)}
+            })
+        }else{Some(self.death_message(&name))};
+        let screen=player.and_then(|p|p.screen.as_ref()).map(message_tag);
+        let empty=Text::empty().into_tag();
+        let _=arena.commands.send(undelivered::combat_kill(self.entity_id,screen.as_ref().or(message.as_ref()).unwrap_or(&empty),name));
+        if let Some(message)=&message{self.broadcast_death_message(message,arena);}
         self.remove_entities_on_shoulder(arena.shared);
         if arena.shared.world.rules.boolean(FORGIVE_DEAD_PLAYERS) {
             let block = self.movement.body.position.map(|axis| axis.floor() as i32);
             self.signal(Signal::ForgiveDead(block));
         }
         if self.game_mode != SPECTATOR {
-            self.drop_all_death_loot(consumed, source, arena);
+            self.drop_all_death_loot(consumed,source,death,arena);
         }
         let queued = arena.scores.to_others.len();
         self.update_criteria(DEATH_COUNT, CriteriaChange::Add(1), arena.commands, arena.scores);

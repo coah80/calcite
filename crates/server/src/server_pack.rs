@@ -3,7 +3,7 @@ use calcite_java::uuid::{name_uuid_from_bytes, uuid_from_string, uuid_to_string}
 use calcite_nbt::Tag;
 
 use crate::game::component::{Decoding, decode, encode};
-use crate::json_nbt::json_to_tag;
+use calcite_nbt::json_to_tag;
 use crate::log;
 
 const SHA1_LENGTH: usize = 40;

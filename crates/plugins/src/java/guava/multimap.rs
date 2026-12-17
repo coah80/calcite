@@ -1,0 +1,192 @@
+use crate::vm::{Data,Execution,Fault,Member,Result,Value};
+use super::arg;
+
+pub(super) fn supported(kind:&str)->bool {
+    matches!(kind,"Multimaps"|"Multimap"|"SetMultimap"|"ListMultimap"|"ImmutableMultimap"|"ImmutableListMultimap"
+        |"ImmutableSetMultimap"|"LinkedHashMultimap"|"HashMultimap"|"ArrayListMultimap"|"LinkedListMultimap")
+}
+
+fn unique(kind:&str)->bool {
+    matches!(kind,"SetMultimap"|"HashMultimap"|"LinkedHashMultimap"|"ImmutableSetMultimap")
+}
+
+pub(super) fn assignable(kind:&str,target:&str)->bool {
+    if !supported(kind)||kind=="Multimaps" { return false; }
+    match target {
+        "com/google/common/collect/Multimap" => true,
+        "com/google/common/collect/SetMultimap" => unique(kind),
+        "com/google/common/collect/ListMultimap" => !unique(kind),
+        "com/google/common/collect/ImmutableMultimap" => kind.starts_with("Immutable"),
+        _ => false,
+    }
+}
+
+impl Execution<'_> {
+    fn bucket(&mut self,table:Value,key:Value,insert:bool) -> Result<Value> {
+        let existing=self.pairs(table)?.iter().find(|(k,_)|self.equal(key,*k));
+        if let Some(&(_,values))=existing { return Ok(values); }
+        let class=self.vm.heap.class(table)?.trim_end_matches("$Builder");
+        let set=unique(class.rsplit('/').next().unwrap_or_default());
+        let immutable=self.field(table,"immutable").truth();
+        let ty=match (set,immutable) {
+            (true,true)=>"com/google/common/collect/ImmutableSet",
+            (false,true)=>"com/google/common/collect/ImmutableList",
+            (true,false)=>"java/util/LinkedHashSet",
+            (false,false)=>"java/util/ArrayList",
+        };
+        let supplier=self.field(table,"supplier");
+        let values=if supplier!=Value::Null{self.virtual_call(supplier,"get","()Ljava/lang/Object;",&[])?}
+            else{self.allocate(ty,Data::Values(Vec::new()))?};
+        if immutable { self.put(values,"immutable",true.into())?; }
+        else if insert { self.map_put(table,key,values)?; }
+        Ok(values)
+    }
+
+    pub(crate) fn multi_add(&mut self,table:Value,key:Value,value:Value) -> Result<bool> {
+        let list=self.bucket(table,key,true)?;
+        let added=self.virtual_call(list,"add","(Ljava/lang/Object;)Z",&[value])?;
+        Ok(added.truth())
+    }
+
+    pub(crate) fn multi_pairs(&self, table:Value) -> Result<Vec<(Value,Value)>> {
+        let mut result=Vec::new();
+        for &(key,items) in self.pairs(table)? {
+            for &item in self.vm.heap.values(items)?.iter(){ result.push((key,item)); }
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn freeze_multi(&mut self,table:Value) -> Result<()> {
+        let set=unique(self.vm.heap.class(table)?.rsplit('/').next().unwrap_or_default());
+        let ty=if set { "com/google/common/collect/ImmutableSet" } else { "com/google/common/collect/ImmutableList" };
+        for (key,items) in self.pairs(table)?.to_vec() {
+            let immutable=self.guava_copy(ty,items,true)?;
+            self.map_put(table,key,immutable)?;
+        }
+        self.put(table,"immutable",true.into())
+    }
+
+    pub(crate) fn guava_multimap(&mut self,m:Member<'_>,this:Value,args:&[Value],kind:&str,builder:bool)->Result<Option<Value>> {
+        use Value::{Int,Null};
+        let first=||arg(args,0);
+        let second=||arg(args,1);
+        if kind=="Multimaps"{
+            if matches!(m.name,"synchronizedSetMultimap"|"synchronizedListMultimap"|"synchronizedMultimap"|"synchronizedSortedSetMultimap"){
+                return first().map(Some);
+            }
+            if matches!(m.name,"newSetMultimap"|"newListMultimap"|"newMultimap"){
+                if !self.pairs(first()?)?.is_empty(){return Err(Fault::new("java/lang/IllegalArgumentException","expected an empty backing map"));}
+                let ty=crate::vm::reference_type(m.result()).ok_or_else(||Fault::missing(&m))?;
+                let table=self.allocate(ty,Data::Map(Vec::new()))?;
+                self.put(table,"supplier",second()?)?;
+                return Ok(Some(table));
+            }
+            if !matches!(m.name,"asMap"|"asMapView"){return Ok(None);}
+            return self.virtual_call(first()?,"asMap","()Ljava/util/Map;",&[]).map(Some);
+        }
+        let immutable=self.field(this,"immutable").truth();
+        if immutable && matches!(m.name,"remove"|"removeAll"|"replaceValues"|"clear"|"put"|"putAll") {
+            return Err(Fault::new("java/lang/UnsupportedOperationException","immutable multimap"));
+        }
+        let result=match m.name {
+            "builder" => self.allocate(&format!("{}$Builder",m.class),Data::Map(Vec::new()))?,
+            "<init>" if builder=> { self.object_mut(this)?.data=Data::Map(Vec::new()); Null }
+            "build"|"buildOrThrow" if builder=>{
+                let ty=self.vm.heap.class(this)?.trim_end_matches("$Builder").to_owned();
+                let table=self.guava_copy(&ty,this,false)?;
+                self.freeze_multi(table)?;
+                table
+            }
+            "create"|"of"|"copyOf"|"inverse"=>{
+                let ty=if m.name=="inverse" {self.vm.heap.class(this)?}else{m.class}.to_owned();
+                let table=self.allocate(&ty,Data::Map(Vec::new()))?;
+                if m.name=="inverse" {
+                    for (key,v) in self.multi_pairs(this)? {self.multi_add(table,v,key)?;}
+                } else if m.name=="of" {
+                    for kv in args.chunks_exact(2) {self.multi_add(table,kv[0],kv[1])?;}
+                } else if let Some(&v @ Value::Ref(_))=args.first() {
+                    for (key,item) in self.multi_pairs(v)? {self.multi_add(table,key,item)?;}
+                }
+                if kind.starts_with("Immutable") { self.freeze_multi(table)?; }
+                table
+            }
+            "put"|"putAll"=>{
+                let mut changed=false;
+                if m.name=="putAll" && args.len()==1 {
+                    for (key,item) in self.multi_pairs(first()?)? {changed|=self.multi_add(this,key,item)?;}
+                } else if m.name=="putAll" {
+                    for item in self.iterable_items(second()?)? { changed|=self.multi_add(this,first()?,item)?; }
+                } else if args.len()==1 {
+                    let pair=first()?;
+                    changed=self.multi_add(this,self.field(pair,"key"),self.field(pair,"value"))?;
+                } else {changed=self.multi_add(this,first()?,second()?)?;}
+                if builder {this} else {changed.into()}
+            }
+            "get"=>self.bucket(this,first()?,true)?,
+            "remove" | "containsEntry" => {
+                let values=self.bucket(this,first()?,false)?;
+                let op=if m.name=="remove" {"remove"} else {"contains"};
+                self.virtual_call(values,op,"(Ljava/lang/Object;)Z",&[second()?])?
+            }
+            "removeAll"=>{
+                let values=self.bucket(this,first()?,false)?;
+                let copy=self.guava_copy(&self.vm.heap.class(values)?.to_owned(),values,false)?;
+                self.vm.heap.values_mut(values)?.clear();
+                copy
+            }
+            "clear"=>{ self.pairs_mut(this)?.clear();Null }
+            "containsKey"=>{
+                let key=first()?;
+                self.pairs(this)?.iter().any(|&(k,v)|self.equal(k,key)&&self.vm.heap.values(v).is_ok_and(|a|!a.is_empty())).into()
+            }
+            "containsValue"=>{
+                let item=first()?;
+                self.multi_pairs(this)?.iter().any(|&(_,v)|self.equal(item,v)).into()
+            }
+            "size"|"isEmpty"=>{
+                let n=self.pairs(this)?.iter().try_fold(0usize,|n,(_,v)|self.vm.heap.values(*v).map(|a|a.len()+n))?;
+                if m.name=="isEmpty" {(n==0).into()}else{Int(n as i32)}
+            }
+            "asMap"|"keySet"=>{
+                let pairs=self.pairs(this)?.iter().copied().filter(|&(_,v)|self.vm.heap.values(v).is_ok_and(|a|!a.is_empty())).collect::<Vec<_>>();
+                let view=if m.name=="asMap" {
+                    let ty=if immutable {"com/google/common/collect/ImmutableMap"}else{"java/util/LinkedHashMap"};
+                    self.allocate(ty,Data::Map(pairs))?
+                } else {
+                    let ty=if immutable {"com/google/common/collect/ImmutableSet"}else{"java/util/LinkedHashSet"};
+                    self.allocate(ty,Data::Values(pairs.into_iter().map(|p|p.0).collect()))?
+                };
+                if immutable {self.put(view,"immutable",true.into())?;}
+                view
+            }
+            "entries"|"values"|"keys"=>{
+                let mut items=Vec::new();
+                for (k,v) in self.multi_pairs(this)? {
+                    items.push(match m.name {
+                        "entries"=>self.entry(k,v)?,
+                        "keys"=>k,
+                        _=>v,
+                    });
+                }
+                let set=m.name=="entries" && unique(kind);
+                let ty=match (set,immutable) {
+                    (true,true)=>"com/google/common/collect/ImmutableSet",
+                    (false,true)=>"com/google/common/collect/ImmutableList",
+                    (true,false)=>"java/util/LinkedHashSet",
+                    (false,false)=>"java/util/ArrayList",
+                };
+                let view=self.allocate(ty,Data::Values(items))?;
+                if immutable {self.put(view,"immutable",true.into())?;}
+                view
+            }
+            "forEach"=>{
+                for (k,v) in self.multi_pairs(this)? {
+                    self.virtual_call(first()?,"accept","(Ljava/lang/Object;Ljava/lang/Object;)V",&[k,v])?;
+                }
+                Null
+            }
+            _=>return Ok(None),
+        };
+        Ok(Some(result))
+    }
+}

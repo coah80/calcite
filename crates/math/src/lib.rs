@@ -4,19 +4,19 @@ mod fdlibm;
 pub use extremes::{JavaFloat, java_clamp, java_max, java_min};
 
 pub fn log(x: f64) -> f64 {
-    core_math::log(x)
+    pxfm::f_log(x)
 }
 
 pub fn pow(x: f64, y: f64) -> f64 {
-    core_math::pow(x, y)
+    pxfm::f_pow(x, y)
 }
 
 pub fn sin(x: f64) -> f64 {
-    core_math::sin(x)
+    pxfm::f_sin(x)
 }
 
 pub fn cos(x: f64) -> f64 {
-    core_math::cos(x)
+    pxfm::f_cos(x)
 }
 
 pub fn atan2(y: f64, x: f64) -> f64 {

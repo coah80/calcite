@@ -1,0 +1,202 @@
+mod alias;
+mod completion;
+pub(super) mod tab;
+mod registry;
+
+use super::{CONSOLE, PLAYER, REMOTE};
+use crate::java::arg;
+use crate::manifest::{strings, text};
+use crate::vm::{Data, Execution, Fault, Member, Result, Value};
+use crate::{Plugins, Sender, Server};
+
+pub(crate) const FORMATTED: &str = "org/bukkit/command/FormattedCommandAlias";
+pub(crate) const PLUGIN_COMMAND: &str = "org/bukkit/command/PluginCommand";
+const PLUGINS: [&str;4] = ["plugins","pl","bukkit:plugins","bukkit:pl"];
+const EXECUTE: &str = "(Lorg/bukkit/command/CommandSender;Lorg/bukkit/command/Command;Ljava/lang/String;[Ljava/lang/String;)Z";
+
+#[derive(Clone, Copy)]
+pub(super) struct Command {
+    pub owner: usize,
+    pub object: Value,
+}
+
+impl Plugins {
+    pub fn command(&mut self, server: &mut dyn Server, sender: Sender, line: &str) -> bool {
+        let changed = self.command_event(server, sender, line);
+        let line = match &changed {
+            crate::Change::Cancel => return true,
+            crate::Change::Replace(replacement) => replacement.as_str(),
+            crate::Change::Keep => line,
+        };
+        let Some(label) = line.split_whitespace().next() else { return false };
+        let key = label.to_ascii_lowercase();
+        if matches!(key.as_str(),"help"|"bukkit:help"|"?"|"bukkit:?")
+            && self.command_help(server,sender,line){return true;}
+        if PLUGINS.contains(&key.as_str()) {
+            if self.permission(server, sender, "bukkit.command.plugins") {
+                let plugins = self.enabled().map(|(name, _)| name).collect::<Vec<_>>();
+                server.send(sender, &format!("Plugins ({}): {}", plugins.len(), plugins.join(", ")));
+            } else {
+                server.send(sender, "You do not have permission to use this command.");
+            }
+            return true;
+        }
+        let Some(cmd) = self.bindings.commands.get(&key).copied() else {
+            if matches!(changed, crate::Change::Replace(_)) {
+                server.dispatch(sender, line);
+                return true;
+            }
+            return false;
+        };
+        if self.attempt(Some(server), cmd.owner, &format!("/{label}"), |exec| {
+            exec.run_command(sender, line, cmd)
+        }).is_none() {
+            server.send(sender, &format!("Plugin command /{label} failed. See the server log for details."));
+        }
+        true
+    }
+
+}
+
+impl Execution<'_> {
+    pub(crate) fn register_commands(&mut self) -> Result<()> {
+        let declarations = self.vm.plugins[self.owner].info.metadata["commands"].as_object().cloned();
+        for (label, declaration) in declarations.into_iter().flatten() {
+            let command = self.allocate(PLUGIN_COMMAND, Data::Text(label.clone()))?;
+            let instance = self.vm.plugins[self.owner].instance;
+            self.put(command, "executor", instance)?;
+            self.put(command, "plugin", instance)?;
+            for field in ["usage", "description", "permission", "permission-message"] {
+                if let Some(s) = text(&declaration[field]) {
+                    let value = self.string(s)?;
+                    self.put(command, field, value)?;
+                }
+            }
+            let aliases = strings(&declaration["aliases"]);
+            let values = aliases.iter().map(|s| self.string(s)).collect::<Result<Vec<_>>>()?;
+            let list = self.list(values)?;
+            self.put(command, "aliases", list)?;
+            self.bind(command, &label, &aliases)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn sender(&mut self, from: Sender) -> Result<Value> {
+        match from {
+            Sender::Console => self.named(CONSOLE, "CONSOLE"),
+            Sender::Remote => self.named(REMOTE, "Rcon"),
+            Sender::Player(id) => {
+                if let Some(&object) = self.vm.bindings.senders.get(&id) {
+                    return Ok(object);
+                }
+                let value = self.allocate(PLAYER, Data::Id(id))?;
+                self.vm.bindings.senders.insert(id, value);
+                Ok(value)
+            }
+        }
+    }
+
+    pub(crate) fn as_sender(&self, value: Value) -> Option<Sender> {
+        Some(match self.vm.heap.class(value).ok()? {
+            CONSOLE => Sender::Console,
+            REMOTE => Sender::Remote,
+            PLAYER|super::proxy::players::V_PLAYER|super::proxy::players::B_PLAYER => Sender::Player(self.id(value).ok()?),
+            super::proxy::players::V_CONSOLE|super::proxy::players::B_CONSOLE=>{
+                let base=self.field(value,"sender");
+                if self.vm.heap.class(base).ok()==Some(REMOTE){Sender::Remote}else{Sender::Console}
+            }
+            _ => return None,
+        })
+    }
+
+    pub(super) fn dispatch_command(&mut self, from: Sender, line: &str) -> Result<bool> {
+        let key = line.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
+        if let Some(cmd) = self.vm.bindings.commands.get(&key).copied() {
+            self.as_plugin(cmd.owner,|exec|exec.run_command(from,line,cmd)).map(|_|true)
+        } else {
+            Ok(self.server_mut()?.dispatch(from, line))
+        }
+    }
+
+    pub(super) fn can_execute(&mut self,object:Value,from:Sender)->Result<bool>{
+        if self.field(object,"proxy")!=Value::Null{
+            let label=self.text(self.field(object,"commandLabel"))?.to_owned();
+            return self.proxy_permission(object,from,&label,"");
+        }
+        if self.field(object,"dynamic").truth(){
+            let sender=self.sender(from)?;
+            if let Some(result)=self.override_call(object,"testPermissionSilent","(Lorg/bukkit/command/CommandSender;)Z",&[sender])?{
+                return Ok(result.truth());
+            }
+        }
+        self.has_command_permission(object,from)
+    }
+
+    fn run_command(&mut self, from: Sender, line: &str, command: Command) -> Result<()> {
+        let mut words = line.split_whitespace();
+        let label = words.next().ok_or_else(|| Fault::invalid("empty command"))?;
+        let object = command.object;
+        let proxy=self.field(object,"proxy")!=Value::Null;
+        let rest=line.trim_start()[label.len()..].trim_start();
+        let allowed=if proxy{self.proxy_permission(object,from,label,rest)?}else{self.can_execute(object,from)?};
+        if !allowed {
+            let message = self.text(self.field(object, "permission-message"))
+                .unwrap_or("You do not have permission to use this command.").to_owned();
+            self.server_mut()?.send(from, &message);
+            return Ok(());
+        }
+        if proxy{return self.proxy_execute(object,from,label,rest);}
+        let executor = self.field(object, "executor");
+        let sender = self.sender(from)?;
+        if self.run_paper_command(object,label,sender,line)? { return Ok(()); }
+        let name = self.string(label)?;
+        let args = self.strings_array(words)?;
+        let handled=if self.field(object,"dynamic").truth(){
+            self.virtual_call(object,"execute","(Lorg/bukkit/command/CommandSender;Ljava/lang/String;[Ljava/lang/String;)Z",&[sender,name,args])?
+        }else{self.virtual_call(executor, "onCommand", EXECUTE, &[sender, object, name, args])?};
+        if !handled.truth() && let Ok(usage) = self.text(self.field(object, "usage")) {
+            let usage = usage.replace("<command>", label);
+            self.server_mut()?.send(from, &usage);
+        }
+        Ok(())
+    }
+
+    pub(super) fn command_api(
+        &mut self, m: Member<'_>, this: Value, args: &[Value], plugin: bool, server: bool,
+    ) -> Result<Option<Value>> {
+        use Value::{Int, Null};
+        let first = || arg(args, 0);
+        if let Some(value)=self.command_map(m,this,args,server)?{return Ok(Some(value));}
+        let result = match m.name {
+            "getCommand" | "getPluginCommand" if plugin || server => {
+                let mut name = self.text(first()?)?.to_ascii_lowercase();
+                if plugin { name = format!("{}:{name}", self.vm.plugins[self.module(this)].info.name.to_ascii_lowercase()); }
+                self.vm.bindings.commands.get(&name).map_or(Null, |cmd| cmd.object)
+            }
+            _ => {
+                let Some(sender) = self.as_sender(this) else { return Ok(None) };
+                match m.name {
+                    "getName" | "getDisplayName" | "getPlayerListName" | "name" | "displayName" | "playerListName"
+                        if args.is_empty() => {
+                        let name = match sender {
+                            Sender::Player(id) => self.session_name(this,id)?,
+                            _ => self.text(this)?.to_owned(),
+                        };
+                        if m.name.starts_with("get") { self.string(name)? }
+                        else { self.component(crate::Message::literal(&name))? }
+                    }
+                    "getPing" => Int(self.server()?.ping(self.id(this)?)),
+                    "isOp" => self.vm.is_operator(self.server()?, sender).into(),
+                    "updateCommands"=>{
+                        if let Sender::Player(id)=sender{self.vm.bindings.command_updates.insert(id);}
+                        Null
+                    }
+                    "performCommand" => self.dispatch_command(sender, &self.text(first()?)?.to_owned())?.into(),
+                    "getProtocolVersion" => Int(self.vm.environment.protocol),
+                    _ => return Ok(None),
+                }
+            }
+        };
+        Ok(Some(result))
+    }
+}

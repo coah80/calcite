@@ -1,7 +1,7 @@
 mod breed;
 mod camel;
 mod camel_view;
-mod chest;
+pub(super) mod chest;
 mod coat;
 mod eating;
 mod foals;

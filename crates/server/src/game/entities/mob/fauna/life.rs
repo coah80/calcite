@@ -69,7 +69,7 @@ fn scute_particles(position: [f64; 3]) -> Effect {
     }
     let [x, y, z] = position;
     let at = [x, y + CRACK_LIFT, z];
-    let packet = play::level_particles(&Particles { particle: &bytes, override_limiter: false, position: at, spread: CRACK_SPREAD, speed: CRACK_SPEED, count: CRACK_COUNT, always_show: false });
+    let packet = play::level_particles(&Particles { particle: &bytes, override_limiter: false, position: at, spread: CRACK_SPREAD, speed: [CRACK_SPEED; 3], randomization: 0, count: CRACK_COUNT, always_show: false });
     Effect::Nearby(packet, at)
 }
 

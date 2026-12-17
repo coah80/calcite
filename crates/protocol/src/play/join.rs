@@ -8,10 +8,14 @@ use crate::writer::{EncodeError, PacketWriter};
 
 const MAX_NAME: usize = 16;
 const ALL_PLAYER_INFO_ACTIONS: u8 = 0xff;
-const INITIALIZE_CHAT: u8 = 0x02;
-const UPDATE_GAME_MODE: u8 = 0x04;
-const UPDATE_LATENCY: u8 = 0x10;
-const UPDATE_HAT: u8 = 0x80;
+pub const ADD_PLAYER: u8 = 0x01;
+pub const UPDATE_LISTED: u8 = 0x08;
+pub const INITIALIZE_CHAT: u8 = 0x02;
+pub const UPDATE_GAME_MODE: u8 = 0x04;
+pub const UPDATE_LATENCY: u8 = 0x10;
+pub const UPDATE_DISPLAY_NAME: u8 = 0x20;
+pub const UPDATE_LIST_ORDER: u8 = 0x40;
+pub const UPDATE_HAT: u8 = 0x80;
 const HAT_PART: u8 = 0x40;
 
 pub struct SpawnInfo<'a> {
@@ -119,21 +123,19 @@ pub struct Position {
     pub relatives: i32,
 }
 
-pub fn commands(tree: &[u8]) -> Vec<u8> {
-    PacketWriter::new(clientbound::COMMANDS)
-        .bytes(tree)
-        .finish()
+pub fn player_position(teleport_id: i32, position: &Position) -> Vec<u8> {
+    player_position_with_motion(teleport_id,position,[0.0;3])
 }
 
-pub fn player_position(teleport_id: i32, position: &Position) -> Vec<u8> {
+pub fn player_position_with_motion(teleport_id:i32,position:&Position,motion:[f64;3])->Vec<u8>{
     PacketWriter::new(clientbound::PLAYER_POSITION)
         .varint(teleport_id)
         .f64(position.x)
         .f64(position.y)
         .f64(position.z)
-        .f64(0.0)
-        .f64(0.0)
-        .f64(0.0)
+        .f64(motion[0])
+        .f64(motion[1])
+        .f64(motion[2])
         .f32(position.yaw)
         .f32(position.pitch)
         .i32(position.relatives)
@@ -156,26 +158,64 @@ pub struct PlayerEntry<'a> {
     pub chat_session: Option<&'a ChatSession>,
     pub game_type: i32,
     pub latency: i32,
+    pub display_name: Option<&'a calcite_nbt::Tag>,
+    pub list_order: i32,
     pub skin_parts: u8,
 }
 
 pub fn player_info_add(entries: &[PlayerEntry]) -> Result<Vec<u8>, EncodeError> {
+    player_info_update(ALL_PLAYER_INFO_ACTIONS, entries.iter().map(|entry| (entry, true)))
+}
+
+pub fn player_info_update<'a, 'b: 'a>(
+    actions: u8, entries: impl ExactSizeIterator<Item = (&'a PlayerEntry<'b>, bool)>,
+) -> Result<Vec<u8>, EncodeError> {
     let mut packet = PacketWriter::new(clientbound::PLAYER_INFO_UPDATE);
-    packet
-        .u8(ALL_PLAYER_INFO_ACTIONS)
-        .varint(entries.len() as i32);
-    for entry in entries {
-        packet.uuid(entry.id).utf(entry.name, MAX_NAME)?;
-        write_properties(&mut packet, entry.properties)?;
-        write_nullable_session(&mut packet, entry.chat_session);
-        packet
-            .varint(entry.game_type)
-            .bool(true)
-            .varint(entry.latency)
-            .bool(false)
-            .varint(0)
-            .bool(shows_hat(entry.skin_parts));
+    packet.u8(actions).varint(entries.len() as i32);
+    for (entry, listed) in entries {
+        packet.uuid(entry.id);
+        if actions & ADD_PLAYER != 0 {
+            packet.utf(entry.name, MAX_NAME)?;
+            write_properties(&mut packet, entry.properties)?;
+        }
+        if actions & INITIALIZE_CHAT != 0 { write_nullable_session(&mut packet, entry.chat_session); }
+        if actions & UPDATE_GAME_MODE != 0 { packet.varint(entry.game_type); }
+        if actions & UPDATE_LISTED != 0 { packet.bool(listed); }
+        if actions & UPDATE_LATENCY != 0 { packet.varint(entry.latency); }
+        list_fields(&mut packet, actions, entry.display_name, entry.list_order)?;
+        if actions & UPDATE_HAT != 0 { packet.bool(shows_hat(entry.skin_parts)); }
     }
+    Ok(packet.finish())
+}
+
+fn list_fields(packet: &mut PacketWriter, actions: u8, name: Option<&calcite_nbt::Tag>, order: i32) -> Result<(), EncodeError> {
+    if actions & UPDATE_DISPLAY_NAME != 0 {
+        packet.bool(name.is_some());
+        if let Some(name) = name { packet.checked_nbt(name)?; }
+    }
+    if actions & UPDATE_LIST_ORDER != 0 { packet.varint(order); }
+    Ok(())
+}
+
+pub fn player_info_list(id: u128, name: Option<&calcite_nbt::Tag>, order: i32) -> Result<Vec<u8>, EncodeError> {
+    let mut packet = PacketWriter::new(clientbound::PLAYER_INFO_UPDATE);
+    packet.u8(UPDATE_DISPLAY_NAME | UPDATE_LIST_ORDER).varint(1).uuid(id);
+    list_fields(&mut packet, UPDATE_DISPLAY_NAME | UPDATE_LIST_ORDER, name, order)?;
+    Ok(packet.finish())
+}
+
+pub fn custom_chat_completions(action: i32, entries: &[&str]) -> Result<Vec<u8>, EncodeError> {
+    let mut packet = PacketWriter::new(clientbound::CUSTOM_CHAT_COMPLETIONS);
+    packet.varint(action).varint(entries.len() as i32);
+    for entry in entries {
+        packet.utf(entry, MAX_STRING)?;
+    }
+    Ok(packet.finish())
+}
+
+pub fn tab_list(header: &calcite_nbt::Tag, footer: &calcite_nbt::Tag) -> Result<Vec<u8>, EncodeError> {
+    let mut packet = PacketWriter::new(clientbound::TAB_LIST);
+    packet.checked_nbt(header)?.checked_nbt(footer)?;
     Ok(packet.finish())
 }
 

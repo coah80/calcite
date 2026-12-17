@@ -15,7 +15,6 @@ mod gametest_main;
 mod gametest_server;
 mod gui;
 mod java_regex;
-mod json_nbt;
 mod log;
 mod log_file;
 mod management;

@@ -59,16 +59,31 @@ impl Movement {
         [yaw, pitch]: [f32; 2],
         relatives: Relatives,
     ) {
+        self.plugin_teleport=false;
+        self.teleport_with_motion(commands,[x,y,z],[0.0;3],[yaw,pitch],relatives);
+    }
+
+    pub(in crate::game::play) fn teleport_with_motion(
+        &mut self,
+        commands:&Outbox,
+        [x,y,z]:[f64;3],
+        motion:[f64;3],
+        [yaw,pitch]:[f32;2],
+        relatives:Relatives,
+    ){
         self.awaiting_teleport_time = self.tick_count;
         self.awaiting_teleport = self.awaiting_teleport.wrapping_add(1);
         if self.awaiting_teleport == i32::MAX {
             self.awaiting_teleport = 0;
         }
         self.body.teleport_from(self.known_movement(), [x, y, z], [yaw, pitch], relatives);
+        for (delta,value) in self.body.delta.iter_mut().zip(motion) {
+            *delta+=value;
+        }
         self.awaiting_position = Some(self.body.position);
         send(
             commands,
-            play::player_position(
+            play::player_position_with_motion(
                 self.awaiting_teleport,
                 &Position {
                     x,
@@ -78,6 +93,7 @@ impl Movement {
                     pitch,
                     relatives: relatives.bits(),
                 },
+                motion,
             ),
         );
     }

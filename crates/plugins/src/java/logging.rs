@@ -1,0 +1,251 @@
+use crate::vm::{Data,Execution,Fault,Member,Result,Value};
+use crate::Log;
+use super::arg;
+
+const LOGGER:&str="java/util/logging/Logger";
+const RECORD:&str="java/util/logging/LogRecord";
+const LEVEL:&str="java/util/logging/Level";
+
+fn severity(name:&str)->i32{
+    match name{
+        "OFF"=>i32::MAX,
+        "SEVERE"|"ERROR"=>1000,
+        "WARNING"|"WARN"=>900,
+        "INFO"=>800,
+        "CONFIG"=>700,
+        "FINE"=>500,
+        "FINER"=>400,
+        "FINEST"=>300,
+        _=>i32::MIN,
+    }
+}
+
+impl Execution<'_>{
+    fn record_level(&self,record:Value)->Log{
+        match severity(self.text(self.field(record,"Level")).unwrap_or("INFO")){
+            1000.. =>Log::Error,
+            900.. =>Log::Warn,
+            _=>Log::Info,
+        }
+    }
+
+    fn logger_parent(&mut self,logger:Value)->Result<Value>{
+        if let Some(parent)=self.object(logger)?.get("Parent"){return Ok(parent);}
+        let mut name=self.text(logger).or_else(|_|self.text(self.field(logger,"name"))).unwrap_or("global");
+        if name.is_empty(){return Ok(Value::Null);}
+        while let Some((prefix,_))=name.rsplit_once('.'){
+            if let Some(&parent)=self.vm.heap.constants.get(&(LOGGER.into(),prefix.into())){return Ok(parent);}
+            name=prefix;
+        }
+        self.named(LOGGER,"")
+    }
+
+    fn log_filter(&mut self,source:Value,record:Value)->Result<bool>{
+        let filter=self.field(source,"Filter");
+        Ok(filter==Value::Null||self.virtual_call(filter,"isLoggable","(Ljava/util/logging/LogRecord;)Z",&[record])?.truth())
+    }
+
+    fn publish_record(&mut self,mut logger:Value,record:Value,level:Log,text:&str)->Result<()>{
+        if !self.log_filter(logger,record)?{return Ok(());}
+        for _ in 0..32{
+            let handlers=self.field(logger,"handlers");
+            if handlers!=Value::Null{
+                for handler in self.vm.heap.values(handlers)?.to_vec(){
+                    self.virtual_call(handler,"publish","(Ljava/util/logging/LogRecord;)V",&[record])?;
+                }
+            }
+            if self.field(logger,"UseParentHandlers")==Value::Int(0){return Ok(());}
+            logger=self.logger_parent(logger)?;
+            if logger==Value::Null{
+                self.log(level,text);
+                return Ok(());
+            }
+        }
+        Err(Fault::invalid("logger parent cycle"))
+    }
+
+    pub(super) fn log_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        use Value::Null;
+        let first=||arg(args,0);
+        let value=match (m.class,m.name){
+            (LEVEL,"getName"|"getLocalizedName"|"toString")=>self.string(self.text(this)?.to_owned())?,
+            (LEVEL,"intValue")=>Value::Int(severity(self.text(this)?)),
+            (LEVEL,"parse")=>self.named(LEVEL,&self.text(first()?)?.to_owned())?,
+            (RECORD,"<init>")=>{
+                self.put(this,"Level",first()?)?;
+                self.put(this,"Message",arg(args,1)?)?;
+                Null
+            }
+            ("java/util/logging/FileHandler","<init>") if matches!(m.descriptor,"(Ljava/lang/String;Z)V"|"(Ljava/lang/String;)V")=>{
+                let name=self.text(first()?)?.replace("%g","0").replace("%u","0").replace("%%","%");
+                let path=self.string(name)?;
+                let stream=self.new_object("java/io/FileOutputStream")?;
+                self.virtual_call(stream,"<init>","(Ljava/lang/String;Z)V",&[path,args.get(1).copied().unwrap_or(false.into())])?;
+                let level=self.named(LEVEL,"ALL")?;
+                self.put(this,"OutputStream",stream)?;
+                self.put(this,"Level",level)?;
+                Null
+            }
+            ("java/util/logging/StreamHandler"|"java/util/logging/ConsoleHandler"|"java/util/logging/Handler","<init>")=>{
+                if let Some(&stream)=args.first(){self.put(this,"OutputStream",stream)?;}
+                if let Some(&formatter)=args.get(1){self.put(this,"Formatter",formatter)?;}
+                let level=self.named(LEVEL,if m.class.ends_with("ConsoleHandler"){"INFO"}else{"ALL"})?;
+                self.put(this,"Level",level)?;
+                Null
+            }
+            ("java/util/logging/SimpleFormatter"|"java/util/logging/Formatter","<init>")=>Null,
+            (_,"format"|"formatMessage")=>{
+                let text=self.describe(self.field(first()?,"Message"),"")?;
+                self.string(if m.name=="format"{format!("{text}\n")}else{text})?
+            }
+            (_,"close"|"flush")=>{
+                let stream=self.field(this,"OutputStream");
+                if stream!=Null{
+                    self.virtual_call(stream,m.name,"()V",&[])?;
+                    if m.name=="close"{self.put(this,"OutputStream",Null)?;}
+                }
+                Null
+            }
+            (_,"isLoggable"|"publish")=>{
+                let record=first()?;
+                let allowed=severity(self.text(self.field(record,"Level")).unwrap_or("INFO"))
+                    >=severity(self.text(self.field(this,"Level")).unwrap_or("ALL"))
+                    &&self.log_filter(this,record)?;
+                if m.name=="isLoggable"{allowed.into()}
+                else{
+                    if allowed{
+                        let formatter=self.field(this,"Formatter");
+                        let msg=if formatter==Null{self.field(record,"Message")}else{
+                            self.virtual_call(formatter,"format","(Ljava/util/logging/LogRecord;)Ljava/lang/String;",&[record])?
+                        };
+                        let text=self.describe(msg,"")?;
+                        let stream=self.field(this,"OutputStream");
+                        if stream!=Null{
+                            self.stream_write(stream,text.as_bytes())?;
+                            if self.vm.heap.class(this)?=="java/util/logging/FileHandler"{self.stream_flush(stream)?;}
+                        }
+                        else if m.class.ends_with("ConsoleHandler"){self.log(self.record_level(record),&text);}
+                    }
+                    Null
+                }
+            }
+            (_,name) if name.starts_with("get")||name.starts_with("set")=>{
+                let property=&name[3..];
+                if !matches!(property,"Encoding"|"Filter"|"Level"|"Formatter"|"OutputStream"|"Thrown"|"ResourceBundle"|"ResourceBundleName"|"Message"|"LoggerName"|"Parameters"|"Millis"|"SourceClassName"|"SourceMethodName"|"ErrorManager"){return Ok(None);}
+                if name.starts_with("set"){self.put(this,property,first()?)?;Null}
+                else{self.object(this)?.get(property).unwrap_or_else(||Value::zero(m.result()))}
+            }
+            _=>return Ok(None)
+        };
+        Ok(Some(value))
+    }
+
+    pub(super) fn logger(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
+        use Value::Null;
+        let level = match m.name {
+            "getGlobal"=>return self.named(LOGGER,"global").map(Some),
+            "getAnonymousLogger"=>return self.new_object(LOGGER).map(Some),
+            "addHandler"|"removeHandler"|"getHandlers"=>{
+                let handlers=self.field(this,"handlers");
+                let mut values=if handlers==Null{Vec::new()}else{self.vm.heap.values(handlers)?.to_vec()};
+                if m.name=="getHandlers"{return self.allocate("[Ljava/util/logging/Handler;",Data::Values(values)).map(Some);}
+                let handler=arg(args,0)?;
+                if m.name=="addHandler"{
+                    if handler==Null{return Err(Fault::null());}
+                    values.push(handler);
+                }else if let Some(index)=values.iter().position(|&v|v==handler){values.remove(index);}
+                let next=self.allocate("[Ljava/util/logging/Handler;",Data::Values(values))?;
+                self.put(this,"handlers",next)?;
+                return Ok(Some(Null));
+            }
+            "log" if m.descriptor.starts_with("(Ljava/util/logging/LogRecord;")=>{
+                let record=arg(args,0)?;
+                let text=self.describe(self.field(record,"Message"),"")?;
+                let level=self.record_level(record);
+                self.publish_record(this,record,level,&text)?;
+                return Ok(Some(Null));
+            }
+            "<init>" => {
+                let name=if m.class=="org/bukkit/plugin/PluginLogger" {
+                    let owner=self.module(arg(args,0)?);
+                    self.string(self.vm.plugins[owner].info.name.clone())?
+                }else{arg(args,0)?};
+                self.put(this,"name",name)?;
+                return Ok(Some(Value::Null));
+            }
+            "setFilter" | "setParent" | "setUseParentHandlers" | "setLevel" => {
+                self.put(this, &m.name[3..], arg(args, 0)?)?;
+                return Ok(Some(Value::Null));
+            }
+            "getUseParentHandlers" if self.field(this,"UseParentHandlers")==Null=>return Ok(Some(true.into())),
+            "getParent"=>return self.logger_parent(this).map(Some),
+            "getFilter" | "getUseParentHandlers" | "getLevel" => return Ok(Some(self.field(this, &m.name[3..]))),
+            "getName" if self.field(this, "name") != Value::Null => return Ok(Some(self.field(this, "name"))),
+            "getLogger"|"logger"=>{
+                let name=if let Some(&arg)=args.first(){self.text(arg)?.to_owned()}else{self.vm.plugins[self.principal].info.name.clone()};
+                return self.named(m.class,&name).map(Some)
+            }
+            "getName" => return self.string(self.text(this)?.to_owned()).map(Some),
+            "getResourceBundleName" | "getResourceBundle" => return Ok(Some(Value::Null)),
+            "isDebugEnabled" | "isTraceEnabled" => return Ok(Some(false.into())),
+            "isInfoEnabled" | "isWarnEnabled" | "isErrorEnabled" | "isLoggable" => return Ok(Some(true.into())),
+            "warning" | "warn" => Log::Warn,
+            "severe" | "error" => Log::Error,
+            "throwing"|"entering"|"exiting"|"config"|"print" | "println" | "info" | "fine" | "finer" | "finest" | "debug" | "trace" => Log::Info,
+            "log" => match self.text(arg(args, 0)?)? {
+                "WARNING" => Log::Warn,
+                "SEVERE" | "ERROR" => Log::Error,
+                _ => Log::Info,
+            },
+            _ => return Ok(None),
+        };
+        let mut parts = args.iter().skip(usize::from(m.name == "log"));
+        let mut text = match parts.next() {
+            Some(&v) if self.vm.heap.class(v).is_ok_and(|name| name.ends_with("/Supplier")) => {
+                let value = self.virtual_call(v, "get", "()Ljava/lang/Object;", &[])?;
+                self.describe(value, "")?
+            }
+            Some(&v) => self.describe(v, "")?,
+            None => String::new(),
+        };
+        let mut parameters=parts.copied().collect::<Vec<_>>();
+        if m.arguments().last()==Some("[Ljava/lang/Object;")&&let Some(&last)=parameters.last()
+            &&let Ok(items)=self.vm.heap.values(last){
+            parameters.pop();
+            parameters.extend(items.iter().copied());
+        }
+        for (index,&arg) in parameters.iter().enumerate() {
+            if text.len()>32768{break;}
+            if self.is_instance(arg,"java/lang/Throwable")?{
+                let mut error=arg;
+                for _ in 0..8{
+                    if let Ok(trace)=self.text(self.field(error,"stack")){
+                        text.push('\n');
+                        text.push_str(trace);
+                    }else if let Ok(obj)=self.object(error){
+                        text.push_str(&format!("\n{}: {}",obj.class,obj.string().unwrap_or_default()));
+                    }
+                    let cause=self.field(error,"cause");
+                    if cause==Null||cause==error||text.len()>32768{break;}
+                    error=cause;
+                }
+            } else {
+                let value=self.describe(arg,"")?;
+                if m.name=="log"{text=text.replace(&format!("{{{index}}}"),&value);}
+                else{text=text.replacen("{}",&value,1);}
+            }
+        }
+        if self.field(this,"handlers")!=Null||self.field(this,"Parent")!=Null||self.field(this,"Filter")!=Null {
+            let record=self.new_object(RECORD)?;
+            let severity=self.named(LEVEL,match level{Log::Error=>"SEVERE",Log::Warn=>"WARNING",Log::Info=>"INFO"})?;
+            self.put(record,"Level",severity)?;
+            let message=self.string(text.clone())?;
+            self.put(record,"Message",message)?;
+            if let Some(&last)=args.last()&&self.is_instance(last,"java/lang/Throwable")?{
+                self.put(record,"Thrown",last)?;
+            }
+            self.publish_record(this,record,level,&text)?;
+        }else if self.field(this,"UseParentHandlers")!=Value::Int(0){self.log(level,&text);}
+        Ok(Some(Value::Null))
+    }
+}

@@ -1,0 +1,50 @@
+use super::{Execution,Member,Result,Value,IN_ADAPTER,OUT_ADAPTER,ADAPTER,HANDLER,INBOUND,OUTBOUND,DUPLEX,arg};
+
+pub(super) const BYTES_IN:&str="io/netty/handler/codec/ByteToMessageDecoder";
+pub(super) const BYTES_OUT:&str="io/netty/handler/codec/MessageToByteEncoder";
+pub(super) const MESSAGE_IN:&str="io/netty/handler/codec/MessageToMessageDecoder";
+pub(super) const MESSAGE_OUT:&str="io/netty/handler/codec/MessageToMessageEncoder";
+const CODEC_EXCEPTION:&str="io/netty/handler/codec/CodecException";
+const ENCODER_EXCEPTION:&str="io/netty/handler/codec/EncoderException";
+const DECODER_EXCEPTION:&str="io/netty/handler/codec/DecoderException";
+pub(super) fn exception(class:&str)->bool{
+    matches!(class,CODEC_EXCEPTION|ENCODER_EXCEPTION|DECODER_EXCEPTION|"io/netty/handler/codec/CorruptedFrameException"|"io/netty/handler/codec/TooLongFrameException")
+}
+pub(super) const BOTH:&str="io/netty/handler/codec/MessageToMessageCodec";
+const MC_IN:&str="net/minecraft/network/PacketDecoder";
+const MC_OUT:&str="net/minecraft/network/PacketEncoder";
+
+pub(super) fn native(class:&str)->bool{
+    matches!(class,BYTES_IN|BYTES_OUT|MESSAGE_IN|MESSAGE_OUT|BOTH|MC_IN|MC_OUT)
+}
+
+pub(super) fn assignable(class:&str,target:&str)->bool{
+    match class{
+        _ if exception(class)=>matches!(target,"java/lang/RuntimeException"|CODEC_EXCEPTION)||target==DECODER_EXCEPTION&&class!=ENCODER_EXCEPTION&&class!=CODEC_EXCEPTION,
+        MC_IN|BYTES_IN|MESSAGE_IN=>matches!(target,HANDLER|INBOUND|ADAPTER|IN_ADAPTER)||class==MC_IN&&target==BYTES_IN,
+        MC_OUT|BYTES_OUT|MESSAGE_OUT=>matches!(target,HANDLER|OUTBOUND|ADAPTER|OUT_ADAPTER)||class==MC_OUT&&target==BYTES_OUT,
+        BOTH=>matches!(target,HANDLER|INBOUND|OUTBOUND|ADAPTER|IN_ADAPTER|DUPLEX),
+        _=>false
+    }
+}
+
+impl Execution<'_>{
+    pub(super) fn channel_codec_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        Ok(Some(match m.name{
+            "<init>"=>{
+                if let Some(&class)=args.first()&&self.vm.heap.class(class).ok()==Some("java/lang/Class"){
+                    self.put(this,"matcher",class)?;
+                }
+                Value::Null
+            }
+            "handlerAdded"|"handlerRemoved"=>Value::Null,
+            "exceptionCaught"=>return Err(self.throwable(arg(args,1)?)?),
+            "acceptInboundMessage"|"acceptOutboundMessage"=>{
+                let class=self.field(this,"matcher");
+                (class==Value::Null||self.is_instance(arg(args,0)?,&self.text(class)?.to_owned())?).into()
+            }
+            "isSharable"=>false.into(),
+            _=>return Ok(None)
+        }))
+    }
+}

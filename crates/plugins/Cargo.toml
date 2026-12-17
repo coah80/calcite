@@ -1,0 +1,53 @@
+[package]
+name = "calcite-plugins"
+description = "Rust interpreter and server bindings for Minecraft plugin jars"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+calcite-archive.workspace = true
+calcite-data.workspace = true
+calcite-datafix.workspace = true
+calcite-items.workspace = true
+calcite-database.workspace = true
+calcite-codec.workspace = true
+calcite-physics.workspace = true
+calcite-protocol.workspace = true
+calcite-random.workspace = true
+calcite-nbt.workspace = true
+calcite-snbt.workspace = true
+flate2.workspace = true
+bigdecimal.workspace = true
+image.workspace = true
+i_overlay.workspace = true
+calcite-http.workspace = true
+ureq.workspace = true
+percent-encoding.workspace = true
+ristretto_classfile.workspace = true
+glob.workspace = true
+icu_locale_core.workspace = true
+idna.workspace = true
+unicode-blocks.workspace = true
+unicode-general-category.workspace = true
+zip.workspace = true
+unicode-normalization.workspace = true
+serde-saphyr.workspace = true
+quick-xml.workspace = true
+serde.workspace = true
+smallvec = {workspace=true, features=["union"]}
+serde_json = { workspace = true, features = ["preserve_order"] }
+fancy-regex.workspace = true
+getrandom.workspace = true
+sha2.workspace = true
+p256.workspace = true
+crc32fast.workspace = true
+sha1.workspace = true
+md-5.workspace = true
+jiff.workspace = true
+calcite-java-core.workspace = true
+calcite-java.workspace = true
+calcite-brigadier.workspace = true
+
+[lints]
+workspace = true

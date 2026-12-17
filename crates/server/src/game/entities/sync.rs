@@ -45,11 +45,9 @@ impl Subject for Entity {
         })
     }
 
-    fn take_dirty_attributes(&mut self) -> Option<Vec<u8>> {
-        match &mut self.behavior {
-            Behavior::Mob(mob) => mob.living.attributes.take_dirty(self.id),
-            _ => None,
-        }
+    fn take_dirty_attributes(&mut self) -> Option<crate::game::tracking::DirtyAttributes> {
+        let Behavior::Mob(mob) = &mut self.behavior else { return None; };
+        mob.living.attributes.take_dirty(self.id, None)
     }
 
     fn clear_needs_sync(&mut self) {

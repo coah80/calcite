@@ -37,6 +37,7 @@ mod chunk_packet;
 mod chunk_reads;
 pub mod recall;
 mod chunk_slots;
+mod plugin_data;
 pub mod clip;
 pub mod fire;
 pub mod containers;
@@ -232,6 +233,7 @@ pub enum ChunkState<'a> {
 
 pub struct Level {
     pub name: String,
+    pub plugin_data: plugin_data::WorldData,
     reporter: ChunkReporter,
     pub dimension_type: &'static DimensionType,
     pub type_id: Option<i32>,
@@ -311,6 +313,7 @@ pub struct LoadedEntities {
 }
 
 pub struct World {
+    pub plugin_deaths:bool,
     pub dir: PathBuf,
     pub data: LevelData,
     pub rules: GameRules,
@@ -444,7 +447,7 @@ impl World {
                 chunk_map.mark_tickets_dirty();
             }
             saved_tickets.push(level_tickets.unwrap_or_default());
-            levels.push(Level::new(LevelSetup {
+            let mut level=Level::new(LevelSetup {
                 name: dimension.name.clone(),
                 dimension_type,
                 type_id: match &dimension.dimension_type {
@@ -466,7 +469,9 @@ impl World {
                 reporter: reporter.for_dimension(&dimension.name),
                 dragon_fight,
                 raids,
-            }));
+            });
+            level.plugin_data=plugin_data::WorldData::read(&level_data);
+            levels.push(level);
         }
         let threads = match loader_threads {
             0 => std::thread::available_parallelism()
@@ -488,6 +493,7 @@ impl World {
         let io = ChunkIo::start(files, workers.sender(), performance).map_err(|error| format!("Failed to start the chunk IO: {error}"))?;
         let data_spawn = data.spawn.clone();
         let mut world = World {
+            plugin_deaths:false,
             sensor_range: sensor_range::SensorRange::default(),
             dir: dir.to_path_buf(),
             data,
@@ -628,12 +634,25 @@ pub struct LevelSetup {
 }
 
 impl Level {
+    pub fn is_flat(&self) -> bool {
+        matches!(self.generator, Generator::Flat(_))
+    }
+
+    pub fn noise_settings_name(&self) -> Option<&'static str> {
+        self.generator.worldgen()?.noise_settings_name()
+    }
+
+    pub fn generates_structures(&self) -> bool {
+        self.generator.worldgen().is_some_and(|worldgen| worldgen.generates_structures())
+    }
+
     pub fn new(setup: LevelSetup) -> Level {
         let can_have_weather = setup.weather.can_have_weather;
         let mut random = LevelRandom::new(LegacyRandom::new(unique_seed()));
         let dragon_fight = setup.dragon_fight.map(|fight| fight.with_bar(&mut random));
         Level {
             name: setup.name,
+            plugin_data: plugin_data::WorldData::default(),
             reporter: setup.reporter,
             dimension_type: setup.dimension_type,
             type_id: setup.type_id,

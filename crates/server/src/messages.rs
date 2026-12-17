@@ -66,6 +66,7 @@ pub struct Fallback {
 
 pub enum Command {
     Send(Vec<u8>),
+    Filtered{inbound:bool,packet:Vec<u8>},
     SendOr(Vec<u8>, Fallback),
     Skip(&'static str, Option<Vec<u8>>),
     SendShared(Arc<SharedPacket>),
@@ -98,14 +99,23 @@ impl SharedPacket {
 const AVERAGE_WEIGHT: f32 = 0.75;
 pub const EXCEEDED_RATE: &str = "disconnect.exceeded_packet_rate";
 
-#[derive(Default)]
 pub struct Link {
+    pub channel: Arc<calcite_plugins::PacketChannel>,
     closed: std::sync::Mutex<Option<Component>>,
     received: std::sync::atomic::AtomicU32,
     average: std::sync::atomic::AtomicU32,
 }
 
 impl Link {
+    pub fn new(id: ConnectionId, local: SocketAddr, remote: SocketAddr,outbox:Outbox) -> Self {
+        Self {
+            channel: Arc::new(calcite_plugins::PacketChannel::new(id,local,remote,move |inbound,packet|outbox.send(Command::Filtered{inbound,packet}).is_ok())),
+            closed: Default::default(),
+            received: Default::default(),
+            average: Default::default(),
+        }
+    }
+
     pub fn count_received(&self) {
         self.received.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
@@ -132,12 +142,16 @@ impl Link {
 }
 
 pub enum Event {
+    Channel(Box<crate::connection::PacketRequest>),
+    ChannelClosed(Arc<calcite_plugins::PacketChannel>),
+    Status(Box<crate::status::StatusRequest>),
     LoginStarted {
         id: ConnectionId,
         address: SocketAddr,
         commands: Outbox,
         link: Arc<Link>,
         transferred: bool,
+        hostname: Box<str>,
     },
     Hello {
         id: ConnectionId,

@@ -1,0 +1,190 @@
+use crate::java::arg;
+use crate::vm::{Execution,Fault,Member,Result,Value,reference_type};
+use super::super::keys::IDENTIFIER;
+
+pub(crate) const CRAFT_REGISTRY:&str="org/bukkit/craftbukkit/CraftRegistry";
+pub(in crate::api) const BUILTIN:&str="net/minecraft/core/registries/BuiltInRegistries";
+pub(in crate::api) const REGISTRY:&str="net/minecraft/core/Registry";
+pub(in crate::api) const DEFAULTED:&str="net/minecraft/core/DefaultedRegistry";
+pub(in crate::api) const ACCESS:&str="net/minecraft/core/RegistryAccess";
+pub(in crate::api) const FROZEN:&str="net/minecraft/core/RegistryAccess$Frozen";
+pub(in crate::api) const PROVIDER:&str="net/minecraft/core/HolderLookup$Provider";
+pub(in crate::api) const LOOKUP:&str="net/minecraft/core/HolderLookup$RegistryLookup";
+pub(in crate::api) const HOLDER_LOOKUP:&str="net/minecraft/core/HolderLookup";
+pub(in crate::api) const REGISTRIES:&str="net/minecraft/core/registries/Registries";
+pub(in crate::api) const RESOURCE_KEY:&str="net/minecraft/resources/ResourceKey";
+pub(in crate::api) const GAME_EVENT:&str="net/minecraft/world/level/gameevent/GameEvent";
+pub(in crate::api) const ATTRIBUTES:&str="net/minecraft/world/entity/ai/attributes/Attributes";
+pub(in crate::api) const ENTITY_TYPES:&str="net/minecraft/world/entity/EntityTypes";
+pub(in crate::api) const ENTITY_TYPE:&str="net/minecraft/world/entity/EntityType";
+pub(in crate::api) const HOLDER:&str="net/minecraft/core/Holder";
+pub(in crate::api) const REFERENCE:&str="net/minecraft/core/Holder$Reference";
+pub(in crate::api) const ITEM:&str="net/minecraft/world/item/Item";
+
+pub(in crate::api) fn native(class:&str)->bool{
+    matches!(class,CRAFT_REGISTRY|BUILTIN|REGISTRY|DEFAULTED|ITEM|ENTITY_TYPE|ENTITY_TYPES|ATTRIBUTES|GAME_EVENT|HOLDER|REFERENCE|IDENTIFIER|REGISTRIES|ACCESS|FROZEN|PROVIDER|LOOKUP|HOLDER_LOOKUP|RESOURCE_KEY)
+}
+
+fn entry_class(registry:&str)->Option<&'static str>{
+    Some(match registry{
+        "minecraft:item"=>ITEM,
+        "minecraft:command_argument_type"=>crate::api::brigadier::registry::ARGUMENT,
+        "minecraft:block"=>super::blocks::BLOCK,
+        "minecraft:entity_type"=>ENTITY_TYPE,
+        "minecraft:game_event"=>GAME_EVENT,
+        "minecraft:mob_effect"=>super::super::potions::MOB_EFFECT,
+        "minecraft:sound_event"=>"net/minecraft/sounds/SoundEvent",
+        "minecraft:attribute"=>"net/minecraft/world/entity/ai/attributes/Attribute",
+        "minecraft:particle_type"=>"net/minecraft/core/particles/ParticleType",
+        "minecraft:villager_type"=>"net/minecraft/world/entity/npc/villager/VillagerType",
+        "minecraft:villager_profession"=>"net/minecraft/world/entity/npc/villager/VillagerProfession",
+        _=>return None,
+    })
+}
+
+impl Execution<'_>{
+    fn resource_key(&mut self,registry:&str,id:&str)->Result<Value>{
+        let key=self.named(RESOURCE_KEY,&format!("ResourceKey[{registry} / {id}]"))?;
+        if self.field(key,"id")==Value::Null{
+            let id=self.named(IDENTIFIER,id)?;
+            let registry=self.named(IDENTIFIER,registry)?;
+            self.put(key,"id",id)?;
+            self.put(key,"registry",registry)?;
+        }
+        Ok(key)
+    }
+
+    pub(in crate::api) fn resource_key_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        let id=|vm:&Self,key|vm.field(key,"id");
+        Ok(Some(match m.name{
+            "identifier"|"location"=>id(self,this),
+            "registry"=>self.field(this,"registry"),
+            "registryKey"=>self.resource_key("minecraft:root",&self.text(self.field(this,"registry"))?.to_owned())?,
+            "isFor"=>(self.field(this,"registry")==id(self,arg(args,0)?)).into(),
+            "createRegistryKey"=>self.resource_key("minecraft:root",&self.text(arg(args,0)?)?.to_owned())?,
+            "create"=>{
+                let registry=self.text(id(self,arg(args,0)?))?.to_owned();
+                self.resource_key(&registry,&self.text(arg(args,1)?)?.to_owned())?
+            }
+            _=>return Ok(None)
+        }))
+    }
+
+    pub(in crate::api) fn registry_lookup(&mut self,m:Member<'_>,args:&[Value])->Result<Option<Value>>{
+        if !matches!(m.name,"lookup"|"lookupOrThrow"|"registry"|"registryOrThrow"){return Ok(None);}
+        let id=self.text(self.field(arg(args,0)?,"id"))?.to_owned();
+        let absent=(self.vm.environment.registry)(&id).is_empty();
+        let value=if absent{Value::Null}else{self.named(REGISTRY,&id)?};
+        if m.name.ends_with("OrThrow"){
+            if absent{return Err(Fault::new("java/lang/IllegalStateException",format!("Missing registry {id}")));}
+            Ok(Some(value))
+        }else{self.boxed("java/util/Optional",value).map(Some)}
+    }
+
+    pub(in crate::api) fn named_holder(&mut self,registry:&str,key:&str,value:Value)->Result<Value>{
+        let holder=self.named(REFERENCE,&format!("{registry}/{key}"))?;
+        let resource=self.resource_key(registry,key)?;
+        self.put(holder,"key",resource)?;
+        self.put(holder,"value",value)?;
+        Ok(holder)
+    }
+
+    pub(in crate::api) fn built_in_registry(&mut self,field:Member<'_>)->Result<Value>{
+        let id=format!("minecraft:{}",field.name.to_ascii_lowercase());
+        let class=reference_type(field.descriptor).unwrap_or(REGISTRY);
+        if field.class==BUILTIN&&matches!(field.name,"REGISTRY"|"WRITABLE_REGISTRY"){return self.named(REGISTRY,"minecraft:root");}
+        if field.class==GAME_EVENT&&matches!(class,HOLDER|REFERENCE)&&calcite_data::GameEvent::from_name(&id).is_some(){
+            let value=self.named(GAME_EVENT,&id)?;
+            return self.named_holder("minecraft:game_event",&id,value);
+        }
+        if field.class==ATTRIBUTES&&matches!(class,HOLDER|REFERENCE)&&(self.vm.environment.entry_id)("minecraft:attribute",&id).is_some(){
+            return self.attribute_holder(&id);
+        }
+        if matches!(field.class,ENTITY_TYPES|ENTITY_TYPE)&&class==ENTITY_TYPE&&
+            (self.vm.environment.entry_id)("minecraft:entity_type",&id).is_some(){
+            return self.named(class,&id);
+        }
+        if field.class==REGISTRIES&&class==RESOURCE_KEY&&!(self.vm.environment.registry)(&id).is_empty(){
+            return self.resource_key("minecraft:root",&id);
+        }
+        if !matches!(class,REGISTRY|DEFAULTED)||(self.vm.environment.registry)(&id).is_empty(){
+            return Err(Fault::new("java/lang/NoSuchFieldError",field.to_string()));
+        }
+        self.named(class,&id)
+    }
+
+    pub(in crate::api) fn holder_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        let key = self.field(this,"key");
+        let value = match m.name {
+            "value" => self.field(this,"value"),
+            "key" => key,
+            "unwrapKey" => self.boxed("java/util/Optional",key)?,
+            "isBound" => (self.field(this,"value") != Value::Null).into(),
+            "is" if args.len()==1 && self.vm.heap.class(args[0]).ok()==Some(RESOURCE_KEY) => (args[0]==key).into(),
+            "is" if args.len()==1 && self.vm.heap.class(args[0]).ok()==Some(IDENTIFIER) => self.equal(args[0],self.field(key,"id")).into(),
+            _=>return Ok(None),
+        };
+        Ok(Some(value))
+    }
+
+    pub(in crate::api) fn game_registry_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        let first=||arg(args,0);
+        let registry=self.text(this)?.to_owned();
+        let keys=(self.vm.environment.registry)(&registry);
+        let lookup=self.vm.environment.entry_id;
+        let key_id=|vm:&Self,value|if vm.vm.heap.class(value).ok()==Some(RESOURCE_KEY){
+            if vm.text(vm.field(value,"registry")).ok()==Some(&registry){vm.field(value,"id")}else{Value::Null}
+        }else{value};
+        let lookup_key=|vm:&Self,value|vm.text(key_id(vm,value)).ok().and_then(|key|lookup(&registry,key));
+        let result=match m.name{
+            "getValue"|"get"|"getOptional"|"getOrThrow"|"getValueOrThrow" if registry=="minecraft:root"=>{
+                let key=self.text(key_id(self,first()?))?.to_owned();
+                let mut value=if (self.vm.environment.registry)(&key).is_empty(){Value::Null}else{self.named(REGISTRY,&key)?};
+                if matches!(m.name,"get"|"getOrThrow")&&value!=Value::Null{value=self.named_holder(&registry,&key,value)?;}
+                if m.name.ends_with("OrThrow")&&value==Value::Null{return Err(Fault::new("java/lang/IllegalStateException","Missing registry"));}
+                if matches!(m.name,"getOptional"|"get"){self.boxed("java/util/Optional",value)?}else{value}
+            }
+            "size"=>Value::Int(keys.len() as i32),
+            "key"=>self.resource_key("minecraft:root",&registry)?,
+            "listElementIds"|"registryKeySet"=>{
+                let ids=keys.iter().map(|key|self.resource_key(&registry,key)).collect::<Result<_>>()?;
+                if m.name=="listElementIds"{self.registry_elements("stream",ids)?}
+                else{let set=self.set(ids)?;self.put(set,"immutable",true.into())?;set}
+            }
+            "keySet"=>{
+                let names=keys.iter().map(|key|self.named(IDENTIFIER,key)).collect::<Result<_>>()?;
+                let set=self.set(names)?;
+                self.put(set,"immutable",true.into())?;
+                set
+            }
+            "containsKey"=>lookup_key(self,first()?).is_some().into(),
+            "getKey"|"getId"=>{
+                let value=first()?;
+                let id=self.text(value).ok().and_then(|key|lookup(&registry,key));
+                if m.name=="getId"{Value::Int(id.map_or(-1,|v|v as i32))}
+                else if let Some(key)=id.and_then(|i|keys.get(i as usize)){self.named(IDENTIFIER,key)?}
+                else{Value::Null}
+            }
+            "get"|"getOrThrow"|"getValue"|"getOptional"|"byId"|"getValueOrThrow"=>{
+                let Some(class)=entry_class(&registry)else{return Ok(None)};
+                let index=if m.name=="byId"||m.descriptor.starts_with("(I)"){usize::try_from(first()?.int()?).ok()}
+                    else{lookup_key(self,first()?).map(|n|n as usize)};
+                let value=if let Some(key)=index.and_then(|i|keys.get(i)){
+                    let value = self.named(class,key)?;
+                    if matches!(m.name,"get"|"getOrThrow") {
+                        self.named_holder(&registry,key,value)?
+                    } else { value }
+                } else {Value::Null};
+                if m.name.ends_with("OrThrow")&&value==Value::Null{return Err(Fault::new("java/lang/IllegalStateException","Missing registry entry"));}
+                if matches!(m.name,"getOptional"|"get"){self.boxed("java/util/Optional",value)?}else{value}
+            }
+            "iterator"|"stream"=>{
+                let Some(class)=entry_class(&registry)else{return Ok(None)};
+                let values=keys.iter().map(|key|self.named(class,key)).collect::<Result<_>>()?;
+                self.registry_elements(m.name,values)?
+            }
+            _=>return Ok(None),
+        };
+        Ok(Some(result))
+    }
+}

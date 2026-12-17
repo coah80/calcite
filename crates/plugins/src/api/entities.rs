@@ -1,0 +1,200 @@
+mod types;
+mod spawn;
+pub(crate) use types::EntityTypes;
+
+use super::{PLAYER, worlds::WORLD};
+use crate::java::arg;
+use crate::vm::{Data, Execution, Member, Result, Value};
+use crate::{Entity, Sender};
+
+const ENTITY: &str = "org/bukkit/entity/Entity";
+pub(super) const MOB: &str = "org/bukkit/entity/Mob";
+pub(super) const ENTITY_TYPE: &str = "org/bukkit/entity/EntityType";
+
+pub(super) fn is_entity(class: &str) -> bool {
+    matches!(class, ENTITY | MOB | PLAYER)
+}
+
+impl Execution<'_> {
+    fn entity_object(&mut self, entity: Entity) -> Result<Value> {
+        if entity.kind == "minecraft:player" { return self.sender(Sender::Player(entity.uuid)); }
+        if let Some(&value) = self.vm.heap.entities.get(&entity.uuid) { return Ok(value); }
+        let class = self.vm.classes.entities.entity_class(entity.kind)
+            .unwrap_or(if entity.living { MOB } else { ENTITY });
+        let value = self.vm.heap.allocate(self.owner,class,Data::Id(entity.uuid))?;
+        self.vm.heap.entities.insert(entity.uuid, value);
+        Ok(value)
+    }
+
+    pub(super) fn entity_handle(&mut self,this:Value)->Result<Value>{
+            if self.vm.heap.class(this)?==PLAYER{return self.native_player(this);}
+            let id=self.id(this)?;
+            let handle=self.field(this,"handle");
+            if handle!=Value::Null{return Ok(handle);}
+            let handle=self.allocate(super::packets::entity::ENTITY,Data::Id(id))?;
+            self.put(handle,"bukkitEntity",this)?;
+            self.put(this,"handle",handle)?;
+            Ok(handle)
+    }
+
+    pub(super) fn entity_value(&mut self, uuid: u128) -> Result<Value> {
+        if let Some(entity) = self.server()?.entity(uuid) { self.entity_object(entity) } else { Ok(Value::Null) }
+    }
+
+    fn tag_set(&mut self,tags:Vec<String>)->Result<Value>{
+        let tags=tags.into_iter().map(|s|self.string(s)).collect::<Result<_>>()?;
+        self.set(tags)
+    }
+
+    pub(super) fn discard_entity(&mut self,id:u128)->Result<()>{
+        if let Some(&object)=self.vm.heap.entities.get(&id)
+            &&let Some(entity)=self.server()?.entity(id){
+            let tags=self.tag_set(entity.tags)?;
+            let name=self.string(entity.name)?;
+            let ty=self.registry_entry(ENTITY_TYPE,entity.kind)?;
+            self.put(object,"lastTags",tags)?;
+            self.put(object,"lastId",Value::Int(entity.id))?;
+            self.put(object,"lastName",name)?;
+            self.put(object,"lastType",ty)?;
+        }
+        self.server_mut()?.remove_entity(id);
+        Ok(())
+    }
+
+    fn entity_list(&mut self, ids: &[u128], living: bool, filters: &[String]) -> Result<Value> {
+        let mut list = Vec::new();
+        for &id in ids {
+            self.charge(8)?;
+            if let Some(entity) = self.server()?.entity(id) && (!living || entity.living) {
+                let value = self.entity_object(entity)?;
+                if !filters.is_empty() {
+                    let mut matches = false;
+                    for class in filters { if self.is_instance(value,class)? { matches = true; break; } }
+                    if !matches { continue; }
+                }
+                list.push(value);
+            }
+        }
+        self.list(list)
+    }
+
+    pub(super) fn entities(&mut self, m: Member<'_>, this: Value, args: &[Value], server: bool) -> Result<Option<Value>> {
+        use Value::{Int, Null};
+        let first = || arg(args, 0);
+        let class = self.vm.heap.class(this).unwrap_or_default();
+        if class==WORLD&&matches!(m.name,"spawn"|"spawnEntity"|"dropItem"|"dropItemNaturally"){
+            return self.spawn_bukkit_entity(this,m,args).map(Some);
+        }
+        if matches!(m.name,"getExperience"|"setExperience"|"getItemStack"|"setItemStack")&&self.is_entity_class(class){
+            return self.dropped_entity(m,this,args);
+        }
+        if matches!(m.name, "getEntity") && (server || class == WORLD) {
+            let id = self.id(first()?)?;
+            if !server && self.server()?.location(id).map(|p| p.world) != Some(self.level_index(this)?) {
+                return Ok(Some(Null));
+            }
+            return self.entity_value(id).map(Some);
+        }
+        if class == WORLD && matches!(m.name, "getEntities" | "getLivingEntities" | "getEntitiesByClass" | "getEntitiesByClasses") {
+            let ids = self.server()?.entities(self.level_index(this)?);
+            let mut filters = Vec::new();
+            for &param in args {
+                if let Ok(classes) = self.vm.heap.values(param) {
+                    for &ty in classes.iter(){ filters.push(self.text(ty)?.to_owned()); }
+                } else { filters.push(self.text(param)?.to_owned()); }
+            }
+            return self.entity_list(&ids, m.name == "getLivingEntities", &filters).map(Some);
+        }
+        if !self.is_entity_class(class) || !matches!(m.name, "getEntityId" | "getType" | "isDead" | "isValid" | "getUniqueId"
+            | "getHandle" | "remove" | "getName" | "getVehicle" | "isInsideVehicle" | "getPassengers" | "getPassenger" | "isEmpty"
+            | "leaveVehicle" | "addPassenger" | "removePassenger" | "eject" | "getScoreboardTags" | "addScoreboardTag" | "removeScoreboardTag"
+            | "isGlowing" | "setGlowing" | "isInvisible" | "setInvisible"
+            | "getBoundingBox"|"getWidth"|"getHeight"|"getVelocity" | "setVelocity" | "getEyeHeight" | "getEyeLocation")
+        {
+            return Ok(None);
+        }
+        let id = self.id(this)?;
+        if m.name=="getHandle"{return self.entity_handle(this).map(Some);}
+        if m.name=="remove"{
+            self.discard_entity(id)?;
+            return Ok(Some(Null));
+        }
+        if m.name == "getUniqueId" { return self.uuid(id).map(Some); }
+        if class == PLAYER && m.name == "getName" { return Ok(None); }
+        let entity = self.server()?.entity(id);
+        let Some(entity) = entity else {
+            return Ok(match m.name {
+                "isValid" | "isInsideVehicle" => Some(false.into()),
+                "isDead" => Some(true.into()),
+                "getVehicle"|"getPassenger" => Some(Null),
+                "getPassengers"=>Some(self.list(Vec::new())?),
+                "isEmpty"=>Some(true.into()),
+                "getScoreboardTags"=>{
+                    let tags=self.field(this,"lastTags");
+                    Some(if tags==Null{self.set(Vec::new())?}else{tags})
+                }
+                "getEntityId"|"getName"|"getType"=>{
+                    let key=match m.name{"getEntityId"=>"lastId","getName"=>"lastName",_=>"lastType"};
+                    self.object(this)?.get(key)
+                }
+                _ => None,
+            });
+        };
+        let result = match m.name {
+            "isGlowing"=>entity.glowing.into(),
+            "isInvisible"=>entity.invisible.into(),
+            "setGlowing"|"setInvisible"=>{
+                let flag=if m.name=="setGlowing"{crate::EntityFlag::Glowing}else{crate::EntityFlag::Invisible};
+                self.server_mut()?.set_entity_flag(id,flag,first()?.truth());
+                Null
+            }
+            "getBoundingBox"=>self.bounding_box(entity.bounds)?,
+            "getWidth"=>Value::Double(entity.bounds.size_along(0)),
+            "getHeight"=>Value::Double(entity.bounds.size_along(1)),
+            "getType" => self.registry_entry(ENTITY_TYPE, entity.kind)?,
+            "getName" => self.string(entity.name)?,
+            "getEntityId" => Int(entity.id),
+            "isDead" => (!entity.alive).into(),
+            "isValid" => true.into(),
+            "isInsideVehicle" => entity.vehicle.is_some().into(),
+            "isEmpty" => entity.passengers.is_empty().into(),
+            "getVehicle" => if let Some(id) = entity.vehicle { self.entity_value(id)? } else { Null },
+            "getPassengers" => self.entity_list(&entity.passengers, false, &[])?,
+            "getPassenger" => if let Some(&id) = entity.passengers.first() { self.entity_value(id)? } else { Null },
+            "leaveVehicle" => self.server_mut()?.ride(id, None).into(),
+            "addPassenger" => {
+                let passenger = self.id(first()?)?;
+                self.server_mut()?.ride(passenger, Some(id)).into()
+            }
+            "removePassenger" => {
+                let passenger = self.id(first()?)?;
+                (entity.passengers.contains(&passenger) && self.server_mut()?.ride(passenger, None)).into()
+            }
+            "eject" => {
+                let mut removed = false;
+                for passenger in entity.passengers { removed |= self.server_mut()?.ride(passenger, None); }
+                removed.into()
+            }
+            "getScoreboardTags"=>self.tag_set(entity.tags)?,
+            "addScoreboardTag"|"removeScoreboardTag"=>{
+                let tag=self.text(first()?)?.to_owned();
+                self.server_mut()?.change_tag(id,&tag,m.name=="addScoreboardTag").into()
+            }
+            "getVelocity" => self.vector(entity.velocity)?,
+            "setVelocity" => {
+                let delta = self.coordinates(first()?)?;
+                if !delta.into_iter().all(f64::is_finite) { return Err(super::location::illegal("invalid velocity")); }
+                self.server_mut()?.set_velocity(id, delta);
+                Null
+            }
+            "getEyeHeight" => Value::Double(entity.eye_height),
+            "getEyeLocation" => {
+                let Some(mut loc) = self.server()?.location(id) else { return Ok(Some(Null)) };
+                loc.position[1] += entity.eye_height;
+                self.location_object(loc, None)?
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(result))
+    }
+}

@@ -19,7 +19,7 @@ const VANILLA_TITLE: &str = "dataPack.vanilla.name";
 const VANILLA_DESCRIPTION: &str = "dataPack.vanilla.description";
 const ZIP_SUFFIX: &str = ".zip";
 
-pub fn discover(folder: &Path, validator: &DirectoryValidator) -> BTreeMap<String, Pack> {
+pub fn discover(folder: &Path, validator: &DirectoryValidator, plugins: &[calcite_plugins::DataPack]) -> BTreeMap<String, Pack> {
     let mut found = BTreeMap::new();
     let vanilla = Pack {
         id: PACKS.vanilla_id.clone(),
@@ -44,6 +44,14 @@ pub fn discover(folder: &Path, validator: &DirectoryValidator) -> BTreeMap<Strin
                 position: Position::Top,
                 contents: Contents::BuiltIn(&feature.files),
             };
+            found.insert(pack.id.clone(), pack);
+        }
+    }
+    for plugin in plugins {
+        if let Some(metadata) = metadata::read(&plugin.id, Some(&plugin.metadata)) {
+            let pack = world_pack(plugin.id.clone(), plugin.id.clone(), metadata, |overlays| {
+                Contents::Zip { file: plugin.path.clone(), prefix: plugin.prefix.clone(), overlays }
+            });
             found.insert(pack.id.clone(), pack);
         }
     }
@@ -114,7 +122,7 @@ fn discover_folder(folder: &Path, validator: &DirectoryValidator, found: &mut BT
                     continue;
                 };
                 if let Some(metadata) = metadata::read(&id, text.as_deref()) {
-                    let pack = world_pack(id, name, metadata, |overlays| Contents::Zip { file: path, overlays });
+                    let pack = world_pack(id, name, metadata, |overlays| Contents::Zip { file: path, prefix: String::new(), overlays });
                     found.insert(pack.id.clone(), pack);
                 }
             }

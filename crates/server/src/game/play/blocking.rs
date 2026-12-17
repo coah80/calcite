@@ -89,17 +89,30 @@ impl PlayListener {
         }
     }
 
-    pub(super) fn apply_item_blocking(&mut self, source: &DamageSource, damage: f32, arena: &mut Arena) -> Option<Blocked> {
+    fn blocking_item(&self,source:&DamageSource)->Option<(ItemStack,f64)>{
         let stack = self.item_blocking_with()?;
         let blocking = stack.attack_blocking()?;
         if blocking.bypassed_by(source.kind as u32) || source.direct.as_ref().is_some_and(|direct| direct.pierces) {
             return None;
         }
         let angle = angle_to(source.source_position(), self.movement.body.position, self.movement.body.head);
+        Some((stack,angle))
+    }
+
+    pub(super) fn preview_blocking(&self,source:&DamageSource,damage:f32)->Option<f32>{
+        let (stack,angle)=self.blocking_item(source)?;
+        stack.attack_blocking()?.blocked_damage(source.kind as u32,damage,angle)
+    }
+
+    pub(super) fn apply_item_blocking(&mut self, source: &DamageSource, damage: f32, input:&super::HitInput, arena: &mut Arena) -> Option<Blocked> {
+        let (stack,angle)=self.blocking_item(source)?;
+        let blocking=stack.attack_blocking()?;
         if damage <= 0.0 {
             return zero_damage_blocked(source, &blocking, angle).map(|sound| Blocked { amount: 0.0, sound, broke: false });
         }
-        let amount = blocking.blocked_damage(source.kind as u32, damage, angle);
+        let amount = blocking.blocked_damage(source.kind as u32, damage, angle).map(|blocked|{
+            input.adjust_reduction(calcite_plugins::DamageModifier::Blocking,damage,blocked)
+        }).filter(|&amount|amount>0.);
         let broke = self.hurt_blocking_item(&stack, &blocking, amount.unwrap_or(0.0), arena);
         let amount = amount?;
         match rebound(source, damage, amount) {
@@ -128,7 +141,7 @@ impl PlayListener {
     }
 
     pub(in crate::game) fn blocks_with_item(&mut self, source: &DamageSource, damage: f32, arena: &mut Arena) -> bool {
-        self.apply_item_blocking(source, damage, arena).is_some()
+        self.apply_item_blocking(source,damage,&super::HitInput::Vanilla(damage),arena).is_some()
     }
 
     fn hurt_blocking_item(&mut self, stack: &ItemStack, blocking: &BlocksAttacks, amount: f32, arena: &mut Arena) -> bool {

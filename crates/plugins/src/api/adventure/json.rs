@@ -1,0 +1,158 @@
+use calcite_nbt::json_to_tag;
+use crate::java::arg;
+use crate::vm::{Data,Execution,Fault,Member,Result,Value};
+use crate::{Message,Style};
+
+const B_TEXT:&str="net/md_5/bungee/api/chat/TextComponent";
+const BASE:&str="net/md_5/bungee/api/chat/BaseComponent";
+const B_CLICK:&str="net/md_5/bungee/api/chat/ClickEvent";
+const SERIALIZER:&str="net/md_5/bungee/chat/ComponentSerializer";
+const GSON:&str="net/kyori/adventure/text/serializer/gson/GsonComponentSerializer";
+const JSON:&str="net/kyori/adventure/text/serializer/json/JSONComponentSerializer";
+
+pub(in crate::api) fn native(class:&str)->bool{
+    matches!(class,B_TEXT|BASE|B_CLICK|SERIALIZER|GSON|JSON)
+}
+
+impl Execution<'_>{
+    pub(in crate::api) fn join_messages(&mut self,args:&[Value])->Result<Message>{
+        let mut message=Message::default();
+        for item in self.resolver_inputs(args){
+            message.append(&self.message(item)?,&Style::default());
+        }
+        Ok(message)
+    }
+
+    fn component_data(&mut self,input:Value)->Result<serde_json::Value>{
+        let text=self.text(input)?;
+        let data=serde_json::from_str(text).map_err(|e|Fault::new("com/google/gson/JsonParseException",e.to_string()))?;
+        self.charge(text.len())?;
+        Ok(data)
+    }
+
+    pub(in crate::api) fn component_codec(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        use Value::Null;
+        let first=||arg(args,0);
+        let result=match (m.class,m.name){
+            (GSON,"gson"|"colorDownsamplingGson")|(JSON,"json")=>self.named(m.class,m.name)?,
+            (GSON,"serializeToTree")=>{
+                let message=self.message(first()?)?;
+                let json=self.string(message.json())?;
+                let data=self.component_data(json)?;
+                self.json_element(data,0)?
+            }
+            (GSON,"deserializeFromTree")=>{
+                let data=self.encode_data(first()?)?;
+                self.component(Message::from_tag(&json_to_tag(&data)))?
+            }
+            (GSON|JSON,"serialize")|(SERIALIZER,"toString")=>{
+                let message=self.join_messages(args)?;
+                self.string(message.json())?
+            }
+            (GSON|JSON,"deserialize")|(SERIALIZER,"parse"|"deserialize")=>{
+                let data=self.component_data(first()?)?;
+                if m.result().starts_with('['){
+                    let values=if let Some(items)=data.as_array(){items.as_slice()}else{std::slice::from_ref(&data)};
+                    let mut components=Vec::with_capacity(values.len());
+                    for value in values{
+                        let message=Message::from_tag(&json_to_tag(value));
+                        components.push(self.allocate(B_TEXT,Data::Rich(Box::new(message)))?);
+                    }
+                    self.allocate("[Lnet/md_5/bungee/api/chat/BaseComponent;",Data::Values(components))?
+                }else{
+                    let message=Message::from_tag(&json_to_tag(&data));
+                    if m.class==SERIALIZER{self.allocate(B_TEXT,Data::Rich(Box::new(message)))?}else{self.component(message)?}
+                }
+            }
+            (BASE|B_TEXT,"<init>"|"setText"|"addExtra")=>{
+                let mut message=if m.name=="addExtra"{self.message(this)?}else{Message::default()};
+                if !args.is_empty(){
+                    let input=self.join_messages(args)?;
+                    message.append(&input,&Style::default());
+                }
+                self.vm.heap.reserve(message.size())?;
+                self.object_mut(this)?.data=Data::Rich(Box::new(message));
+                Null
+            }
+            (B_TEXT,"fromArray"|"fromLegacy"|"fromLegacyText")=>{
+                let message=if m.name=="fromArray"{self.join_messages(args)?}else{Message::legacy(self.text(first()?)?,'§')};
+                let value=self.allocate(B_TEXT,Data::Rich(Box::new(message)))?;
+                if m.result().starts_with('['){
+                    self.allocate("[Lnet/md_5/bungee/api/chat/BaseComponent;",Data::Values(vec![value]))?
+                }else{value}
+            }
+            (B_TEXT|BASE,"getText"|"toPlainText"|"toLegacyText")=>{
+                let message=if this==Null{self.join_messages(args)?}else{self.message(this)?};
+                if m.name=="toLegacyText"{self.string(message.serialize_legacy('§',true,true))?}else{self.string(message.text())?}
+            }
+            (B_TEXT|BASE,"duplicate")=>self.copy_object(this,B_TEXT)?,
+            (B_CLICK,"<init>")=>{
+                self.put(this,"action",first()?)?;
+                self.put(this,"value",arg(args,1)?)?;
+                Null
+            }
+            (B_CLICK,"getAction"|"getValue")=>self.field(this,if m.name=="getAction"{"action"}else{"value"}),
+            (B_TEXT|BASE,"setClickEvent")=>{
+                let event=first()?;
+                let click=if event==Null{None}else{
+                    let action=self.text(self.field(self.field(event,"action"),"name"))?.to_ascii_lowercase();
+                    Some((action,self.text(self.field(event,"value"))?.to_owned()))
+                };
+                let mut message=self.message(this)?;
+                message.style(|s|s.click=click.clone());
+                self.object_mut(this)?.data=Data::Rich(Box::new(message));
+                Null
+            }
+            (B_TEXT|BASE,name) if let Some(value)=self.bungee_style(name,this,args)?=>value,
+            _=>return Ok(None)
+        };
+        Ok(Some(result))
+    }
+
+    fn bungee_style(&mut self,name:&str,this:Value,args:&[Value])->Result<Option<Value>>{
+        let decoration=|key:&str|match key{
+            "Bold"=>Some("bold"),"Italic"=>Some("italic"),"Underlined"=>Some("underlined"),
+            "Strikethrough"=>Some("strikethrough"),"Obfuscated"=>Some("obfuscated"),_=>None
+        };
+        let mut message=self.message(this)?;
+        let style=message.appearance();
+        let value=if let Some(key)=name.strip_prefix("set").and_then(decoration){
+            let state=arg(args,0)?;
+            let state=if state==Value::Null{None}else{Some(self.field(state,"value").truth())};
+            message.style(|s|match state{Some(on)=>{s.decorate(key,on);},None=>s.unset_decoration(key)});
+            None
+        }else if let Some(key)=name.strip_prefix("is").map(|n|n.trim_end_matches("Raw")).and_then(decoration){
+            let state=style.decoration(key);
+            return Ok(Some(if name.ends_with("Raw"){
+                match state{Some(on)=>self.boxed("java/lang/Boolean",on.into())?,None=>Value::Null}
+            }else{state.unwrap_or(false).into()}));
+        }else{
+            match name{
+                "setColor"=>{
+                    let color=arg(args,0)?;
+                    let color=if color==Value::Null{None}else{Some(self.text(self.field(color,"name"))?.to_owned())};
+                    message.style(|s|s.color=color.clone());
+                    None
+                }
+                "getColor"|"getColorRaw"=>return Ok(Some(match style.color{
+                    Some(color)=>self.bungee_color(&color)?,
+                    None if name=="getColorRaw"=>Value::Null,
+                    None=>self.bungee_color("white")?,
+                })),
+                "setInsertion"|"setFont"=>{
+                    let input=arg(args,0)?;
+                    let text=if input==Value::Null{None}else{Some(self.text(input)?.to_owned())};
+                    message.style(|s|if name=="setFont"{s.font=text.clone()}else{s.insertion=text.clone()});
+                    None
+                }
+                "getInsertion"|"getFont"=>{
+                    let text=if name=="getFont"{style.font}else{style.insertion};
+                    return Ok(Some(match text{Some(text)=>self.string(text)?,None=>Value::Null}));
+                }
+                _=>return Ok(None)
+            }
+        };
+        self.object_mut(this)?.data=Data::Rich(Box::new(message));
+        Ok(Some(value.unwrap_or(Value::Null)))
+    }
+}

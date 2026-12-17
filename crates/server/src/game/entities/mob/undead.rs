@@ -193,7 +193,7 @@ impl BlockRemoverView for MobCtx<'_> {
         }
         let at = [f64::from(x) + 0.5, f64::from(y) + CRUMB_LIFT, f64::from(z) + 0.5];
         let spread = spread.map(|axis| axis as f32);
-        let packet = play::level_particles(&Particles { particle: &bytes, override_limiter: false, position: at, spread, speed: CRUMB_SPEED, count: CRUMB_COUNT, always_show: false });
+        let packet = play::level_particles(&Particles { particle: &bytes, override_limiter: false, position: at, spread, speed: [CRUMB_SPEED; 3], randomization: 0, count: CRUMB_COUNT, always_show: false });
         self.effects.push(Effect::Nearby(packet, at));
     }
 

@@ -1,16 +1,7 @@
 use std::io;
 use std::sync::OnceLock;
 
-#[derive(Clone, Copy, Debug)]
-pub struct Stored {
-    pub offset: u64,
-    pub length: u32,
-    pub deflated: bool,
-}
-
-pub trait GameJar: Send + Sync {
-    fn read(&self, stored: Stored) -> io::Result<Vec<u8>>;
-}
+pub use calcite_archive::{GameJar, Stored};
 
 #[derive(Debug)]
 pub struct PackFile {
@@ -38,6 +29,7 @@ pub struct FeaturePack {
 pub struct GameFiles {
     pub vanilla: Vec<PackFile>,
     pub features: Vec<FeaturePack>,
+    pub classes: Vec<(Box<str>,Stored)>,
     pub structures: Vec<(&'static str, Stored)>,
     pub translations: Vec<(&'static str, &'static str)>,
     pub jar: Box<dyn GameJar>,
@@ -61,10 +53,20 @@ pub fn feature_packs() -> &'static [FeaturePack] {
     &game_files().features
 }
 
+pub fn vanilla_class(name:&str)->Option<Stored>{
+    let classes=&GAME_FILES.get()?.classes;
+    let index=classes.binary_search_by(|entry|entry.0.as_ref().cmp(name)).ok()?;
+    Some(classes[index].1)
+}
+
+pub fn read_game_entry(entry:Stored)->io::Result<Vec<u8>>{
+    game_files().jar.read(entry)
+}
+
 pub fn vanilla_structure(id: &str) -> Option<io::Result<Vec<u8>>> {
     let files = game_files();
     let index = files.structures.binary_search_by(|(known, _)| (*known).cmp(id)).ok()?;
-    Some(files.jar.read(files.structures[index].1))
+    Some(read_game_entry(files.structures[index].1))
 }
 
 pub fn vanilla_structure_names() -> impl Iterator<Item = &'static str> {

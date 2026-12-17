@@ -56,7 +56,7 @@ pub use modifiers::Modifier;
 pub use offers::{ItemCost, MerchantOffer, decode_exact_components, decode_offers, decode_offers_reported, encode_offers, write_offers};
 pub use mutable_contents::MutableContents;
 pub use particles::{decode_particle, decode_typed_particle, encode_typed_particle, write_particle};
-pub use stack::{EquipmentSlot, ItemStack};
+pub use stack::{EquipmentSlot, ItemStack, hash_for_sync};
 pub use template::{Logger, install_logger, validated as validated_template};
 pub use uses::{BlocksAttacks, ConsumeEffect, ConsumeListener, Consumable, EffectSet, Food, PotionContents, SoundRef, StewEffect, UseCooldown, optional_sound, sound_ref};
 pub mod hashing {

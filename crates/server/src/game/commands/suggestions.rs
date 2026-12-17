@@ -34,7 +34,7 @@ pub type Builder<'a> = SuggestionsBuilder<'a, Message>;
 pub type Suggester = fn(&Game, &Ctx, Builder) -> Suggestions<Message>;
 
 pub fn entity_suggestions(game: &Game, source: &Source, builder: Builder) -> Suggestions<Message> {
-    let names: Vec<&str> = game.in_game().map(|(_, player)| player.profile.name.as_str()).collect();
+    let names: Vec<&str> = game.visible_players(source).map(|player| player.profile.name.as_str()).collect();
     let mut reader = StringReader::new(builder.input());
     reader.set_cursor(builder.start());
     SelectorParser::new(&mut reader, source.permission >= SELECTOR_LEVEL)
@@ -105,8 +105,19 @@ fn matches_sub_str(pattern: &str, input: &str) -> bool {
     }
 }
 
+fn plugin_suggestions(items:Suggestions<calcite_plugins::Message>,offset:usize)->Suggestions<Message>{
+    let shift=|range:calcite_brigadier::StringRange|calcite_brigadier::StringRange::between(range.start+offset,range.end+offset);
+    let list=items.list.into_iter().map(|item|calcite_brigadier::Suggestion{
+        range:shift(item.range),
+        text:item.text,
+        tooltip:item.tooltip.as_ref().map(|tooltip| Message::plain(super::super::plugins::component(tooltip))),
+        integer:item.integer,
+    }).collect();
+    Suggestions{range:shift(items.range),list}
+}
+
 impl Game {
-    pub(in crate::game) fn answer_suggestions(&self, id: ConnectionId, request: i32, command: &str, source: Source) {
+    pub(in crate::game) fn answer_suggestions(&mut self, id: ConnectionId, request: i32, command: &str, source: Source) {
         let suggestions = self.command_suggestions(source, command);
         if let Some(thrown) = escaped::take() {
             if let Some(player) = self.player(id) {
@@ -134,11 +145,10 @@ impl Game {
         }
     }
 
-    pub(in crate::game) fn suggest_for_console(&self, command: &str) {
-        let Some(link) = &self.shared.gui else {
-            return;
-        };
+    pub(in crate::game) fn suggest_for_console(&mut self, command: &str) {
+        if self.shared.gui.is_none() { return; }
         let suggestions = self.command_suggestions(Rc::new(CommandSource::console(&self.shared.world)), command);
+        let Some(link) = &self.shared.gui else { return };
         if let Some(thrown) = escaped::take() {
             log::error(&format!("Failed to resolve command suggestions for the console
 {}", thrown.line()));
@@ -148,25 +158,51 @@ impl Game {
         link.set_completion(Completion { command: command.to_owned(), start: suggestions.range.start, options });
     }
 
-    fn command_suggestions(&self, source: Source, command: &str) -> Suggestions<Message> {
-        let mut reader = StringReader::new(command);
-        if reader.peek() == Some('/') {
-            reader.skip();
-        }
+    fn command_suggestions(&mut self, source: Source, command: &str) -> Suggestions<Message> {
         escaped::clear();
+        let Some(sender)=self.plugin_sender(source.origin).filter(|_|self.plugins.is_some())else{
+            return self.standard_suggestions(source,command);
+        };
+        let line=command.strip_prefix('/').unwrap_or(command);
+        let hidden=|game:&Self,name:&str|game.plugins.as_ref().is_some_and(|vm|vm.hidden_command(sender,name));
+        if let Some((label,_))=line.split_once(' ') && hidden(self,label){return Suggestions::empty();}
+        let first=self.with_plugins(|vm,game|vm.tab_event(game,sender,command,None));
+        let mut result=if let Some(output)=first{plugin_suggestions(output,0)}else{self.standard_suggestions(source,command)};
+        let names=result.list.iter().map(|entry|entry.text.as_str()).collect::<Vec<_>>();
+        let updated=self.with_plugins(|vm,game|vm.tab_event(game,sender,command,Some((&names,result.range))));
+        if let Some(output)=updated{result=plugin_suggestions(output,0);}
+        if !line.contains(' '){result.list.retain(|item|!hidden(self,&item.text));}
+        result.truncate(MAX_SUGGESTIONS);
+        result
+    }
+
+    fn standard_suggestions(&mut self, source:Source, command:&str)->Suggestions<Message>{
+        let offset = usize::from(command.starts_with('/'));
+        let reader = self.command_reader(command, offset);
+        let line = &command[offset..];
+        let plugin = self.with_plugins(|plugins,game|{
+            let from = game.plugin_sender(source.origin)?;
+            plugins.suggestions(game,from,line)
+        })
+            .map(|items|plugin_suggestions(items,offset));
+        if line.contains(' ') && let Some(mut suggestions)=plugin {
+            suggestions.truncate(MAX_SUGGESTIONS);
+            return suggestions;
+        }
         let source = Rc::new(CommandSource { validation: Validation::Deferred, ..(*source).clone() });
         let parse = calcite_brigadier::parse::<Vanilla>(&COMMANDS.tree, reader, source);
         let cursor = command.len();
         let found = parse.context.find_suggestion_context(cursor);
         let start = found.start.min(cursor);
         let context = found.context.build(&Rc::from(command));
-        let lists = COMMANDS
+        let mut lists:Vec<_> = COMMANDS
             .tree
             .node(found.parent)
             .children()
             .iter()
             .map(|&child| self.list_suggestions(child, &context, SuggestionsBuilder::new(command, start)))
             .collect();
+        if let Some(plugin)=plugin { lists.push(plugin); }
         let mut suggestions = Suggestions::merge(command, lists);
         suggestions.truncate(MAX_SUGGESTIONS);
         suggestions

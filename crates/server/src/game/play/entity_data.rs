@@ -168,6 +168,17 @@ impl EntityData {
         self.flag(SHIFT_KEY_FLAG)
     }
 
+    pub fn glowing_tag(&self)->bool{self.glowing_tag}
+
+    pub fn set_glowing_tag(&mut self,on:bool){
+        self.glowing_tag=on;
+        self.mark_effects_dirty();
+    }
+
+    pub fn set_invisible(&mut self,on:bool){
+        self.set_flag(INVISIBLE_FLAG,on);
+    }
+
     pub fn invisible(&self) -> bool {
         self.flag(INVISIBLE_FLAG)
     }

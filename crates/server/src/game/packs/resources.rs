@@ -141,10 +141,10 @@ impl Resources {
                             .chain(std::iter::once(root.clone()))
                             .collect(),
                     ),
-                    Contents::Zip { file, overlays } => PackFiles::Zipped {
+                    Contents::Zip { file, prefix, overlays } => PackFiles::Zipped {
                         file: file.clone(),
                         archive: open_zip(file).map(Rc::new),
-                        prefixes: overlays.iter().rev().map(|overlay| format!("{overlay}/")).chain(std::iter::once(String::new())).collect(),
+                        prefixes: overlays.iter().rev().map(|overlay| format!("{prefix}{overlay}/")).chain(std::iter::once(prefix.clone())).collect(),
                     },
                 },
                 filter: None,

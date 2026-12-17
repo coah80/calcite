@@ -1,0 +1,172 @@
+mod corpus;
+mod fixtures;
+mod player;
+mod suite;
+mod server;
+mod setup;
+mod status;
+
+use std::collections::BTreeMap;
+use std::env;
+use std::fs;
+use std::path::{Path,PathBuf};
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use player::Player;
+use server::Server;
+
+struct Bench {
+    server: Server,
+    status: String,
+    players: BTreeMap<String, Player>,
+}
+
+impl Bench {
+    fn drive(&mut self, duration: Duration, until: Option<(&str, &str)>) -> Result<(), String> {
+        let end = Instant::now() + duration;
+        while Instant::now() < end {
+            let wait = Duration::from_millis(10).min(end.saturating_duration_since(Instant::now()));
+            if self.players.is_empty() {
+                self.server.wait(wait)?;
+            }
+            for player in self.players.values_mut() {
+                player.poll(wait)?;
+            }
+            self.server.drain();
+            if let Some((name, text)) = until && self.has(name, text)? {
+                return Ok(());
+            }
+        }
+        if let Some((name, text)) = until {
+            return Err(format!("{name} did not receive {text:?}"));
+        }
+        Ok(())
+    }
+
+    fn has(&self, name: &str, message: &str) -> Result<bool, String> {
+        if name=="status"{
+            Ok(self.status.contains(message))
+        }else if name == "console" {
+            Ok(self.server.has(message))
+        } else {
+            Ok(self.players.get(name).ok_or_else(|| format!("no player {name}"))?.has(message))
+        }
+    }
+
+    fn disconnect_players(&mut self)->Result<(),String>{
+        std::mem::take(&mut self.players).into_values().try_for_each(Player::quit)
+    }
+
+    fn step(&mut self, step: &str) -> Result<(), String> {
+        println!("> {step}");
+        let (actor, input) = step.split_once(' ').unwrap_or((step, ""));
+        match actor {
+            "expect" | "await" | "reject" => {
+                let (target, message) = input.split_once(' ').ok_or("expected target and message")?;
+                if actor != "reject" {
+                    let timeout=if actor=="await"{120}else{5};
+                    self.drive(Duration::from_secs(timeout), Some((target, message)))?;
+                } else {
+                    self.drive(Duration::from_millis(300), None)?;
+                    if self.has(target, message)? { return Err(format!("{target} unexpectedly received {message:?}")); }
+                }
+                return Ok(());
+            }
+            "wait" => {
+                let millis = input.parse().map_err(|_| "expected milliseconds")?;
+                return self.drive(Duration::from_millis(millis), None);
+            }
+            "restart" => {
+                self.disconnect_players()?;
+                self.drive(Duration::from_millis(300), None)?;
+                return self.server.restart();
+            }
+            "file" => return self.server.assert_file(input),
+            "memory" => {
+                self.server.memory();
+                return Ok(());
+            }
+            _ => {}
+        }
+        self.server.clear();
+        self.status.clear();
+        for player in self.players.values_mut() { player.clear(); }
+        match actor {
+            "status"=>self.status=self.server.with_connection(|address|status::ping(address,input))?,
+            "join" => {
+                let (name,version)=input.split_once(' ').unwrap_or((input,""));
+                let protocol=if version.is_empty(){calcite_data::PROTOCOL_VERSION}else{version.parse().map_err(|_|"invalid client protocol")?};
+                let player=self.server.with_connection(|address|Player::login(address,name,protocol))?;
+                self.players.insert(name.into(),player);
+            }
+            "kick"=>{
+                let (name,_)=input.split_once(' ').unwrap_or((input,""));
+                let player=self.players.remove(name).ok_or_else(||format!("no player {name}"))?;
+                self.server.send(&format!("kick {input}"))?;
+                self.status=self.server.with_connection(|_|player.wait_kick())?;
+            }
+            "quit" => self.players.remove(input).ok_or_else(|| format!("no player {input}"))?.quit()?,
+            "console" => self.server.send(input)?,
+            name if let Some((op @ ("attack"|"interact"|"offhand"),target))=input.split_once(' ')=>{
+                let id=self.players.get(target).map(Player::entity_id);
+                self.players.get_mut(name).ok_or_else(||format!("no player {name}"))?.interact(op,target,id)?
+            }
+            name => self.players.get_mut(name).ok_or_else(|| format!("no player {name}"))?.send(input)?,
+        }
+        self.drive(Duration::from_millis(250), None)
+    }
+}
+
+fn play(plugins: &[PathBuf], extras:&[(PathBuf,&str)], steps: &[&str]) -> Result<(), String> {
+    let prelude=steps.iter().take_while(|step|setup::is_setup(step)).count();
+    let (setup,steps)=steps.split_at(prelude);
+    let mut bench = Bench { server: Server::start(plugins,extras,setup)?, players: BTreeMap::new(),status:String::new() };
+    let result = steps.iter().filter(|s| !s.starts_with("chunks ")).try_for_each(|step| bench.step(step));
+    let disconnected=bench.disconnect_players();
+    let drained=bench.drive(Duration::from_millis(300),None);
+    bench.server.memory();
+    let stopped=bench.server.stop();
+    result?;
+    disconnected?;
+    drained?;
+    stopped?;
+    for request in steps.iter().filter_map(|s| s.strip_prefix("chunks ")) {
+        bench.server.assert_chunks(request)?;
+    }
+    bench.server.validate()
+}
+
+const USAGE: &str = "usage: plugin-bench <plugin-directory> [steps...] | fixtures | play <directory> <plugin,...> <steps...> | fetch <directory> [plugins...] | corpus <directory> [plugins...] | suite <directory> [cases...]";
+
+fn run() -> Result<(), String> {
+    let mut args = env::args().skip(1);
+    let mode = args.next().ok_or(USAGE)?;
+    if mode=="fixtures"{return fixtures::run();}
+    if matches!(mode.as_str(), "fetch" | "play" | "corpus" | "suite") {
+        let dir = args.next().ok_or(USAGE)?;
+        return suite::run(&mode,Path::new(&dir),&args.collect::<Vec<_>>());
+    }
+    let mut plugins = Vec::new();
+    for entry in fs::read_dir(&mode).map_err(|e|format!("{mode} ({e})"))? {
+        let path = entry.map_err(|e|e.to_string())?.path();
+        if path.extension().is_some_and(|s|s.eq_ignore_ascii_case("jar")) && path.is_file() {
+            plugins.push(path);
+        }
+    }
+    let mut steps: Vec<_> = args.collect();
+    if steps.is_empty() {
+        steps = ["join Sam", "console op Sam", "Sam /plugins", "quit Sam"].map(String::from).into();
+    }
+    play(&plugins,&[],&steps.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}

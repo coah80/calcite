@@ -13,12 +13,13 @@ impl Connection<'_> {
         };
         match packet {
             Serverbound::CookieResponse => self.disconnect(&unexpected_query()),
-            Serverbound::CustomPayload(Payload::Discarded)
+            Serverbound::CustomPayload(Payload::Plugin { .. })
             | Serverbound::Pong
             | Serverbound::CustomClickAction => Flow::Continue,
             packet => {
                 if packet == Serverbound::FinishConfiguration {
                     self.phase = Phase::Play;
+                    self.link.channel.enter_play();
                 }
                 self.notify(Event::Configuration {
                     id: self.id,

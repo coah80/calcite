@@ -1,0 +1,119 @@
+use std::collections::{HashSet,VecDeque};
+use std::path::Path;
+use std::io::Read;
+
+use calcite_http::artifacts::{LIBRARIES,library_digest,verify};
+use super::pom::{Project,Model,Library};
+use super::{Artifact,CENTRAL,Execution,Result,error};
+
+fn repository(url:&str)->Result<String>{
+    let base=url.trim_end_matches('/');
+    let uri=base.parse::<ureq::http::Uri>().map_err(|_|error("invalid Maven repository URL"))?;
+    if uri.scheme_str()!=Some("https")||uri.host().is_none()||base.contains(['?','#','@','\\'])||base.len()>2048{
+        return Err(error("invalid Maven repository URL"));
+    }
+    Ok(calcite_http::artifacts::canonical_maven(&format!("{base}/")).into_owned())
+}
+
+fn pinned_dependencies(url:&str)->Result<Option<Vec<Artifact>>>{
+    let Some(fields)=LIBRARIES.lines().map(str::split_ascii_whitespace).find(|row|row.clone().nth(2)==Some(url))else{return Ok(None)};
+    fields.skip(4).map(|name|{
+        let url=LIBRARIES.lines().map(str::split_ascii_whitespace).find(|row|row.clone().next()==Some(name))
+            .and_then(|mut row|row.nth(2)).ok_or_else(||error("unknown transitive library"))?;
+        Artifact::from_url(url)
+    }).collect::<Result<Vec<_>>>().map(Some)
+}
+
+struct Repositories(Vec<String>);
+
+impl Repositories{
+    fn model(&self,exec:&mut Execution<'_>,spec:&Artifact,depth:usize,remaining:&mut usize)->Result<Model>{
+        if depth>16||*remaining==0{return Err(error("Maven project inheritance limit exceeded"));}
+        *remaining-=1;
+        let Some((path,_))=self.fetch(exec,&spec.pom())? else{
+            if depth==0{return Ok(Model::default());}
+            return Err(error(format!("cannot find parent POM for {spec}")));
+        };
+        let project=Project::parse(&exec.read_file(&path)?)?;
+        let parent=if let Some(parent)=project.parent()?{
+            self.model(exec,&parent,depth+1,remaining)?
+        }else{Model::default()};
+        project.effective(spec,parent,|bom|self.model(exec,bom,depth+1,remaining))
+    }
+
+    fn fetch(&self,exec:&mut Execution<'_>,spec:&Artifact)->Result<Option<(std::path::PathBuf,String)>>{
+        let relative=spec.relative();
+        let path=exec.private_path(exec.owner,&exec.vm.plugins[exec.owner].data_dir.join(".libraries").join(&relative))?;
+        let pinned=library_digest(&format!("{CENTRAL}{relative}"));
+        let mut failure=None;
+        for base in &self.0{
+            let url=format!("{base}{relative}");
+            let digest=library_digest(&url).or(pinned);
+            if path.is_file()&&match digest{
+                Some(hash)=>verify(std::fs::File::open(&path)?.take(16*1024*1024+1),hash)?,
+                None=>true,
+            }{return Ok(Some((path,url)));}
+            let bytes=match exec.download_library(&url){
+                Ok(Some(bytes))=>bytes,
+                Ok(None)=>continue,
+                Err(err)=>{failure=Some(err);continue;}
+            };
+            if let Some(hash)=digest&&!verify(bytes.as_slice(),hash)?{
+                return Err(error(format!("SHA-512 mismatch for {spec}")));
+            }
+            exec.write_file(&path,&bytes)?;
+            return Ok(Some((path,url)));
+        }
+        if let Some(err)=failure{return Err(err);}
+        Ok(None)
+    }
+}
+
+impl Execution<'_>{
+    pub(super) fn install_library(&mut self,path:&Path)->Result<()>{
+        let loader=self.loader_object(self.owner)?;
+        self.vm.classes.loaders[self.owner].add_library(path,loader)?;
+        let url=self.archive_url(self.owner,path)?;
+        let urls=self.field(loader,"urls");
+        self.vm.heap.append_element(urls,url)
+    }
+
+    pub(super) fn resolve_artifacts(&mut self,dependencies:Vec<Artifact>,repositories:Vec<String>)->Result<()>{
+        let repositories=Repositories(repositories.iter().map(|url|repository(url)).collect::<Result<Vec<_>>>()?);
+        let mut queue=dependencies.into_iter().map(Library::new).collect::<VecDeque<_>>();
+        let mut models=256;
+        let mut seen=HashSet::new();
+        while let Some(lib)=queue.pop_front(){
+            let spec=&lib.artifact;
+            if !seen.insert(spec.key()){continue;}
+            if seen.len()>128{return Err(error("plugin library count exceeds 128"));}
+            match (spec.group.as_str(),spec.name.as_str()){
+                ("org.xerial","sqlite-jdbc")|("org.slf4j","slf4j-api")|("com.google.code.gson","gson")
+                |("org.spigotmc","spigot-api")|("org.bukkit","bukkit")|("io.papermc.paper","paper-api")
+                |("net.kyori","adventure-api"|"adventure-key"|"adventure-text-minimessage"|"adventure-platform-bukkit"
+                    |"adventure-text-serializer-gson"|"adventure-text-serializer-legacy"|"adventure-text-serializer-plain")=>continue,
+                ("org.duckdb","duckdb_jdbc")=>{
+                    self.log(crate::Log::Warn,&format!("{spec} needs a native DuckDB engine. Only Rust drivers are available. The plugin may select another database."));
+                    continue;
+                }
+                _=>{}
+            }
+            if spec.extension!="jar"{return Err(error(format!("unsupported library extension for {spec}")));}
+            let (path,url)=repositories.fetch(self,spec)?.ok_or_else(||error(format!("cannot resolve {spec}")))?;
+            self.install_library(&path)?;
+            let transitive=if let Some(pinned)=pinned_dependencies(&url)?{
+                pinned.into_iter().map(Library::new).collect::<Vec<_>>()
+            }else{
+                repositories.model(self,spec,0,&mut models)?.dependencies
+            };
+            for child in transitive{
+                if seen.contains(&child.artifact.key()){continue;}
+                if let Some(child)=lib.child(&child){
+                    if queue.len()>=512||child.exclusions.len()>512{return Err(error("Maven dependency graph exceeds limit"));}
+                    queue.push_back(child);
+                }
+            }
+        }
+        Ok(())
+    }
+}

@@ -20,14 +20,6 @@ const DIMENSIONS: &str = "minecraft:dimension";
 const PRESETS: &str = "minecraft:worldgen/world_preset";
 const BIOMES: &str = "minecraft:worldgen/biome";
 const TRIAL_SPAWNERS: &str = "minecraft:trial_spawner";
-const HURT_SOUNDS: [(&str, &str); 6] = [
-    ("hurt", "minecraft:entity.player.hurt"),
-    ("thorns", "minecraft:entity.player.hurt"),
-    ("drowning", "minecraft:entity.player.hurt_drown"),
-    ("burning", "minecraft:entity.player.hurt_on_fire"),
-    ("poking", "minecraft:entity.player.hurt_sweet_berry_bush"),
-    ("freezing", "minecraft:entity.player.hurt_freeze"),
-];
 
 pub type Element = (String, Value);
 
@@ -126,13 +118,12 @@ fn damage_types(registry: &LoadedRegistry) -> Vec<DamageTypeData> {
                 _ => DamageScaling::Always,
             };
             let effects = value.at(3).text();
-            let sound = HURT_SOUNDS.iter().find(|(name, _)| *name == effects).map_or(HURT_SOUNDS[0].1, |(_, sound)| sound);
             let death_message = match value.at(4).text() {
                 "fall_variants" => DeathMessageType::FallVariants,
                 "intentional_game_design" => DeathMessageType::IntentionalGameDesign,
                 _ => DeathMessageType::Default,
             };
-            DamageTypeData::new(entry.id.clone(), value.at(0).text().to_owned(), scaling, value.at(2).float(), sound, death_message)
+            DamageTypeData::new(entry.id.clone(), value.at(0).text().to_owned(), scaling, value.at(2).float(), effects, death_message)
         })
         .collect()
 }

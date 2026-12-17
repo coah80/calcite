@@ -89,7 +89,7 @@ impl Game {
         let source = DamageSource { kind: MOB_ATTACK.get(), causing: Some(culprit.clone()), direct: Some(culprit), position: None, projectile_motion: None, burning_arrow: None };
         match victim {
             Member::Player(connection) => {
-                self.player_suffers(connection, |player, arena| player.hurt(&source, damage, arena));
+                self.hurt_player(connection, &source, damage);
             }
             Member::Entity(id) => {
                 self.hurt_mob(level, id, &source, damage);

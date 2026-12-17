@@ -31,6 +31,7 @@ pub struct Interaction {
     pub(super) digging: Digging,
     pub(super) adventure: AdventureChecks,
     ack: i32,
+    paired_use:Option<(i64,i32,i32,bool)>,
 }
 
 impl Default for Interaction {
@@ -39,6 +40,7 @@ impl Default for Interaction {
             digging: Digging::default(),
             adventure: AdventureChecks::default(),
             ack: NO_ACK,
+            paired_use: None,
         }
     }
 }
@@ -49,6 +51,7 @@ impl Interaction {
             digging: Digging::default(),
             adventure: self.adventure.carried(),
             ack: self.ack,
+            paired_use: None,
         }
     }
 
@@ -77,6 +80,16 @@ pub fn within(from: [f64; 3], to: [f64; 3], reach: f64) -> bool {
 }
 
 impl PlayListener {
+    pub(in crate::game) fn record_block_use(&mut self,tick:i64,hand:i32,sequence:i32,denied:bool){
+        self.interaction.paired_use=Some((tick,hand,sequence,denied));
+    }
+
+    pub(in crate::game) fn paired_block_use(&mut self,tick:i64,hand:i32,sequence:i32)->Option<bool>{
+        self.interaction.paired_use.take().and_then(|(when,used,previous,denied)|{
+            (when==tick&&hand==used&&previous.checked_add(1)==Some(sequence)).then_some(denied)
+        })
+    }
+
     pub(super) fn interact(&mut self, packet: Serverbound, now: u64, followups: &mut Vec<Followup>) {
         match packet {
             Serverbound::UseItemOn(request) if self.movement.client_loaded() => {

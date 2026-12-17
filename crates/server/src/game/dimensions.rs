@@ -120,6 +120,7 @@ impl Game {
         self.announce(id, &announcements);
         self.place_portal_ticket(id, ticket);
         self.teleport_spectators_of(super::commands::Target::Player(id), old_level, transition, ticket);
+        self.plugin_world_change(id,old_level);
     }
 
     pub(super) fn leave_level(&mut self, id: ConnectionId, level: usize) {

@@ -35,7 +35,8 @@ impl Game {
         self.shared.profile_named(name)
     }
 
-    pub(in crate::game) fn send_player_permission_level(&self, id: ConnectionId) {
+    pub(in crate::game) fn send_player_permission_level(&mut self, id: ConnectionId) {
+        self.refresh_plugin_commands(id, false);
         let (Some(player), Some(peer)) = (self.player(id), self.peers.get(&id)) else {
             return;
         };

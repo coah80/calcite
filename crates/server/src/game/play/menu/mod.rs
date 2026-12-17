@@ -15,6 +15,8 @@ mod mount;
 mod moving;
 mod opening;
 mod placing;
+mod plugins;
+pub use plugins::PluginSlot;
 mod rules;
 mod stations;
 mod sync;
@@ -71,6 +73,7 @@ pub struct Menu {
 
 #[derive(Default)]
 struct Contents {
+    plugin: Vec<PluginSlot>,
     craft: Vec<Option<ItemStack>>,
     result: Option<ItemStack>,
     carried: Option<ItemStack>,
@@ -121,6 +124,7 @@ fn present(stack: Option<ItemStack>) -> Option<ItemStack> {
 fn item<'a>(kind: Kind, contents: &'a Contents, holders: &Holders<'a>, index: usize) -> Option<&'a ItemStack> {
     match kind.slot(index).0 {
         Place::Result => contents.result.as_ref(),
+        Place::Plugin(slot) => contents.plugin[slot].item.as_ref(),
         Place::Craft(slot) => contents.craft[slot].as_ref(),
         Place::Inventory(slot) => holders.inventory.get(slot),
         Place::Block(pos, slot) => holders.level.container_items(pos)?.get(slot)?.as_ref(),

@@ -3,7 +3,7 @@ use std::fs::File;
 
 use calcite_data::{FeaturePack, GameFiles, PackFile, Stored};
 
-use crate::jar::Jar;
+use calcite_archive::Jar;
 use crate::translations;
 use crate::zip::{ZipArchive, ZipEntry};
 
@@ -46,7 +46,12 @@ impl Namespaces {
 }
 
 pub fn read(file: File, jar: Vec<u8>) -> Result<GameFiles, String> {
+    indexed(file,jar,false)
+}
+
+pub fn indexed(file:File,jar:Vec<u8>,include_classes:bool)->Result<GameFiles,String>{
     let archive = ZipArchive::from_bytes(jar)?;
+    let mut classes=Vec::new();
     let mut namespaces = Namespaces::default();
     let mut vanilla = Vec::new();
     let mut features: BTreeMap<&str, Feature> = BTreeMap::new();
@@ -54,6 +59,10 @@ pub fn read(file: File, jar: Vec<u8>) -> Result<GameFiles, String> {
     let mut language = None;
     let mut deprecated = None;
     for entry in archive.entries().iter().filter(|entry| !entry.is_directory()) {
+        if include_classes&&entry.name.starts_with("net/minecraft/")&&let Some(name)=entry.name.strip_suffix(".class"){
+            classes.push((Box::<str>::from(name),archive.stored(entry)?));
+            continue;
+        }
         match find(&archive, entry, &mut namespaces)? {
             Some(Found::Vanilla(file)) => vanilla.push(file),
             Some(Found::Feature(pack, file)) => features.entry(pack).or_default().files.push(file),
@@ -67,6 +76,8 @@ pub fn read(file: File, jar: Vec<u8>) -> Result<GameFiles, String> {
     let language = language.ok_or_else(|| format!("the game jar has no {LANGUAGE}"))?;
     let deprecated = deprecated.ok_or_else(|| format!("the game jar has no {DEPRECATED}"))?;
     vanilla.sort_by(|left, right| (left.namespace, left.path).cmp(&(right.namespace, right.path)));
+    classes.sort_unstable_by(|a,b|a.0.cmp(&b.0));
+    classes.shrink_to_fit();
     structures.sort_by(|left, right| left.0.cmp(right.0));
     let features = features
         .into_iter()
@@ -76,7 +87,7 @@ pub fn read(file: File, jar: Vec<u8>) -> Result<GameFiles, String> {
         })
         .collect();
     let translations = translations::read(&language, &deprecated)?;
-    Ok(GameFiles { vanilla, features, structures, translations, jar: Box::new(Jar::new(file)) })
+    Ok(GameFiles { classes,vanilla, features, structures, translations, jar: Box::new(Jar::new(file)) })
 }
 
 fn find<'a>(archive: &ZipArchive, entry: &'a ZipEntry, namespaces: &mut Namespaces) -> Result<Option<Found<'a>>, String> {

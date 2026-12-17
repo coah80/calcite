@@ -1,0 +1,653 @@
+pub(super) mod pointers;
+use std::collections::HashMap;
+
+use super::COMPONENT;
+use crate::java::arg;
+use crate::vm::{Data, Execution, Fault, Member, Result, Value};
+use crate::{Message, Style};
+use crate::message::{Content,MiniTag,TagGroup};
+
+mod traversal;
+mod join;
+mod index;
+mod translation;
+use translation::{TRANSLATION,TRANSLATION_BUILDER,ARGUMENT};
+pub(super) mod json;
+mod options;
+mod replacement;
+mod hover;
+use crate::message::Hover;
+pub(super) const ORDER:&str="net/kyori/adventure/text/ComponentIteratorType";
+const FLATTENER:&str="net/kyori/adventure/text/flattener/ComponentFlattener";
+pub(super) const TAG:&str="net/kyori/adventure/text/minimessage/tag/Tag";
+const STANDARD:&str="net/kyori/adventure/text/minimessage/tag/standard/StandardTags";
+pub(super) const DECORATION:&str="net/kyori/adventure/text/format/TextDecoration";
+pub(super) const DECORATION_STATE:&str="net/kyori/adventure/text/format/TextDecorationAndState";
+const STATE:&str="net/kyori/adventure/text/format/TextDecoration$State";
+const STYLE:&str="net/kyori/adventure/text/format/Style";
+const STYLE_BUILDER:&str="net/kyori/adventure/text/format/Style$Builder";
+const GETTER:&str="net/kyori/adventure/text/format/StyleGetter";
+const TEXT: &str = "net/kyori/adventure/text/TextComponent";
+const BUILDER: &str = "net/kyori/adventure/text/TextComponent$Builder";
+const MINI_BUILDER:&str="net/kyori/adventure/text/minimessage/MiniMessage$Builder";
+const MINI: &str = "net/kyori/adventure/text/minimessage/MiniMessage";
+const RESOLVER: &str = "net/kyori/adventure/text/minimessage/tag/resolver/TagResolver";
+const SINGLE: &str = "net/kyori/adventure/text/minimessage/tag/resolver/TagResolver$Single";
+const RESOLVER_BUILDER: &str = "net/kyori/adventure/text/minimessage/tag/resolver/TagResolver$Builder";
+const PLACEHOLDER: &str = "net/kyori/adventure/text/minimessage/tag/resolver/Placeholder";
+const LEGACY: &str = "net/kyori/adventure/text/serializer/legacy/LegacyComponentSerializer";
+const LEGACY_BUILDER: &str = "net/kyori/adventure/text/serializer/legacy/LegacyComponentSerializer$Builder";
+const PLAIN: &str = "net/kyori/adventure/text/serializer/plain/PlainTextComponentSerializer";
+const CLICK: &str = "net/kyori/adventure/text/event/ClickEvent";
+const HOVER: &str = "net/kyori/adventure/text/event/HoverEvent";
+pub(super) const NAMED_COLOR:&str="net/kyori/adventure/text/format/NamedTextColor";
+pub(super) const INDEX:&str="net/kyori/adventure/util/Index";
+const COLOR: &str = "net/kyori/adventure/text/format/TextColor";
+
+impl Execution<'_> {
+    pub(super) fn component(&mut self, message: Message) -> Result<Value> {
+        let class=match message.root_content(){
+            Some(Content::Language{..})=>TRANSLATION,
+            Some(Content::Keybind(_))=>"net/kyori/adventure/text/KeybindComponent",
+            Some(Content::Selector{..})=>"net/kyori/adventure/text/SelectorComponent",
+            Some(Content::Score{..})=>"net/kyori/adventure/text/ScoreComponent",
+            _=>TEXT
+        };
+        self.allocate(class, Data::Rich(Box::new(message)))
+    }
+
+    pub(super) fn message(&mut self, value: Value) -> Result<Message> {
+        match value {
+            Value::Ref(_) => match &self.object(value)?.data {
+                Data::Rich(message) => Ok(message.as_ref().clone()),
+                Data::Text(text) => Ok(Message::legacy(text, '§')),
+                _ => Ok(Message::literal(&self.describe(value, "")?)),
+            },
+            _ => Ok(Message::literal(&self.describe(value, "")?)),
+        }
+    }
+
+    fn merge_resolvers(&mut self, map: Value, values: &[Value]) -> Result<()> {
+        for &item in values {
+            let groups=self.field(item,"groups").int().unwrap_or_default()|self.field(map,"groups").int().unwrap_or_default();
+            self.put(map,"groups",Value::Int(groups))?;
+            if let Ok(pairs) = self.pairs(item) {
+                for (key, val) in pairs.to_vec() {
+                    self.map_put(map, key, val)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn resolver_inputs(&self, args: &[Value]) -> Vec<Value> {
+        if let [array] = args && let Ok(items) = self.vm.heap.values(*array) { items.to_vec() }
+        else { args.to_vec() }
+    }
+
+    pub(super) fn mini_message(&mut self, text: &str, resolvers: &[Value]) -> Result<Message> {
+        self.mini_with(Value::Null,text,resolvers)
+    }
+
+    fn mini_with(&mut self,instance:Value,text:&str,resolvers:&[Value])->Result<Message>{
+        let tags=self.field(instance,"tags");
+        let mut groups=if tags==Value::Null{-1}else{0};
+        let mut placeholders=HashMap::new();
+        for resolver in std::iter::once(tags).chain(self.resolver_inputs(resolvers)) {
+            groups|=self.field(resolver,"groups").int().unwrap_or_default();
+            if let Ok(pairs) = self.pairs(resolver) {
+                for (key, value) in pairs.to_vec() {
+                    let key = self.text(key)?.to_ascii_lowercase();
+                    let tag=if self.vm.heap.class(value)?==TAG{
+                        self.style_tag(value)?
+                    }else if matches!(self.object(value)?.data,Data::Lambda(_,_)){continue;}
+                    else{MiniTag::Insert(self.message(value)?)};
+                    placeholders.insert(key,tag);
+                }
+            }
+        }
+        self.charge(text.len())?;
+        Message::mini(text,&placeholders,groups,self.field(instance,"strict").truth())
+            .map_err(|message|Fault::new("net/kyori/adventure/text/minimessage/ParsingException",message))
+    }
+
+    fn style_tag(&mut self,tag:Value)->Result<MiniTag>{
+        if self.text(tag).ok()==Some("reset"){return Ok(MiniTag::Reset);}
+        let inserted=self.field(tag,"component");
+        if inserted!=Value::Null{return Ok(MiniTag::Insert(self.message(inserted)?));}
+        let mut message=Message::style_only(Style::default());
+        for value in self.vm.heap.values(tag)?.to_vec() {
+            self.styled(&mut message,value)?;
+        }
+        Ok(MiniTag::Style(message.appearance()))
+    }
+
+    fn extract_urls(&mut self,message:Message,pattern:Value)->Result<Message>{
+        let re=self.find_pattern(pattern,r"(?i)\b(?:https?://)?[a-z0-9_-]+(?:\.[a-z0-9_-]+)+(?:/[^\s]*)?")?;
+        let mut result=Message::default();
+        for (text,style) in message.parts(){
+            let mut start=0;
+            self.charge(text.len())?;
+            for entry in re.find_iter(text){
+                let entry=entry.map_err(|error|Fault::invalid(error.to_string()))?;
+                if entry.start()==entry.end(){continue;}
+                let url=entry.as_str();
+                let target=if url.contains("://"){url.to_owned()}else{format!("http://{url}")};
+                let mut link=style.clone();
+                link.click=Some(("open_url".to_owned(),target));
+                result.push(&text[start..entry.start()],style);
+                result.push(url,&link);
+                start=entry.end();
+            }
+            result.push(&text[start..],style);
+        }
+        Ok(result)
+    }
+
+    fn legacy_marker(&self,value:Value)->char{
+        self.field(value,"hexCharacter").int().ok().and_then(|v|char::from_u32(v as u32)).unwrap_or('#')
+    }
+
+    fn build_component(&mut self, this: Value, message: Message) -> Result<Value> {
+        let class=self.vm.heap.class(this)?;
+        if matches!(class,BUILDER|STYLE_BUILDER|TRANSLATION_BUILDER) {
+            self.vm.heap.reserve(message.size())?;
+            self.object_mut(this)?.data = Data::Rich(Box::new(message));
+            Ok(this)
+        } else {
+            if class==STYLE{self.allocate(STYLE,Data::Rich(Box::new(message)))}else{self.component(message)}
+        }
+    }
+
+    fn style_value(&mut self,style:Style,builder:bool)->Result<Value>{
+        self.allocate(if builder{STYLE_BUILDER}else{STYLE},Data::Rich(Box::new(Message::style_only(style))))
+    }
+
+    fn text_rgb(&mut self,color:Value)->Result<u32>{
+        if let Ok(name)=self.text(color)&&let Some(rgb)=crate::message::rgb(&name.to_ascii_lowercase()){return Ok(rgb);}
+        if let Some(value)=self.override_call(color,"value","()I",&[])?{return Ok(value.int()? as u32&0xffffff);}
+        let mut rgb=0;
+        for component in ["red","green","blue"]{
+            let value=self.override_call(color,component,"()I",&[])?.ok_or_else(||Fault::invalid("invalid text color"))?;
+            rgb=(rgb<<8)|(value.int()? as u32&255);
+        }
+        Ok(rgb)
+    }
+
+    fn apply_hover(&mut self,message:&mut Message,source:Value)->Result<()>{
+        let hover=if source==Value::Null{None}else{
+            let event=self.override_call(source,"asHoverEvent","()Lnet/kyori/adventure/text/event/HoverEvent;",&[])?.unwrap_or(source);
+            Some(self.hover_value(event)?)
+        };
+        message.style(|style|style.hover=hover.clone());
+        Ok(())
+    }
+
+    fn styled(&mut self, message: &mut Message, argument: Value) -> Result<()> {
+        self.style_input(message,argument,0)
+    }
+
+    fn style_input(&mut self, message:&mut Message,argument:Value,depth:usize)->Result<()>{
+        if depth>32{return Err(Fault::invalid("too many nested style arguments"));}
+        self.charge(1)?;
+        let class=self.object(argument)?.class.clone();
+        let ty=class.as_ref();
+        if ty.starts_with('[') {
+            for value in self.vm.heap.values(argument)?.to_vec() { self.style_input(message,value,depth+1)?; }
+        } else if matches!(ty,STYLE|STYLE_BUILDER) {
+            message.apply_style(&self.message(argument)?.appearance());
+        } else if ty==HOVER {
+            self.apply_hover(message,argument)?;
+        } else if ty==CLICK {
+            let event=(self.text(argument)?.to_owned(),self.text(self.field(argument,"input"))?.to_owned());
+            message.style(|s|s.click=Some(event.clone()));
+        } else if matches!(ty,COLOR|NAMED_COLOR)||self.is_instance(argument,COLOR)? {
+            let color=if ty==NAMED_COLOR{self.text(argument)?.to_ascii_lowercase()}else{format!("#{:06x}",self.text_rgb(argument)?)};
+            message.style(|s| s.color = Some(color.clone()));
+        } else if ty==DECORATION_STATE{
+            let key=self.text(self.field(argument,"decoration"))?.to_ascii_lowercase();
+            let state=self.text(self.field(argument,"state"))?;
+            message.style(|style|if state=="NOT_SET"{style.unset_decoration(&key)}else{style.decorate(&key,state=="TRUE");});
+        } else if ty==DECORATION {
+            let style = self.text(argument)?.to_ascii_lowercase();
+            message.style(|s| { s.decorate(&style, true); });
+        } else {
+            return Err(Fault::invalid(format!("unsupported text style {ty}")));
+        }
+        Ok(())
+    }
+
+    pub(super) fn adventure(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
+        use Value::Null;
+        let first = || arg(args, 0);
+        if join::applies(m){return self.join_api(m,this,args);}
+        if pointers::native(m.class){return self.pointer_method(m,this,args);}
+        if let Some(value)=self.replacement_method(m,this,args)?{return Ok(Some(value));}
+        if let Some(value)=self.hover_method(m,this,args)?{return Ok(Some(value));}
+        let result = match (m.class, m.name) {
+            (STYLE,"empty"|"style") if this==Null=>{
+                if args.is_empty(){self.style_value(Style::default(),m.name=="style")?}
+                else if m.descriptor.starts_with("(Ljava/util/function/Consumer;"){
+                    let builder=self.style_value(Style::default(),true)?;
+                    self.virtual_call(first()?,"accept","(Ljava/lang/Object;)V",&[builder])?;
+                    self.copy_object(builder,STYLE)?
+                }else{
+                    let mut message=Message::style_only(Style::default());
+                    for value in self.resolver_inputs(args){if value!=Null{self.styled(&mut message,value)?;}}
+                    self.style_value(message.appearance(),false)?
+                }
+            }
+            (STYLE,"isEmpty")=>self.message(this)?.is_plain().into(),
+            (STYLE,"toBuilder")=>self.copy_object(this,STYLE_BUILDER)?,
+            (_,"build") if self.vm.heap.class(this).ok()==Some(STYLE_BUILDER)=>self.copy_object(this,STYLE)?,
+            (_,"applyFallbackStyle")=>{
+                let mut fallback=Message::style_only(Style::default());
+                for &arg in args{self.styled(&mut fallback,arg)?;}
+                let style=fallback.appearance();
+                let mut message=self.message(this)?;
+                message.style(|s|s.inherit(&style));
+                self.build_component(this,message)?
+            }
+            (_,"style") if matches!(m.class,COMPONENT|TEXT|BUILDER|TRANSLATION|TRANSLATION_BUILDER|"net/kyori/adventure/text/ComponentBuilder")=>{
+                let mut message=self.message(this)?;
+                let style=message.appearance();
+                if args.is_empty(){self.style_value(style,false)?}else{
+                    let mut target=first()?;
+                    if m.descriptor.starts_with("(Ljava/util/function/Consumer;"){
+                        let builder=self.style_value(style,true)?;
+                        self.virtual_call(target,"accept","(Ljava/lang/Object;)V",&[builder])?;
+                        target=builder;
+                    }
+                    message.apply_style(&self.message(target)?.appearance());
+                    self.build_component(this,message)?
+                }
+            }
+            (COMPONENT|TEXT, "compact")=>{
+                let message=self.message(this)?;
+                let mut compact=Message::default();
+                compact.append(&message,&Default::default());
+                self.component(compact)?
+            }
+            (_,"children") if matches!(m.class,COMPONENT|TEXT|TRANSLATION|BUILDER)&&!args.is_empty()=>{
+                let current=self.message(this)?;
+                let mut root=if current.parts().nth(1).is_some(){Message::default()}else{current};
+                let children=self.iterable_items(first()?)?;
+                let style=root.appearance();
+                for child in children{
+                    let value=self.message(child)?;
+                    self.charge(1+value.size()/16)?;
+                    root.append(&value,&style);
+                }
+                self.build_component(this,root)?
+            }
+            (_, "iterable"|"iterator"|"children") if matches!(m.class,COMPONENT|TEXT) && (m.name!="children"||args.is_empty())=>{
+                let message=self.message(this)?;
+                self.traverse_components(message,m.name,args)?
+            }
+            (_,"clickEvent"|"hoverEvent"|"color") if args.is_empty()&&matches!(m.class,COMPONENT|TEXT|BUILDER|STYLE|STYLE_BUILDER|GETTER)=>{
+                let message=self.message(this)?;
+                let mut parts=message.parts();
+                let Some((_,style))=parts.next() else{return Ok(Some(Null));};
+                if parts.next().is_some(){return Ok(Some(Null));}
+                match m.name{
+                    "clickEvent"=>if let Some((action,input))=&style.click{
+                        let value=self.string(input)?;
+                        self.click_event(action,value)?
+                    }else{Null},
+                    "hoverEvent"=>if let Some(value)=&style.hover{self.hover_object(value)?}else{Null},
+                    _=>if let Some(color)=&style.color{
+                        if color.starts_with('#'){self.named(COLOR,color)?}
+                        else{self.named(NAMED_COLOR,&color.to_ascii_lowercase())?}
+                    }else{Null},
+                }
+            }
+            (DECORATION,"withState"|"as")=>{
+                let input=first()?;
+                let state=if input==Null||matches!(input,Value::Int(_))||self.vm.heap.class(input)?=="java/lang/Boolean"{
+                    let name=if input==Null{"NOT_SET"}else if self.adapt(input,"Z")?.truth(){"TRUE"}else{"FALSE"};
+                    self.enum_value(STATE,name)?
+                }else{input};
+                let pair=self.new_object(DECORATION_STATE)?;
+                self.put(pair,"decoration",this)?;
+                self.put(pair,"state",state)?;
+                pair
+            }
+            (DECORATION_STATE,"decoration"|"state")=>self.field(this,m.name),
+            (CLICK,"action")=>self.enum_value("net/kyori/adventure/text/event/ClickEvent$Action",&self.text(this)?.to_ascii_uppercase())?,
+            (CLICK,"value")=>self.field(this,"input"),
+            (CLICK,"clickEvent")=>self.click_event(&self.text(first()?)?.to_ascii_lowercase(),arg(args,1)?)?,
+            ("net/kyori/adventure/util/TriState"|STATE,"byBoolean")=>{
+                let value=first()?;
+                let name=if value==Null{"NOT_SET"}else if self.adapt(value,"Z")?.truth(){"TRUE"}else{"FALSE"};
+                self.enum_value(m.class,name)?
+            }
+            ("net/kyori/adventure/util/TriState"|STATE,"toBoolean"|"toBooleanOrElse"|"toBooleanOrElseGet")=>{
+                let name=self.text(this)?;
+                if m.name=="toBoolean"{
+                    if name=="NOT_SET"{Null}else{self.boxed("java/lang/Boolean",(name=="TRUE").into())?}
+                }else if name!="NOT_SET"{(name=="TRUE").into()}
+                else if m.name=="toBooleanOrElse"{first()?}
+                else{self.virtual_call(first()?,"getAsBoolean","()Z",&[])?}
+            }
+            (INDEX,_)=>return self.adventure_index(m,this,args),
+            (FLATTENER,"basic"|"textOnly")=>self.named(FLATTENER,m.name)?,
+            (LEGACY_BUILDER,"flattener")=>{self.put(this,"flattener",first()?)?;this}
+            (LEGACY_BUILDER,"extractUrls")=>{
+                self.put(this,"extractUrls",true.into())?;
+                if let Some(pattern)=args.first().copied()&&self.vm.heap.class(pattern).ok()==Some("java/util/regex/Pattern"){
+                    self.put(this,"urlPattern",pattern)?;
+                }
+                this
+            }
+            (LEGACY, "builder") => self.allocate(LEGACY_BUILDER, Data::Text("§".into()))?,
+            (LEGACY_BUILDER,"hexCharacter")=>{self.put(this,"hexCharacter",first()?)?;this}
+            (LEGACY_BUILDER, "character") => {
+                let ch = char::from_u32(first()?.int()? as u32).ok_or_else(|| Fault::missing(&m))?;
+                self.object_mut(this)?.data = Data::Text(ch.to_string());
+                this
+            }
+            (LEGACY_BUILDER, "hexColors" | "useUnusualXRepeatedCharacterHexFormat") => {
+                self.put(this,m.name,true.into())?;
+                this
+            }
+            (LEGACY_BUILDER, "build") => self.copy_object(this,LEGACY)?,
+            (LEGACY, "legacySection" | "legacyAmpersand") => self.named(LEGACY, if m.name == "legacySection" { "§" } else { "&" })?,
+            (MINI, "miniMessage") | (PLAIN, "plainText") =>
+                self.named(m.class, m.name)?,
+            (MINI,"builder")=>self.new_object(MINI_BUILDER)?,
+            (MINI,"toBuilder")=>self.copy_object(this,MINI_BUILDER)?,
+            (MINI_BUILDER,"tags"|"preProcessor"|"postProcessor"|"strict")=>{
+                self.put(this,m.name,first()?)?;
+                this
+            }
+            (MINI_BUILDER,"build")=>self.copy_object(this,MINI)?,
+            (MINI,"strict")=>self.field(this,"strict").truth().into(),
+            (MINI,"deserialize"|"deserializeOrNull"|"deserializeOr")=>{
+                if first()?==Null&&m.name!="deserialize"{return Ok(Some(args.get(1).copied().unwrap_or_default()));}
+                let pre=self.field(this,"preProcessor");
+                let post=self.field(this,"postProcessor");
+                let input=if pre==Null{first()?}else{self.virtual_call(pre,"apply","(Ljava/lang/Object;)Ljava/lang/Object;",&[first()?])?};
+                let text=self.text(input)?.to_owned();
+                let message=self.mini_with(this,&text,&args[1..])?;
+                let component=self.component(message)?;
+                if post==Null{component}else{self.virtual_call(post,"apply","(Ljava/lang/Object;)Ljava/lang/Object;",&[component])?}
+            }
+            (LEGACY, "deserialize") => {
+                let prefix = self.text(this)?.chars().next().ok_or_else(|| Fault::missing(&m))?;
+                let message=Message::legacy_with_hex(self.text(first()?)?,prefix,self.legacy_marker(this));
+                let message=if self.field(this,"extractUrls").truth(){self.extract_urls(message,self.field(this,"urlPattern"))?}else{message};
+                self.component(message)?
+            }
+            (LEGACY, "serialize") => {
+                let prefix = self.text(this)?.chars().next().ok_or_else(|| Fault::missing(&m))?;
+                let message = self.message(first()?)?;
+                self.string(message.legacy_string(prefix,self.legacy_marker(this), self.field(this,"hexColors").truth(), self.field(this,"useUnusualXRepeatedCharacterHexFormat").truth()))?
+            }
+            (PLAIN | MINI, "serialize" | "serializeOrNull") => {
+                if first()? == Null { Null } else if m.class == MINI {
+                    let message = self.message(first()?)?;
+                    self.string(message.serialize_mini())?
+                } else { self.string(self.text(first()?)?.to_owned())? }
+            }
+            (MINI, "stripTags") => {
+                let message = self.mini_with(this,&self.text(first()?)?.to_owned(), &args[1..])?;
+                self.string(message.text())?
+            }
+            (MINI, "escapeTags") => self.string(self.text(first()?)?.replace('<', "\\<"))?,
+            (RESOLVER, "builder") => self.allocate(RESOLVER_BUILDER, Data::Map(Vec::new()))?,
+            (RESOLVER_BUILDER, "resolver" | "resolvers") => {
+                self.merge_resolvers(this, &self.resolver_inputs(args))?;
+                this
+            }
+            (RESOLVER_BUILDER, "build") => self.copy_object(this,RESOLVER)?,
+            (SINGLE|RESOLVER, "key"|"tag"|"has") if this!=Null => {
+                let entries=self.pairs(this)?.to_vec();
+                if m.name=="has"{
+                    let name=self.text(first()?)?.to_ascii_lowercase();
+                    let mut found=false;
+                    for (key,_) in entries{found|=self.text(key)?.eq_ignore_ascii_case(&name);}
+                    found.into()
+                }else{
+                    let &(key,value)=entries.first().ok_or_else(||Fault::invalid("empty tag resolver"))?;
+                    if m.name=="key"{key}
+                    else if self.vm.heap.class(value)?==TAG{value}
+                    else{
+                        let tag=self.new_object(TAG)?;
+                        self.put(tag,"component",value)?;
+                        tag
+                    }
+                }
+            }
+            (TAG,"styling")=>self.allocate(TAG,Data::Values(self.resolver_inputs(args)))?,
+            (TAG,"inserting"|"selfClosingInserting")=>{
+                let tag=self.new_object(TAG)?;
+                self.put(tag,"component",first()?)?;
+                tag
+            }
+            (RESOLVER,"standard") | (STANDARD,_)=>{
+                let groups=match m.name{
+                    "defaults"|"standard"=>-1,
+                    "color"=>TagGroup::Color as i32,
+                    "decorations"|"decoration"=>TagGroup::Decoration as i32,
+                    "newline"=>TagGroup::Newline as i32,
+                    "reset"=>TagGroup::Reset as i32,
+                    "clickEvent"=>TagGroup::Click as i32,
+                    "hoverEvent"=>TagGroup::Hover as i32,
+                    "insertion"=>TagGroup::Insertion as i32,
+                    "font"=>TagGroup::Font as i32,
+                    "keybind"=>TagGroup::Keybind as i32,
+                    "translatable"=>TagGroup::Language as i32,
+                    "translatableFallback"=>TagGroup::Fallback as i32,
+                    "selector"=>TagGroup::Selector as i32,
+                    "score"=>TagGroup::Score as i32,
+                    "nbt"=>TagGroup::Nbt as i32,
+                    "gradient"=>TagGroup::Gradient as i32,
+                    "rainbow"=>TagGroup::Rainbow as i32,
+                    "transition"=>TagGroup::Transition as i32,
+                    "head"=>TagGroup::Head as i32,
+                    "sprite"=>TagGroup::Sprite as i32,
+                    _=>return Ok(None),
+                };
+                let resolver=self.allocate(RESOLVER,Data::Map(Vec::new()))?;
+                self.put(resolver,"groups",Value::Int(groups))?;
+                resolver
+            }
+            (RESOLVER, "empty" | "resolver") | (PLACEHOLDER, "parsed" | "unparsed" | "component") => {
+                let single = args.len() == 2 && self.vm.heap.class(first()?)? == "java/lang/String";
+                let ty = if single { SINGLE } else { RESOLVER };
+                let resolver = self.allocate(ty, Data::Map(Vec::new()))?;
+                if single {
+                    let value = if m.name == "parsed" {
+                        let text = self.text(args[1])?.to_owned();
+                        let message = self.mini_message(&text, &[])?;
+                        self.component(message)?
+                    } else { args[1] };
+                    self.map_put(resolver, args[0], value)?;
+                } else {
+                    self.merge_resolvers(resolver, &self.resolver_inputs(args))?;
+                }
+                resolver
+            }
+            ("net/kyori/adventure/util/Ticks","duration")=>self.duration(i128::from(first()?.long()?)*50_000_000)?,
+            (COLOR|NAMED_COLOR|"net/kyori/adventure/util/RGBLike","asHexString"|"value"|"red"|"green"|"blue") if this!=Null=>{
+                let rgb=self.text_rgb(this)?;
+                match m.name{
+                    "asHexString"=>self.string(format!("#{rgb:06x}"))?,
+                    "red"=>Value::Int((rgb>>16) as i32),
+                    "green"=>Value::Int(((rgb>>8)&255) as i32),
+                    "blue"=>Value::Int((rgb&255) as i32),
+                    _=>Value::Int(rgb as i32),
+                }
+            }
+            (COLOR, "color" | "fromHexString"|"fromCSSHexString")=>{
+                let number=match first()?{
+                    Value::Int(n) if args.len()==1=>n&0xffffff,
+                    Value::Int(_)|Value::Float(_) if args.len()==3=>{
+                        let mut rgb=0;
+                        for &channel in args{
+                            let n=if let Value::Float(f)=channel{(f*255.0)as i32}else{channel.int()?};
+                            rgb=(rgb<<8)|(n&255);
+                        }
+                        rgb
+                    }
+                    value if m.name=="color"=>self.text_rgb(value)? as i32,
+                    value=>{
+                        let Some(hex)=self.text(value)?.strip_prefix('#')else{return Ok(Some(Null))};
+                        if !hex.as_bytes().iter().all(u8::is_ascii_hexdigit){return Ok(Some(Null));}
+                        if m.name=="fromCSSHexString"&&hex.len()==3{
+                            hex.bytes().fold(0,|c,h|(c<<8)|(h as char).to_digit(16).unwrap_or_default() as i32*17)
+                        }else if hex.len()==6{i32::from_str_radix(hex,16).unwrap_or_default()}else{return Ok(Some(Null));}
+                    }
+                };
+                if let Some(name)=crate::message::COLORS.iter().find(|n|crate::message::rgb(n)==Some(number as u32)){
+                    self.named(NAMED_COLOR,&name.to_ascii_lowercase())?
+                }else{self.named(COLOR,&format!("#{number:06x}"))?}
+            }
+            (CLICK, "openUrl" | "runCommand" | "suggestCommand" | "copyToClipboard") => {
+                let name = match m.name {
+                    "openUrl" => "open_url",
+                    "runCommand" => "run_command",
+                    "suggestCommand" => "suggest_command",
+                    _ => "copy_to_clipboard",
+                };
+                self.click_event(name,first()?)?
+            }
+            (HOVER, "showText") => {
+                let message = self.message(first()?)?;
+                self.allocate(HOVER, Data::Rich(Box::new(message)))?
+            }
+            (COMPONENT,"translatable") if args.is_empty()=>self.translation_builder()?,
+            (ARGUMENT,_)| (TRANSLATION|TRANSLATION_BUILDER,"key"|"fallback"|"arguments"|"args"|"toBuilder")=>return self.translation_api(m,this,args),
+            (COMPONENT, "keybind" | "selector" | "score" | "translatable") if !args.is_empty() => {
+                let key = self.text(first()?)?.to_owned();
+                let mut styles = Vec::new();
+                let content = match m.name {
+                    "keybind" => { styles.extend_from_slice(&args[1..]); Content::Keybind(key) }
+                    "selector" => Content::Selector {
+                        pattern:key, separator:args.get(1).copied().filter(|v|*v!=Null).map(|v|self.message(v)).transpose()?,
+                    },
+                    "score" => Content::Score { name:key, objective:self.text(arg(args,1)?)?.to_owned() },
+                    _ => {
+                        let mut fallback = None;
+                        let mut arguments = Vec::new();
+                        let mut bytes = 0;
+                        for &item in &args[1..] {
+                            if item==Null {continue;}
+                            let ty=self.vm.heap.class(item)?;
+                            if ty=="java/lang/String"{fallback=Some(self.text(item)?.to_owned());}
+                            else if ty.ends_with("TextColor") || matches!(ty,DECORATION|DECORATION_STATE) || ty.ends_with("TextDecoration;") {
+                                styles.push(item);
+                            }else{
+                                self.add_arguments(&mut arguments,&mut bytes,&[item])?;
+                            }
+                        }
+                        Content::Language { key, fallback, arguments }
+                    }
+                };
+                let mut message=Message::content(content);
+                for style in styles {if style!=Null {self.styled(&mut message,style)?;}}
+                self.component(message)?
+            }
+            (COMPONENT,"textOfChildren")=>{
+                let message=self.join_messages(args)?;
+                self.component(message)?
+            }
+            (COMPONENT, "text" | "empty" | "newline" | "space") => {
+                if m.name == "text" && args.is_empty() {
+                    self.allocate(BUILDER, Data::Rich(Box::default()))?
+                } else {
+                    let text = match m.name {
+                        "text" => self.describe(first()?, m.arguments().next().unwrap_or_default())?,
+                        "newline" => "\n".into(),
+                        "space" => " ".into(),
+                        _ => String::new(),
+                    };
+                    let mut message = Message::literal(&text);
+                    for &style in args.iter().skip(1) {
+                        if style != Null { self.styled(&mut message, style)?; }
+                    }
+                    self.component(message)?
+                }
+            }
+            (_, "build") if matches!(self.vm.heap.class(this)?,BUILDER|TRANSLATION_BUILDER) => {
+                let message = self.message(this)?;
+                self.component(message)?
+            }
+            (_, "asComponent") => this,
+            (_, "append" | "appendNewline" | "appendSpace") if this != Null => {
+                let mut message = self.message(this)?;
+                if m.name == "append" {
+                    for value in self.resolver_inputs(args) {
+                        message.append(&self.message(value)?, &Style::default());
+                    }
+                } else {
+                    message.append(&Message::literal(if m.name == "appendSpace" { " " } else { "\n" }), &Style::default());
+                }
+                self.build_component(this, message)?
+            }
+            (_,"decorations") if args.is_empty()=>{
+                let style=self.message(this)?.appearance();
+                let mut entries=Vec::new();
+                for key in crate::message::DECORATIONS{
+                    let decoration=self.enum_value("net/kyori/adventure/text/format/TextDecoration",&key.to_ascii_uppercase())?;
+                    let name=match style.decoration(key){Some(true)=>"TRUE",Some(false)=>"FALSE",None=>"NOT_SET"};
+                    let state=self.enum_value(STATE,name)?;
+                    entries.push((decoration,state));
+                }
+                let result=self.allocate("java/util/EnumMap",Data::Map(entries))?;
+                self.put(result,"immutable",true.into())?;
+                result
+            }
+            (_,"decorations")=>{
+                let mut message=self.message(this)?;
+                for &(decoration,state) in self.pairs(first()?)?{
+                    let key=self.text(decoration)?.to_ascii_lowercase();
+                    let value=self.text(state)?;
+                    message.style(|style|if value=="NOT_SET"{style.unset_decoration(&key)}else{style.decorate(&key,value=="TRUE");});
+                }
+                self.build_component(this,message)?
+            }
+            (_, "content") if args.is_empty() => self.string(self.text(this)?.to_owned())?,
+            (_, "content") => self.build_component(this, Message::literal(self.text(first()?)?))?,
+            (_, "color" | "colorIfAbsent" | "decorate" | "decoration" | "decorationIfAbsent" | "hasDecoration" | "clickEvent" | "hoverEvent")
+                if this != Null && !args.is_empty() =>
+            {
+                let mut message = self.message(this)?;
+                let item = first()?;
+                match m.name {
+                    "clickEvent" if item==Null=>message.style(|s|s.click=None),
+                    "hoverEvent"=>self.apply_hover(&mut message,item)?,
+                    "color" if item==Null=>message.style(|s|s.color=None),
+                    "colorIfAbsent"=>{
+                        if item!=Null{
+                            let color=if self.vm.heap.class(item)?==NAMED_COLOR{self.text(item)?.to_ascii_lowercase()}else{format!("#{:06x}",self.text_rgb(item)?)};
+                            message.style(|s|{if s.color.is_none(){s.color=Some(color.clone());}});
+                        }
+                    }
+                    "decoration" | "decorationIfAbsent" | "hasDecoration" => {
+                        let key = self.text(item)?.to_ascii_lowercase();
+                        if args.len()==1 {
+                            let state=message.parts().next().and_then(|(_,style)|style.decoration(&key));
+                            if m.name=="hasDecoration" {return Ok(Some((state==Some(true)).into()));}
+                            let name=match state{Some(true)=>"TRUE",Some(false)=>"FALSE",None=>"NOT_SET"};
+                            return self.enum_value(STATE,name).map(Some);
+                        }
+                        let value=arg(args,1)?;
+                        let state=match self.text(value).ok(){
+                            Some("NOT_SET")=>None,Some("TRUE")=>Some(true),Some("FALSE")=>Some(false),
+                            _=>Some(value.truth()),
+                        };
+                        message.style(|style| {
+                            if m.name=="decorationIfAbsent" && style.decoration(&key).is_some(){return;}
+                            if let Some(state)=state {style.decorate(&key,state);} else {style.unset_decoration(&key);}
+                        });
+                    }
+                    _ => self.styled(&mut message, item)?,
+                }
+                self.build_component(this, message)?
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(result))
+    }
+}

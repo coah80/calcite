@@ -51,11 +51,14 @@ impl PlayListener {
         self.movement.wetness.vehicle_cover = cover;
     }
 
-    pub(super) fn tick_fluids(&mut self, shared: &Shared, commands: &Outbox) {
+    pub(super) fn tick_fluids(&mut self, shared: &Shared, commands: &Outbox) -> Option<bool> {
         self.sprint_particle_draws(shared);
         self.situated(shared, commands, |movement, situation| movement.update_fluid_interaction(situation));
         self.play_splash(shared);
-        self.update_swimming(shared);
+        let free = self.entity_data.sprinting() && self.vehicle.is_none();
+        let feet = self.movement.body.block_position();
+        let swimming = !self.abilities.flying() && self.movement.wetness.swimming(self.is_swimming(), free, || shared.world.levels[self.level].fluid(feet).kind());
+        (swimming != self.entity_data.swimming()).then_some(swimming)
     }
 
     fn sprint_particle_draws(&mut self, shared: &Shared) {
@@ -82,10 +85,7 @@ impl PlayListener {
         self.vibrate(SPLASH_EVENT);
     }
 
-    fn update_swimming(&mut self, shared: &Shared) {
-        let free = self.entity_data.sprinting() && self.vehicle.is_none();
-        let feet = self.movement.body.block_position();
-        let swimming = !self.abilities.flying() && self.movement.wetness.swimming(self.is_swimming(), free, || shared.world.levels[self.level].fluid(feet).kind());
+    pub(in crate::game) fn set_swimming(&mut self, swimming: bool) {
         self.entity_data.set_swimming(swimming);
     }
 }

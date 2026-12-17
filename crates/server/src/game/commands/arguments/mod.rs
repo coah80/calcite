@@ -1,5 +1,6 @@
 mod getters;
 mod item_predicate;
+pub(in crate::game) use item_predicate::parse_item_predicate;
 mod item_stack;
 mod keywords;
 mod loaded;
@@ -35,7 +36,7 @@ use super::super::scoreboard::{Criteria, HashedName};
 use crate::world::registry_entries;
 pub use getters::*;
 pub use item_predicate::suggest_item_predicate;
-pub use item_stack::{ItemInput, create_stack, suggest_item};
+pub use item_stack::{ItemInput, create_stack, parse_item, suggest_item};
 pub use loot_argument::LootArgument;
 pub use keywords::{ANCHORS, SWING_ANIMATIONS, TEMPLATE_MIRRORS, TEMPLATE_ROTATIONS, heightmap_name};
 pub use particle::{PARTICLE_TYPES, ParticleInput};
@@ -449,7 +450,7 @@ fn parse_resource(reader: &mut StringReader, registry: &str, known: impl Fn(&str
     Ok(id)
 }
 
-fn parse_entity(
+pub(in crate::game) fn parse_entity(
     reader: &mut StringReader,
     allow_selectors: bool,
     single: bool,

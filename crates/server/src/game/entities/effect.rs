@@ -46,6 +46,7 @@ pub enum Effect {
     ThrownPickup(i32),
     Discard,
     Die,
+    ReviewDeath(Box<crate::game::play::DamageSource>,Option<(Footstep,i32)>),
     CubeStrike(i32),
     SulfurContact(i32, Vec<(calcite_data::ContactDamage, f32)>),
     Eject,

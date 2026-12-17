@@ -17,6 +17,7 @@ use crate::services::Services;
 use crate::status::StatusBoard;
 
 pub struct LiveFlags {
+    pub channel_listeners: AtomicBool,
     pub replies_to_status: AtomicBool,
     pub accepts_transfers: AtomicBool,
 }

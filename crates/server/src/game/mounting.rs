@@ -46,8 +46,22 @@ impl Game {
         if player.vehicle() == Some(vehicle) || !serializable || !(mount != Mount::Use || accepts) {
             return false;
         }
-        if player.vehicle().is_some() {
+        let previous=player.vehicle();
+        if mount!=Mount::Restore&&self.plugins.is_some(){
+            let uuid=player.uuid();
+            let target=carrier.uuid;
+            if self.with_plugins(|plugins,game|plugins.cancel_ride(game,uuid,target,true,true))
+                || self.player(origin).is_none_or(|p|p.level_index()!=level||p.vehicle()!=previous)
+                || self.entities[level].member_or_limb(vehicle).is_none_or(|entity|entity.uuid!=target){
+                return false;
+            }
+        }
+        if previous.is_some() {
             self.stop_player_riding(origin);
+            if self.player(origin).is_none_or(|p|p.vehicle().is_some()||p.level_index()!=level)
+                ||self.entities[level].member_or_limb(vehicle).is_none(){
+                return false;
+            }
         }
         if let Some(player) = self.player_mut(origin) {
             player.stand_up_for_riding();
@@ -130,6 +144,24 @@ impl Game {
     }
 
     pub(super) fn stop_player_riding(&mut self, origin: ConnectionId) {
+        self.stop_player_riding_with_event(origin,false);
+    }
+
+    fn stop_player_riding_with_event(&mut self,origin:ConnectionId,cancellable:bool){
+        if self.plugins.is_some()
+            &&let Some(player)=self.player(origin)
+            &&let Some(vehicle)=player.vehicle()
+            &&let Some(carrier)=self.entities[player.level_index()].member_or_limb(vehicle){
+            let (level,id,target)=(player.level_index(),player.uuid(),carrier.uuid);
+            if self.with_plugins(|plugins,game|plugins.cancel_ride(game,id,target,false,cancellable))
+                ||self.player(origin).is_none_or(|p|p.level_index()!=level||p.vehicle()!=Some(vehicle)){
+                return;
+            }
+        }
+        if self.player(origin).is_some_and(PlayListener::pending_plugin_teleport){
+            self.remove_player_vehicle(origin);
+            return;
+        }
         self.get_up_from(origin);
         self.leave_vehicle(origin);
         let Some(peer) = self.peers.get_mut(&origin) else {
@@ -238,9 +270,9 @@ impl Game {
             return;
         }
         if player.wants_to_stop_riding() {
-            self.stop_player_riding(connection);
-            return;
+            self.stop_player_riding_with_event(connection,true);
         }
+        let Some(player)=self.player(connection).filter(|p|p.level_index()==level&&p.vehicle()==Some(vehicle)) else{return};
         let start = player.position();
         if let Some(player) = self.player_mut(connection) {
             player.start_ride_tick();

@@ -1,0 +1,337 @@
+use super::PRIMITIVES;
+
+pub(super) type Signature=(&'static str,String,u16);
+
+pub(super) fn methods(class:&str)->Vec<Signature>{
+    let mut entries=Vec::new();
+    let mut add=|name,desc:&str,flags|entries.push((name,desc.to_owned(),flags));
+    if crate::api::has_event_handlers(class){
+        add("getHandlerList","()Lorg/bukkit/event/HandlerList;",9);
+        add("getHandlers","()Lorg/bukkit/event/HandlerList;",1);
+    }
+    if crate::api::config::configuration_class(class){
+        add("getKeys","(Z)Ljava/util/Set;",1);
+        add("getValues","(Z)Ljava/util/Map;",1);
+        add("getConfigurationSection","(Ljava/lang/String;)Lorg/bukkit/configuration/ConfigurationSection;",1);
+        add("get","(Ljava/lang/String;)Ljava/lang/Object;",1);
+        add("get","(Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object;",1);
+        add("set","(Ljava/lang/String;Ljava/lang/Object;)V",1);
+        for name in ["isSet","contains","isString","isBoolean","isInt","isLong","isDouble","isList","isConfigurationSection"]{
+            add(name,"(Ljava/lang/String;)Z",1);
+        }
+        for (name,ty) in [("getString","Ljava/lang/String;"),("getBoolean","Z"),("getInt","I"),("getLong","J"),("getDouble","D")]{
+            add(name,&format!("(Ljava/lang/String;){ty}"),1);
+            add(name,&format!("(Ljava/lang/String;{ty}){ty}"),1);
+        }
+        for name in ["getList","getStringList","getIntegerList","getDoubleList","getBooleanList","getLongList","getMapList"]{
+            add(name,"(Ljava/lang/String;)Ljava/util/List;",1);
+        }
+    }
+    if crate::api::features::holder(class){
+        add("isEnabled","(Lio/papermc/paper/world/flag/FeatureDependant;)Z",1);
+        add("getFeatureFlags","()Ljava/util/Set;",1025);
+    }
+    if crate::api::features::dependent(class){
+        add("requiredFeatures","()Ljava/util/Set;",1);
+    }
+    if crate::api::registry::entry_type(class)||matches!(class,"org/bukkit/Keyed"|crate::api::features::FLAG){
+        add("getKey","()Lorg/bukkit/NamespacedKey;",1);
+        add("key","()Lnet/kyori/adventure/key/Key;",1);
+    }
+    use crate::java::system_info as info;
+    match class{
+        info::SYSTEM|info::FFM=>{
+            add("<init>","()V",1);
+            add("getHardware","()Loshi/hardware/HardwareAbstractionLayer;",1);
+            add("getOperatingSystem","()Loshi/software/os/OperatingSystem;",1);
+        }
+        info::HARDWARE=>add("getProcessor","()Loshi/hardware/CentralProcessor;",1025),
+        info::CPU=>{
+            add("getProcessorIdentifier","()Loshi/hardware/CentralProcessor$ProcessorIdentifier;",1025);
+            add("getLogicalProcessorCount","()I",1025);
+        }
+        info::IDENTIFIER=>{
+            add("getName","()Ljava/lang/String;",1);
+            add("getVendor","()Ljava/lang/String;",1);
+            add("isCpu64bit","()Z",1);
+        }
+        info::OS=>{
+            add("getVersionInfo","()Loshi/software/os/OperatingSystem$OSVersionInfo;",1025);
+            add("getFamily","()Ljava/lang/String;",1025);
+        }
+        info::VERSION=>add("getVersion","()Ljava/lang/String;",1),
+        crate::api::scheduler::TASK=>{
+            add("getTaskId","()I",1025);
+            add("getOwner","()Lorg/bukkit/plugin/Plugin;",1025);
+            add("isSync","()Z",1025);
+            add("isCancelled","()Z",1025);
+            add("cancel","()V",1025);
+        }
+        "org/bukkit/craftbukkit/CraftRegistry"=>add("getMinecraftRegistry","()Lnet/minecraft/core/RegistryAccess$Frozen;",9),
+        "org/bukkit/UnsafeValues"=>{
+            add("nextEntityId","(Lorg/bukkit/World;)I",1025);
+            add("nextEntityId","()I",1025);
+            add("getDataVersion","()I",1025);
+            add("getProtocolVersion","()I",1025);
+            add("serializeItem","(Lorg/bukkit/inventory/ItemStack;)[B",1025);
+            add("deserializeItem","([B)Lorg/bukkit/inventory/ItemStack;",1025);
+        }
+        "io/papermc/paper/network/ChannelInitializeListenerHolder"=>{
+            add("addListener","(Lnet/kyori/adventure/key/Key;Lio/papermc/paper/network/ChannelInitializeListener;)V",9);
+            add("removeListener","(Lnet/kyori/adventure/key/Key;)Lio/papermc/paper/network/ChannelInitializeListener;",9);
+            add("hasListener","(Lnet/kyori/adventure/key/Key;)Z",9);
+            add("getListeners","()Ljava/util/Map;",9);
+        }
+        "io/papermc/paper/network/ChannelInitializeListener"=>add("afterInitChannel","(Lio/netty/channel/Channel;)V",1025),
+        "io/netty/channel/ChannelInitializer"=>add("initChannel","(Lio/netty/channel/Channel;)V",1028),
+        "io/netty/handler/codec/ByteToMessageDecoder"=>add("decode","(Lio/netty/channel/ChannelHandlerContext;Lio/netty/buffer/ByteBuf;Ljava/util/List;)V",1028),
+        "io/netty/handler/codec/MessageToByteEncoder"=>add("encode","(Lio/netty/channel/ChannelHandlerContext;Ljava/lang/Object;Lio/netty/buffer/ByteBuf;)V",1028),
+        "io/netty/handler/codec/MessageToMessageDecoder"=>add("decode","(Lio/netty/channel/ChannelHandlerContext;Ljava/lang/Object;Ljava/util/List;)V",1028),
+        "io/netty/handler/codec/MessageToMessageEncoder"=>add("encode","(Lio/netty/channel/ChannelHandlerContext;Ljava/lang/Object;Ljava/util/List;)V",1028),
+        "java/lang/Throwable"=>{
+            add("addSuppressed","(Ljava/lang/Throwable;)V",49);
+            add("getSuppressed","()[Ljava/lang/Throwable;",49);
+            add("getCause","()Ljava/lang/Throwable;",33);
+            add("initCause","(Ljava/lang/Throwable;)Ljava/lang/Throwable;",33);
+            add("getMessage","()Ljava/lang/String;",1);
+            add("getLocalizedMessage","()Ljava/lang/String;",1);
+            add("getStackTrace","()[Ljava/lang/StackTraceElement;",1);
+            add("setStackTrace","([Ljava/lang/StackTraceElement;)V",1);
+            add("printStackTrace","()V",1);
+            add("printStackTrace","(Ljava/io/PrintStream;)V",1);
+            add("printStackTrace","(Ljava/io/PrintWriter;)V",1);
+        }
+        "java/net/URLClassLoader"=>{
+            add("addURL","(Ljava/net/URL;)V",4);
+            add("getURLs","()[Ljava/net/URL;",1);
+            add("<init>","([Ljava/net/URL;)V",1);
+            add("<init>","([Ljava/net/URL;Ljava/lang/ClassLoader;)V",1);
+        }
+        crate::api::PLUGIN|crate::api::JAVA_PLUGIN=>{
+            let flags=if class==crate::api::PLUGIN{1025}else{17};
+            add("getLifecycleManager","()Lio/papermc/paper/plugin/lifecycle/event/LifecycleEventManager;",flags);
+            add("getServer","()Lorg/bukkit/Server;",flags);
+            add("getName","()Ljava/lang/String;",flags);
+            add("isEnabled","()Z",flags);
+            add("getDataFolder","()Ljava/io/File;",flags);
+            add("getDescription","()Lorg/bukkit/plugin/PluginDescriptionFile;",flags);
+            add("getPluginMeta","()Lio/papermc/paper/plugin/configuration/PluginMeta;",flags);
+            add("getLogger","()Ljava/util/logging/Logger;",flags & !16);
+        }
+        crate::api::brigadier::VANILLA_WRAPPER=>add("getListener","(Lorg/bukkit/command/CommandSender;)Lnet/minecraft/commands/CommandSourceStack;",9),
+        crate::api::brigadier::NATIVE_SOURCE=>add("getBukkitSender","()Lorg/bukkit/command/CommandSender;",1),
+        crate::api::brigadier::coordinates::BLOCK_ARG|crate::api::brigadier::coordinates::UUID_ARG=>add("<init>","()V",1),
+        crate::api::brigadier::coordinates::FINE_ARG=>add("<init>","(Z)V",1),
+        crate::api::brigadier::selectors::ENTITY=>{
+            add("<init>","(ZZ)V",2);
+            for name in ["entity","entities","player","players"]{add(name,"()Lnet/minecraft/commands/arguments/EntityArgument;",9);}
+        }
+        crate::api::commands::PLUGIN_COMMAND=>{
+            add("<init>","(Ljava/lang/String;Lorg/bukkit/plugin/Plugin;)V",4);
+            add("getPlugin","()Lorg/bukkit/plugin/Plugin;",1);
+            add("getExecutor","()Lorg/bukkit/command/CommandExecutor;",1);
+            add("setExecutor","(Lorg/bukkit/command/CommandExecutor;)V",1);
+            add("setTabCompleter","(Lorg/bukkit/command/TabCompleter;)V",1);
+            add("getTabCompleter","()Lorg/bukkit/command/TabCompleter;",1);
+        }
+        crate::api::commands::FORMATTED=>{
+            add("<init>","(Ljava/lang/String;[Ljava/lang/String;)V",1);
+            add("buildCommand","(Lorg/bukkit/command/CommandSender;Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/String;",2);
+            add("execute","(Lorg/bukkit/command/CommandSender;Ljava/lang/String;[Ljava/lang/String;)Z",1);
+        }
+        "org/bukkit/command/CommandMap" | "org/bukkit/command/SimpleCommandMap"=>add("getKnownCommands","()Ljava/util/Map;",1),
+        "org/bukkit/craftbukkit/CraftWorld"=>add("getHandle","()Lnet/minecraft/server/level/ServerLevel;",1),
+        "org/bukkit/craftbukkit/entity/CraftPlayer"=>{
+            add("getHandle","()Lnet/minecraft/server/level/ServerPlayer;",1);
+            add("addChannel","(Ljava/lang/String;)V",1);
+            add("removeChannel","(Ljava/lang/String;)V",1);
+        }
+        "net/kyori/adventure/text/ComponentBuilder"=>add("build","()Lnet/kyori/adventure/text/BuildableComponent;",1025),
+        "org/bukkit/craftbukkit/entity/CraftHumanEntity"=>add("getHandle","()Lnet/minecraft/world/entity/player/Player;",1),
+        "org/bukkit/craftbukkit/entity/CraftLivingEntity"=>add("getHandle","()Lnet/minecraft/world/entity/LivingEntity;",1),
+        "org/bukkit/craftbukkit/entity/CraftEntity"=>add("getHandle","()Lnet/minecraft/world/entity/Entity;",1),
+        "java/lang/reflect/InvocationHandler"=>add("invokeDefault","(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;",0x89),
+        "com/mojang/authlib/GameProfile"=>{
+            add("name","()Ljava/lang/String;",1);
+            add("id","()Ljava/util/UUID;",1);
+            add("properties","()Lcom/mojang/authlib/properties/PropertyMap;",1);
+            add("<init>","(Ljava/util/UUID;Ljava/lang/String;)V",1);
+            add("<init>","(Ljava/util/UUID;Ljava/lang/String;Lcom/mojang/authlib/properties/PropertyMap;)V",1);
+        }
+        "com/mojang/authlib/properties/Property"=>{
+            for field in ["name","value","signature"]{add(field,"()Ljava/lang/String;",1);}
+            add("<init>","(Ljava/lang/String;Ljava/lang/String;)V",1);
+            add("<init>","(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",1);
+        }
+        crate::api::codecs::VALUE_ENCODER|crate::api::codecs::VALUE_DECODER|crate::api::codecs::CODEC=>{
+            if class!=crate::api::codecs::VALUE_DECODER{
+                add("encodeStart","(Lcom/mojang/serialization/DynamicOps;Ljava/lang/Object;)Lcom/mojang/serialization/DataResult;",1);
+                add("encode","(Ljava/lang/Object;Lcom/mojang/serialization/DynamicOps;Ljava/lang/Object;)Lcom/mojang/serialization/DataResult;",1025);
+            }
+            if class!=crate::api::codecs::VALUE_ENCODER{
+                add("parse","(Lcom/mojang/serialization/DynamicOps;Ljava/lang/Object;)Lcom/mojang/serialization/DataResult;",1);
+            }
+        }
+        crate::api::codecs::RESULT|crate::api::codecs::SUCCESS|crate::api::codecs::ERROR=>{
+            if class==crate::api::codecs::SUCCESS{add("value","()Ljava/lang/Object;",1);}
+            if class==crate::api::codecs::ERROR{add("message","()Ljava/lang/String;",1);}
+            add("resultOrPartial","(Ljava/util/function/Consumer;)Ljava/util/Optional;",1);
+            for method in ["result","error"]{add(method,"()Ljava/util/Optional;",1025);}
+            for name in ["getOrThrow","getPartialOrThrow"]{
+                add(name,"()Ljava/lang/Object;",1);
+                add(name,"(Ljava/util/function/Function;)Ljava/lang/Object;",1025);
+            }
+            for name in ["isSuccess","isError"]{add(name,"()Z",1);}
+        }
+        crate::api::inventory::CRAFT_PDC=>{
+            add("getRaw","()Ljava/util/Map;",1);
+            add("toTagCompound","()Lnet/minecraft/nbt/CompoundTag;",1);
+            add("putAll","(Lnet/minecraft/nbt/CompoundTag;)V",1);
+        }
+        crate::api::inventory::CRAFT_STACK=>{
+            add("asNMSCopy","(Lorg/bukkit/inventory/ItemStack;)Lnet/minecraft/world/item/ItemStack;",9);
+            add("asBukkitCopy","(Lnet/minecraft/world/item/ItemStack;)Lorg/bukkit/inventory/ItemStack;",9);
+            add("asCraftCopy","(Lorg/bukkit/inventory/ItemStack;)Lorg/bukkit/craftbukkit/inventory/CraftItemStack;",9);
+            add("asCraftMirror","(Lnet/minecraft/world/item/ItemStack;)Lorg/bukkit/craftbukkit/inventory/CraftItemStack;",9);
+        }
+        "org/bukkit/inventory/InventoryView"|"org/bukkit/craftbukkit/inventory/CraftInventoryView"=>{
+            for name in ["getTopInventory","getBottomInventory"]{add(name,"()Lorg/bukkit/inventory/Inventory;",1);}
+            add("getPlayer","()Lorg/bukkit/entity/HumanEntity;",1);
+            add("getTitle","()Ljava/lang/String;",1);
+            add("getType","()Lorg/bukkit/event/inventory/InventoryType;",1);
+        }
+        "org/bukkit/inventory/ItemStack"=>{
+            add("serializeAsBytes","()[B",1);
+            add("deserializeBytes","([B)Lorg/bukkit/inventory/ItemStack;",9);
+        }
+        "org/bukkit/inventory/meta/ItemMeta"=>{
+            add("isUnbreakable","()Z",1025);
+            add("setUnbreakable","(Z)V",1025);
+            add("getPersistentDataContainer","()Lorg/bukkit/persistence/PersistentDataContainer;",1025);
+        }
+        "io/netty/channel/ChannelPromise"=>{
+            add("unvoid","()Lio/netty/channel/ChannelPromise;",1025);
+            add("isVoid","()Z",1025);
+        }
+        "com/mojang/brigadier/context/CommandContext"=>{
+            add("getNodes","()Ljava/util/List;",1);
+            add("getArgument","(Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/Object;",1);
+            add("getInput","()Ljava/lang/String;",1);
+            add("getSource","()Ljava/lang/Object;",1);
+            add("getCommand","()Lcom/mojang/brigadier/Command;",1);
+            add("getChild","()Lcom/mojang/brigadier/context/CommandContext;",1);
+            add("getLastChild","()Lcom/mojang/brigadier/context/CommandContext;",1);
+        }
+        "com/mojang/brigadier/context/ParsedCommandNode"=>{
+            add("getNode","()Lcom/mojang/brigadier/tree/CommandNode;",1);
+            add("getRange","()Lcom/mojang/brigadier/context/StringRange;",1);
+        }
+        "com/mojang/brigadier/context/StringRange"=>{
+            for name in ["getStart","getEnd","getLength"]{add(name,"()I",1);}
+            add("get","(Ljava/lang/String;)Ljava/lang/String;",1);
+            add("isEmpty","()Z",1);
+        }
+        crate::api::brigadier::COMMAND=>add("removeCommand","(Ljava/lang/String;)V",1),
+        "org/bukkit/World"=>{
+            for params in ["Lorg/bukkit/Location;","II","IIZ","IIZZ"]{
+                add("getChunkAtAsync",&format!("({params})Ljava/util/concurrent/CompletableFuture;"),1);
+            }
+        }
+        "org/bukkit/entity/Player"|"org/bukkit/entity/Entity"=>{
+            add("teleportAsync","(Lorg/bukkit/Location;Lorg/bukkit/event/player/PlayerTeleportEvent$TeleportCause;)Ljava/util/concurrent/CompletableFuture;",1);
+            add("teleportAsync","(Lorg/bukkit/Location;)Ljava/util/concurrent/CompletableFuture;",1);
+            if class=="org/bukkit/entity/Player"{
+                add("getLocale","()Ljava/lang/String;",1025);
+                add("locale","()Ljava/util/Locale;",1025);
+            }
+        }
+        "java/lang/annotation/Retention"=>add("value","()Ljava/lang/annotation/RetentionPolicy;",1025),
+        "java/lang/annotation/Target"=>add("value","()[Ljava/lang/annotation/ElementType;",1025),
+        "java/lang/annotation/Repeatable"=>add("value","()Ljava/lang/Class;",1025),
+        "java/lang/annotation/Annotation"=>{
+            add("annotationType","()Ljava/lang/Class;",1025);
+            add("toString","()Ljava/lang/String;",1025);
+            add("hashCode","()I",1025);
+            add("equals","(Ljava/lang/Object;)Z",1025);
+        }
+        super::super::gson::TYPES=>add("canonicalize","(Ljava/lang/reflect/Type;)Ljava/lang/reflect/Type;",9),
+        "com/google/gson/Gson"=>{
+            add("<init>","()V",1);
+            for source in ["java/io/Reader","java/lang/String","com/google/gson/JsonElement"]{
+                for target in ["java/lang/Class","java/lang/reflect/Type"]{
+                    add("fromJson",&format!("(L{source};L{target};)Ljava/lang/Object;"),1);
+                }
+            }
+        }
+        "java/lang/Object"=>{
+            add("<init>","()V",1);
+            add("toString","()Ljava/lang/String;",1);
+            add("getClass","()Ljava/lang/Class;",273);
+            add("hashCode","()I",257);
+            add("equals","(Ljava/lang/Object;)Z",1);
+            add("clone","()Ljava/lang/Object;",260);
+            add("notify","()V",273);
+            add("notifyAll","()V",273);
+            for args in ["","J","JI"]{add("wait",&format!("({args})V"),17);}
+        }
+        "java/lang/StringBuilder"|"java/lang/StringBuffer"=>{
+            for arg in ["","I","Ljava/lang/String;","Ljava/lang/CharSequence;"]{add("<init>",&format!("({arg})V"),1);}
+            add("toString","()Ljava/lang/String;",1);
+            for arg in ["Ljava/lang/Object;","Ljava/lang/String;","Ljava/lang/StringBuffer;","Ljava/lang/CharSequence;",
+                "Ljava/lang/CharSequence;II","[C","[CII","Z","C","I","J","F","D"]{
+                add("append",&format!("({arg})L{class};"),1);
+            }
+            add("length","()I",1);
+            add("charAt","(I)C",1);
+            add("substring","(I)Ljava/lang/String;",1);
+            add("substring","(II)Ljava/lang/String;",1);
+            add("setLength","(I)V",1);
+            add("reverse",&format!("()L{class};"),1);
+        }
+        "java/util/Arrays"=>{
+            for arg in ["Z","B","C","S","I","J","F","D","Ljava/lang/Object;"]{
+                add("toString",&format!("([{arg})Ljava/lang/String;"),9);
+                add("hashCode",&format!("([{arg})I"),9);
+                add("equals",&format!("([{arg}[{arg})Z"),9);
+            }
+            add("deepToString","([Ljava/lang/Object;)Ljava/lang/String;",9);
+            add("deepHashCode","([Ljava/lang/Object;)I",9);
+            add("deepEquals","([Ljava/lang/Object;[Ljava/lang/Object;)Z",9);
+        }
+        "java/lang/String"=>{
+            for arg in ["","Ljava/lang/String;","[C","[CII","[B","[BII","[BLjava/nio/charset/Charset;"]{add("<init>",&format!("({arg})V"),1);}
+            for arg in ["Ljava/lang/Object;","[C","[CII","Z","C","I","J","F","D"]{add("valueOf",&format!("({arg})Ljava/lang/String;"),9);}
+            add("toString","()Ljava/lang/String;",1);
+            add("length","()I",1);
+            add("hashCode","()I",1);
+            add("equals","(Ljava/lang/Object;)Z",1);
+            add("equalsIgnoreCase","(Ljava/lang/String;)Z",1);
+            add("isEmpty","()Z",1);
+            add("charAt","(I)C",1);
+            add("substring","(I)Ljava/lang/String;",1);
+            add("substring","(II)Ljava/lang/String;",1);
+            add("getBytes","(Ljava/nio/charset/Charset;)[B",1);
+            add("getBytes","()[B",1);
+        }
+        _=>{
+            if let Some(&(name,code,_))=PRIMITIVES.iter().find(|(_,_,wrapper)|class==*wrapper)
+                &&name!="void"{
+                for param in [code,"Ljava/lang/String;"]{
+                    if name=="char"&&param!=code{continue;}
+                    add("<init>",&format!("({param})V"),1);
+                    add("valueOf",&format!("({param})L{class};"),9);
+                }
+                if name!="boolean"&&name!="char"{
+                    for (method,ty) in [("byteValue","B"),("shortValue","S"),("intValue","I"),("floatValue","F"),("doubleValue","D"),("longValue","J")]{
+                        add(method,&format!("(){ty}"),1);
+                    }
+                }else if name=="boolean"{add("booleanValue","()Z",1);}
+                else{add("charValue","()C",1);}
+                add("toString","()Ljava/lang/String;",1);
+                add("equals","(Ljava/lang/Object;)Z",1);
+                add("hashCode","()I",1);
+            }
+        }
+    }
+    entries
+}

@@ -109,28 +109,45 @@ impl PlayListener {
             self.resend_block(commands, level, pos);
             return false;
         }
-        if self.abilities.instabuild() {
-            self.destroy_and_ack(pos, commands, shared, scores);
-            return false;
-        }
-        if self.block_action_restricted(level, pos) {
-            self.resend_block(commands, level, pos);
-            return false;
-        }
-        self.interaction.digging.progress_start = self.interaction.digging.game_ticks;
         let state = level.block(pos);
-        if !state.is_air() {
-            followups.push(Followup::DigStart(DigStart { pos, direction, state, sequence }));
+        let dig=DigStart {pos,direction,state,sequence};
+        if shared.block_hooks.interacting||self.can_attack_block(&dig,shared){
+            followups.push(Followup::DigStart(dig));
             return true;
         }
-        self.dig_from(pos, direction, state, commands, shared, scores);
+        self.begin_dig(&dig, commands, shared, scores, false);
         false
     }
 
-    pub fn resume_destroying(&mut self, dig: &DigStart, commands: &Outbox, shared: &mut Shared, scores: &mut Scores) {
-        self.attack_block(dig.state, dig.pos, commands, shared, scores);
-        self.dig_from(dig.pos, dig.direction, dig.state, commands, shared, scores);
+    pub fn can_attack_block(&self,dig:&DigStart,shared:&Shared)->bool{
+        !dig.state.is_air()&&!self.abilities.instabuild()&&!self.block_action_restricted(&shared.world.levels[self.level],dig.pos)
+    }
+
+    pub fn resume_destroying(&mut self, dig: &DigStart, commands: &Outbox, shared: &mut Shared, scores: &mut Scores, decision:calcite_plugins::Interaction) {
+        if decision.item==calcite_plugins::Use::Deny||
+            (decision.block==calcite_plugins::Use::Deny&&decision.item!=calcite_plugins::Use::Allow){
+            self.resend_block(commands,&shared.world.levels[self.level],dig.pos);
+        }else{
+            self.begin_dig(dig,commands,shared,scores,decision.block!=calcite_plugins::Use::Deny);
+        }
         self.ack_action(dig.sequence);
+    }
+
+    fn begin_dig(&mut self,dig:&DigStart,commands:&Outbox,shared:&mut Shared,scores:&mut Scores,attack:bool){
+        if self.abilities.instabuild(){
+            self.destroy_and_ack(dig.pos,commands,shared,scores);
+            return;
+        }
+        let level=&shared.world.levels[self.level];
+        if self.block_action_restricted(level,dig.pos){
+            self.resend_block(commands,level,dig.pos);
+            return;
+        }
+        self.interaction.digging.progress_start = self.interaction.digging.game_ticks;
+        if attack&&!dig.state.is_air(){
+            self.attack_block(dig.state, dig.pos, commands, shared, scores);
+        }
+        self.dig_from(dig.pos, dig.direction, dig.state, commands, shared, scores);
     }
 
     fn dig_from(&mut self, pos: Pos, direction: Direction, state: BlockState, commands: &Outbox, shared: &mut Shared, scores: &mut Scores) {
@@ -223,7 +240,7 @@ impl PlayListener {
         shared: &mut Shared,
         scores: &mut Scores,
     ) {
-        if !self.destroy_block(pos, commands, shared, scores) {
+        if !self.destroy_block(pos, commands, shared, scores,None) {
             self.resend_block(commands, &shared.world.levels[self.level], pos);
         }
     }
@@ -240,7 +257,7 @@ impl PlayListener {
             let progress = self.increment_destroy_progress(shared, pos, ticks);
             if progress >= 1.0 {
                 self.interaction.digging.delayed = None;
-                self.destroy_block(pos, commands, shared, scores);
+                self.destroy_block(pos, commands, shared, scores,None);
             }
             return true;
         }

@@ -91,6 +91,15 @@ impl Game {
                     self.add_all_worldgen_entities();
                     match next {
                         Stage::Inside(halfway) => break halfway,
+                        Stage::Swim(_, swimming) => {
+                            if let Some(player) = self.player(id) {
+                                let uuid = player.uuid();
+                                if !self.with_plugins(|plugins, game| plugins.cancel_swim(game, uuid, swimming))
+                                    && let Some(player) = self.player_mut(id) {
+                                    player.set_swimming(swimming);
+                                }
+                            }
+                        }
                         Stage::Used(_) | Stage::Paused(_) => {
                             if let Some(player) = self.player_mut(id) {
                                 player.set_view_pickables(Vec::new());

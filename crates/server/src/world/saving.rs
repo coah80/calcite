@@ -199,8 +199,12 @@ impl World {
     }
 
     pub fn save_chunks(&mut self, mode: ChunkSave, now: u64) {
+        self.save_dimension_chunks(0..self.levels.len(),mode,now);
+    }
+
+    pub fn save_dimension_chunks(&mut self,levels:std::ops::Range<usize>,mode:ChunkSave,now:u64){
         let game_time = self.data.game_time;
-        for index in 0..self.levels.len() {
+        for index in levels {
             for job in self.levels[index].save_all(index, mode, now, game_time) {
                 self.io.save(job);
             }

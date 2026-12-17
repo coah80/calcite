@@ -180,7 +180,14 @@ pub fn describe(entity: &Entity, place: &Place) -> String {
     entity.described_as(class_name(&mob.kind), &place.world.data.level_name)
 }
 
-pub fn die(entity: &mut Entity, source: &DamageSource, place: &Place, effects: &mut Vec<Effect>) {
+mod plan;
+pub use plan::DeathPlan;
+
+pub fn die(entity:&mut Entity,source:&DamageSource,place:&Place,effects:&mut Vec<Effect>){
+    finish_death(entity,source,place,effects,None)
+}
+
+fn finish_death(entity: &mut Entity, source: &DamageSource, place: &Place, effects: &mut Vec<Effect>,prepared:Option<DeathPlan>) {
     effects.extend(super::raider::raider_died(entity, source.player_cause()));
     super::villager_life::died(entity, source, place, effects);
     if super::wandering_trader::trader_of(entity).is_some() {
@@ -217,7 +224,14 @@ pub fn die(entity: &mut Entity, source: &DamageSource, place: &Place, effects: &
     }
     match super::zombie_villager::zombifying_killer(entity, source, place) {
         Some(killer) => effects.push(Effect::Zombify(killer, Box::new(source.clone()))),
-        None => perish(entity, source, place, effects),
+        None => {
+            if let Some(plan)=prepared{
+                plan.apply(entity,effects);
+                drop_wither_rose(entity,effects);
+            }else{
+                perish(entity,source,place,effects);
+            }
+        }
     }
     effects.push(Effect::ToTrackers(play::entity_event(entity.id, DEATH_EVENT)));
     effects.push(Effect::Dying);
@@ -227,6 +241,10 @@ pub fn perish(entity: &mut Entity, source: &DamageSource, place: &Place, effects
     let (died, consumed) = death_event(entity, Some(source), place);
     effects.push(died);
     drop_all_death_loot(entity, source, place, consumed, effects);
+    drop_wither_rose(entity,effects);
+}
+
+fn drop_wither_rose(entity:&mut Entity,effects:&mut Vec<Effect>){
     let credit = mob_mut(&mut entity.behavior).combat.kill_credit().map(|credit| credit.kind);
     if credit.is_some_and(super::hostile::killed_by_wither) {
         effects.push(Effect::WitherRose(entity.body.position));

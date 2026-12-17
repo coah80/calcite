@@ -1,0 +1,233 @@
+use super::{schema::*, *};
+use calcite_java_core::mutf8;
+
+impl State{
+    fn take(&mut self,n:usize)->Result<&[u8]>{
+        let end=self.pos.checked_add(n).ok_or_else(eof)?;
+        let data=self.data.get(self.pos..end).ok_or_else(eof)?;
+        self.pos=end;
+        Ok(data)
+    }
+
+    fn byte(&mut self)->Result<u8>{Ok(self.take(1)?[0])}
+
+    fn read<const N:usize>(&mut self)->Result<[u8;N]>{
+        self.take(N)?.try_into().map_err(|_|eof())
+    }
+
+    fn u32(&mut self)->Result<u32>{Ok(u32::from_be_bytes(self.read()?))}
+
+    fn count(&mut self)->Result<usize>{
+        let n=self.u32()? as usize;
+        if n>MAX_HANDLES||n>self.data.len()-self.pos{return Err(invalid("invalid collection size"));}
+        Ok(n)
+    }
+
+    fn expect(&mut self,value:u8)->Result<()>{
+        if self.byte()?!=value{return Err(invalid("unexpected stream token"));}
+        Ok(())
+    }
+
+    pub(super) fn block(&mut self)->Result<&[u8]>{
+        let n=match self.byte()?{
+            BLOCK=>self.byte()? as usize,
+            LONG_BLOCK=>self.u32()? as usize,
+            _=>return Err(invalid("expected block data"))
+        };
+        self.take(n)
+    }
+
+    fn reference(&mut self)->Result<Value>{
+        let index=self.u32()?.checked_sub(BASE).ok_or_else(||invalid("invalid back-reference"))?;
+        self.refs.get(index as usize).copied().filter(|v|*v!=Value::Null).ok_or_else(||invalid("missing object handle"))
+    }
+
+    fn text(&mut self,long:bool)->Result<String>{
+        let n=if long{usize::try_from(u64::from_be_bytes(self.read()?)).map_err(|_|eof())?}else{u16::from_be_bytes(self.read()?) as usize};
+        mutf8::decode(self.take(n)?).map(|(s,_)|s).ok_or_else(||invalid("invalid modified UTF-8"))
+    }
+
+    fn string(&mut self,exec:&mut Execution<'_>,long:bool)->Result<Value>{
+        let text=self.text(long)?;
+        exec.charge(text.len())?;
+        let value=exec.string(text)?;
+        self.handle(value)?;
+        Ok(value)
+    }
+
+    fn descriptor(&mut self,exec:&mut Execution<'_>,depth:usize)->Result<String>{
+        if depth>2{return Err(invalid("invalid serializable class hierarchy"));}
+        let tag=self.byte()?;
+        if tag==REF{
+            let handle=self.u32()?;
+            return self.descriptors.get(&handle).cloned().ok_or_else(||invalid("missing class handle"));
+        }
+        if tag!=CLASS{return Err(invalid("expected class descriptor"));}
+        let name=self.text(false)?;
+        let class=layout(&name)?;
+        if i64::from_be_bytes(self.read()?)!=class.uid&&!name.starts_with('['){
+            return Err(Fault::new("java/io/InvalidClassException",format!("{name}: incorrect serialVersionUID")));
+        }
+        let handle=self.handle(Value::Null)?;
+        if self.byte()?!=class.flags||u16::from_be_bytes(self.read()?) as usize!=class.fields.len(){
+            return Err(invalid("unexpected serialized class layout"));
+        }
+        for &(key,ty) in class.fields{
+            if self.byte()?!=ty.as_bytes()[0]||self.text(false)?!=key{return Err(invalid("unexpected serialized field"));}
+            if scalar(ty).is_none(){
+                let kind=match self.byte()?{
+                    STRING=>self.string(exec,false)?,
+                    REF=>self.reference()?,
+                    _=>return Err(invalid("expected object field signature"))
+                };
+                if exec.text(kind)?!=ty{return Err(invalid("unexpected serialized field signature"));}
+            }
+        }
+        self.expect(END)?;
+        if let Some(parent)=class.parent{
+            if self.descriptor(exec,depth+1)?!=parent{return Err(invalid("incorrect parent descriptor"));}
+        }else{self.expect(NULL)?;}
+        self.descriptors.insert(handle,name.clone());
+        Ok(name)
+    }
+
+    fn read_scalar(&mut self,kind:&str)->Result<Value>{
+        let n=binary::width(kind).ok_or_else(||invalid("invalid primitive type"))?;
+        binary::decode_number(kind,self.take(n)?)
+    }
+
+    fn read_array(&mut self,exec:&mut Execution<'_>,name:&str,depth:usize)->Result<Value>{
+        let Some(component)=name.strip_prefix('[')else{return Err(invalid("expected array class"));};
+        let len=self.u32()? as usize;
+        if len>self.data.len()-self.pos{return Err(eof());}
+        exec.charge(len)?;
+        if component=="B"{
+            let data=self.take(len)?.to_owned();
+            let array=exec.allocate("[B",Data::Bytes(data))?;
+            self.handle(array)?;
+            return Ok(array);
+        }
+        let class=name.replace('.',"/");
+        let array=exec.array(&class,&[Value::Int(len as i32)])?;
+        self.handle(array)?;
+        let kind=scalar(component);
+        for i in 0..len{
+            let item=if let Some(kind)=kind{self.read_scalar(kind)?}else{
+                let value=self.read_object(exec,depth+1)?;
+                let ty=class[1..].strip_prefix('L').and_then(|s|s.strip_suffix(';')).unwrap_or(&class[1..]);
+                if value!=Value::Null&&!exec.is_instance(value,ty)?{return Err(invalid("wrong element type"));}
+                value
+            };
+            exec.object_mut(array)?.data.array_set(i,item)?;
+        }
+        Ok(array)
+    }
+
+    fn count_block(&mut self,size:usize)->Result<usize>{
+        let data=self.block()?;
+        if data.len()!=size{return Err(invalid("unexpected size block length"));}
+        let count=u32::from_be_bytes(data[size-4..].try_into().map_err(|_|eof())?) as usize;
+        if count>MAX_HANDLES||count>self.data.len()-self.pos{return Err(invalid("invalid object count"));}
+        Ok(count)
+    }
+
+    fn resolve(&mut self,exec:&mut Execution<'_>,name:&str,depth:usize)->Result<Value>{
+        let reference=(self.handle(Value::Null)?-BASE) as usize;
+        let value=match name{
+            WRAPPER if self.bukkit=>{
+                let map=self.read_object(exec,depth+1)?;
+                exec.deserialize_config(map,None)?
+            }
+            IMMUTABLE_MAP=>{
+                let keys=self.read_object(exec,depth+1)?;
+                let values=self.read_object(exec,depth+1)?;
+                let keys=exec.vm.heap.values(keys)?;
+                let values=exec.vm.heap.values(values)?;
+                if keys.len()!=values.len(){return Err(invalid("map has inconsistent keys and values"));}
+                let items=keys.iter().copied().zip(values.iter().copied()).collect();
+                exec.allocate("java/util/LinkedHashMap",Data::Map(items))?
+            }
+            ARRAY_LIST|IMMUTABLE_LIST=>{
+                let values=self.read_object(exec,depth+1)?;
+                exec.list(exec.vm.heap.values(values)?.to_vec())?
+            }
+            MAP|LINKED=>{
+                self.take(8)?;
+                let n=self.count_block(8)?;
+                let map=exec.allocate(&name.replace('.',"/"),Data::Map(Vec::new()))?;
+                self.refs[reference]=map;
+                exec.vm.heap.reserve(n*size_of::<(Value,Value)>())?;
+                let mut pairs=Vec::with_capacity(n);
+                for _ in 0..n{
+                    let key=self.read_object(exec,depth+1)?;
+                    let item=self.read_object(exec,depth+1)?;
+                    pairs.push((key,item));
+                }
+                self.expect(END)?;
+                if name==LINKED{self.byte()?;}
+                exec.object_mut(map)?.data=Data::Map(pairs);
+                map
+            }
+            SET|LIST=>{
+                let n=if name==SET{self.count_block(12)?}else{
+                    let n=self.count()?;
+                    let count=self.count_block(4)?;
+                    if n!=count{return Err(invalid("inconsistent list length"));}
+                    n
+                };
+                let items=exec.allocate(&name.replace('.',"/"),Data::Values(Vec::new()))?;
+                self.refs[reference]=items;
+                exec.vm.heap.reserve(n*size_of::<Value>())?;
+                let mut values=Vec::with_capacity(n);
+                for _ in 0..n{values.push(self.read_object(exec,depth+1)?);}
+                self.expect(END)?;
+                exec.object_mut(items)?.data=Data::Values(values);
+                items
+            }
+            UUID=>{
+                let lo=u64::from_be_bytes(self.read()?);
+                let hi=u64::from_be_bytes(self.read()?);
+                exec.uuid(u128::from(hi)<<64|u128::from(lo))?
+            }
+            DATE=>{
+                let millis=i64::from_be_bytes(self.block()?.try_into().map_err(|_|invalid("invalid Date block"))?);
+                self.expect(END)?;
+                exec.date_value("java/util/Date",millis)?
+            }
+            _=>{
+                let kind=layout(name)?.fields.first().and_then(|(field,ty)|(*field=="value").then(||scalar(ty)).flatten())
+                    .ok_or_else(||invalid("not a serialized scalar"))?;
+                exec.boxed(&name.replace('.',"/"),self.read_scalar(kind)?)?
+            }
+        };
+        self.refs[reference]=value;
+        Ok(value)
+    }
+
+    pub(super) fn read_object(&mut self,exec:&mut Execution<'_>,depth:usize)->Result<Value>{
+        if depth>64{return Err(invalid("object nesting exceeds 64"));}
+        loop{
+            exec.charge(4)?;
+            return match self.byte()?{
+                RESET if depth==0=>{self.reset();continue;}
+                NULL=>Ok(Value::Null),
+                REF=>self.reference(),
+                STRING=>self.string(exec,false),
+                LONG_STRING=>self.string(exec,true),
+                OBJECT=>{
+                    let class=self.descriptor(exec,0)?;
+                    self.resolve(exec,&class,depth)
+                }
+                ARRAY=>{
+                    let class=self.descriptor(exec,0)?;
+                    self.read_array(exec,&class,depth)
+                }
+                BLOCK|LONG_BLOCK=>{
+                    self.pos-=1;
+                    Err(Fault::new("java/io/OptionalDataException","expected object, found block data"))
+                }
+                _=>Err(invalid("unsupported object stream token"))
+            };
+        }
+    }
+}

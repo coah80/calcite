@@ -289,10 +289,14 @@ impl Game {
 
     pub(in crate::game) fn save_entities(&mut self) {
         for level in 0..self.entities.len() {
-            self.note_entity_visibility(level);
-            for chunk in self.entities[level].chunks_to_save() {
-                self.save_chunk(level, chunk);
-            }
+            self.save_level_entities(level);
+        }
+    }
+
+    pub(in crate::game) fn save_level_entities(&mut self,level:usize){
+        self.note_entity_visibility(level);
+        for chunk in self.entities[level].chunks_to_save() {
+            self.save_chunk(level, chunk);
         }
     }
 

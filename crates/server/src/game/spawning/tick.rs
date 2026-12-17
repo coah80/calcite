@@ -113,7 +113,7 @@ impl Game {
 
     pub(in crate::game) fn spawn_players(&self, level: usize) -> Vec<SpawnPlayer> {
         self.in_game()
-            .filter(|(_, player)| player.level_index() == level)
+            .filter(|(_, player)| player.level_index() == level && player.affects_spawning)
             .map(|(connection, player)| SpawnPlayer {
                 connection: Some(connection),
                 alive: player.is_alive(),

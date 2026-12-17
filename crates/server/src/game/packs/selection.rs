@@ -19,7 +19,7 @@ pub struct Packs {
 }
 
 impl Packs {
-    pub fn configure((world_dir, validator): (&Path, DirectoryValidator), lists: Option<&DataPackLists>, features: Option<&[String]>, (init, safe): (bool, bool)) -> Packs {
+    pub fn configure((world_dir, validator): (&Path, DirectoryValidator), lists: Option<&DataPackLists>, features: Option<&[String]>, (init, safe): (bool, bool), plugin_packs: Vec<calcite_plugins::DataPack>) -> Packs {
         let stored = features
             .and_then(|names| {
                 let parsed: Option<Vec<String>> = names.iter().map(|name| identifier::parse(name)).collect();
@@ -33,6 +33,9 @@ impl Packs {
             None => (PACKS.default_enabled.clone(), Vec::new()),
         };
         let mut repository = PackRepository::new(world_dir, validator);
+        if !safe {
+            repository.plugin_packs = plugin_packs;
+        }
         log::as_thread(STARTUP_THREAD, || repository.reload());
         if safe {
             return Packs::safe(repository, features);
@@ -94,7 +97,7 @@ impl Packs {
         let mut enabled: Vec<String> = repository.available_ids().filter(|id| *id != PACKS.vanilla_id).map(str::to_owned).collect();
         enabled.insert(0, PACKS.vanilla_id.clone());
         let lists = DataPackLists { enabled, disabled: Vec::new() };
-        let mut packs = Packs::configure((world_dir, DirectoryValidator::read(universe)), Some(&lists), None, (true, false));
+        let mut packs = Packs::configure((world_dir, DirectoryValidator::read(universe)), Some(&lists), None, (true, false), Vec::new());
         let (excluded, _) = Features::from_names(PACKS.game_test_excluded_features.iter().map(String::as_str));
         packs.features = Features::all().without(excluded);
         (packs, lists)

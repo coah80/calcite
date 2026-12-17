@@ -22,19 +22,34 @@ pub enum DeathMessageType {
     IntentionalGameDesign,
 }
 
+const HURT_SOUNDS: [(&str, &str); 6] = [
+    ("hurt", "minecraft:entity.player.hurt"),
+    ("thorns", "minecraft:entity.player.hurt"),
+    ("drowning", "minecraft:entity.player.hurt_drown"),
+    ("burning", "minecraft:entity.player.hurt_on_fire"),
+    ("poking", "minecraft:entity.player.hurt_sweet_berry_bush"),
+    ("freezing", "minecraft:entity.player.hurt_freeze"),
+];
+
+pub fn damage_effect_sound(effect:&str)->Option<&'static str>{
+    HURT_SOUNDS.iter().find(|(key,_)|*key==effect).map(|&(_,sound)|sound)
+}
+
 pub struct DamageTypeData {
     pub name: &'static str,
     pub message_id: &'static str,
     pub scaling: DamageScaling,
     pub exhaustion: f32,
+    pub effect:&'static str,
     pub hurt_sound: &'static str,
     pub death_message: DeathMessageType,
     tags: AtomicU64,
 }
 
 impl DamageTypeData {
-    pub fn new(name: String, message_id: String, scaling: DamageScaling, exhaustion: f32, hurt_sound: &'static str, death_message: DeathMessageType) -> DamageTypeData {
-        DamageTypeData { name: name.leak(), message_id: message_id.leak(), scaling, exhaustion, hurt_sound, death_message, tags: AtomicU64::new(0) }
+    pub fn new(name: String, message_id: String, scaling: DamageScaling, exhaustion: f32, effect: &str, death_message: DeathMessageType) -> DamageTypeData {
+        let &(effect,hurt_sound)=HURT_SOUNDS.iter().find(|(key,_)|*key==effect).unwrap_or(&HURT_SOUNDS[0]);
+        DamageTypeData { effect, name: name.leak(), message_id: message_id.leak(), scaling, exhaustion, hurt_sound, death_message, tags: AtomicU64::new(0) }
     }
 
     pub fn is(&self, tag: DamageTag) -> bool {
@@ -49,6 +64,11 @@ pub fn install_damage_types(types: Vec<DamageTypeData>, tags: &TagSet) {
         panic!("the damage types are installed once per process");
     }
     refresh_damage_tags(tags);
+}
+
+pub fn damage_type_by_name(name:&str)->Option<&'static DamageTypeData>{
+    let types=DAMAGE_TYPES.get()?;
+    types.get(damage_type_id(name)?)
 }
 
 pub fn damage_types() -> &'static [DamageTypeData] {

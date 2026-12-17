@@ -1,4 +1,4 @@
-use calcite_java::uuid::uuid_from_string;
+use calcite_java_core::uuid::uuid_from_string;
 use calcite_nbt::{Compound, Tag};
 
 use crate::Problem;

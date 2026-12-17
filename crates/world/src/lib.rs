@@ -57,7 +57,7 @@ pub use level_data::{DATA_VERSION, DataPackLists, LevelData, LevelError, Spawn};
 pub use level_file::{LevelSave, version_tag};
 pub use nbt_file::{FileError, read_nbt_file};
 pub use player_data::{
-    KEPT_KEYS, MAX_ENTITY_TAGS, SavedAbilities, SavedAttribute, SavedModifier, SavedPlayer, SavedRecipeBook,
+    KEPT_KEYS, PLUGIN_VALUES, MAX_ENTITY_TAGS, SavedAbilities, SavedAttribute, SavedModifier, SavedPlayer, SavedRecipeBook,
     SavedWardenTracker,
 };
 pub use player_file::{PlayerSnapshot, SnapshotAbilities, SnapshotRecipeBook, attribute_tag, save_player};

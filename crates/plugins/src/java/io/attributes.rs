@@ -1,0 +1,60 @@
+use std::fs;
+use std::time::{SystemTime, Duration, UNIX_EPOCH};
+
+use super::{Execution, Fault, Member, Result, Value, FILES, arg};
+
+const BASIC: &str = "java/nio/file/attribute/BasicFileAttributes";
+const TIME: &str = "java/nio/file/attribute/FileTime";
+
+pub(super) fn millis(time: SystemTime) -> i64 {
+    time.duration_since(UNIX_EPOCH).map_or_else(|err| -(err.duration().as_millis() as i64), |d| d.as_millis() as i64)
+}
+
+impl Execution<'_> {
+    pub(super) fn file_attributes(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
+        use Value::{Long,Null};
+        let first = || arg(args, 0);
+        let result = match (m.class, m.name) {
+            (FILES, "setLastModifiedTime") => {
+                let path = self.file_path(first()?)?;
+                let time = self.field(arg(args,1)?, "millis").long()?;
+                let diff = Duration::from_millis(time.unsigned_abs());
+                let when = if time < 0 { UNIX_EPOCH.checked_sub(diff) } else { UNIX_EPOCH.checked_add(diff) };
+                fs::File::open(path)?.set_modified(when.ok_or_else(|| Fault::invalid("invalid file time"))?)?;
+                first()?
+            }
+            (FILES, _) => {
+                let (path, _) = self.metadata_path(first()?)?;
+                let meta = fs::metadata(path)?;
+                if m.name=="size" {return Ok(Some(Long(meta.len() as i64)));}
+                let modified = meta.modified()?;
+                if m.name == "getLastModifiedTime" {
+                    return Ok(Some(self.date_value(TIME, millis(modified))?));
+                }
+                if self.text(arg(args,1)?)? != BASIC {
+                    return Err(Fault::new("java/lang/UnsupportedOperationException","unsupported file attribute view"));
+                }
+                let attributes = self.new_object(BASIC)?;
+                self.put(attributes,"size",Long(meta.len() as i64))?;
+                self.put(attributes,"isDirectory",meta.is_dir().into())?;
+                self.put(attributes,"isRegularFile",meta.is_file().into())?;
+                self.put(attributes,"isSymbolicLink",meta.is_symlink().into())?;
+                self.put(attributes,"isOther",(!meta.is_dir() && !meta.is_file() && !meta.is_symlink()).into())?;
+                for (field, time) in [("lastModifiedTime",modified), ("creationTime",meta.created().unwrap_or(modified)), ("lastAccessTime",meta.accessed().unwrap_or(modified))] {
+                    let value = self.date_value(TIME, millis(time))?;
+                    self.put(attributes,field,value)?;
+                }
+                attributes
+            }
+            (BASIC,"fileKey") => Null,
+            (BASIC,"size"|"isDirectory"|"isRegularFile"|"isSymbolicLink"|"isOther"|"lastModifiedTime"|"creationTime"|"lastAccessTime") => self.field(this,m.name),
+            (TIME,"fromMillis") => self.date_value(TIME,first()?.long()?)?,
+            (TIME,"from") if args.len()==1 => self.date_value(TIME,self.field(first()?,"millis").long()?)?,
+            (TIME,"toMillis") => self.field(this,"millis"),
+            (TIME,"toInstant") => self.date_value("java/time/Instant",self.field(this,"millis").long()?)?,
+            (TIME,"compareTo") => Value::Int(self.field(this,"millis").long()?.cmp(&self.field(first()?,"millis").long()?) as i32),
+            _ => return Ok(None),
+        };
+        Ok(Some(result))
+    }
+}

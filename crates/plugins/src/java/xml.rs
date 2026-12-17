@@ -1,0 +1,222 @@
+use quick_xml::{Reader, XmlVersion, events::Event};
+
+use super::arg;
+use crate::vm::{Data,Execution,Fault,Member,Result,Value};
+
+const FACTORY:&str="javax/xml/parsers/DocumentBuilderFactory";
+const BUILDER:&str="javax/xml/parsers/DocumentBuilder";
+const DOCUMENT:&str="org/w3c/dom/Document";
+const ELEMENT:&str="org/w3c/dom/Element";
+const NODE:&str="org/w3c/dom/Node";
+const LIST:&str="org/w3c/dom/NodeList";
+const TEXT:&str="org/w3c/dom/Text";
+const CDATA:&str="org/w3c/dom/CDATASection";
+const COMMENT:&str="org/w3c/dom/Comment";
+const SAX:&str="org/xml/sax/SAXException";
+const PARSE:&str="org/xml/sax/SAXParseException";
+
+pub(super) fn native(class:&str)->bool{
+    matches!(class,FACTORY|BUILDER|DOCUMENT|ELEMENT|NODE|LIST|TEXT|CDATA|COMMENT|SAX|PARSE|"javax/xml/parsers/ParserConfigurationException")
+}
+
+pub(super) fn assignable(class:&str,target:&str)->bool{
+    match target{
+        NODE=>matches!(class,DOCUMENT|ELEMENT|TEXT|CDATA|COMMENT),
+        TEXT=>class==CDATA,
+        SAX=>class==PARSE,
+        _=>false
+    }
+}
+
+fn malformed(reason:impl ToString)->Fault{Fault::new(PARSE,reason.to_string())}
+
+pub(super) fn scan(bytes:&[u8],mut visit:impl FnMut(Event<'_>)->Result<()>)->Result<()>{
+    if bytes.len()>2<<20{return Err(malformed("XML document exceeds 2 MiB"));}
+    let mut reader=Reader::from_reader(bytes);
+    let mut depth=0usize;
+    let mut root=false;
+    for _ in 0..100_000{
+        let event=reader.read_event().map_err(malformed)?;
+        match &event{
+            Event::Start(_)|Event::Empty(_)=>{
+                if depth==0&&std::mem::replace(&mut root,true){return Err(malformed("multiple root elements"));}
+                if matches!(event,Event::Start(_)){depth+=1;}
+                if depth>64{return Err(malformed("XML element nesting limit exceeded"));}
+            }
+            Event::End(_)=>depth=depth.checked_sub(1).ok_or_else(||malformed("unmatched closing element"))?,
+            Event::Text(value) if depth==0&&!value.iter().all(u8::is_ascii_whitespace)=>return Err(malformed("text outside document element")),
+            Event::CData(_)|Event::GeneralRef(_) if depth==0=>return Err(malformed("text outside document element")),
+            Event::DocType(_)=>return Err(malformed("XML document type declarations are disabled")),
+            Event::Eof if root&&depth==0=>return Ok(()),
+            Event::Eof=>return Err(malformed("incomplete XML document")),
+            _=>()
+        }
+        visit(event)?;
+    }
+    Err(malformed("XML document has too many nodes"))
+}
+
+fn reference(value:quick_xml::events::BytesRef<'_>)->Result<String>{
+    if let Some(c)=value.resolve_char_ref().map_err(malformed)?{return Ok(c.to_string());}
+    let name=value.decode().map_err(malformed)?;
+    quick_xml::escape::resolve_predefined_entity(&name).map(str::to_owned).ok_or_else(||malformed("unknown XML entity"))
+}
+
+impl Execution<'_>{
+    fn xml_node(&mut self,parent:Value,class:&str,name:&str,content:Option<&str>)->Result<Value>{
+        let node=self.allocate(class,Data::Text(name.to_owned()))?;
+        let children=self.allocate(LIST,Data::Values(Vec::new()))?;
+        self.put(node,"children",children)?;
+        if let Some(text)=content{
+            let value=self.string(text)?;
+            self.put(node,"value",value)?;
+        }
+        if parent!=Value::Null{
+            self.put(node,"parent",parent)?;
+            let doc=if self.vm.heap.class(parent)?==DOCUMENT{parent}else{self.field(parent,"ownerDocument")};
+            self.put(node,"ownerDocument",doc)?;
+            let siblings=self.field(parent,"children");
+            if let Some(&prev)=self.vm.heap.values(siblings)?.last(){
+                self.put(prev,"next",node)?;
+                self.put(node,"previous",prev)?;
+            }
+            self.vm.heap.append_element(siblings,node)?;
+        }
+        Ok(node)
+    }
+
+    fn xml_parse(&mut self,bytes:&[u8])->Result<Value>{
+        let doc=self.xml_node(Value::Null,DOCUMENT,"#document",None)?;
+        let mut current=doc;
+        scan(bytes,|event|{
+            self.charge(4)?;
+            let open=matches!(event,Event::Start(_));
+            match event{
+                Event::Start(tag)|Event::Empty(tag)=>{
+                    let name=tag.name();
+                    let node=self.xml_node(current,ELEMENT,std::str::from_utf8(name.as_ref()).map_err(malformed)?,None)?;
+                    if current==doc{self.put(doc,"root",node)?;}
+                    let mut attributes=Vec::new();
+                    for attribute in tag.attributes(){
+                        let attribute=attribute.map_err(malformed)?;
+                        let name=self.string(std::str::from_utf8(attribute.key.as_ref()).map_err(malformed)?)?;
+                        let value=attribute.normalized_value(XmlVersion::Implicit1_0).map_err(malformed)?;
+                        attributes.push((name,self.string(value.as_ref())?));
+                    }
+                    if !attributes.is_empty(){
+                        let map=self.allocate("java/util/LinkedHashMap",Data::Map(attributes))?;
+                        self.put(node,"attributes",map)?;
+                    }
+                    if open{current=node;}
+                }
+                Event::End(_)=>current=self.field(current,"parent"),
+                Event::Text(value) if current!=doc=>{self.xml_node(current,TEXT,"#text",Some(&value.xml_content(XmlVersion::Implicit1_0).map_err(malformed)?))?;}
+                Event::CData(value)=>{self.xml_node(current,CDATA,"#cdata-section",Some(&value.decode().map_err(malformed)?))?;}
+                Event::Comment(value)=>{self.xml_node(current,COMMENT,"#comment",Some(&value.decode().map_err(malformed)?))?;}
+                Event::GeneralRef(value)=>{self.xml_node(current,TEXT,"#text",Some(&reference(value)?))?;}
+                _=>()
+            }
+            Ok(())
+        })?;
+        Ok(doc)
+    }
+
+    fn xml_search(&mut self,root:Value,tag:Option<&str>)->Result<Value>{
+        let mut output=String::new();
+        let mut found=Vec::new();
+        let mut stack=vec![root];
+        while let Some(node)=stack.pop(){
+            self.charge(1)?;
+            match self.vm.heap.class(node)?{
+                ELEMENT|DOCUMENT=>{
+                    if node!=root&&let Some(name)=tag&&(name=="*"||self.text(node)?==name){found.push(node);}
+                    stack.extend(self.vm.heap.values(self.field(node,"children"))?.iter().rev().copied());
+                }
+                TEXT|CDATA if tag.is_none()=>{
+                    output.push_str(self.text(self.field(node,"value"))?);
+                    if output.len()>2<<20{return Err(malformed("XML text content exceeds 2 MiB"));}
+                }
+                _=>()
+            }
+        }
+        if tag.is_some(){self.allocate(LIST,Data::Values(found))}else{self.string(output)}
+    }
+
+    pub(super) fn xml_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        use Value::{Null,Int};
+        let first=||arg(args,0);
+        let result=match (m.class,m.name){
+            (FACTORY,"newInstance"|"newDefaultInstance")=>self.new_object(FACTORY)?,
+            (FACTORY,"newDocumentBuilder")=>self.new_object(BUILDER)?,
+            (FACTORY,"setFeature"|"setExpandEntityReferences"|"setXIncludeAware")=>{
+                let safe=match m.name{
+                    "setFeature"=>match self.text(first()?)?{
+                        "http://apache.org/xml/features/disallow-doctype-decl"|"http://javax.xml.XMLConstants/feature/secure-processing"=>arg(args,1)?.truth(),
+                        "http://xml.org/sax/features/external-general-entities"|"http://xml.org/sax/features/external-parameter-entities"|"http://apache.org/xml/features/nonvalidating/load-external-dtd"=>!arg(args,1)?.truth(),
+                        _=>false,
+                    }
+                    _=>!first()?.truth(),
+                };
+                if !safe{return Err(Fault::new("javax/xml/parsers/ParserConfigurationException","unsupported XML parser setting"));}
+                Null
+            }
+            (BUILDER,"parse")=>{
+                let source=first()?;
+                let bytes=if m.descriptor.starts_with("(Ljava/io/File;"){
+                    let path=self.file_path(source)?;
+                    self.read_file(&path)?
+                }else if m.descriptor.starts_with("(Ljava/io/InputStream;"){
+                    self.remaining_bytes(source)?
+                }else{return Err(malformed("XML parser requires a file or input stream"));};
+                self.xml_parse(&bytes)?
+            }
+            (DOCUMENT,"getDocumentElement")=>self.field(this,"root"),
+            (ELEMENT|DOCUMENT,"getElementsByTagName")=>{
+                let name=self.text(first()?)?.to_owned();
+                self.xml_search(this,Some(&name))?
+            }
+            (LIST,"getLength")=>Int(self.vm.heap.values(this)?.len() as i32),
+            (LIST,"item")=>self.vm.heap.values(this)?.get(first()?.int()? as usize).copied().unwrap_or_default(),
+            (ELEMENT,"getAttribute"|"hasAttribute")=>{
+                let map=self.field(this,"attributes");
+                let value=if map!=Null&&let Some(i)=self.collection_index(map,first()?)?{self.pairs(map)?[i].1}else{Null};
+                if m.name=="hasAttribute"{(value!=Null).into()}else if value==Null{self.string("")?}else{value}
+            }
+            (_,"getChildNodes")=>self.field(this,"children"),
+            (_,"getFirstChild"|"getLastChild"|"hasChildNodes")=>{
+                let nodes=self.vm.heap.values(self.field(this,"children"))?;
+                if m.name=="hasChildNodes"{(!nodes.is_empty()).into()}
+                else{if m.name=="getFirstChild"{nodes.first()}else{nodes.last()}.copied().unwrap_or_default()}
+            }
+            (_,"getOwnerDocument")=>self.field(this,"ownerDocument"),
+            (_,"getParentNode")=>self.field(this,"parent"),
+            (_,"getNextSibling")=>self.field(this,"next"),
+            (_,"getPreviousSibling")=>self.field(this,"previous"),
+            (_,"getNodeName"|"getTagName")=>self.string(self.text(this)?.to_owned())?,
+            (_,"getNodeType")=>Int(match self.vm.heap.class(this)?{ELEMENT=>1,TEXT=>3,CDATA=>4,COMMENT=>8,DOCUMENT=>9,_=>return Ok(None)}),
+            (_,"getNodeValue"|"getData")=>self.field(this,"value"),
+            (_,"getTextContent")=>match self.vm.heap.class(this)?{
+                ELEMENT=>self.xml_search(this,None)?,
+                DOCUMENT=>Null,
+                _=>self.field(this,"value"),
+            },
+            _=>return Ok(None),
+        };
+        Ok(Some(result))
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+
+    #[test]
+    fn accepts_one_bounded_element_tree(){
+        assert!(scan(b"<?xml version='1.0'?><a>ok &amp; &#65;<b/></a>",|_|Ok(())).is_ok());
+        for input in ["", "<a>", "<a/><b/>", "x<a/>", "<!DOCTYPE a><a/>", "<a><b></a>"]{
+            assert!(scan(input.as_bytes(),|_|Ok(())).is_err());
+        }
+        let deep="<a>".repeat(65)+&"</a>".repeat(65);
+        assert!(scan(deep.as_bytes(),|_|Ok(())).is_err());
+    }
+}

@@ -249,7 +249,7 @@ fn write_doubles(packet: &mut PacketWriter, [x, y, z]: [f64; 3]) {
     packet.f64(x).f64(y).f64(z);
 }
 
-pub(super) fn write_lp_vec3(packet: &mut PacketWriter, value: [f64; 3]) {
+pub fn write_lp_vec3(packet: &mut PacketWriter, value: [f64; 3]) {
     let [x, y, z] = value.map(sanitize);
     let chessboard = x.abs().max(y.abs().max(z.abs()));
     if chessboard < LP_ABS_MIN {
@@ -281,7 +281,7 @@ fn lp_pack(value: f64) -> i64 {
     calcite_java::round_double((value * 0.5 + 0.5) * LP_DATA_BITS_MAX)
 }
 
-pub(super) fn read_lp_vec3(reader: &mut Reader) -> Result<[f64; 3], DecodeError> {
+pub fn read_lp_vec3(reader: &mut Reader) -> Result<[f64; 3], DecodeError> {
     let lowest = i64::from(reader.u8()?);
     if lowest == 0 {
         return Ok([0.0; 3]);

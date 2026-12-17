@@ -4,6 +4,7 @@ use serde_json::Value;
 use calcite_java::base64;
 
 pub struct KeySet {
+    pub property_keys: Vec<PublicKey>,
     pub profile_keys: Vec<PublicKey>,
 }
 
@@ -16,8 +17,8 @@ impl KeySet {
     pub fn parse(body: &str) -> Result<KeySet, KeySetProblem> {
         let response = KeyResponse::read(body)
             .map_err(|_| KeySetProblem::Response(format!("Failed to read value {body}")))?;
-        parse_keys(response.property_keys)?;
         Ok(KeySet {
+            property_keys: parse_keys(response.property_keys)?,
             profile_keys: parse_keys(response.profile_keys)?,
         })
     }

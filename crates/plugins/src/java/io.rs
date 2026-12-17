@@ -1,0 +1,1133 @@
+mod attributes;
+mod archive;
+pub(crate) mod compression;
+mod channels;
+mod sequence;
+mod watch;
+mod walk;
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
+use std::path::{Component, Path, PathBuf};
+
+use super::arg;
+use crate::vm::{Data, Execution, Fault, Member, Result, Value};
+
+const MAX_FILE: usize = 16 << 20;
+const FILE: &str = "java/io/File";
+const PATH: &str = "java/nio/file/Path";
+const FILES: &str = "java/nio/file/Files";
+
+fn create_file(path: impl AsRef<Path>) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
+pub(super) fn create_directory(path: impl AsRef<Path>, recursive: bool) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(recursive);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)
+}
+
+fn denied() -> Fault {
+    Fault::new("java/nio/file/AccessDeniedException", "path outside plugin data directory")
+}
+
+fn absolute(path:impl AsRef<Path>)->std::io::Result<PathBuf>{
+    let path=path.as_ref();
+    if path.as_os_str().is_empty(){std::env::current_dir()}else{std::path::absolute(path)}
+}
+
+fn path_string(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn append_path(base: &mut PathBuf, child: &str) {
+    if base.as_os_str().is_empty() {
+        base.push(child);
+    } else {
+        let child = child.trim_start_matches(std::path::is_separator);
+        if !child.is_empty() { base.push(child); }
+    }
+}
+
+fn normalized(path:&Path)->PathBuf{
+    let mut result=PathBuf::new();
+    for component in path.components(){
+        match component{
+            Component::CurDir=>{}
+            Component::ParentDir if result.file_name().is_some()=>{result.pop();}
+            Component::ParentDir if result.has_root()=>{}
+            _=>result.push(component.as_os_str()),
+        }
+    }
+    result
+}
+
+pub(super) fn checked_path(root: &Path, path: &Path) -> Result<PathBuf> {
+    resolve_path(root, path, false)
+}
+
+fn resolve_path(root: &Path, path: &Path, inspect_link: bool) -> Result<PathBuf> {
+    let root = absolute(root)?;
+    let path = absolute(path)?;
+    let suffix = path.strip_prefix(&root).map_err(|_| denied())?;
+    let mut current = root.parent().ok_or_else(denied)?.to_owned();
+    for component in root.file_name().map(Component::Normal).into_iter().chain(suffix.components()) {
+        let Component::Normal(name) = component else { return Err(denied()) };
+        if name.as_encoded_bytes().contains(&b':') { return Err(denied()); }
+        current.push(name);
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if inspect_link && current == path && meta.is_symlink() => {}
+            Ok(meta) if meta.is_symlink() || !meta.is_dir() && !meta.is_file() => return Err(denied()),
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(current)
+}
+
+impl crate::Plugins {
+    pub(crate) fn clean_temporary_files(&mut self, owner: usize) {
+        let plugin = &mut self.plugins[owner];
+        for file in plugin.delete_on_exit.drain(..).rev() {
+            if let Ok(path) = checked_path(&plugin.data_dir, &file) {
+                if path.is_dir() { let _ = fs::remove_dir(path); }
+                else { let _ = fs::remove_file(path); }
+            }
+        }
+    }
+}
+
+impl Drop for crate::Plugins {
+    fn drop(&mut self) {
+        for owner in 0..self.plugins.len() { self.clean_temporary_files(owner); }
+    }
+}
+
+impl Execution<'_> {
+    pub(crate) fn private_path(&self, id: usize, path: &Path) -> Result<PathBuf> {
+        checked_path(&self.vm.plugins[id].data_dir, path)
+    }
+
+    fn is_player_directory(&self,value:Value)->bool{
+        self.server().is_ok_and(|game| {
+            absolute(game.player_directory()).is_ok_and(|directory| {
+                self.text(value).is_ok_and(|path| absolute(path).is_ok_and(|path| path == directory))
+            })
+        })
+    }
+
+    pub(crate) fn player_record(&self,value:Value)->Option<(u128,PathBuf)>{
+        let dir=absolute(self.server().ok()?.player_directory()).ok()?;
+        let path=absolute(self.text(value).ok()?).ok()?;
+        if path.parent()!=Some(dir.as_path()){return None;}
+        let file=path.file_name()?.to_str()?;
+        let uuid=calcite_java_core::uuid::uuid_from_string(file.strip_suffix(".dat")?)?;
+        let path=checked_path(&dir,&path).ok()?;
+        path.is_file().then_some((uuid,path))
+    }
+
+    fn input_path(&self,value:Value)->Result<(PathBuf,bool)>{
+        if let Ok(path) = self.file_path(value) {
+            return Ok((path, false));
+        }
+        let jar = absolute(&self.vm.classes.loaders[self.principal].jar.path)?;
+        if absolute(self.text(value)?)? == jar {
+            return Ok((checked_path(&jar, &jar)?, true));
+        }
+        Err(denied())
+    }
+
+    fn metadata_path(&self,value:Value)->Result<(PathBuf,bool)>{
+        if let Ok(path)=self.input_path(value){return Ok(path);}
+        if self.is_player_directory(value) {
+            let dir = self.server()?.player_directory();
+            return Ok((checked_path(&dir, &dir)?, true));
+        }
+        self.player_record(value).map(|(_, path)| (path, true)).ok_or_else(denied)
+    }
+
+    pub(crate) fn file_path(&self, value: Value) -> Result<PathBuf> {
+        self.resolve_file_path(value, false)
+    }
+
+    fn resolve_file_path(&self, value: Value, inspect_link: bool) -> Result<PathBuf> {
+        if self.field(value,archive::PROVIDER)!=Value::Null{return Err(Fault::new("java/nio/file/ReadOnlyFileSystemException","archive paths are read-only"));}
+        let checked_path = |root:&Path,path:&Path| resolve_path(root, path, inspect_link);
+        let root = absolute(&self.vm.plugins[self.principal].data_dir)?;
+        let path = absolute(self.text(value)?)?;
+        if path.starts_with(&root) { return checked_path(&root, &path); }
+        if self.owner!=self.principal && self.vm.requires_classpath(self.principal,self.owner) {
+            let library=absolute(&self.vm.plugins[self.owner].data_dir)?;
+            if path.starts_with(&library){return checked_path(&library,&path);}
+        }
+        let parent=root.parent().ok_or_else(denied)?;
+        let plugin=&self.vm.plugins[self.principal];
+        if !path.starts_with(parent)&&let Ok(relative)=path.strip_prefix(std::env::current_dir()?){
+            let root_config=relative.components().count()==1&&relative.extension().and_then(|s|s.to_str())
+                .is_some_and(|s|matches!(s,"yml"|"yaml"|"json"|"properties"|"toml"|"conf"|"txt"|"csv"));
+            if plugin.info.platform.proxy()||root_config||["logs","crash-reports","debug"].iter().any(|folder|relative.starts_with(folder)){
+                return checked_path(&root,&root.join(relative));
+            }
+        }
+        let relative = path.strip_prefix(parent).map_err(|_| denied())?;
+        let Some(Component::Normal(name)) = relative.components().next() else { return Err(denied()) };
+        let name = name.to_str().ok_or_else(denied)?;
+        if plugin.info.platform.proxy()&&name.eq_ignore_ascii_case(&plugin.info.name){
+            return checked_path(&root,&root.join(relative.strip_prefix(name).map_err(|_|denied())?));
+        }
+        if !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            || self.vm.plugins.iter().any(|other|name.eq_ignore_ascii_case(&other.info.name)) { return Err(denied()); }
+        checked_path(&root, &root.join(".libraries").join(relative))
+    }
+
+    pub(crate) fn read_file(&mut self, path: &Path) -> Result<Vec<u8>> {
+        let mut input = Vec::new();
+        File::open(path)?.take(MAX_FILE as u64 + 1).read_to_end(&mut input)?;
+        if input.len() > MAX_FILE {
+            return Err(Fault::new("java/io/IOException", "plugin file exceeds 16 MiB"));
+        }
+        self.charge(64 + input.len() / 32)?;
+        Ok(input)
+    }
+
+    pub(crate) fn write_file(&mut self, path: &Path, bytes: &[u8]) -> Result<()> {
+        if bytes.len() > MAX_FILE {
+            return Err(Fault::new("java/io/IOException", "plugin file exceeds 16 MiB"));
+        }
+        self.charge_write(bytes.len())?;
+        let parent = path.parent().ok_or_else(denied)?;
+        create_directory(parent,true)?;
+        let mut nonce = [0u8; 8];
+        getrandom::fill(&mut nonce).map_err(|e| Fault::invalid(e.to_string()))?;
+        let scratch = parent.join(format!(".calcite-{:016x}.tmp", u64::from_ne_bytes(nonce)));
+        let mut file = create_file(&scratch)?;
+        let written = file.write_all(bytes);
+        drop(file);
+        if let Err(e) = written.and_then(|_| fs::rename(&scratch, path)) {
+            let _ = fs::remove_file(scratch);
+            return Err(e.into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn bytes(&self, value: Value) -> Result<&[u8]> {
+        match &self.object(value)?.data {
+            Data::Bytes(bytes) => Ok(bytes),
+            Data::Text(text) => Ok(text.as_bytes()),
+            _ => Err(Fault::invalid("expected byte buffer")),
+        }
+    }
+
+    pub(crate) fn remaining_bytes(&mut self, value: Value) -> Result<Vec<u8>> {
+        let mut value=value;
+        for _ in 0..64 {
+            if !matches!(self.object(value)?.data,Data::Empty){break;}
+            let source=self.field(value,"in");
+            if source==Value::Null{break;}
+            value=source;
+        }
+        if self.vm.heap.class(value)?==sequence::SEQUENCE{return self.sequence_bytes(value);}
+        let channel=self.field(value,"fileChannel");
+        if channel!=Value::Null{return self.read_channel(channel,None,MAX_FILE);}
+        if matches!(self.object(value)?.data,Data::Empty){
+            let mut output=Vec::new();
+            let buffer=self.allocate("[B",Data::Bytes(vec![0;8192]))?;
+            loop{
+                self.charge(16)?;
+                let count=self.virtual_call(value,"read","([BII)I",&[buffer,Value::Int(0),Value::Int(8192)])?.int()?;
+                if count== -1{break;}
+                if !(1..=8192).contains(&count)||output.len()+count as usize>MAX_FILE{
+                    return Err(Fault::new("java/io/IOException","invalid or oversized plugin input stream"));
+                }
+                output.extend_from_slice(self.bytes(buffer)?.get(..count as usize).ok_or_else(||Fault::new("java/io/IOException","invalid buffer length"))?);
+            }
+            return Ok(output);
+        }
+        if matches!(self.object(value)?.data,Data::File(_)){return self.read_channel(value,None,MAX_FILE);}
+        if self.field(value,"entryPending").truth(){self.open_stream_entry(value)?;}
+        let cursor = self.field(value, "cursor").int().unwrap_or_default() as usize;
+        let bytes=self.unread_slice(value,cursor)?.to_vec();
+        self.advance_stream(value,cursor,bytes.len())?;
+        Ok(bytes)
+    }
+
+    fn path_object(&mut self, class: &str, path: &Path) -> Result<Value> {
+        self.allocate(class, Data::Text(path_string(path)))
+    }
+
+    pub(crate) fn stream(&mut self, class: &str, input: Vec<u8>) -> Result<Value> {
+        self.allocate(class, Data::Bytes(input))
+    }
+
+    fn stream_target(&mut self,mut stream:Value,data:Option<&[u8]>)->Result<Value>{
+        for _ in 0..64{
+            if data.is_some()&&self.field(stream,"closed").truth(){return Err(Fault::new("java/io/IOException","stream closed"));}
+            if let Some(bytes)=data&&self.field(stream,"digestEnabled").truth(){
+                self.update_digest(self.field(stream,"digest"),bytes)?;
+            }
+            let next=self.field(stream,"destination");
+            if next==Value::Null{return Ok(stream);}
+            stream=next;
+        }
+        Err(Fault::new("java/io/IOException","too many nested output streams"))
+    }
+
+    pub(crate) fn stream_write(&mut self, stream: Value, bytes: &[u8]) -> Result<()> {
+        let stream=self.stream_target(stream,Some(bytes))?;
+        if let Data::Compressor(compressor)=&self.object(stream)?.data{
+            let output=compressor.write(bytes)?;
+            return self.compressed_output(stream,&output);
+        }
+        let buffer=self.field(stream,"bufferTarget");
+        if buffer!=Value::Null{return self.write_packet_bytes(buffer,bytes);}
+        if matches!(self.object(stream)?.data,Data::File(_)){return self.write_channel(stream,None,bytes);}
+        if !matches!(self.object(stream)?.data,Data::Bytes(_)){
+            self.charge(bytes.len())?;
+            let data=self.allocate("[B",Data::Bytes(bytes.to_vec()))?;
+            if self.override_call(stream,"write","([BII)V",&[data,Value::Int(0),Value::Int(bytes.len() as i32)])?.is_none(){
+                for &byte in bytes{
+                    self.override_call(stream,"write","(I)V",&[Value::Int(byte.into())])?.ok_or_else(||Fault::invalid("expected output stream"))?;
+                }
+            }
+            return Ok(());
+        }
+        self.vm.heap.reserve(bytes.len())?;
+        let Data::Bytes(out) = &mut self.object_mut(stream)?.data else { return Err(Fault::invalid("expected output stream")); };
+        if out.len() + bytes.len() > MAX_FILE { return Err(Fault::new("java/io/IOException", "output exceeds 16 MiB")); }
+        out.extend_from_slice(bytes);
+        self.put(stream, "dirty", true.into())
+    }
+
+    pub(super) fn stream_flush(&mut self, stream: Value) -> Result<()> {
+        let stream=self.stream_target(stream,None)?;
+        if let Data::Compressor(_)=&self.object(stream)?.data{
+            self.finish_compression(stream,"flush")?;
+            return Ok(());
+        }
+        let file = self.field(stream, "file");
+        if file != Value::Null && self.field(stream, "dirty").truth() {
+            let data = self.bytes(stream)?.to_vec();
+            let path = self.file_path(file)?;
+            self.write_file(&path, &data)?;
+            self.put(stream, "dirty", false.into())?;
+        }
+        Ok(())
+    }
+
+    fn directory_entries(&mut self, directory:Value, max_depth: i32, walking: bool, class: &str) -> Result<Vec<Value>> {
+        if max_depth < 0 { return Err(Fault::new("java/lang/IllegalArgumentException", "negative depth")); }
+        let root=self.file_path(directory)?;
+        let base=PathBuf::from(self.text(directory)?);
+        let mut pending = vec![(root.clone(), 0)];
+        let mut items = Vec::new();
+        while let Some((path, depth)) = pending.pop() {
+            self.charge(128)?;
+            let meta = fs::symlink_metadata(&path)?;
+            if meta.is_symlink() { continue; }
+            if walking || depth > 0 {
+                let name=if class=="java/lang/String"{PathBuf::from(path.file_name().unwrap_or_default())}
+                    else if depth==0{base.clone()}
+                    else{base.join(path.strip_prefix(&root).map_err(|_|denied())?)};
+                items.push(self.path_object(class, &name)?);
+            }
+            if meta.is_dir() && depth < max_depth {
+                for entry in fs::read_dir(&path)? {
+                    if pending.len() + items.len() >= 16_384 { return Err(Fault::invalid("directory listing too large")); }
+                    pending.push((entry?.path(), depth + 1));
+                }
+            }
+        }
+        Ok(items)
+    }
+
+    pub(super) fn io(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
+        use Value::Null;
+        if matches!(m.name,"close"|"finish"|"flush")&&self.vm.heap.class(this).is_ok_and(compression::native){
+            self.finish_compression(this,m.name)?;
+            return Ok(Some(Null));
+        }
+        if matches!(m.class,"java/io/Reader"|"java/io/InputStream")&&matches!(m.name,"read"|"ready"|"available"|"mark"|"markSupported"|"reset"|"skip"|"close"){
+            let input=self.field(this,"in");
+            if input!=Null{return self.virtual_call(input,m.name,m.descriptor,args).map(Some);}
+        }
+        if m.class!="java/io/PrintWriter" || m.name=="<init>" {
+            return self.io_operation(m,this,args);
+        }
+        match m.name{
+            "setError"|"clearError"=>{
+                self.put(this,"trouble",(m.name=="setError").into())?;
+                return Ok(Some(Null));
+            }
+            "checkError"=>{
+                if !self.field(this,"closed").truth(){
+                    self.virtual_call(this,"flush","()V",&[])?;
+                    let target=self.field(this,"destination");
+                    if self.vm.heap.class(target).ok()==Some("java/io/PrintWriter"){
+                        return self.virtual_call(target,"checkError","()Z",&[]).map(Some);
+                    }
+                }
+                return Ok(Some(self.field(this,"trouble").truth().into()));
+            }
+            _=>()
+        }
+        let result=self.io_operation(m,this,args).and_then(|value|{
+            if matches!(m.name,"println"|"printf"|"format")&&self.field(this,"autoFlush").truth(){
+                self.virtual_call(this,"flush","()V",&[])?;
+            }
+            Ok(value)
+        });
+        match result{
+            Err(error) if self.vm.classes.is_a(self.owner,&error.class,"java/io/IOException")?=>{
+                self.put(this,"trouble",true.into())?;
+                Ok(Some(if m.result()=="V"{Null}else{this}))
+            }
+            other=>other
+        }
+    }
+
+    fn io_operation(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        use Value::{Int, Long, Null};
+        let first = || arg(args, 0);
+        if (m.class==sequence::SEQUENCE||self.vm.heap.class(this).ok()==Some(sequence::SEQUENCE))&&let Some(value)=self.sequence_io(m,this,args)?{return Ok(Some(value));}
+        if m.class.starts_with("java/nio/file/")&&let Some(value)=self.archive_io(m,this,args)?{return Ok(Some(value));}
+        let target = || if m.class == FILES { first() } else { Ok(this) };
+        let result = match (m.class, m.name) {
+            (FILES,"walkFileTree")|(walk::SIMPLE,_)=>return self.walk_files(m,args),
+            ("java/nio/file/FileSystem","newWatchService") | (FILES,"newDirectoryStream") | (PATH,"register")
+                | (watch::DIRECTORY | watch::SERVICE | watch::KEY | watch::EVENT | watch::KIND,_) =>
+                return self.watch_api(m,this,args),
+            (_, "close") if matches!(self.vm.heap.class(this).ok(),Some(watch::DIRECTORY | watch::SERVICE))=>
+                return self.watch_api(Member::new(self.vm.heap.class(this)?.to_owned().as_str(),"close","()V"),this,args),
+            (_,"close") if matches!(self.vm.heap.class(this).ok(),Some(channels::FILE_CHANNEL|channels::FILE_LOCK))=>
+                return self.channels(Member::new(self.vm.heap.class(this)?.to_owned().as_str(),"close","()V"),this,args),
+            ("java/io/FileInputStream"|"java/io/FileOutputStream","getChannel")=>self.file_stream_channel(this,m.class.ends_with("OutputStream"))?,
+            (_,"close") if self.field(this,"fileChannel")!=Null=>{
+                let channel=self.field(this,"fileChannel");
+                self.virtual_call(channel,"close","()V",&[])?;
+                self.put(this,"closed",true.into())?;
+                Null
+            }
+            (FILES,"newByteChannel") => return self.channels(m,this,args),
+            (ty,_) if ty.starts_with("java/nio/channels/")=>return self.channels(m,this,args),
+            ("java/nio/file/FileSystems", "getDefault") | (PATH, "getFileSystem") =>
+                self.named("java/nio/file/FileSystem","default")?,
+            ("java/nio/file/FileSystem", "supportedFileAttributeViews") => {
+                let basic = self.string("basic")?;
+                self.set(vec![basic])?
+            }
+            ("java/nio/file/FileSystem", "getSeparator") => self.string(std::path::MAIN_SEPARATOR_STR)?,
+            ("java/nio/file/FileSystem", "isReadOnly") => false.into(),
+            ("java/nio/file/FileSystem", "isOpen") => true.into(),
+            (FILES, "readAttributes" | "getLastModifiedTime" | "setLastModifiedTime" | "size")
+                | ("java/nio/file/attribute/BasicFileAttributes" | "java/nio/file/attribute/FileTime",_) =>
+                return self.file_attributes(m, this, args),
+            (FILE, "<init>") => {
+                let mut path = if first()? == Null && args.len() > 1 { PathBuf::new() }
+                    else { self.local_path(first()?)? };
+                if let Some(&child) = args.get(1) {
+                    if first()? != Null && path.as_os_str().is_empty() {
+                        path.push(std::path::MAIN_SEPARATOR_STR);
+                    }
+                    append_path(&mut path,self.text(child)?);
+                }
+                self.object_mut(this)?.data = Data::Text(path_string(&path));
+                Null
+            }
+            (PATH | "java/nio/file/Paths", "of" | "get") => {
+                let mut path = self.local_path(first()?)?;
+                if let Some(&more) = args.get(1) {
+                    for &item in self.vm.heap.values(more)?.iter(){ append_path(&mut path,self.text(item)?); }
+                }
+                self.path_object(PATH, &path)?
+            }
+            (PATH,"startsWith"|"endsWith")=>{
+                let path=Path::new(self.text(this)?);
+                let other=Path::new(self.text(first()?)?);
+                if m.name=="startsWith"{path.starts_with(other).into()}else{path.ends_with(other).into()}
+            }
+            (PATH,"getName"|"getNameCount"|"getRoot"|"subpath"|"iterator")=>{
+                let path=PathBuf::from(self.text(this)?);
+                let mut parts:Vec<_>=path.components().filter(|part|!matches!(part,std::path::Component::RootDir|std::path::Component::Prefix(_)))
+                    .map(|part|PathBuf::from(part.as_os_str())).collect();
+                if path.as_os_str().is_empty(){parts.push(path.clone());}
+                let invalid=||Fault::new("java/lang/IllegalArgumentException","invalid name range");
+                match m.name{
+                    "getRoot"=>if path.is_absolute(){self.path_object(PATH,Path::new(std::path::MAIN_SEPARATOR_STR))?}else{Null},
+                    "getNameCount"=>Int(parts.len() as i32),
+                    "iterator"=>{
+                        let values=parts.iter().map(|p|self.path_object(PATH,p)).collect::<Result<Vec<_>>>()?;
+                        self.iterator_of(values)?
+                    }
+                    _=>{
+                        let start=first()?.int()? as usize;
+                        let end=if m.name=="getName"{start.saturating_add(1)}else{arg(args,1)?.int()? as usize};
+                        if start>=end{return Err(invalid());}
+                        let path=parts.get(start..end).ok_or_else(invalid)?.iter().collect::<PathBuf>();
+                        self.path_object(PATH,&path)?
+                    }
+                }
+            }
+            (PATH,"relativize")=>{
+                let path=normalized(Path::new(self.text(this)?));
+                let target=normalized(Path::new(self.text(first()?)?));
+                if path.is_absolute()!=target.is_absolute(){return Err(Fault::new("java/lang/IllegalArgumentException","different roots"));}
+                let common=path.components().zip(target.components()).take_while(|(a,b)|a==b).count();
+                let mut out=PathBuf::new();
+                for _ in path.components().skip(common){out.push("..");}
+                out.extend(target.components().skip(common));
+                self.path_object(PATH,&out)?
+            }
+            (PATH, "resolve" | "resolveSibling") => {
+                let mut base = PathBuf::from(self.text(this)?);
+                if m.name == "resolveSibling" { base.pop(); }
+                base.push(self.text(first()?)?);
+                self.path_object(PATH, &base)?
+            }
+            (PATH | FILE, "getParent" | "getParentFile" | "getName" | "getFileName" | "getPath"
+                | "toFile" | "toPath" | "getAbsoluteFile" | "getAbsolutePath" | "toAbsolutePath"
+                | "getCanonicalFile" | "getCanonicalPath" | "toRealPath" | "normalize") => {
+                let path = Path::new(self.text(this)?);
+                let output = match m.name {
+                    "getParent" | "getParentFile" => {
+                        let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+                            return Ok(Some(Null));
+                        };
+                        parent.to_owned()
+                    }
+                    "getName" | "getFileName" => PathBuf::from(path.file_name().unwrap_or_default()),
+                    "getAbsoluteFile" | "getAbsolutePath" | "toAbsolutePath" => absolute(path)?,
+                    "getCanonicalFile" | "getCanonicalPath" => self.file_path(this)?,
+                    "toRealPath" => {
+                        let resolved=self.file_path(this)?;
+                        fs::metadata(&resolved).map_err(|error| if error.kind()==ErrorKind::NotFound {
+                            Fault::new("java/nio/file/NoSuchFileException",path_string(&resolved))
+                        } else { error.into() })?;
+                        resolved
+                    }
+                    "normalize"=>normalized(path),
+                    _ => path.to_owned(),
+                };
+                let ty = crate::vm::reference_type(m.result()).ok_or_else(|| Fault::missing(&m))?;
+                self.path_object(ty, &output)?
+            }
+            (PATH | FILE, "toURI" | "toUri") => {
+                let path = absolute(self.text(this)?)?;
+                let uri = self.allocate("java/net/URI",Data::Text(super::uri::file_url(&path)?))?;
+                self.put(uri,"file",this)?;
+                uri
+            }
+            (FILE, "deleteOnExit") => {
+                let path = self.file_path(this)?;
+                let files = &mut self.vm.plugins[self.principal].delete_on_exit;
+                if files.len() >= 4096 { return Err(Fault::invalid("too many temporary files")); }
+                if !files.contains(&path) { files.push(path); }
+                Null
+            }
+            (FILES | FILE, "createTempFile" | "createTempDirectory") => {
+                let offset = usize::from(m.descriptor.starts_with("(Ljava/nio/file/Path;"));
+                let parent = if offset == 1 { first()? } else if m.class == FILE {
+                    args.get(2).copied().unwrap_or_default()
+                } else { Null };
+                let dir = if parent == Null {
+                    let root = &self.vm.plugins[self.principal].data_dir;
+                    let dir = checked_path(root, &root.join(".tmp"))?;
+                    create_directory(&dir,true)?;
+                    dir
+                } else { self.file_path(parent)? };
+                let prefix = arg(args,offset)?;
+                let prefix = if prefix == Null { "" } else { self.text(prefix)? };
+                let suffix = if m.name == "createTempDirectory" { "" } else {
+                    let suffix = arg(args,offset+1)?;
+                    if suffix == Null { ".tmp" } else { self.text(suffix)? }
+                };
+                if prefix.contains(['/', '\\']) || suffix.contains(['/', '\\']) { return Err(denied()); }
+                let random = getrandom::u64().map_err(|e| Fault::new("java/io/IOException",e.to_string()))?;
+                let path = dir.join(format!("{prefix}{random}{suffix}"));
+                let path = self.private_path(self.principal, &path)?;
+                self.charge(1024)?;
+                if m.name == "createTempDirectory" { create_directory(&path,false)?; }
+                else { create_file(&path)?; }
+                self.path_object(if m.class == FILE { FILE } else { PATH }, &path)?
+            }
+            (FILE,"renameTo")=>{
+                let from=self.file_path(this)?;
+                let to=self.file_path(first()?)?;
+                fs::rename(from,to).is_ok().into()
+            }
+            (FILES|"com/google/common/io/Files", "copy" | "move") => {
+                let guava=m.class!=FILES;
+                let from = first()?;
+                let to = arg(args,1)?;
+                let options = if let Some(&v) = args.get(2) { self.vm.heap.values(v)? } else { Default::default() };
+                let replace = guava||options.iter().any(|&v| self.text(v).ok() == Some("REPLACE_EXISTING"));
+                if !guava&&self.vm.heap.class(to)? != PATH {
+                    let data = self.read_path(from)?;
+                    self.stream_write(to,&data)?;
+                    return Ok(Some(Long(data.len() as i64)));
+                }
+                let path = self.file_path(to)?;
+                if path.exists() && !replace { return Err(Fault::new("java/nio/file/FileAlreadyExistsException",path_string(&path))); }
+                if m.name == "move" { fs::rename(self.file_path(from)?,&path)?; if guava{Null}else{to} }
+                else {
+                    let source_path = guava||self.vm.heap.class(from)? == PATH;
+                    let bytes = if source_path { self.read_path(from)? } else { self.remaining_bytes(from)? };
+                    self.write_file(&path,&bytes)?;
+                    if guava{Null}else if source_path { to } else { Long(bytes.len() as i64) }
+                }
+            }
+            (FILES | FILE, "delete" | "deleteIfExists") => {
+                let path = self.file_path(target()?)?;
+                let result = if path.is_dir() { fs::remove_dir(path) } else { fs::remove_file(path) };
+                match result {
+                    Ok(_) if m.result() == "V" => Null,
+                    Ok(_) => true.into(),
+                    Err(e) if m.class == FILE || m.name == "deleteIfExists" && e.kind() == ErrorKind::NotFound => false.into(),
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            (FILES, "isSymbolicLink") => self.resolve_file_path(target()?,true).is_ok_and(|p|p.is_symlink()).into(),
+            (FILE | PATH, "compareTo") => Value::Int(super::strings::compare_strings(self.text(this)?,self.text(first()?)?)),
+            (FILE | FILES, "isHidden") => {
+                let path=Path::new(self.text(target()?)?);
+                path.file_name().is_some_and(|name|name.as_encoded_bytes().starts_with(b".")).into()
+            }
+            (PATH | FILE, "isAbsolute") => Path::new(self.text(this)?).is_absolute().into(),
+            (FILES | FILE, "exists" | "notExists" | "isDirectory" | "isFile" | "isRegularFile" | "canRead"
+                | "canWrite" | "isReadable" | "isWritable" | "length" | "lastModified") => {
+                let value = target()?;
+                let path = self.metadata_path(value);
+                let readonly = path.as_ref().is_ok_and(|(_, readonly)| *readonly);
+                let file = path.as_ref().ok().and_then(|(path, _)| fs::metadata(path).ok());
+                match m.name {
+                    "length" => Long(file.map_or(0, |f| f.len() as i64)),
+                    "lastModified" => Long(file.and_then(|f| f.modified().ok()).map_or(0,attributes::millis)),
+                    "isFile" | "isRegularFile" => file.is_some_and(|m| m.is_file()).into(),
+                    "isDirectory" => file.is_some_and(|m| m.is_dir()).into(),
+                    "notExists" => (path.is_ok() && file.is_none()).into(),
+                    "canWrite" | "isWritable" => (!readonly && file.is_some_and(|m| !m.permissions().readonly())).into(),
+                    _ => file.is_some().into(),
+                }
+            }
+            (FILES, "list" | "walk") | (FILE, "list" | "listFiles") => {
+                let directory=target()?;
+                let players=self.is_player_directory(directory);
+                let root=if players{
+                    let dir=self.server()?.player_directory();
+                    checked_path(&dir,&dir)?
+                }else{self.file_path(directory)?};
+                let walk = m.name == "walk";
+                let depth = if walk { args.get(1).and_then(|v| v.int().ok()).unwrap_or(i32::MAX) } else { 1 };
+                let ty = if m.class == FILES { PATH } else if m.name == "listFiles" { FILE } else { "java/lang/String" };
+                if m.class == FILE && !root.is_dir() { return Ok(Some(Null)); }
+                let mut entries=if players{
+                    let root=PathBuf::from(self.text(directory)?);
+                    let mut entries=Vec::new();
+                    if walk{entries.push(self.path_object(ty,&root)?);}
+                    if depth>0{
+                        for id in self.server()?.saved_players(){
+                            self.charge(128)?;
+                            let file=format!("{}.dat",calcite_java_core::uuid::uuid_to_string(id));
+                            let path=if ty=="java/lang/String"{PathBuf::from(file)}else{root.join(file)};
+                            entries.push(self.path_object(ty,&path)?);
+                        }
+                    }
+                    entries
+                }else{self.directory_entries(directory,depth,walk,ty)?};
+                if m.class==FILE && let Some(&filter)=args.first() && filter!=Null{
+                    let mut kept=Vec::new();
+                    for entry in entries{
+                        let accepted=if m.descriptor.starts_with("(Ljava/io/FilenameFilter;"){
+                            let name=if ty==FILE{
+                                let name=Path::new(self.text(entry)?).file_name().unwrap_or_default().to_string_lossy().into_owned();
+                                self.string(name)?
+                            }else{entry};
+                            self.virtual_call(filter,"accept","(Ljava/io/File;Ljava/lang/String;)Z",&[this,name])?
+                        }else{ self.virtual_call(filter,"accept","(Ljava/io/File;)Z",&[entry])? };
+                        if accepted.truth(){kept.push(entry);}
+                    }
+                    entries=kept;
+                }
+                if m.class == FILES { self.value_stream(super::streams::STREAM, entries)? }
+                else { self.allocate(&crate::vm::array_type(ty), Data::Values(entries))? }
+            }
+            (FILES | FILE, "createDirectories" | "createDirectory" | "mkdir" | "mkdirs") => {
+                let path = self.file_path(target()?)?;
+                self.charge(1024)?;
+                let existed = path.exists();
+                let result = match m.name {
+                    "mkdir" | "createDirectory" => create_directory(path,false),
+                    _ => create_directory(path,true),
+                };
+                if m.class == FILES {
+                    result?;
+                    first()?
+                } else { (!existed && result.is_ok()).into() }
+            }
+            (FILES | FILE, "createFile" | "createNewFile") => {
+                let path = self.file_path(target()?)?;
+                self.charge(1024)?;
+                let root=absolute(&self.vm.plugins[self.principal].data_dir)?;
+                if path.parent()==Some(&root){create_directory(root,true)?;}
+                match create_file(path) {
+                    Ok(_) if m.class == FILES => first()?,
+                    Ok(_) => true.into(),
+                    Err(e) if m.class == FILE && e.kind() == ErrorKind::AlreadyExists => false.into(),
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            (FILES, "readString" | "readAllBytes" | "readAllLines" | "lines" | "newInputStream" | "newBufferedReader") => {
+                let bytes=self.read_path(first()?)?;
+                match m.name {
+                    "readString" => self.string(String::from_utf8_lossy(&bytes).into_owned())?,
+                    "readAllLines" | "lines" => {
+                        let lines = String::from_utf8_lossy(&bytes).lines()
+                            .map(|s| self.string(s)).collect::<Result<_>>()?;
+                        if m.name=="lines"{self.value_stream(super::streams::STREAM,lines)?}else{self.list(lines)?}
+                    }
+                    "newInputStream" => self.stream("java/io/ByteArrayInputStream", bytes)?,
+                    "newBufferedReader" => self.stream("java/io/BufferedReader", bytes)?,
+                    _ => self.allocate("[B", Data::Bytes(bytes))?,
+                }
+            }
+            (FILES, "write" | "writeString") => {
+                let path = self.file_path(first()?)?;
+                let flags = args.last().and_then(|v| self.vm.heap.values(*v).ok()).unwrap_or_default();
+                let option = |name| flags.iter().any(|&v| self.text(v).ok() == Some(name));
+                if option("CREATE_NEW") && path.exists() {
+                    return Err(Fault::new("java/nio/file/FileAlreadyExistsException",path_string(&path)));
+                }
+                let mut bytes = if option("APPEND") && path.is_file() { self.read_file(&path)? } else { Vec::new() };
+                let value=arg(args,1)?;
+                if m.descriptor.contains("Ljava/lang/Iterable;")||m.name=="writeString"{
+                    let charset=if m.descriptor.contains("Ljava/nio/charset/Charset;"){self.text(arg(args,2)?)?.to_owned()}else{"UTF-8".into()};
+                    let lines=if m.name=="writeString"{vec![value]}else{self.iterable_items(value)?};
+                    let mut text=String::new();
+                    for line in lines{
+                        text.push_str(&self.describe(line,"")?);
+                        if m.name=="write"{text.push('\n');}
+                        if text.len()>MAX_FILE{return Err(Fault::new("java/io/IOException","output exceeds 16 MiB"));}
+                    }
+                    bytes.extend(super::charset::encode(&text,&charset)?);
+                }else{bytes.extend_from_slice(self.bytes(value)?);}
+                self.write_file(&path, &bytes)?;
+                first()?
+            }
+            ("java/util/zip/Inflater","<init>")=>{self.put(this,"raw",args.first().copied().unwrap_or(Int(0)))?;Null}
+            ("java/util/zip/Inflater","end"|"close")=>{self.put(this,"ended",true.into())?;Null}
+            ("java/util/zip/Inflater","finished")=>self.field(this,"finished").truth().into(),
+            ("java/util/zip/Inflater","getBytesRead"|"getBytesWritten")=>Long(self.field(this,m.name).long().unwrap_or_default()),
+            (compression::GZIP|compression::DEFLATE,"<init>")=>{
+                self.start_compression(m,this,args)?;
+                Null
+            }
+            ("java/util/zip/GZIPInputStream"|"java/util/zip/InflaterInputStream","<init>")=>{
+                use std::io::Read;
+                let inflater=if m.class=="java/util/zip/InflaterInputStream"&&args.len()>1{args[1]}else{Null};
+                if let Some(size)=args.get(if inflater==Null{1}else{2})&&size.int()?<=0{return Err(Fault::new("java/lang/IllegalArgumentException","invalid buffer size"));}
+                let data=self.remaining_bytes(first()?)?;
+                let mut bytes=Vec::new();
+                let input:Box<dyn Read+'_>=if m.class=="java/util/zip/GZIPInputStream"{
+                    Box::new(flate2::read::MultiGzDecoder::new(data.as_slice()))
+                }else if self.field(inflater,"raw").truth(){Box::new(flate2::read::DeflateDecoder::new(data.as_slice()))}
+                else{Box::new(flate2::read::ZlibDecoder::new(data.as_slice()))};
+                input.take(MAX_FILE as u64+1).read_to_end(&mut bytes).map_err(|e|Fault::new("java/util/zip/ZipException",e.to_string()))?;
+                if bytes.len()>MAX_FILE{return Err(Fault::new("java/io/IOException","expanded data exceeds 16 MiB"));}
+                if inflater!=Null{
+                    self.put(this,"inf",inflater)?;
+                    self.put(inflater,"finished",true.into())?;
+                    self.put(inflater,"getBytesRead",Long(data.len() as i64))?;
+                    self.put(inflater,"getBytesWritten",Long(bytes.len() as i64))?;
+                }
+                self.charge(bytes.len()/8+1)?;
+                self.vm.heap.reserve(bytes.len())?;
+                self.object_mut(this)?.data=Data::Bytes(bytes);
+                Null
+            }
+            ("java/io/FileInputStream" | "java/io/FileReader" | "java/io/InputStreamReader"
+                | "java/io/PushbackInputStream" | "java/io/DataInputStream" | "java/io/BufferedReader" | "java/io/BufferedInputStream" | "java/io/ByteArrayInputStream"
+                | "java/io/StringReader"|"java/io/CharArrayReader", "<init>") => {
+                if m.class=="java/io/DataInputStream"&&self.field(first()?,"bufferSource")!=Null{
+                    for key in ["bufferSource","bufferEnd"]{self.put(this,key,self.field(first()?,key))?;}
+                    return Ok(Some(Null));
+                }
+                if m.class=="java/io/FileInputStream"{self.put(this,"file",first()?)?;}
+                let input = match m.class {
+                    "java/io/FileInputStream" | "java/io/FileReader" => self.read_path(first()?).map_err(|error| {
+                        if error.class=="java/nio/file/NoSuchFileException" {Fault::new("java/io/FileNotFoundException",error.message)} else {error}
+                    })?,
+                    "java/io/ByteArrayInputStream" if args.len()==3=>{
+                        let bytes=self.bytes(first()?)?;
+                        let start=arg(args,1)?.int()? as usize;
+                        let limit=arg(args,2)?.int()? as usize;
+                        bytes.get(start..start.saturating_add(limit).min(bytes.len())).ok_or_else(index_error)?.to_vec()
+                    }
+                    "java/io/CharArrayReader"=>self.char_array_text(args)?.into_bytes(),
+                    "java/io/ByteArrayInputStream" | "java/io/StringReader" => self.bytes(first()?)?.to_vec(),
+                    "java/io/InputStreamReader" => {
+                        let input = self.remaining_bytes(first()?)?;
+                        let charset = args.get(1).map(|&v| self.text(v)).transpose()?.unwrap_or("UTF-8");
+                        super::charset::decode(&input,charset)?.into_bytes()
+                    }
+                    _ => self.remaining_bytes(first()?)?,
+                };
+                self.vm.heap.reserve(input.len())?;
+                self.object_mut(this)?.data = Data::Bytes(input);
+                Null
+            }
+            ("java/security/DigestOutputStream","<init>")=>{
+                self.object_mut(this)?.data=Data::Bytes(Vec::new());
+                self.put(this,"destination",first()?)?;
+                self.put(this,"digest",arg(args,1)?)?;
+                self.put(this,"digestEnabled",true.into())?;
+                Null
+            }
+            ("java/security/DigestOutputStream","on")=>{self.put(this,"digestEnabled",first()?)?;Null}
+            ("java/security/DigestOutputStream","setMessageDigest")=>{self.put(this,"digest",first()?)?;Null}
+            ("java/security/DigestOutputStream","getMessageDigest")=>self.field(this,"digest"),
+            ("java/io/FilterReader"|"java/io/FilterInputStream","<init>")=>{
+                let input=first()?;
+                self.object(input)?;
+                self.put(this,"in",input)?;
+                if m.class=="java/io/FilterReader"{self.put(this,"lock",input)?;}
+                Null
+            }
+            ("java/io/FilterReader"|"java/io/FilterInputStream","read"|"ready"|"available"|"mark"|"markSupported"|"reset"|"skip"|"close")=>{
+                self.virtual_call(self.field(this,"in"),m.name,m.descriptor,args)?
+            }
+            ("java/io/FilterWriter","<init>")=>{
+                let output=first()?;
+                self.object(output)?;
+                self.put(this,"out",output)?;
+                self.put(this,"lock",output)?;
+                self.put(this,"destination",output)?;
+                self.object_mut(this)?.data=Data::Bytes(Vec::new());
+                Null
+            }
+            ("java/io/FilterWriter","flush"|"close"|"write")=>{
+                self.virtual_call(self.field(this,"out"),m.name,m.descriptor,args)?
+            }
+            ("java/io/FileOutputStream" | "java/io/FileWriter" | "java/io/PrintWriter" | "java/io/StringWriter" | "java/io/CharArrayWriter"
+                | "java/io/DataOutputStream" | "java/io/BufferedOutputStream" | "java/io/OutputStreamWriter" | "java/io/BufferedWriter", "<init>")
+                | (FILES, "newOutputStream" | "newBufferedWriter") => {
+                let stream = if m.class == FILES {
+                    self.new_object(if m.name == "newOutputStream" { "java/io/FileOutputStream" } else { "java/io/BufferedWriter" })?
+                } else { this };
+                let mut data = Vec::new();
+                if !matches!(m.class,"java/io/StringWriter"|"java/io/CharArrayWriter") {
+                    let dest = first()?;
+                    if matches!(self.object(dest)?.data, Data::Bytes(_)|Data::File(_))
+                        ||m.descriptor.starts_with("(Ljava/io/OutputStream;")||m.descriptor.starts_with("(Ljava/io/Writer;") {
+                        self.put(stream,"destination",dest)?;
+                        if m.class=="java/io/PrintWriter"&&m.descriptor.contains(";Z"){
+                            self.put(stream,"autoFlush",arg(args,1)?)?;
+                        }
+                    } else if m.class=="java/io/FileOutputStream"||m.name=="newOutputStream"{
+                        let append=args.get(1).is_some_and(|v|matches!(v,Int(1)));
+                        let options=if m.class==FILES{args.get(1).copied()}else{None};
+                        self.output_channel(stream,dest,options,append)?;
+                    } else {
+                        let path = self.file_path(dest)?;
+                        let append = args.get(1).is_some_and(|v| matches!(v, Int(1)));
+                        self.put(stream,"append",append.into())?;
+                        if append && path.is_file() { data = self.read_file(&path)?; }
+                        else { self.write_file(&path, &[])?; }
+                        self.put(stream, "file", dest)?;
+                    }
+                }
+                self.vm.heap.reserve(data.len())?;
+                self.object_mut(stream)?.data = Data::Bytes(data);
+                if m.class == FILES { stream } else { Null }
+            }
+            ("java/io/InputStream"|"java/io/OutputStream","close") if matches!(self.object(this)?.data,Data::Empty)=>Null,
+            (_, "close") if matches!(self.vm.heap.class(this).ok(),Some("java/io/ByteArrayOutputStream"|"java/io/ByteArrayInputStream"|"java/io/StringWriter"|"java/io/CharArrayWriter"))=>Null,
+            (_, "flush") => {
+                let target=self.field(this,"destination");
+                if target==Null||matches!(self.object(target)?.data,Data::File(_)){self.stream_flush(this)?;}else{self.virtual_call(target,"flush","()V",&[])?;}
+                Null
+            }
+            (_, "close") if matches!(self.object(this)?.data,Data::Bytes(_))=>{
+                if !self.field(this,"closed").truth(){
+                    self.put(this,"closed",true.into())?;
+                    let target=self.field(this,"destination");
+                    if target==Null{self.stream_flush(this)?;}else{self.virtual_call(target,"close","()V",&[])?;}
+                    self.object_mut(this)?.data=Data::Bytes(Vec::new());
+                }
+                Null
+            }
+            ("java/io/PushbackInputStream", "unread") => {
+                let value = first()?;
+                let bytes = if let Int(b) = value { vec![b as u8] } else {
+                    let source = self.bytes(value)?;
+                    let offset = args.get(1).map_or(Ok(0), |v| v.int())? as usize;
+                    let n = args.get(2).map_or(Ok(source.len() as i32), |v| v.int())? as usize;
+                    source.get(offset..offset.saturating_add(n)).ok_or_else(index_error)?.to_vec()
+                };
+                let cursor = self.field(this, "cursor").int().unwrap_or_default() as usize;
+                let start = cursor.checked_sub(bytes.len()).ok_or_else(|| Fault::new("java/io/IOException","pushback buffer full"))?;
+                let Data::Bytes(buffer) = &mut self.object_mut(this)?.data else { return Err(index_error()); };
+                buffer.get_mut(start..cursor).ok_or_else(index_error)?.copy_from_slice(&bytes);
+                self.put(this,"cursor",Int(start as i32))?;
+                Null
+            }
+            (class,"mark"|"markSupported"|"reset") if class.ends_with("InputStream")||class.ends_with("Reader")=>{
+                let supported=matches!(self.vm.heap.class(this)?,"java/io/BufferedReader"|"java/io/StringReader"|"java/io/BufferedInputStream"|"java/io/ByteArrayInputStream");
+                let cursor=self.field(this,"cursor").int().unwrap_or_default();
+                match m.name{
+                    "markSupported"=>supported.into(),
+                    "mark"=>{
+                        let limit=first()?.int()?;
+                        if limit<0&&class.ends_with("Reader"){return Err(Fault::new("java/lang/IllegalArgumentException","negative readAheadLimit"));}
+                        if supported{
+                            self.put(this,"mark",Int(cursor))?;
+                            self.put(this,"markLimit",Int(cursor.saturating_add(limit)))?;
+                        }else if class.ends_with("Reader"){return Err(Fault::new("java/io/IOException","mark not supported"));}
+                        Null
+                    }
+                    _=>{
+                        let mark=self.field(this,"mark").int().ok();
+                        let bounded=matches!(self.vm.heap.class(this)?,"java/io/BufferedReader"|"java/io/BufferedInputStream");
+                        if !supported||bounded&&(mark.is_none()||self.field(this,"markLimit").int()?<cursor){
+                            return Err(Fault::new("java/io/IOException","invalid stream mark"));
+                        }
+                        self.put(this,"cursor",Int(mark.unwrap_or_default()))?;
+                        Null
+                    }
+                }
+            }
+            ("java/io/BufferedReader","lines")=>{
+                let method=Member::new("java/io/BufferedReader","readLine","()Ljava/lang/String;");
+                let mut lines=Vec::new();
+                loop{
+                    self.charge(4)?;
+                    let line=self.read_stream(method,this,&[])?;
+                    if line==Null{break;}
+                    lines.push(line);
+                }
+                self.value_stream(super::streams::STREAM,lines)?
+            }
+            (_,"transferTo") if this!=Null=>{
+                let output=first()?;
+                let data=self.remaining_bytes(this)?;
+                let n=if m.descriptor.starts_with("(Ljava/io/Writer;"){String::from_utf8_lossy(&data).encode_utf16().count()}else{data.len()};
+                self.stream_write(output,&data)?;
+                Value::Long(n as i64)
+            }
+            (_,"readNBytes") if this!=Null=>{
+                let (buffer,offset,length)=if args.len()==1{
+                    let n=first()?.int()?;
+                    if n<0{return Err(Fault::new("java/lang/IllegalArgumentException","length < 0"));}
+                    (self.array("[B",&[Int(n.min(8192))])?,0,n)
+                }else{(first()?,arg(args,1)?.int()?,arg(args,2)?.int()?)};
+                let mut collected=Vec::new();
+                let mut total=0;
+                while total<length{
+                    let (target,start,size)=if args.len()==1{(buffer,0,(length-total).min(8192))}else{(buffer,offset+total,length-total)};
+                    let n=self.virtual_call(this,"read","([BII)I",&[target,Int(start),Int(size)])?.int()?;
+                    if n<0{break;}
+                    if args.len()==1{collected.extend_from_slice(&self.bytes(buffer)?[..n as usize]);}
+                    total+=n;
+                }
+                if args.len()==1{self.allocate("[B",Data::Bytes(collected))?}else{Int(total)}
+            }
+            (_, "ready" | "available" | "read" | "readLine" | "readAllBytes" | "skip" | "skipBytes") if this != Null => {
+                return self.read_stream(m, this, args).map(Some);
+            }
+            ("java/io/CharArrayWriter"|"java/io/ByteArrayOutputStream","size"|"reset"|"writeTo"|"toCharArray")=>{
+                let chars=m.class=="java/io/CharArrayWriter";
+                match m.name{
+                    "reset"=>{self.object_mut(this)?.data=Data::Bytes(Vec::new());Null}
+                    "size"=>Int(if chars{String::from_utf8_lossy(self.bytes(this)?).encode_utf16().count()}else{self.bytes(this)?.len()} as i32),
+                    "writeTo"=>{
+                        let data=self.bytes(this)?.to_vec();
+                        self.stream_write(first()?,&data)?;
+                        Null
+                    }
+                    _=>{
+                        let units=String::from_utf8_lossy(self.bytes(this)?).encode_utf16().map(|ch|Int(i32::from(ch))).collect();
+                        self.allocate("[C",Data::Values(units))?
+                    }
+                }
+            }
+            ("java/io/ByteArrayOutputStream", "<init>") => {
+                self.object_mut(this)?.data = Data::Bytes(Vec::new());
+                Null
+            }
+            ("java/io/ByteArrayOutputStream", "toByteArray") => self.allocate("[B", Data::Bytes(self.bytes(this)?.to_vec()))?,
+            (class, "append" | "write" | "print" | "println" | "newLine") if class.ends_with("Writer") => {
+                let array=m.descriptor.starts_with("([C");
+                let mut text = if array{self.char_array_text(args)?}
+                else if args.is_empty() { String::new() } else if matches!(first()?, Int(_)) && m.name == "write" {
+                    self.describe(first()?, "C")?
+                } else { self.describe(first()?, m.arguments().next().unwrap_or_default())? };
+                if !array && args.len() == 3 {
+                    let start = args[1].int()? as usize;
+                    let len = args[2].int()? as usize;
+                    let end = if m.name == "append" { len } else { start.saturating_add(len) };
+                    let units = text.encode_utf16().collect::<Vec<_>>();
+                    text = String::from_utf16_lossy(units.get(start..end).ok_or_else(index_error)?);
+                }
+                if matches!(m.name, "println" | "newLine") { text.push('\n'); }
+                if class=="java/io/Writer"&&m.descriptor!="([CII)V"&&matches!(self.object(this)?.data,Data::Empty){
+                    let chars=text.encode_utf16().map(|unit|Int(i32::from(unit))).collect::<Vec<_>>();
+                    let count=Int(chars.len() as i32);
+                    let buf=self.allocate("[C",Data::Values(chars))?;
+                    self.virtual_call(this,"write","([CII)V",&[buf,Int(0),count])?;
+                }else{self.stream_write(this,text.as_bytes())?;}
+                if m.result() == "V" { Null } else { this }
+            }
+            (class, "write") if class.ends_with("OutputStream") => {
+                let bytes = if let Int(v) = first()? { vec![v as u8] } else {
+                    let data = self.bytes(first()?)?;
+                    let start = args.get(1).map_or(Ok(0), |x| x.int())? as usize;
+                    let length = args.get(2).map_or(Ok(data.len() as i32), |x| x.int())? as usize;
+                    data.get(start..start.saturating_add(length)).ok_or_else(index_error)?.to_vec()
+                };
+                self.stream_write(this, &bytes)?;
+                Null
+            }
+            ("java/io/DataInput" | "java/io/DataOutput" | "java/io/DataInputStream" | "java/io/DataOutputStream", _) =>
+                return self.data_stream(m, this, args),
+            _ => return Ok(None),
+        };
+        if m.class==PATH && self.vm.heap.class(result).ok()==Some(PATH){
+            let system=self.field(this,archive::PROVIDER);
+            if system!=Null{self.put(result,archive::PROVIDER,system)?;}
+        }
+        Ok(Some(result))
+    }
+
+    pub(super) fn read_stream(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Value> {
+        use Value::{Int, Long, Null};
+        let handle=self.field(this,"fileChannel");
+        let this=if handle==Null{this}else{handle};
+        if m.name=="read"{
+            let custom=matches!(&self.object(this)?.data,Data::Empty);
+            if custom&&matches!(m.descriptor,"([C)I"|"([B)I"){
+                let buffer=arg(args,0)?;
+                let n=self.object(buffer)?.data.array_len()? as i32;
+                let desc=if m.descriptor=="([C)I"{"([CII)I"}else{"([BII)I"};
+                if let Some(result)=self.override_call(this,"read",desc,&[buffer,Int(0),Int(n)])?{return Ok(result);}
+            }
+            if args.is_empty()&&m.class.ends_with("Reader"){
+                let buffer=self.array("[C",&[Int(1)])?;
+                let input=[buffer,Int(0),Int(1)];
+                let n=if custom{self.virtual_call(this,"read","([CII)I",&input)?}
+                    else{self.read_stream(Member::new(m.class,"read","([CII)I"),this,&input)?};
+                if n.int()?<=0{return Ok(Int(-1));}
+                return Ok(self.vm.heap.values(buffer)?[0]);
+            }
+            if custom&&m.class=="java/io/InputStream"&&m.descriptor.starts_with("([B"){
+                let buffer=arg(args,0)?;
+                let n=self.object(buffer)?.data.array_len()?;
+                let offset=args.get(1).map_or(Ok(0),|v|v.int())? as usize;
+                let length=args.get(2).map_or(Ok(n as i32),|v|v.int())? as usize;
+                if offset.saturating_add(length)>n{return Err(index_error());}
+                for i in 0..length{
+                    match self.virtual_call(this,"read","()I",&[]).and_then(Value::int) {
+                        Ok(-1)=>return Ok(Int(if i==0{-1}else{i as i32})),
+                        Ok(byte)=>self.object_mut(buffer)?.data.array_set(offset+i,Int(byte))?,
+                        Err(e) if i!=0&&self.vm.classes.is_a(self.owner,&e.class,"java/io/IOException")?=>return Ok(Int(i as i32)),
+                        Err(e)=>return Err(e),
+                    }
+                }
+                return Ok(Int(length as i32));
+            }
+        }
+        if m.name=="read"&&m.descriptor.starts_with("(Ljava/nio/CharBuffer;"){
+            let buffer=arg(args,0)?;
+            let n=self.field(buffer,"limit").int()?-self.field(buffer,"position").int()?;
+            let array=self.array("[C",&[Int(n.min(8192))])?;
+            let count=self.virtual_call(this,"read","([C)I",&[array])?.int()?;
+            if count>0{self.virtual_call(buffer,"put","([CII)Ljava/nio/CharBuffer;",&[array,Int(0),Int(count)])?;}
+            return Ok(Int(count));
+        }
+        let cursor = self.field(this, "cursor").int().unwrap_or_default().max(0) as usize;
+        let channel_bytes;
+        let bytes=if matches!(self.object(this)?.data,Data::File(_)){
+            let length=match m.name{
+                "read" if args.is_empty()=>1,
+                "read"=>args.get(2).map_or_else(||self.bytes(arg(args,0)?).map(|v|v.len()),|n|n.int().map(|v|v as usize))?,
+                "ready"=>return Ok((cursor<self.channel_length(this)?).into()),
+                "available"=>return Ok(Int(self.channel_length(this)?.saturating_sub(cursor) as i32)),
+                _=>MAX_FILE,
+            };
+            channel_bytes=self.read_channel(this,Some(cursor),length)?;
+            channel_bytes.as_slice()
+        }else{self.unread_slice(this,cursor)?};
+        let (consumed, result) = match m.name {
+            "ready"=>return Ok((!bytes.is_empty()).into()),
+            "available" => return Ok(Int(bytes.len() as i32)),
+            "skipBytes"=>{
+                let n=bytes.len().min(arg(args,0)?.int()?.max(0) as usize);
+                (n,Int(n as i32))
+            }
+            "skip" => {
+                let n = bytes.len().min(arg(args, 0)?.long()?.max(0) as usize);
+                (n, Long(n as i64))
+            }
+            "readAllBytes" => {
+                let n = bytes.len();
+                (n, self.allocate("[B", Data::Bytes(bytes.to_vec()))?)
+            }
+            "readLine" => {
+                if bytes.is_empty() { return Ok(Null); }
+                let n = bytes.iter().position(|c| matches!(c, b'\n' | b'\r')).unwrap_or(bytes.len());
+                let size = if bytes.get(n..n + 2) == Some(b"\r\n") { n + 2 } else { (n + 1).min(bytes.len()) };
+                (size, self.string(String::from_utf8_lossy(&bytes[..n]).into_owned())?)
+            }
+            _ if m.descriptor.starts_with("([C") => {
+                let buffer = arg(args,0)?;
+                let offset = args.get(1).map_or(Ok(0), |v| v.int())? as usize;
+                let capacity = self.vm.heap.values(buffer)?.len();
+                let len = args.get(2).map_or(Ok(capacity as i32), |v| v.int())? as usize;
+                if offset.saturating_add(len) > capacity { return Err(index_error()); }
+                if len == 0 { return Ok(Int(0)); }
+                let mut units = Vec::with_capacity(len.min(bytes.len()).saturating_add(1));
+                let pending = self.field(this,"pending");
+                if pending != Null { units.push(pending); }
+                let mut consumed = 0;
+                for ch in std::str::from_utf8(bytes).map_err(|_| Fault::new("java/io/IOException","invalid text"))?.chars() {
+                    if units.len() >= len { break; }
+                    consumed += ch.len_utf8();
+                    units.extend(ch.encode_utf16(&mut [0;2]).iter().map(|&w| Int(i32::from(w))));
+                }
+                if units.is_empty() { return Ok(Int(-1)); }
+                let next = if units.len() > len { units.pop().unwrap_or_default() } else { Null };
+                self.put(this,"pending",next)?;
+                self.vm.heap.values_mut(buffer)?[offset..offset+units.len()].copy_from_slice(&units);
+                (consumed, Int(units.len() as i32))
+            }
+            _ if args.is_empty() => match bytes.first() {
+                Some(&b) => (1, Int(i32::from(b))),
+                None => (0, Int(-1)),
+            }
+            _ => {
+                let buffer = args[0];
+                let offset = args.get(1).map_or(Ok(0), |v| v.int())? as usize;
+                let len = args.get(2).map_or(Ok(self.bytes(buffer)?.len() as i32), |v| v.int())? as usize;
+                if offset.saturating_add(len) > self.bytes(buffer)?.len() { return Err(index_error()); }
+                if len == 0 { return Ok(Int(0)); }
+                if bytes.is_empty() { return Ok(Int(-1)); }
+                let n = len.min(bytes.len());
+                let source = bytes[..n].to_vec();
+                let Data::Bytes(buf) = &mut self.object_mut(buffer)?.data else { return Err(Fault::missing(&m)); };
+                buf[offset..offset + n].copy_from_slice(&source);
+                (n, Int(n as i32))
+            }
+        };
+        self.advance_stream(this,cursor,consumed)?;
+        Ok(result)
+    }
+}
+
+pub(super) fn index_error() -> Fault {
+    Fault::new("java/lang/IndexOutOfBoundsException", "invalid buffer range")
+}

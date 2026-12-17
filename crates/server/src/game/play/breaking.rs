@@ -37,6 +37,7 @@ pub fn item_name(item: u32) -> &'static str {
 }
 
 pub struct BlockDrop {
+    pub drops: Option<calcite_plugins::BlockDrops>,
     pub state: BlockState,
     pub pos: Pos,
     pub tool: Option<ItemStack>,
@@ -59,12 +60,33 @@ pub(in crate::game) fn has_enchantment_tagged(tool: &ItemStack, tag: &str) -> bo
 }
 
 impl PlayListener {
+    pub(in crate::game) fn finish_break(
+        &mut self,
+        pos:Pos,
+        state:BlockState,
+        result:calcite_plugins::Change<calcite_plugins::BlockDrops>,
+        commands:&Outbox,
+        shared:&mut Shared,
+        scores:&mut Scores,
+    ){
+        let drops=match result{
+            calcite_plugins::Change::Cancel=>None,
+            calcite_plugins::Change::Replace(drops)=>Some(drops),
+            calcite_plugins::Change::Keep=>Some(calcite_plugins::BlockDrops{items:true,experience:0}),
+        };
+        if drops.is_none()||shared.world.levels[self.level].block(pos)!=state||
+            !self.destroy_block(pos,commands,shared,scores,drops){
+            self.resend_block(commands,&shared.world.levels[self.level],pos);
+        }
+    }
+
     pub(super) fn destroy_block(
         &mut self,
         pos: Pos,
         commands: &Outbox,
         shared: &mut Shared,
         scores: &mut Scores,
+        drops:Option<calcite_plugins::BlockDrops>,
     ) -> bool {
         let instabuild = self.abilities.instabuild();
         let state = shared.world.levels[self.level].block(pos);
@@ -86,7 +108,16 @@ impl PlayListener {
         if self.block_action_restricted(&shared.world.levels[self.level], pos) {
             return false;
         }
-        if !instabuild && state.block().will_destroy_rule() == WillDestroyRule::ShulkerBox {
+        if drops.is_none()&&shared.block_hooks.breaking&&!state.is_air(){
+            let xp=if !instabuild&&self.has_correct_tool_for_drops(state){
+                let empty=ItemStack::new(0,0,Patch::default());
+                crate::game::block_drops::mining_experience(&mut shared.world.levels[self.level],state.block().after_break_rule(),self.main_hand().unwrap_or(&empty))
+            }else{0};
+            self.signal(Signal::BreakBlock(pos,state,xp));
+            return true;
+        }
+        let drop_items=drops.is_none_or(|d|d.items);
+        if !instabuild && drop_items && state.block().will_destroy_rule() == WillDestroyRule::ShulkerBox {
             let mut announcements = Vec::new();
             self.unpack_with_trigger(pos, commands, shared, &*scores.board, &mut announcements);
             for broadcast in announcements {
@@ -99,10 +130,10 @@ impl PlayListener {
             correct_tool: self.has_correct_tool_for_drops(state),
             shatters_pots: self.main_hand().is_some_and(shatters_pots),
             keeps_bees: self.main_hand().is_some_and(|tool| has_enchantment_tagged(tool, PREVENTS_BEE_SPAWNS)),
-            block_drops: shared.world.rules.boolean(BLOCK_DROPS),
+            block_drops: drop_items&&shared.world.rules.boolean(BLOCK_DROPS),
             shears: self.main_hand().is_some_and(|tool| item_name(tool.item) == SHEARS),
         };
-        if !instabuild && state.block().will_destroy_rule() == WillDestroyRule::DoublePlant {
+        if !instabuild && drop_items && state.block().will_destroy_rule() == WillDestroyRule::DoublePlant {
             self.drop_before_removal(state, pos, shared);
         }
         let level = &mut shared.world.levels[self.level];
@@ -138,7 +169,7 @@ impl PlayListener {
             let melts = tool.as_ref().is_none_or(|tool| !has_enchantment_tagged(tool, PREVENTS_ICE_MELTING));
             if rule != PlayerDestroyRule::DoublePlant {
                 let miner = calcite_loot::EntityParams { this: self.loot_facts(shared), ..calcite_loot::EntityParams::default() };
-                self.signal(Signal::DropResources(Box::new(BlockDrop { state: adjusted, pos, tool, block_entity, breaker: miner })));
+                self.signal(Signal::DropResources(Box::new(BlockDrop { state: adjusted, pos, tool, block_entity, breaker: miner, drops })));
             }
             match rule {
                 PlayerDestroyRule::Ice if melts => {

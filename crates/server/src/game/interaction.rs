@@ -3,7 +3,7 @@ use calcite_protocol::play::{UseItemOnRequest, UseItemRequest};
 
 use calcite_items::ItemStack;
 
-use super::play::{BedRest, EntityRoom, Nearby, PlayListener, Scores, UseAround, Used};
+use super::play::{BedRest, EntityRoom, Nearby, Placement, PlacementStage, PlayListener, Scores, UseAround, Used};
 use super::sleepers::Dormitory;
 use super::commands::{Target, View};
 use super::entities::pick_result::pick_result;
@@ -46,7 +46,7 @@ impl Game {
     }
 
     pub(super) fn use_item_on(&mut self, id: ConnectionId, request: &UseItemOnRequest, now: u64) {
-        match self.use_item_on_staged(id, request, now, None) {
+        match self.use_item_on_staged(id, request, now, None,None) {
             Deferred::Sign => self.use_sign(id, request, now),
             Deferred::Bed(rest) => self.lie_down_from_vehicle(id, request, now, rest),
             Deferred::Nothing => {}
@@ -74,13 +74,37 @@ impl Game {
     }
 
     pub(super) fn continue_use_item_on(&mut self, id: ConnectionId, request: &UseItemOnRequest, now: u64, used: Used, held: Option<ItemStack>) {
-        self.use_item_on_staged(id, request, now, Some((used, held)));
+        self.use_item_on_staged(id, request, now, Some((used, held)),None);
     }
 
-    fn use_item_on_staged(&mut self, id: ConnectionId, request: &UseItemOnRequest, now: u64, block_used: Option<(Used, Option<ItemStack>)>) -> Deferred {
+    fn use_item_on_staged(&mut self, id: ConnectionId, request: &UseItemOnRequest, now: u64, block_used: Option<(Used, Option<ItemStack>)>,approved:Option<Placement>) -> Deferred {
         let Some(level) = self.player(id).map(|player| player.level_index()) else {
             return Deferred::Nothing;
         };
+        let mut decision=calcite_plugins::Interaction::default();
+        if block_used.is_none(){
+            let Some(peer)=self.peers.get_mut(&id) else{return Deferred::Nothing;};
+            let Listener::Play(player)=&mut peer.listener else{return Deferred::Nothing;};
+            if !player.check_block_use(request,now,&peer.commands,&self.shared){return Deferred::Nothing;}
+            if self.shared.block_hooks.interacting{
+                let uuid=player.uuid();
+                let held=player.held_in(request.hand);
+                let hit=calcite_plugins::BlockHit{
+                    world:level,block:request.hit.pos,face:request.hit.direction.offset(),
+                    cursor:Some(request.hit.cursor.map(f64::from)),
+                };
+                let input=calcite_plugins::Interact{left:false,offhand:request.hand==1,hit:Some(hit)};
+                decision=self.with_plugins(|plugins,game|plugins.interact(game,uuid,input));
+                let tick=self.shared.world.data.game_time;
+                let Some(player)=self.player_mut(id)else{return Deferred::Nothing;};
+                if player.level_index()!=level{return Deferred::Nothing;}
+                if player.held_in(request.hand)!=held{decision=calcite_plugins::Interaction::CANCELLED;}
+                let blocked=decision.item==calcite_plugins::Use::Deny||
+                    (decision.block==calcite_plugins::Use::Deny&&decision.item!=calcite_plugins::Use::Allow);
+                player.record_block_use(tick,request.hand,request.sequence,blocked);
+                if blocked{calcite_plugins::Inventory::sync_inventory(self,uuid);}
+            }
+        }
         let players = self.building_blockers(level, &Aabb::of_block(request.hit.pos).inflate([2.0; 3]));
         self.refresh_sitting_cats(level);
         let bed = self.shared.world.levels[level].block(request.hit.pos).block().use_rule() == UseRule::Bed;
@@ -95,6 +119,12 @@ impl Game {
         let lectern_book = self.lectern_book(id, request.hand, request.hit.pos);
         let store_facts = self.store_facts(id, None, true);
         let mut nearby = Nearby {
+            decision,
+            placement:match approved{
+                Some(plan)=>PlacementStage::Approved(plan),
+                None if self.shared.block_hooks.placing=>PlacementStage::Check,
+                None=>PlacementStage::Direct,
+            },
             players: &players,
             monsters: &monsters,
             dormitory: Dormitory::new(&mut self.sleep_status[level], roommates),
@@ -118,7 +148,7 @@ impl Game {
             player.set_lectern_book(lectern_book);
             player.set_store_facts(store_facts);
             match block_used {
-                None => player.handle_use_item_on(request, now, &mut nearby, &peer.commands, &mut self.shared, &mut scores, &mut followups),
+                None => player.handle_use_item_on(request, &mut nearby, &peer.commands, &mut self.shared, &mut scores, &mut followups),
                 Some((used, held)) => {
                     player.continue_use_item_on(request, held.as_ref(), used, &mut nearby, &peer.commands, &mut self.shared, &mut scores);
                 }
@@ -134,6 +164,9 @@ impl Game {
         let kicked = nearby.kicked.take();
         let (bound, tail) = (nearby.leash.bound, nearby.leash.tail);
         let placed = nearby.placing.placed.take().map(|entity| (entity, nearby.placing.hatched_at));
+        if let PlacementStage::Prepared(plan)=nearby.placement{
+            self.finish_placement(id,level,request,now,plan);
+        }
         if let (Some(pos), Some(tail)) = (bound, tail) {
             self.bind_to_fence(level, id, pos);
             if let Some(peer) = self.peers.get_mut(&id)
@@ -174,7 +207,38 @@ impl Game {
         deferred
     }
 
+    fn finish_placement(&mut self,id:ConnectionId,level:usize,request:&UseItemOnRequest,now:u64,plan:Placement){
+        let Some(player)=self.player(id)else{return};
+        let uuid=player.uuid();
+        let item=player.held_in(request.hand);
+        let placement=calcite_plugins::Placement{
+            world:level,pos:plan.pos,against:request.hit.pos,offhand:request.hand==1,
+            block:super::plugins::describe_block(plan.state),
+        };
+        let cancel=self.with_plugins(|plugins,game|plugins.cancel_placement(game,uuid,placement));
+        let Some(player)=self.player(id).filter(|p|p.level_index()==level)else{return};
+        let cancel=cancel||player.held_in(request.hand)!=item;
+        if cancel{calcite_plugins::Inventory::sync_inventory(self,uuid);}
+        let used=if cancel{Used::Fail}else{Used::Pass};
+        self.use_item_on_staged(id,request,now,Some((used,Some(item))),(!cancel).then_some(plan));
+    }
+
     pub(super) fn use_item(&mut self, id: ConnectionId, request: &UseItemRequest, now: u64) {
+        if self.shared.block_hooks.interacting{
+            let tick=self.shared.world.data.game_time;
+            let Some(player)=self.player_mut(id)else{return;};
+            let uuid=player.uuid();
+            let level=player.level_index();
+            let held=player.held_in(request.hand);
+            let cancelled=if let Some(denied)=player.paired_block_use(tick,request.hand,request.sequence){denied}else{
+                let input=calcite_plugins::Interact{left:false,offhand:request.hand==1,hit:None};
+                self.with_plugins(|plugins,game|plugins.interact(game,uuid,input)).item==calcite_plugins::Use::Deny
+            };
+            if cancelled||!self.player(id).is_some_and(|p|p.level_index()==level&&p.held_in(request.hand)==held){
+                calcite_plugins::Inventory::sync_inventory(self,uuid);
+                return;
+            }
+        }
         self.forget_lost_hook(id);
         let steered = self.controlled_vehicle(id);
         let mut vehicle = steered.and_then(|(level, vehicle)| self.entities[level].take(vehicle));

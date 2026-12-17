@@ -36,14 +36,14 @@ pub fn failure_with(headline: &str, errors: &RegistryErrors) -> String {
     lines.join("\n")
 }
 
-pub fn select_startup_packs((world_dir, validator): (&Path, DirectoryValidator), has_world_data: bool, properties: &ServerProperties, (options, configuration): (&Options, &Configuration)) -> Option<StartupPacks> {
+pub fn select_startup_packs((world_dir, validator): (&Path, DirectoryValidator), has_world_data: bool, properties: &ServerProperties, (options, configuration): (&Options, &Configuration), plugin_packs: Vec<calcite_plugins::DataPack>) -> Option<StartupPacks> {
     let stored = if has_world_data { LevelData::load(world_dir).ok() } else { None };
     let lists = match &stored {
         Some(data) => data.data_packs.clone(),
         None => Some(creation::initial_packs(properties, options.has("demo"))),
     };
     let features = stored.as_ref().and_then(|data| data.enabled_features.clone());
-    let packs = Packs::configure((world_dir, validator), lists.as_ref(), features.as_deref(), (!has_world_data, options.has("safeMode")));
+    let packs = Packs::configure((world_dir, validator), lists.as_ref(), features.as_deref(), (!has_world_data, options.has("safeMode")), plugin_packs);
     match load_startup_registries(packs, configuration) {
         Ok(startup_packs) => Some(startup_packs),
         Err(errors) => {

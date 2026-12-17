@@ -41,7 +41,7 @@ limitations under the License.
 Unicode CLDR and Character Database
 https://www.unicode.org/
 
-Used in crates/java/data (time zone names and character classes, as Java 25 reports them).
+Used in crates/java/data and crates/java-core/data (time zone names and character classes, as Java 25 reports them).
 
 UNICODE LICENSE V3
 

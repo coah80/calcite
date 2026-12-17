@@ -57,6 +57,7 @@ pub enum Signal {
         range: f64,
         packet: Vec<u8>,
     },
+    BreakBlock(Pos,calcite_data::BlockState,i32),
     DropResources(Box<BlockDrop>),
     Beacon(BeaconEvent),
     Crafted(Crafted),
@@ -91,6 +92,8 @@ pub enum Signal {
     LeftVehicle(i32),
     GameEvent(calcite_data::GameEvent, [f64; 3], crate::world::game_events::Context),
     SpinAttack(super::item_use::SpinStrike),
+    LethalDamage(Box<super::DamageSource>,bool),
+    IncomingDamage(Box<super::DamageSource>,f32,calcite_plugins::HitStyle,Option<[i32;3]>),
     HurtByPlayer(u128, Box<super::advancements::Hurt>),
     Struck(Box<super::advancements::Hurt>, Option<i32>),
     ShieldSound(super::blocking::ShieldSound),
@@ -240,8 +243,8 @@ impl Subject for PlayListener {
         })
     }
 
-    fn take_dirty_attributes(&mut self) -> Option<Vec<u8>> {
-        self.attributes.take_dirty(self.entity_id)
+    fn take_dirty_attributes(&mut self) -> Option<crate::game::tracking::DirtyAttributes> {
+        self.attributes.take_dirty(self.entity_id, self.health_scaled.then_some(self.health_scale))
     }
 
     fn clear_needs_sync(&mut self) {

@@ -1,0 +1,822 @@
+mod collections;
+pub(crate) mod netty;
+mod sql;
+pub(crate) use sql::Databases;
+mod maven;
+pub(crate) mod vectors;
+mod relocate;
+mod variables;
+pub(crate) mod random;
+mod signature;
+mod bundles;
+mod geometry;
+mod logging;
+mod locale;
+mod guava;
+pub(crate) use guava::guava_class;
+mod bits;
+mod binary;
+pub(crate) mod object_stream;
+mod base64;
+mod uri;
+mod network;
+pub(crate) use network::Network;
+mod concurrent;
+pub(crate) use concurrent::ENTITY_COUNTER;
+mod scoped;
+mod futures;
+mod locks;
+mod gson;
+mod data;
+mod typed;
+mod types;
+mod functions;
+mod format;
+mod streams;
+mod service_loader;
+mod pairs;
+pub(crate) mod loaders;
+mod jars;
+mod charset;
+pub(crate) mod io;
+mod image_io;
+pub(crate) mod numbers;
+mod number_format;
+mod members;
+pub(crate) use members::PRIMITIVES;
+mod handles;
+mod method_types;
+mod strings;
+mod lang3;
+mod time;
+mod unicode_blocks;
+mod properties;
+mod reflection;
+pub(crate) mod proxy;
+mod annotations;
+mod digest;
+mod decimal;
+pub(crate) use decimal::MODES as ROUNDING_MODES;
+mod regex;
+mod system_info;
+mod xml;
+mod yaml;
+pub(crate) use yaml::parse_yaml;
+
+pub(crate) use regex::Patterns;
+
+use std::time::{Instant,SystemTime, UNIX_EPOCH};
+use std::sync::OnceLock;
+
+fn monotonic_nanos()->i64{
+    static CLOCK:OnceLock<Instant>=OnceLock::new();
+    CLOCK.get_or_init(Instant::now).elapsed().as_nanos().min(i64::MAX as u128) as i64
+}
+
+use crate::vm::{Data, Execution, Fault, Member, Result, Value};
+use crate::Log;
+
+const STRING: &str = "java/lang/String";
+
+pub(crate) fn native_class(class: &str) -> bool {
+    if system_info::native(class)||xml::native(class)||object_stream::native(class)||concurrent::builder(class)||matches!(class,unicode_blocks::CLASS|number_format::COMPACT|"java/text/NumberFormat$Style"|"java/text/NumberFormat"|"java/text/DecimalFormat"|"java/text/DecimalFormatSymbols"){return true;}
+    if class==loaders::URL_PATH||locks::native(class)||matches!(class,random::SPLIT|random::RANDOM|"java/util/Random"|"java/util/random/RandomGenerator"|"java/util/zip/InflaterInputStream"|"java/util/zip/Inflater"|"java/util/zip/GZIPInputStream"|io::compression::GZIP|io::compression::DEFLATE)||netty::native(class)||collections::fastutil(class).is_some()||sql::native(class)||class=="java/lang/annotation/Annotation"||annotations::native(class)||class==strings::TOKENIZER||vectors::native(class)||maven::native(class)||class==maven::version::COMPARABLE||binary::element(class).is_some(){return true;}
+    matches!(class,locale::LOCALE|locale::BUILDER)||bundles::native(class)||geometry::native(class)||yaml::native(class)||matches!(class,image_io::IO|image_io::IMAGE| STRING | "java/lang/Object" | "java/lang/StringBuilder" | "java/lang/CharSequence"
+        | "java/lang/Class" | "java/lang/ClassValue" | "java/lang/ClassLoader" | "java/lang/Thread" | "java/lang/ThreadLocal" | scoped::KEY | scoped::CARRIER
+        | "java/lang/System" | "java/lang/Runtime" | "java/lang/Enum" | "java/lang/Throwable"
+        | "java/lang/Boolean" | "java/lang/Character" | "java/lang/Void" | "java/lang/Record"
+        | proxy::PROXY | "java/lang/reflect/InvocationHandler" | "java/lang/reflect/Method" | "java/lang/reflect/Constructor" | "java/lang/reflect/Field"
+        | "java/lang/invoke/MethodHandles" | variables::VARIABLE | variables::MEMORY | "java/lang/StackWalker" | "java/io/File"
+        | "java/io/CharArrayWriter" | "java/io/CharArrayReader" | "java/io/InputStream" | "java/io/OutputStream" | "java/nio/ByteBuffer"
+        | "java/util/Map" | "java/util/List" | "java/util/Set" | "java/util/UUID" | "java/util/Collection"
+        | "java/util/ArrayList" | "java/util/HashMap" | "java/util/HashSet" | "java/util/Optional"
+        | "java/util/concurrent/ConcurrentHashMap" | "java/util/concurrent/CompletableFuture"
+        | "java/util/function/Function" | "java/util/function/Consumer" | "java/util/function/Supplier"
+        | "java/util/stream/ReferencePipeline" | "java/util/stream/Stream" | "java/util/regex/Pattern" | "java/util/regex/Matcher"
+        | "java/time/Instant" | "java/time/Clock" | "java/time/InstantSource" | "java/time/Duration" | "java/net/URI" | "java/net/URL" | "java/net/http/HttpClient"
+        | lang3::STRING_UTILS | lang3::OBJECT_UTILS | strings::WORDS_LANG | strings::WORDS_TEXT | strings::WORDS_LEGACY | "com/mojang/logging/LogUtils" | "io/netty/util/internal/logging/InternalLoggerFactory" | "io/netty/util/internal/logging/InternalLogger" | "org/slf4j/LoggerFactory" | "org/slf4j/Logger" | "org/apache/logging/log4j/LogManager"
+        | "com/google/gson/JsonDeserializer" | "com/google/gson/JsonDeserializationContext"
+        | "com/google/gson/JsonSerializer" | "com/google/gson/JsonSerializationContext"
+        | "com/google/gson/stream/JsonReader" | "com/google/gson/stream/JsonWriter" | gson::TYPES| "com/google/gson/Gson" | "com/google/gson/GsonBuilder" | "com/google/gson/JsonParser"
+        | "com/google/gson/JsonElement" | "com/google/gson/JsonObject" | "com/google/gson/JsonArray"
+        | "com/google/gson/JsonPrimitive" | "com/google/gson/JsonNull" | "com/google/gson/reflect/TypeToken")
+        || time::sql_date(class)||class=="java/util/Date"|| signature::native(class)|| network::tls::native(class)|| decimal::is_numeric(class) || numbers::is_number(class) || guava_class(class)
+}
+
+pub(crate) fn assignable(name: &str, target: &str) -> bool {
+    if locks::assignable(name,target)||maven::assignable(name,target)||netty::assignable(name,target)||sql::assignable(name,target){return true;}
+    if name==strings::TOKENIZER&&target=="java/util/Enumeration"{return true;}
+    if vectors::native(name)&&target.strip_suffix('c')==Some(name){return true;}
+    match target {
+        "java/lang/annotation/Annotation"=>annotations::native(name),
+        bundles::BUNDLE=>matches!(name,bundles::PROPERTIES|bundles::LIST),
+        "java/awt/Image"|"java/awt/image/RenderedImage"=>name==image_io::IMAGE,
+        "java/net/URLConnection" => matches!(name,"java/net/HttpURLConnection"|"javax/net/ssl/HttpsURLConnection"|"java/net/JarURLConnection"),
+        "java/net/HttpURLConnection" => name=="javax/net/ssl/HttpsURLConnection",
+        "java/lang/ref/Reference" => name.starts_with("java/lang/ref/") && name.ends_with("Reference"),
+        "java/text/Format"=>matches!(name,"java/text/NumberFormat"|"java/text/DecimalFormat"|number_format::COMPACT|"java/text/DateFormat"|"java/text/SimpleDateFormat"|"java/text/MessageFormat"),
+        "java/text/NumberFormat"=>matches!(name,"java/text/DecimalFormat"|number_format::COMPACT),
+        "java/util/Date"=>time::sql_date(name),
+        "java/time/InstantSource"=>name=="java/time/Clock",
+        "java/sql/SQLException"=>name.starts_with("java/sql/")&&name.ends_with("Exception"),
+        "java/lang/IndexOutOfBoundsException"=>matches!(name,"java/lang/ArrayIndexOutOfBoundsException"|"java/lang/StringIndexOutOfBoundsException"),
+        "java/lang/IllegalArgumentException"=>matches!(name,"java/lang/NumberFormatException"|"java/util/regex/PatternSyntaxException"|"java/nio/charset/UnsupportedCharsetException"|"java/nio/charset/IllegalCharsetNameException"),
+        "java/lang/IllegalStateException"=>matches!(name,"java/util/concurrent/CancellationException"|"java/nio/channels/AlreadyBoundException"|"java/nio/channels/NotYetConnectedException"),
+        "java/lang/Throwable" => name.ends_with("Exception") || name.ends_with("Error"),
+        "java/lang/Exception" => name.ends_with("Exception"),
+        "java/nio/file/FileSystemException"=>matches!(name,
+            "java/nio/file/NoSuchFileException"|"java/nio/file/FileAlreadyExistsException"|"java/nio/file/AccessDeniedException"|
+            "java/nio/file/DirectoryNotEmptyException"|"java/nio/file/NotDirectoryException"|"java/nio/file/FileSystemLoopException"),
+        "java/io/IOException"=>assignable(name,"java/nio/file/FileSystemException") || assignable(name,"java/net/SocketException")
+            || assignable(name,"java/nio/charset/CharacterCodingException") || matches!(name,"java/io/FileNotFoundException"|
+            "java/net/ProtocolException"|"java/io/InterruptedIOException"|"java/nio/charset/CharacterCodingException"|
+            "java/io/EOFException"|"java/io/UnsupportedEncodingException"|"java/io/UTFDataFormatException"|"java/net/MalformedURLException"|
+            "java/net/ConnectException"|"java/net/SocketException"|"java/net/UnknownHostException"|"java/net/SocketTimeoutException"|
+            "java/nio/file/FileSystemException"|"java/nio/channels/ClosedChannelException"|"java/util/zip/ZipException"),
+        "com/google/gson/JsonParseException"=>matches!(name,"com/google/gson/JsonIOException"|"com/google/gson/JsonSyntaxException"),
+        "java/lang/RuntimeException" => name.ends_with("Exception") &&
+            ((name.starts_with("java/") && !assignable(name,"java/sql/SQLException")
+                && !assignable(name,"java/io/IOException") && !assignable(name,"java/lang/ReflectiveOperationException")
+                && !assignable(name,"java/security/GeneralSecurityException")
+                && !matches!(name, "java/lang/Exception"|"java/io/IOException"|"java/lang/ReflectiveOperationException"|
+                    "java/lang/InterruptedException"|"java/util/concurrent/ExecutionException"|"java/util/concurrent/TimeoutException"|
+                    "java/net/URISyntaxException"|"java/text/ParseException"|"java/security/GeneralSecurityException"))
+                ||matches!(name,"com/google/common/util/concurrent/UncheckedExecutionException"|
+                    "com/google/common/cache/CacheLoader$InvalidCacheLoadException"|"org/bukkit/command/CommandException"|
+                    "org/bukkit/plugin/IllegalPluginAccessException"|"com/google/gson/JsonSyntaxException"|
+                    "com/google/gson/JsonIOException"|"com/google/gson/JsonParseException")),
+        "java/security/GeneralSecurityException"=>name.starts_with("java/security/")&&name.ends_with("Exception")&&name!="java/security/ProviderException",
+        "java/net/SocketException"=>matches!(name,"java/net/ConnectException"|"java/net/BindException"|"java/net/NoRouteToHostException"),
+        "java/io/InterruptedIOException"=>name=="java/net/SocketTimeoutException",
+        "java/nio/charset/CharacterCodingException"=>matches!(name,"java/nio/charset/MalformedInputException"|"java/nio/charset/UnmappableCharacterException"),
+        "java/time/DateTimeException"=>matches!(name,"java/time/format/DateTimeParseException"|"java/time/zone/ZoneRulesException"|"java/time/temporal/UnsupportedTemporalTypeException"),
+        "java/lang/ReflectiveOperationException" => matches!(name,
+            "java/lang/reflect/InvocationTargetException"|"java/lang/InstantiationException"|
+            "java/lang/ClassNotFoundException" | "java/lang/NoSuchMethodException"
+            | "java/lang/NoSuchFieldException" | "java/lang/IllegalAccessException"),
+        "java/lang/LinkageError" | "java/lang/Error" => name.ends_with("Error"),
+        "java/lang/reflect/Type"=>matches!(name,"java/lang/Class"|types::VARIABLE|types::GENERIC|"java/lang/reflect/WildcardType"|"java/lang/reflect/GenericArrayType"),
+        types::ANNOTATED=>matches!(name,types::ANNOTATED_GENERIC|types::ANNOTATED_WILDCARD|types::ANNOTATED_ARRAY|types::ANNOTATED_VARIABLE),
+        "java/lang/reflect/GenericDeclaration"=>matches!(name,"java/lang/Class"|members::METHOD|members::CONSTRUCTOR|"java/lang/reflect/Executable"),
+        "java/lang/reflect/Executable"=>matches!(name,members::METHOD|members::CONSTRUCTOR),
+        "java/lang/reflect/Member"|"java/lang/reflect/AccessibleObject"=>matches!(name,members::METHOD|members::CONSTRUCTOR|members::FIELD|"java/lang/reflect/Executable"),
+        "java/lang/reflect/AnnotatedElement" => name == "java/lang/Class" || name.starts_with("java/lang/reflect/"),
+        pairs::PAIR if pairs::native(name)=>true,
+        "java/lang/Iterable" if matches!(name,service_loader::LOADER|"java/nio/file/DirectoryStream") => true,
+        "java/util/Iterator" if matches!(name,"java/util/ListIterator"|service_loader::ITERATOR)=>true,
+        "java/util/regex/MatchResult" => name == regex::MATCHER,
+        "java/nio/channels/Channel" => name.starts_with("java/nio/channels/") && name.ends_with("Channel"),
+        "java/nio/channels/SeekableByteChannel" | "java/nio/channels/ReadableByteChannel" | "java/nio/channels/WritableByteChannel" | "java/nio/channels/ByteChannel" => name == "java/nio/channels/FileChannel",
+        "java/nio/Buffer" => binary::element(name).is_some(),
+        _ if xml::assignable(name,target)||object_stream::assignable(name,target)=>true,
+        "java/io/DataInput" => name == "java/io/DataInputStream",
+        "java/io/DataOutput" => name == "java/io/DataOutputStream",
+        "java/util/zip/ZipEntry" => name == jars::ENTRY,
+        "java/util/zip/ZipFile" => name == jars::JAR,
+        "java/util/zip/ZipInputStream"=>name==jars::JAR_STREAM,
+        "java/io/InputStream" => name.ends_with("InputStream"),
+        "java/io/Writer" => name.ends_with("Writer"),
+        "java/lang/ClassLoader" => name == "java/net/URLClassLoader",
+        "java/io/Reader" => name.ends_with("Reader"),
+        "java/io/OutputStream" => name.ends_with("OutputStream"),
+        "java/io/Closeable" | "java/lang/AutoCloseable" => name.starts_with("java/io/")
+            || matches!(name,jars::JAR | "java/util/zip/ZipFile" | "java/net/URLClassLoader" | "java/net/http/HttpClient"),
+        "java/lang/Appendable"=>matches!(name,"java/lang/StringBuilder"|"java/lang/StringBuffer"|"java/nio/CharBuffer"|"java/io/PrintStream")||(name.starts_with("java/io/")&&name.ends_with("Writer")),
+        "java/lang/CharSequence" => matches!(name, STRING | "java/lang/StringBuffer" | "java/lang/StringBuilder"|"java/nio/CharBuffer"),
+        "java/util/random/RandomGenerator"=>matches!(name,random::SPLIT|random::RANDOM|"java/util/Random"|"java/util/concurrent/ThreadLocalRandom"),
+        "java/util/random/RandomGenerator$SplittableGenerator"=>name==random::SPLIT,
+        "java/lang/Number" => numbers::is_number(name)||decimal::is_numeric(name),
+        "java/lang/Comparable" => matches!(name,"java/lang/Boolean"|"java/lang/Character") || name==maven::version::COMPARABLE || name == STRING || decimal::is_numeric(name) || numbers::is_number(name) || name == "java/util/UUID",
+        "java/io/Serializable" => name == STRING || name.starts_with("java/util/") || numbers::is_number(name),
+        _ => signature::assignable(name,target)||network::tls::assignable(name,target)||geometry::assignable(name,target) || guava::assignable(name,target) || concurrent::assignable(name, target) || gson::assignable(name, target) || collections::assignable(name, target),
+    }
+}
+
+pub(crate) fn arg(args: &[Value], index: usize) -> Result<Value> {
+    args.get(index).copied().ok_or_else(|| Fault::invalid(format!("missing method argument {index}")))
+}
+
+impl Execution<'_> {
+    pub(crate) fn describe(&mut self, value: Value, desc: &str) -> Result<String> {
+        self.describe_inner(value,desc,&mut Vec::new())
+    }
+
+    fn describe_inner(&mut self,value:Value,desc:&str,path:&mut Vec<Value>)->Result<String>{
+        Ok(match value {
+            Value::Null => "null".into(),
+            Value::Int(n) if desc == "Z" => (n != 0).to_string(),
+            Value::Int(n) if desc == "C" => String::from_utf16_lossy(&[n as u16]),
+            Value::Int(n) => n.to_string(),
+            Value::Long(n) => n.to_string(),
+            Value::Float(n) => calcite_java_core::number::float_to_string(n),
+            Value::Double(n) => calcite_java_core::number::double_to_string(n),
+            Value::Ref(index) => {
+                let object = self.vm.heap.object(value)?;
+                if crate::api::nbt::tag_class(&object.class){return self.tag_text(value);}
+                if matches!(object.data,Data::Bytes(_)) &&
+                    (self.is_instance(value,"java/io/StringWriter")?||self.is_instance(value,"java/io/CharArrayWriter")?||self.is_instance(value,"java/io/ByteArrayOutputStream")?){
+                    return Ok(String::from_utf8_lossy(self.bytes(value)?).into_owned());
+                }
+                let object=self.vm.heap.object(value)?;
+                if object.class.as_ref()=="java/nio/CharBuffer"{return self.character_buffer(value);}
+                if object.class.as_ref()=="java/util/StringJoiner" {return self.joined_text(value);}
+                if let Some(text) = object.string() {
+                    return Ok(text.to_owned());
+                }
+                if let Data::Id(id) = object.data && object.class.as_ref() == "java/util/UUID" {
+                    return Ok(calcite_java_core::uuid::uuid_to_string(id));
+                }
+                if let Some(inner) = object.get("value") && !matches!(inner, Value::Ref(_)) {
+                    let desc = match object.class.as_ref() {
+                        "java/lang/Boolean" => "Z",
+                        "java/lang/Character" => "C",
+                        _ => "",
+                    };
+                    return self.describe(inner, desc);
+                }
+                let member = Member::new(&object.class, "toString", "()Ljava/lang/String;");
+                if &*object.class==proxy::PROXY||self.vm.classes.resolve(object.owner, &object.class, member)?.is_some() {
+                    let text = self.virtual_call(value, "toString", "()Ljava/lang/String;", &[])?;
+                    return Ok(self.text(text)?.to_owned());
+                }
+                if object.get("ordinal").is_some() && let Some(name)=object.get("name"){
+                    return Ok(self.text(name)?.to_owned());
+                }
+                if !object.class.starts_with('[') && (object.class.starts_with("java/util/")||object.class.starts_with("com/google/common/collect/"))
+                    && matches!(object.data,Data::Values(_)|Data::Map(_)) {
+                    let map=matches!(object.data,Data::Map(_));
+                    if path.contains(&value){return Ok(if map{"(this Map)"}else{"(this Collection)"}.into());}
+                    if path.len()>=32{return Err(Fault::invalid("collection nesting too deep"));}
+                    path.push(value);
+                    let mut result=String::from(if map{"{"}else{"["});
+                    let entries: Vec<_>=match &object.data{
+                        Data::Values(items)=>items.iter().map(|&item|(item,None)).collect(),
+                        Data::Map(items)=>items.iter().map(|&(key,value)|(key,Some(value))).collect(),
+                        _=>unreachable!(),
+                    };
+                    for (i,(key,value)) in entries.into_iter().enumerate(){
+                        if i>0{result.push_str(", ");}
+                        let part=self.describe_inner(key,"",path)?;
+                        self.charge(part.len()+1)?;
+                        result.push_str(&part);
+                        if let Some(value)=value{
+                            let part=self.describe_inner(value,"",path)?;
+                            self.charge(part.len()+1)?;
+                            result.push('=');
+                            result.push_str(&part);
+                        }
+                    }
+                    path.pop();
+                    result.push(if map{'}'}else{']'});
+                    return Ok(result);
+                }
+                format!("{}@{index:x}", object.class.replace('/', "."))
+            }
+        })
+    }
+
+    pub fn equal(&self, a: Value, b: Value) -> bool {
+        if a == b { return true; }
+        if let (Ok(left), Ok(right)) = (self.object(a), self.object(b))
+            && (left.class==right.class||matches!(left.class.as_ref(),crate::api::inventory::STACK|crate::api::inventory::CRAFT_STACK)&&matches!(right.class.as_ref(),crate::api::inventory::STACK|crate::api::inventory::CRAFT_STACK))
+        {
+            if let Some(key)=self.position_key(a){return Some(key)==self.position_key(b);}
+            if left.class.starts_with("com/mojang/authlib/")&&let Some(equal)=self.auth_equals(a,b){return equal;}
+            return match (&left.data, &right.data) {
+                (Data::Text(a), Data::Text(b)) if matches!(&*left.class,"java/lang/reflect/Field"|"java/lang/reflect/Method"|"java/lang/reflect/Constructor") => {
+                    a==b && left.get("class")==right.get("class") && left.get("name").and_then(|v|self.text(v).ok())==right.get("name").and_then(|v|self.text(v).ok())
+                }
+                (Data::Text(a),Data::Text(b)) if left.class.as_ref()==maven::version::COMPARABLE=>maven::version::compare_versions(a,b).is_eq(),
+                (Data::Text(a), Data::Text(b)) => a == b,
+                (Data::Rich(a), Data::Rich(b)) => a == b,
+                (Data::Id(a), Data::Id(b)) => a == b,
+                (Data::Item(_),Data::Item(_))=>self.item_data(a).ok().zip(self.item_data(b).ok()).is_some_and(|(a,b)|a.amount==b.amount&&a.similar(b)),
+                (Data::Values(a), Data::Values(b)) if !left.class.starts_with('[') => a == b,
+                _ => left.get("value").is_some() && left.get("value") == right.get("value"),
+            };
+        }
+        false
+    }
+
+    fn throwable_text(&self,this:Value)->Result<String>{
+        let object=self.object(this)?;
+        Ok(self.text(self.field(this,"stack")).map(str::to_owned)
+            .unwrap_or_else(|_| format!("{}: {}",object.class,object.string().unwrap_or_default())))
+    }
+
+    fn enum_class(&mut self, value: Value) -> Result<Value> {
+        let object = self.object(value)?;
+        let (owner, name) = (object.owner, object.class.clone());
+        let class = self.vm.classes.find(owner,&name)?;
+        let declaring = class.as_ref().and_then(|c| c.parent.as_deref())
+            .filter(|parent| *parent != "java/lang/Enum").unwrap_or(&name);
+        self.vm.heap.class_object(owner,declaring)
+    }
+
+    pub fn named(&mut self, class: &str, name: &str) -> Result<Value> {
+        let key = (class.to_owned(), name.to_owned());
+        if let Some(value) = self.vm.heap.constants.get(&key) {
+            return Ok(*value);
+        }
+        let value = self.allocate(class, Data::Text(name.into()))?;
+        self.vm.heap.constants.insert(key, value);
+        Ok(value)
+    }
+
+    pub fn library_field(&mut self, field: Member<'_>) -> Result<Option<Value>> {
+        if field.class==maven::RESOLVER&&field.name=="MAVEN_CENTRAL_DEFAULT_MIRROR"{return self.string(maven::CENTRAL).map(Some);}
+        if netty::native(field.class)&&let Some(value)=self.buffer_field(field)?{return Ok(Some(value));}
+        let value = match (field.class, field.name) {
+            (variables::MEMORY,"theUnsafe")=>self.named(variables::MEMORY,"theUnsafe")?,
+            ("org/apache/logging/log4j/util/Strings"|"org/apache/commons/lang3/ArrayUtils","EMPTY_ARRAY"|"EMPTY_STRING_ARRAY")=>self.allocate("[Ljava/lang/String;",Data::Values(Vec::new()))?,
+            ("org/apache/logging/log4j/util/Strings","EMPTY")=>self.string("")?,
+            ("org/yaml/snakeyaml/DumperOptions$LineBreak"|"org/yaml/snakeyaml/DumperOptions$FlowStyle"|"org/yaml/snakeyaml/DumperOptions$ScalarStyle"|"org/yaml/snakeyaml/nodes/Tag",name)=>self.named(field.class,name)?,
+            ("com/google/gson/JsonNull", "INSTANCE") => self.named(field.class, "null")?,
+            ("java/lang/System", "out" | "err") => self.named("java/io/PrintStream", field.name)?,
+            (decimal::CONTEXT | decimal::DECIMAL | decimal::INTEGER,_)=>return self.decimal_field(field),
+            ("java/lang/String","CASE_INSENSITIVE_ORDER")=>self.named("java/util/Comparator","caseInsensitive")?,
+            (locale::LOCALE,name)=>self.named(locale::LOCALE,match name{
+                "US"=>"en_US","UK"=>"en_GB","CANADA"=>"en_CA","CANADA_FRENCH"=>"fr_CA",
+                "ROOT"=>"","ENGLISH"=>"en","FRENCH"=>"fr","GERMAN"=>"de","ITALIAN"=>"it","CHINESE"=>"zh",
+                "GERMANY"=>"de_DE","FRANCE"=>"fr_FR","ITALY"=>"it_IT","JAPAN"=>"ja_JP","KOREA"=>"ko_KR",
+                "CHINA"|"PRC"|"SIMPLIFIED_CHINESE"=>"zh_CN","TAIWAN"|"TRADITIONAL_CHINESE"=>"zh_TW",
+                "JAPANESE"=>"ja","KOREAN"=>"ko",_=>return Ok(None),
+            })?,
+            ("java/lang/Boolean", "TRUE" | "FALSE") => self.boxed(field.class, (field.name == "TRUE").into())?,
+            ("java/lang/Integer", "MAX_VALUE") => Value::Int(i32::MAX),
+            ("java/lang/Integer", "MIN_VALUE") => Value::Int(i32::MIN),
+            ("java/lang/Long", "MAX_VALUE") => Value::Long(i64::MAX),
+            ("java/lang/Long", "MIN_VALUE") => Value::Long(i64::MIN),
+            ("java/lang/Double", "NaN") => Value::Double(f64::NAN),
+            ("java/lang/Float", "NaN") => Value::Float(f32::NAN),
+            ("java/lang/Math", "PI") => Value::Double(std::f64::consts::PI),
+            ("java/io/File", "separator") => self.vm.heap.intern(std::path::MAIN_SEPARATOR_STR)?,
+            ("java/io/File", "separatorChar") => Value::Int(std::path::MAIN_SEPARATOR as i32),
+            (format::FIELD,"ARGUMENT")=>self.named(format::FIELD,"ARGUMENT")?,
+            ("java/net/Proxy","NO_PROXY")=>self.named("java/net/Proxy","DIRECT")?,
+            ("java/net/Proxy$Type",name)=>self.named(field.class,name)?,
+            (time::FORMAT,"RFC_1123_DATE_TIME"|"BASIC_ISO_DATE"|"ISO_LOCAL_DATE"|"ISO_DATE"|"ISO_OFFSET_DATE"|"ISO_LOCAL_TIME"|"ISO_OFFSET_TIME"|"ISO_TIME"|"ISO_LOCAL_DATE_TIME"|"ISO_OFFSET_DATE_TIME"|"ISO_DATE_TIME"|"ISO_ZONED_DATE_TIME"|"ISO_ORDINAL_DATE"|"ISO_WEEK_DATE"|"ISO_INSTANT")=>self.named(field.class,field.name)?,
+            ("java/time/Instant","EPOCH")=>{
+                let epoch=self.named(field.class,"1970-01-01T00:00:00Z")?;
+                self.put(epoch,"millis",Value::Long(0))?;
+                epoch
+            }
+            ("java/time/ZoneOffset","UTC")=>{
+                let utc=self.named(field.class,"UTC")?;
+                self.put(utc,"seconds",Value::Int(0))?;
+                utc
+            }
+            ("java/text/CharacterIterator","DONE")=>Value::Int(65535),
+            ("java/nio/file/StandardWatchEventKinds",name)=>self.named("java/nio/file/WatchEvent$Kind",name)?,
+            (unicode_blocks::CLASS,name)=>{
+                let name=self.string(name)?;
+                self.char_block(name)?
+            }
+            ("java/nio/charset/StandardCharsets" | "com/google/common/base/Charsets", name) => self.charset(name)?,
+            ("com/google/common/collect/BoundType"|"java/text/Normalizer$Form"|"java/nio/charset/CodingErrorAction" | "java/nio/ByteOrder" | "java/nio/file/StandardOpenOption" | "java/nio/file/StandardCopyOption" | "java/nio/file/LinkOption"
+                | "java/util/logging/Level" | "java/lang/System$Logger$Level"
+                | "java/net/http/HttpClient$Version" | "java/net/http/HttpClient$Redirect"
+                | "java/lang/StackWalker$Option" | "java/util/stream/Collector$Characteristics" , name) => self.named(field.class, name)?,
+            (class,"TYPE") if let Some((name,_,_))=members::PRIMITIVES.iter().find(|(_,_,ty)|class==*ty)=>{
+                self.vm.heap.class_object(0,name)?
+            }
+            ("java/util/Collections", "EMPTY_LIST" | "EMPTY_SET" | "EMPTY_MAP") => {
+                self.empty_collection(field.result())?
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(value))
+    }
+
+
+    pub fn library(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
+        use Value::{Int, Long, Null};
+        let name = m.name;
+        let first = || arg(args, 0);
+        if system_info::native(m.class)&&let Some(value)=self.system_info(m,this)?{return Ok(Some(value));}
+        if xml::native(m.class)&&let Some(value)=self.xml_api(m,this,args)?{return Ok(Some(value));}
+        if object_stream::native(m.class)||m.class.starts_with("java/io/")&&self.vm.heap.class(this).is_ok_and(object_stream::native)
+            &&(matches!(m.name,"flush"|"close"|"reset"|"skip"|"available")||name.starts_with("read")||name.starts_with("write")){
+            return self.object_stream(m,this,args);
+        }
+        if (matches!(m.class,service_loader::LOADER|service_loader::PROVIDER|service_loader::ITERATOR)||
+            matches!(m.class,"java/lang/Iterable"|"java/util/Iterator"|"java/util/function/Supplier")&&
+            matches!(self.vm.heap.class(this).ok(),Some(service_loader::LOADER|service_loader::PROVIDER|service_loader::ITERATOR)))
+            &&let Some(value)=self.service_loader(m,this,args)?{return Ok(Some(value));}
+        if (pairs::native(m.class)||matches!(name,"hashCode"|"equals"|"toString")&&self.vm.heap.class(this).is_ok_and(pairs::native))
+            && let Some(value)=self.pair_api(m,this,args)?{return Ok(Some(value));}
+        if maven::native(m.class)&&let Some(value)=self.classpath_api(m,this,args)?{return Ok(Some(value));}
+        if m.class==variables::MEMORY{return self.memory_access(m,this,args);}
+        if netty::is_stream(m.class)||m.class.starts_with("java/io/")&&self.vm.heap.class(this).is_ok_and(netty::is_stream){
+            return self.netty_stream(m,this,args);
+        }
+        if (netty::native(m.class)||name=="alloc"&&m.class.starts_with("io/netty/channel/"))&&let Some(value)=self.netty_buffer(m,this,args)?{return Ok(Some(value));}
+        if (sql::native(m.class)||m.class.starts_with("java/sql/")||name=="close"&&this!=Null)
+            &&let Some(value)=self.jdbc(m,this,args)?{return Ok(Some(value));}
+        if (m.class==strings::TOKENIZER||self.vm.heap.class(this).ok()==Some(strings::TOKENIZER))&&let Some(value)=self.tokenizer(m,this,args)?{return Ok(Some(value));}
+        if (vectors::native(m.class)||self.vm.heap.class(this).is_ok_and(vectors::native))&&let Some(value)=self.vector_api(m,this,args)?{return Ok(Some(value));}
+        if (m.class==maven::version::COMPARABLE||self.vm.heap.class(this).ok()==Some(maven::version::COMPARABLE))&&let Some(value)=self.maven_version(m,this,args)?{return Ok(Some(value));}
+        if matches!(m.class,scoped::KEY|scoped::CARRIER){return self.scoped_api(m,this,args);}
+        if matches!(m.class,decimal::CONTEXT|decimal::DECIMAL|decimal::INTEGER|decimal::ROUNDING)
+            || m.class=="java/lang/Number"&&self.vm.heap.class(this).is_ok_and(decimal::is_numeric){
+            return self.decimal_api(m,this,args);
+        }
+        if (name=="spliterator" || m.class.starts_with("java/util/Spliterator") ||
+            matches!(name, "tryAdvance" | "trySplit" | "forEachRemaining" | "estimateSize" | "characteristics"))
+            && let Some(value)=self.spliterator(m,this,args)? { return Ok(Some(value)); }
+        if this!=Null && name=="forEach" && m.descriptor=="(Ljava/util/function/Consumer;)V"
+            && (m.class=="java/lang/Iterable"||self.is_instance(this,"java/lang/Iterable")?){
+            for item in self.iterable_items(this)?{
+                self.virtual_call(arg(args,0)?,"accept","(Ljava/lang/Object;)V",&[item])?;
+            }
+            return Ok(Some(Null));
+        }
+        if matches!(m.class,"java/util/zip/Checksum"|"java/util/zip/CRC32"|"java/util/zip/CRC32C"){
+            return self.checksum_api(m,this,args)
+        }
+        if bundles::native(m.class){return self.resource_bundle(m,this,args);}
+        if geometry::native(m.class) { return self.geometry(m,this,args); }
+        if matches!(m.class,image_io::IO|image_io::IMAGE|"java/awt/Image"|"java/awt/image/RenderedImage"){
+            return self.image_io(m,this,args);
+        }
+        if yaml::native(m.class){return self.yaml_api(m,this,args);}
+        if matches!(m.name,"get"|"apply")&&guava::native_supplier(self.vm.heap.class(this).ok(),m){
+            return self.supplier_get(this,args).map(Some);
+        }
+        if guava_class(m.class) && let Some(result) = self.guava(m,this,args)? { return Ok(Some(result)); }
+        if matches!(m.class,jars::JAR_STREAM|jars::ZIP_STREAM) ||
+            matches!(m.class,"java/io/InputStream"|"java/io/FilterInputStream"|"java/io/Closeable"|"java/lang/AutoCloseable")
+                && matches!(self.vm.heap.class(this).ok(),Some(jars::JAR_STREAM|jars::ZIP_STREAM)){
+            return self.archive_stream(m,this,args);
+        }
+        if matches!(m.class, jars::JAR | jars::ENTRY | "java/util/zip/ZipFile" | "java/util/zip/ZipEntry"
+            | "java/util/jar/Manifest" | "java/util/jar/Attributes")
+            || name == "close" && self.vm.heap.class(this).ok() == Some(jars::JAR) {
+            return self.jar_method(m,this,args);
+        }
+        if this != Null && args.is_empty() && self.field(this, "annotationType") != Null
+            && let Some(value) = self.object(this)?.get(m.name)
+        {
+            return Ok(Some(value));
+        }
+        if matches!(name, "isAnnotationPresent" | "getAnnotation" | "getDeclaredAnnotation" | "getAnnotations"
+            | "getDeclaredAnnotations" | "getAnnotationsByType" | "getDeclaredAnnotationsByType" | "getDefaultValue")
+            && matches!(m.class, "java/lang/Class" | "java/lang/reflect/AnnotatedElement" | "java/lang/reflect/Method"
+                | types::PARAMETER|types::VARIABLE|types::ANNOTATED|types::ANNOTATED_GENERIC|types::ANNOTATED_WILDCARD|types::ANNOTATED_ARRAY|types::ANNOTATED_VARIABLE|"java/lang/reflect/Executable"
+                | "java/lang/reflect/Field" | "java/lang/reflect/Constructor" | "java/lang/reflect/AccessibleObject")
+        {
+            return self.annotations_api(m,this,args).map(Some);
+        }
+        if m.class.starts_with("java/util/stream/") || matches!(name, "stream" | "parallelStream" | "chars" | "lines" | "codePoints") &&
+            (m.class.starts_with("java/util/") || matches!(m.class, STRING | "java/lang/CharSequence")) {
+            return self.streams(m, this, args);
+        }
+        if (m.class.starts_with("java/util/function/") || matches!(m.class, "java/util/Comparator"|"java/util/Map$Entry") ||
+            (matches!(name,"sort"|"parallelSort"|"min"|"max"|"binarySearch"|"reverseOrder") && m.class.starts_with("java/util/"))) && let Some(result) = self.functions(m, this, args)? {
+            return Ok(Some(result));
+        }
+        if matches!(m.class, futures::FUTURE | futures::TASK | futures::STAGE | "java/util/concurrent/CompletableFuture$Completion")
+            || matches!(m.class,"java/util/concurrent/Future"|"java/util/concurrent/RunnableFuture"|"java/lang/Runnable") &&
+                matches!(self.vm.heap.class(this).ok(),Some(futures::FUTURE|futures::TASK|guava::LISTENABLE)) {
+            return self.future_api(m, this, args);
+        }
+        if m.class.starts_with("java/util/concurrent/") && let Some(result) = self.locks(m, this, args)? {
+            return Ok(Some(result));
+        }
+        if (m.class.starts_with("java/util/concurrent/") || concurrent::builder(m.class)|| matches!(m.class,"java/util/Timer"|"java/util/TimerTask"|
+            "java/lang/Thread" | "java/lang/ThreadGroup" | "java/lang/ThreadLocal" | "java/lang/InheritableThreadLocal" | "io/netty/util/concurrent/DefaultThreadFactory"))
+            && let Some(value) = self.concurrent(m, this, args)?
+        {
+            return Ok(Some(value));
+        }
+        let result = match (m.class, name) {
+            (ty, _) if ty.starts_with("com/google/gson/") => return self.gson(m, this, args),
+            ("java/lang/Object" | "java/lang/Record" | "java/io/OutputStream" | "java/io/InputStream"
+                | "java/io/Reader" | "java/io/Writer", "<init>") => Null,
+            ("java/lang/System"|"java/lang/Runtime","gc")=>{self.vm.heap.request_gc();Null}
+            ("java/lang/Runtime", "getRuntime") => self.named(m.class, "Calcite")?,
+            ("java/lang/Runtime","addShutdownHook"|"removeShutdownHook")=>{
+                let hook=first()?;
+                if hook==Null {return Err(Fault::null());}
+                if self.field(hook,"task")!=Null{return Err(Fault::new("java/lang/IllegalArgumentException","thread already started"));}
+                let hooks=&mut self.vm.plugins[self.owner].shutdown_hooks;
+                if let Some(index)=hooks.iter().position(|&value|value==hook){
+                    if m.name=="addShutdownHook"{return Err(Fault::new("java/lang/IllegalArgumentException","hook already registered"));}
+                    hooks.remove(index);
+                    true.into()
+                }else if m.name=="addShutdownHook"{
+                    hooks.push(hook);
+                    Null
+                }else{false.into()}
+            }
+            ("java/lang/Runtime", "availableProcessors") => Int(1),
+            ("java/lang/Runtime", "maxMemory" | "freeMemory" | "totalMemory") => {
+                let (max, allocated, free) = self.vm.heap.memory();
+                Long(match name { "maxMemory" => max, "freeMemory" => free, _ => allocated })
+            }
+            ("java/lang/management/ManagementFactory", "getRuntimeMXBean") =>
+                self.named("java/lang/management/RuntimeMXBean", "Calcite")?,
+            ("java/lang/management/RuntimeMXBean", "getInputArguments") => self.list(Vec::new())?,
+            ("java/lang/management/RuntimeMXBean", "getVmName" | "getVmVendor") => self.string("Calcite")?,
+            ("java/lang/management/RuntimeMXBean", "getVmVersion" | "getSpecVersion") => self.string("25")?,
+            ("java/lang/Runtime", "version") => self.named("java/lang/Runtime$Version", "25")?,
+            ("java/lang/Runtime$Version", "feature" | "major") => Int(25),
+            ("java/lang/Enum", "valueOf") => {
+                let class = self.text(first()?)?.to_owned();
+                let name = self.text(arg(args, 1)?)?.to_owned();
+                let descriptor = format!("L{class};");
+                let entry = Member::new(&class, &name, &descriptor);
+                let owner=self.object(first()?)?.owner;
+                self.in_loader(owner,|exec|exec.static_field(entry,None)).map_err(|_| Fault::new("java/lang/IllegalArgumentException",
+                    format!("No enum constant {class}.{name}")))?
+            }
+            ("java/lang/Enum", "<init>") => {
+                self.put(this, "name", first()?)?;
+                self.put(this, "ordinal", arg(args, 1)?)?;
+                Null
+            }
+            (_, "wait") if this!=Null=>{
+                return self.monitor_wait(this,args.first().copied().unwrap_or(Long(0)).long()?,args.get(1).copied().unwrap_or(Int(0)).int()?).map(Some)
+            }
+            (_, "notify"|"notifyAll") if this!=Null=>{
+                self.monitor_notify(this,name=="notifyAll")?;
+                Null
+            }
+            (_,"equals"|"hashCode"|"toString") if this!=Null&&crate::api::nbt::tag_class(self.vm.heap.class(this)?)=>return self.nbt_api(m,this,args),
+            (_, "equals") if this != Null && args.len() == 1 => self.value_equals(this, first()?)?.into(),
+            (_, "hashCode") if this != Null && args.is_empty() => {
+                let object = self.object(this)?;
+                Int(match &object.data {
+                    Data::Text(s) => calcite_java_core::string_hash(s),
+                    Data::Id(id) => calcite_java_core::hash::uuid_hash(*id),
+                    Data::Empty if self.position_key(this).is_some()=>self.position_key(this).unwrap_or_default().into_iter().fold(3i32,|sum,n|sum.wrapping_mul(19).wrapping_add((n^(n>>32)) as i32)),
+                    Data::Item(item)=>calcite_java_core::string_hash(&item.kind).wrapping_mul(31).wrapping_add(item.amount),
+                    _ if object.class.as_ref()=="org/bukkit/Color"||object.class.as_ref()=="java/awt/Color"=>self.field(this,"value").int()?,
+                    Data::Map(_) if collections::assignable(&object.class,"java/util/Map")=>self.collection_hash(this)?,
+                    Data::Values(_) if collections::assignable(&object.class,"java/util/Set")=>self.collection_hash(this)?,
+                    Data::Values(_) if collections::assignable(&object.class,"java/util/List")=>self.array_hash(this,false,0)?,
+                    _ if numbers::is_number(&object.class)||matches!(&*object.class,"java/lang/Boolean"|"java/lang/Character")=>{
+                        let desc=if &*object.class=="java/lang/Boolean"{"Z"}else{"I"};
+                        self.component_hash(self.field(this,"value"),desc)?
+                    }
+                    _ => this.index()? as i32,
+                })
+            }
+            ("java/util/StringJoiner",_)=>return self.string_joiner(m,this,args),
+            (handles::ELEMENT,"toString")=>return self.handles(m,this,args),
+            (crate::api::CHAT_COLOR|crate::api::BUNGEE_COLOR,"toString")=>self.string(self.text(this)?.to_owned())?,
+            (_, "toString") if this != Null && args.is_empty() => {
+                if m.class == "java/lang/Object" {
+                    let class = self.vm.heap.class(this)?.replace('/', ".");
+                    self.string(format!("{class}@{:x}", this.index()?))?
+                } else if let Some(value) = self.object(this)?.get("name") {
+                    value
+                } else {
+                    let text = self.describe(this, "")?;
+                    self.string(text)?
+                }
+            }
+            (crate::api::BUNGEE_COLOR,"name"|"ordinal")=>return self.api(m,this,args),
+            (_, "name") if this != Null && self.object(this)?.get("name").is_some() => self.field(this, "name"),
+            (_, "getDeclaringClass") if this != Null && self.field(this,"ordinal")!=Null => self.enum_class(this)?,
+            (_, "compareTo") if this != Null && self.field(this,"ordinal")!=Null => {
+                let other = first()?;
+                if self.enum_class(this)?!=self.enum_class(other)? {
+                    return Err(Fault::new("java/lang/ClassCastException","distinct enum types"));
+                }
+                Int(self.field(this,"ordinal").int()?.wrapping_sub(self.field(other,"ordinal").int()?))
+            }
+            (_, "ordinal") if this != Null && self.object(this)?.get("ordinal").is_some() => self.field(this, "ordinal"),
+            ("java/lang/ref/ReferenceQueue","<init>")=>{self.object_mut(this)?.data=Data::Values(Vec::new());Null}
+            ("java/lang/ref/ReferenceQueue","poll")=>{
+                let values=self.vm.heap.values_mut(this)?;
+                if values.is_empty(){Null}else{
+                    let reference=values.remove(0);
+                    self.put(reference,"enqueued",false.into())?;
+                    reference
+                }
+            }
+            ("java/lang/ref/WeakReference"|"java/lang/ref/SoftReference"|"java/lang/ref/PhantomReference"|"java/lang/ref/Reference",method)=>match method{
+                "<init>"=>{
+                    self.put(this,"weakReferent",first()?)?;
+                    self.put(this,if m.class.ends_with("SoftReference"){"softValues"}else{"weakValues"},true.into())?;
+                    if let Some(&queue)=args.get(1){self.put(this,"referenceQueue",queue)?;}
+                    Null
+                }
+                "get" if m.class.ends_with("PhantomReference")=>Null,
+                "get"=>self.field(this,"weakReferent"),
+                "clear"=>{self.put(this,"weakReferent",Null)?;Null}
+                "enqueue"=>self.vm.heap.enqueue_reference(this)?.into(),
+                "refersTo"=>(self.field(this,"weakReferent")==first()?).into(),
+                "isEnqueued"=>self.field(this,"enqueued").truth().into(),
+                "reachabilityFence"=>Null,
+                _=>return Ok(None)
+            },
+            ("java/util/Base64"|"java/util/Base64$Encoder"|"java/util/Base64$Decoder",_)=>return self.base64(m,this,args),
+            ("java/lang/System", "currentTimeMillis") => Long(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64),
+            ("java/lang/System", "nanoTime") => Long(monotonic_nanos()),
+            ("java/lang/System", "identityHashCode") => Int(first()?.index().map_or(0, |i| i as i32)),
+            ("java/lang/Boolean","logicalAnd"|"logicalOr"|"logicalXor")=>{
+                let a=first()?.truth();
+                let b=arg(args,1)?.truth();
+                match name{"logicalAnd"=>a&&b,"logicalOr"=>a||b,_=>a!=b}.into()
+            }
+            ("java/lang/Boolean", "getBoolean") => {
+                let v = self.virtual_property(self.text(first()?)?);
+                v.is_some_and(|s| s.eq_ignore_ascii_case("true")).into()
+            }
+            ("java/lang/System","getProperties"|"setProperties"|"getProperty"|"setProperty"|"clearProperty")=>self.system_property(m,args)?,
+            ("java/security/MessageDigest"|"java/util/HexFormat",_)=>return self.digests(m,this,args),
+            ("java/security/AccessController","doPrivileged"|"doPrivilegedWithCombiner")=>{
+                self.virtual_call(first()?,"run","()Ljava/lang/Object;",&[])?
+            }
+            ("java/lang/System","getLogger")=>self.named("java/lang/System$Logger",&self.text(first()?)?.to_owned())?,
+            ("java/lang/System", "getSecurityManager") => Null,
+            ("java/lang/System", "getenv") if args.is_empty() => self.empty_collection("Ljava/util/Map;")?,
+            ("java/lang/System", "getenv") => Null,
+            ("java/lang/System", "lineSeparator") => self.string("\n")?,
+            ("java/lang/Package", "getName") => self.string(self.text(this)?.to_owned())?,
+            ("java/lang/ClassLoader" | "java/net/URLClassLoader" | "java/security/SecureClassLoader"
+                | "java/lang/Package", _) => return self.loaders(m, this, args),
+            ("java/security/ProtectionDomain", "getCodeSource") => self.field(this,"code"),
+            ("java/security/CodeSource", "getLocation") => self.field(this,"location"),
+            ("java/net/ProxySelector","getDefault"|"<init>")=>Null,
+            ("java/net/Proxy","type")=>self.named("java/net/Proxy$Type",&self.text(this)?.to_owned())?,
+            ("java/net/Proxy","address") if self.text(this)?=="DIRECT"=>Null,
+            (random::SPLIT|"java/util/random/RandomGenerator"|"java/util/random/RandomGenerator$SplittableGenerator",_) if self.vm.heap.class(this).ok()==Some(random::SPLIT)=>return self.split_random(m,this,args),
+            (random::RANDOM,_)=>return self.secure_random(m,this,args),
+            (class,_) if signature::native(class)=>return self.signature(m,this,args),
+            (class,_) if network::tls::native(class)=>return self.tls_configuration(m,this,args),
+            ("java/net/InetSocketAddress"|"java/net/InetAddress"|"java/net/Inet4Address"|"java/net/Inet6Address",_)=>return self.address_api(m,this,args),
+            (uri::URL,"openConnection") | ("java/net/URLConnection"|"java/net/HttpURLConnection"|"javax/net/ssl/HttpsURLConnection"|"java/net/JarURLConnection",_) => return self.url_connection(m,this,args),
+            (uri::URL,"openStream") if self.field(this,"resource")==Null&&!self.text(this)?.starts_with("file:") => return self.url_connection(m,this,args),
+            (ty,_) if ty.starts_with("java/net/http/")=>return self.http_client(m,this,args),
+            (uri::URL | uri::URI | "java/net/IDN" | "java/net/URLDecoder" | "java/net/URLEncoder",_)=>return self.uri_api(m,this,args),
+            ("java/text/Normalizer","normalize"|"isNormalized") => {
+                use unicode_normalization::UnicodeNormalization;
+                let input=self.text(first()?)?;
+                let normalized:String=match self.text(arg(args,1)?)? {
+                    "NFC"=>input.nfc().collect(),
+                    "NFD"=>input.nfd().collect(),
+                    "NFKC"=>input.nfkc().collect(),
+                    "NFKD"=>input.nfkd().collect(),
+                    _=>return Err(Fault::new("java/lang/IllegalArgumentException","invalid normalization form")),
+                };
+                if m.name=="normalize"{self.string(normalized)?}else{(input==normalized).into()}
+            }
+            ("java/text/MessageFormat","<init>"|"applyPattern")=>{self.put(this,"pattern",arg(args,0)?)?;Null}
+            (format::ITERATOR|"java/text/CharacterIterator",_)=>return self.attributed_iterator(m,this,args),
+            ("java/text/MessageFormat"|"java/text/Format","formatToCharacterIterator") if self.vm.heap.class(this).ok()==Some("java/text/MessageFormat")=>
+                self.message_format(self.field(this,"pattern"),first()?,true)?,
+            ("java/text/MessageFormat","format")=>{
+                let (pattern,items)=if this==Null{(arg(args,0)?,arg(args,1)?)}else{(self.field(this,"pattern"),arg(args,0)?)};
+                let text=self.message_format(pattern,items,false)?;
+                if args.len()==3{
+                    let buffer=arg(args,1)?;
+                    self.virtual_call(buffer,"append","(Ljava/lang/String;)Ljava/lang/StringBuffer;",&[text])?;
+                    buffer
+                }else{text}
+            }
+            (number_format::COMPACT | "java/text/NumberFormat" | "java/text/ParsePosition" | "java/text/DecimalFormat" | "java/text/DecimalFormatSymbols", _) => return self.number_format(m,this,args),
+            ("java/text/Format", _) if matches!(self.vm.heap.class(this).ok(),Some("java/text/DecimalFormat"|number_format::COMPACT)) => return self.number_format(m,this,args),
+            (ty, _) if time::sql_date(ty) || ty.starts_with("java/time/") || ty.starts_with("java/text/") || matches!(ty,"java/util/Date"|"java/util/TimeZone"|"java/util/GregorianCalendar"|"java/util/Calendar") =>
+                return self.time_api(m, this, args),
+            (ty, _) if ty.starts_with("java/lang/invoke/") || ty.starts_with("java/lang/Stack") =>
+                return self.handles(m, this, args),
+            (ty, _) if ty.starts_with("java/lang/reflect/")&&!ty.ends_with("Exception") => return self.reflected_call(m, this, args),
+            ("java/lang/ClassValue",_)=>return self.class_value(m,this,args),
+            ("java/lang/Class", _) => return self.reflection(m, this, args),
+            ("java/util/Objects", "requireNonNull" | "requireNonNullElse" | "requireNonNullElseGet") => {
+                let value = first()?;
+                if value!=Null {value} else {
+                    let fallback=match name{
+                        "requireNonNullElse"=>arg(args,1)?,
+                        "requireNonNullElseGet"=>self.virtual_call(arg(args,1)?,"get","()Ljava/lang/Object;",&[])?,
+                        _=>{
+                            let message=match args.get(1).copied(){
+                                Some(supplier) if supplier!=Null&&m.descriptor.contains("Ljava/util/function/Supplier;")=>
+                                    self.virtual_call(supplier,"get","()Ljava/lang/Object;",&[])?,
+                                other=>other.unwrap_or(Null),
+                            };
+                            return Err(Fault::new("java/lang/NullPointerException",self.text(message).unwrap_or("null")));
+                        }
+                    };
+                    if fallback==Null{return Err(Fault::new("java/lang/NullPointerException",if name=="requireNonNullElse"{"defaultObj"}else{"supplier.get()"}));}
+                    fallback
+                }
+            }
+            (locale::LOCALE|locale::BUILDER,_)=>return self.locale_api(m,this,args),
+            ("java/util/Objects", "nonNull" | "isNull") => ((first()? == Null) == (name == "isNull")).into(),
+            ("java/util/Objects","hash")=>Int(self.array_hash(first()?,false,0)?),
+            ("java/util/Objects","hashCode") if this==Null=>Int(self.component_hash(first()?,"Ljava/lang/Object;")?),
+            ("java/util/Objects","deepEquals")=>self.arrays_equal(first()?,arg(args,1)?,true,0)?.into(),
+            ("java/util/Objects", "equals") => self.java_equals(first()?, arg(args, 1)?)?.into(),
+            ("java/util/Objects", "toString") => {
+                if first()? == Null && args.len() == 2 { args[1] } else {
+                    let text = self.describe(first()?, "")?;
+                    self.string(text)?
+                }
+            }
+            ("java/util/Scanner",_)=>return self.scanner(m,this,args),
+            ("java/util/BitSet", _) => return self.bit_set(m,this,args),
+            ("java/util/UUID", _) => return self.uuid_method(m, this, args),
+            ("java/io/PrintStream" | "net/kyori/adventure/text/logger/slf4j/ComponentLogger"
+                | "org/bukkit/plugin/PluginLogger" | "java/util/logging/Logger" | "java/lang/System$Logger" | "org/slf4j/Logger"
+                | "io/netty/util/internal/logging/InternalLogger" | "org/apache/logging/log4j/Logger", _) => return self.logger(m, this, args),
+            (class,_) if class.starts_with("java/util/logging/")=>return self.log_api(m,this,args),
+            (strings::WORDS_LANG|strings::WORDS_TEXT|strings::WORDS_LEGACY,_)=>return self.word_utils(m,args),
+            (lang3::STRING_UTILS,_)=>return self.string_utils(m,args),
+            (lang3::OBJECT_UTILS,_)=>return self.object_utils(m,args),
+            ("io/netty/util/internal/logging/InternalLoggerFactory","getInstance") |
+            ("org/slf4j/LoggerFactory" | "org/slf4j/ILoggerFactory" | "org/apache/logging/log4j/LogManager" | "com/mojang/logging/LogUtils", "getLogger") => {
+                let kind = crate::vm::reference_type(m.result()).ok_or_else(|| Fault::missing(&m))?;
+                self.named(kind, &self.vm.plugins[self.owner].info.name.clone())?
+            }
+            ("org/slf4j/LoggerFactory","getILoggerFactory")=>self.named("org/slf4j/ILoggerFactory","server")?,
+            ("java/sql/DriverManager","getLogWriter"|"getLogStream")=>Null,
+            (ty,"getSQLState") if ty.starts_with("java/sql/")&&ty.ends_with("Exception")=>self.field(this,"sqlState"),
+            (ty,"getErrorCode") if ty.starts_with("java/sql/")&&ty.ends_with("Exception")=>self.field(this,"errorCode").int().map(Int).unwrap_or(Int(0)),
+            (ty,"getNextException") if ty.starts_with("java/sql/")&&ty.ends_with("Exception")=>self.field(this,"nextException"),
+            (ty,"setNextException") if ty.starts_with("java/sql/")&&ty.ends_with("Exception")=>{
+                let mut current=this;
+                while self.field(current,"nextException")!=Null{self.charge(1)?;current=self.field(current,"nextException");}
+                self.put(current,"nextException",first()?)?;
+                Null
+            }
+            (ty, "<init>") if ty.ends_with("Exception") || ty.ends_with("Error") || ty == "java/lang/Throwable" => {
+                if let Some(&item) = args.first() {
+                    let message = self.describe(item, "")?;
+                    self.object_mut(this)?.data = Data::Text(message);
+                    if ty.starts_with("java/sql/")&&m.descriptor.starts_with("(Ljava/lang/String;Ljava/lang/String;"){
+                        self.put(this,"sqlState",arg(args,1)?)?;
+                        if let Some(&Int(code))=args.get(2){self.put(this,"errorCode",Int(code))?;}
+                    }
+                    if let Some((_,&cause))=m.arguments().zip(args).find(|(ty,_)|*ty=="Ljava/lang/Throwable;"){self.put(this,"cause",cause)?;}
+                }
+                Null
+            }
+            ("java/lang/reflect/InvocationTargetException","getTargetException")=>self.field(this,"cause"),
+            (ty, "printStackTrace" | "getCause" | "initCause" | "addSuppressed" | "getSuppressed" | "getStackTrace" | "setStackTrace")
+                if assignable(ty, "java/lang/Throwable") || ty == "java/lang/Throwable" => {
+                match name {
+                    "getCause" => self.field(this,"cause"),
+                    "initCause" => { self.put(this,"cause",first()?)?; this }
+                    "setStackTrace" => {
+                        self.put(this,"stackTrace",first()?)?;
+                        Null
+                    }
+                    "getStackTrace" if self.field(this,"stackTrace") != Null => self.field(this,"stackTrace"),
+                    "getStackTrace" => {
+                        let frames = self.exception_frames(this)?;
+                        self.allocate("[Ljava/lang/StackTraceElement;",Data::Values(frames))?
+                    }
+                    "getSuppressed"=>{
+                        let suppressed=self.vm.heap.values(self.field(this,"suppressed")).unwrap_or_default().to_vec();
+                        self.allocate("[Ljava/lang/Throwable;",Data::Values(suppressed))?
+                    }
+                    "addSuppressed" => {
+                        if first()?==this{return Err(Fault::new("java/lang/IllegalArgumentException","self-suppression is not permitted"));}
+                        if first()?==Null{return Err(Fault::null());}
+                        let previous = self.field(this,"suppressed");
+                        let mut all = self.vm.heap.values(previous).unwrap_or_default().to_vec();
+                        all.push(first()?);
+                        let list = self.list(all)?;
+                        self.put(this, "suppressed", list)?;
+                        Null
+                    }
+                    _ => {
+                        let text=self.throwable_text(this)?;
+                        if let Some(&target)=args.first(){
+                            let message=self.string(text)?;
+                            self.virtual_call(target,"println","(Ljava/lang/String;)V",&[message])?;
+                        }else{self.log(Log::Error,&text);}
+                        Null
+                    }
+                }
+            }
+            (ty, "getMessage" | "getLocalizedMessage") if assignable(ty, "java/lang/Throwable") || ty == "java/lang/Throwable" => {
+                match self.object(this)?.string().map(str::to_owned) {
+                    Some(text) => self.string(text)?,
+                    None => Null,
+                }
+            }
+            (regex::PATTERN | regex::MATCHER | "java/util/regex/MatchResult", _) => return self.regex_api(m, this, args),
+            ("java/lang/CharSequence",_) if self.vm.heap.class(this).ok()==Some("java/nio/CharBuffer")=>return self.byte_buffer(m,this,args),
+            (STRING | "java/lang/StringBuilder" | "java/lang/StringBuffer" | "java/lang/CharSequence", _) =>
+                return self.strings(m, this, args),
+            (unicode_blocks::CLASS,"of"|"forName")=>self.char_block(arg(args,0)?)?,
+            ("java/lang/Math" | "java/lang/StrictMath" | "java/lang/Character" | "java/lang/Boolean", _) =>
+                return self.numbers(m, this, args),
+            ("java/lang/Number","<init>") if args.is_empty()=>Null,
+            (ty, _) if numbers::is_number(ty) => return self.numbers(m, this, args),
+            (ty, _) if ty.starts_with("java/nio/charset/") => return self.charset_api(m,this,args),
+            (ty,_) if matches!(ty,"java/nio/ByteOrder"|"java/nio/Buffer")||binary::element(ty).is_some()=>return self.byte_buffer(m,this,args),
+            (ty, _) if ty.starts_with("java/io/") || matches!(ty,"java/security/DigestOutputStream"|"java/util/zip/Inflater"|"java/util/zip/GZIPInputStream"|io::compression::GZIP|io::compression::DEFLATE|"java/util/zip/InflaterInputStream") || ty.starts_with("java/nio/file/") || ty.starts_with("java/nio/channels/") || ty == "java/lang/AutoCloseable" =>
+                return self.io(m, this, args),
+            (ty, _) if ty.starts_with("java/util/") || collections::fastutil(ty).is_some() || ty == "java/lang/Iterable" || ty == "java/lang/System" =>
+                return self.collections(m, this, args),
+            _ => return Ok(None),
+        };
+        Ok(Some(result))
+    }
+}

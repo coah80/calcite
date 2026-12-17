@@ -21,7 +21,8 @@ pub struct Particles<'a> {
     pub override_limiter: bool,
     pub position: [f64; 3],
     pub spread: [f32; 3],
-    pub speed: f32,
+    pub speed: [f32; 3],
+    pub randomization: i32,
     pub count: i32,
     pub always_show: bool,
 }
@@ -35,31 +36,15 @@ pub fn block_particles(particles: &BlockParticles) -> Vec<u8> {
         override_limiter: false,
         position: particles.position,
         spread: particles.spread,
-        speed: particles.speed,
+        speed: [particles.speed; 3],
+        randomization: DEFAULT_RANDOMIZATION,
         count: particles.count,
         always_show: false,
     })
 }
 
 pub fn level_particles(particles: &Particles) -> Vec<u8> {
-    let [x, y, z] = particles.position;
-    let [dx, dy, dz] = particles.spread;
-    PacketWriter::new(clientbound::LEVEL_PARTICLES)
-        .bytes(particles.particle)
-        .bool(particles.override_limiter)
-        .bool(particles.always_show)
-        .f64(x)
-        .f64(y)
-        .f64(z)
-        .f32(dx)
-        .f32(dy)
-        .f32(dz)
-        .f32(particles.speed)
-        .f32(particles.speed)
-        .f32(particles.speed)
-        .varint(particles.count)
-        .varint(DEFAULT_RANDOMIZATION)
-        .finish()
+    write_particles(&mut PacketWriter::new(clientbound::LEVEL_PARTICLES), particles)
 }
 
 pub struct SimpleParticles {
@@ -83,14 +68,26 @@ pub fn speed_particles(particles: &SimpleParticles, options: &[u8]) -> Vec<u8> {
 }
 
 fn particles_randomized(particles: &SimpleParticles, options: &[u8], randomization: i32) -> Vec<u8> {
+    write_particles(PacketWriter::new(clientbound::LEVEL_PARTICLES).varint(particles.particle), &Particles {
+        particle: options,
+        override_limiter: false,
+        always_show: false,
+        position: particles.position,
+        spread: particles.spread,
+        speed: particles.speed,
+        count: particles.count,
+        randomization,
+    })
+}
+
+fn write_particles(packet: &mut PacketWriter, particles: &Particles) -> Vec<u8> {
     let [x, y, z] = particles.position;
     let [dx, dy, dz] = particles.spread;
     let [sx, sy, sz] = particles.speed;
-    PacketWriter::new(clientbound::LEVEL_PARTICLES)
-        .varint(particles.particle)
-        .bytes(options)
-        .bool(false)
-        .bool(false)
+    packet
+        .bytes(particles.particle)
+        .bool(particles.override_limiter)
+        .bool(particles.always_show)
         .f64(x)
         .f64(y)
         .f64(z)
@@ -101,6 +98,6 @@ fn particles_randomized(particles: &SimpleParticles, options: &[u8], randomizati
         .f32(sy)
         .f32(sz)
         .varint(particles.count)
-        .varint(randomization)
+        .varint(particles.randomization)
         .finish()
 }

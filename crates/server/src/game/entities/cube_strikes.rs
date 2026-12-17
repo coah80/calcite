@@ -51,7 +51,7 @@ impl Game {
             burning_arrow: None,
         };
         let hurt = match victim {
-            Member::Player(connection) => self.player_suffers(connection, |player, arena| player.hurt(&source, damage, arena)),
+            Member::Player(connection) => self.hurt_player(connection, &source, damage),
             Member::Entity(id) => self.hurt_mob(level, id, &source, damage),
         };
         if hurt != Some(true) {

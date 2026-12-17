@@ -1,5 +1,5 @@
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
 use calcite_protocol::crypto::Cipher;
@@ -42,14 +42,38 @@ impl Client {
         })
     }
 
+    pub fn disconnect(mut self, timeout: Duration) -> io::Result<()> {
+        if let Err(error) = self.stream.shutdown(Shutdown::Write) {
+            if error.kind() == ErrorKind::NotConnected { return Ok(()); }
+            return Err(error);
+        }
+        let until = Instant::now() + timeout;
+        let mut scratch = [0; 8192];
+        while let Some(remaining) = until.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) {
+            self.stream.set_read_timeout(Some(remaining))?;
+            match self.stream.read(&mut scratch) {
+                Ok(0) => return Ok(()),
+                Ok(_) => {}
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == ErrorKind::ConnectionReset => return Ok(()),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(io::Error::new(ErrorKind::TimedOut, "server did not close the connection"))
+    }
+
     pub fn setup_compression(&mut self, threshold: usize) {
         self.requested_threshold = Some(threshold);
+    }
+
+    pub fn activate_compression(&mut self) {
+        self.threshold = self.requested_threshold;
     }
 
     pub fn finish_login(&mut self, finished: &[u8]) -> io::Result<()> {
         self.send(&login::login_acknowledged())?;
         if finished.last().is_some_and(|options| options & login::COMPRESSION != 0) {
-            self.threshold = self.requested_threshold;
+            self.activate_compression();
         }
         Ok(())
     }

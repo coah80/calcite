@@ -91,7 +91,7 @@ impl PlayerChatMessage {
 }
 
 pub struct ChatTypeBinding {
-    chat_type: usize,
+    chat_type: Option<usize>,
     name: Tag,
     target: Option<Tag>,
 }
@@ -103,7 +103,7 @@ impl ChatTypeBinding {
             .position(|known| known.name == chat_type)
             .unwrap_or_else(|| panic!("the chat type registry has no {chat_type}"));
         ChatTypeBinding {
-            chat_type: index,
+            chat_type: Some(index),
             name,
             target: None,
         }
@@ -117,7 +117,8 @@ impl ChatTypeBinding {
     }
 
     pub fn decorate(&self, content: &Tag) -> Tag {
-        let data = &chat_types()[self.chat_type];
+        let Some(index) = self.chat_type else { return content.clone() };
+        let data = &chat_types()[index];
         let args = data
             .parameters
             .iter()
@@ -138,7 +139,7 @@ impl ChatTypeBinding {
 
     pub fn packet(&self) -> BoundChatType<'_> {
         BoundChatType {
-            chat_type: self.chat_type as i32,
+            chat_type: self.chat_type.map(|index| index as i32),
             name: &self.name,
             target_name: self.target.as_ref(),
         }
@@ -147,16 +148,34 @@ impl ChatTypeBinding {
 
 impl Game {
     pub(super) fn broadcast_chat_message(&mut self, message: &PlayerChatMessage, binding: &ChatTypeBinding, sender: Option<ConnectionId>) {
-        let decorated = plain_text(&binding.decorate(&message.decorated_content()));
-        if message.trusted(epoch_millis()) {
-            log::info(&decorated);
-        } else {
-            log::info(&format!("[{NOT_SECURE}] {decorated}"));
+        self.broadcast_custom(message, binding, sender, None);
+    }
+
+    pub(super) fn broadcast_custom(&mut self, message: &PlayerChatMessage, binding: &ChatTypeBinding, sender: Option<ConnectionId>, custom: Option<&calcite_plugins::ChatOutput>) {
+        use calcite_plugins::Sender;
+
+        let visible = |viewer| custom.is_none_or(|out| out.viewers.contains(&viewer));
+        let render = |viewer| custom.and_then(|out| out.rendered.get(&viewer)).map(super::plugins::component);
+        if visible(Sender::Console) {
+            let decorated = plain_text(&render(Sender::Console).unwrap_or_else(|| binding.decorate(&message.decorated_content())));
+            if message.trusted(epoch_millis()) {
+                log::info(&decorated);
+            } else {
+                log::info(&format!("[{NOT_SECURE}] {decorated}"));
+            }
         }
         let mut fully_filtered = false;
         for id in self.joined.clone() {
+            let Some(player) = self.player(id) else { continue };
+            let viewer = Sender::Player(player.uuid());
+            if !visible(viewer) { continue; }
             let filtered = self.should_filter_message_to(sender, id);
-            self.send_chat_message(id, message, binding, filtered);
+            if let Some(text) = render(viewer) {
+                let raw = ChatTypeBinding { chat_type: None, name: binding.name.clone(), target: None };
+                self.send_chat_message(id, &message.clone().with_unsigned_content(text), &raw, filtered);
+            } else {
+                self.send_chat_message(id, message, binding, filtered);
+            }
             fully_filtered |= filtered && message.filter_mask.is_fully_filtered();
         }
         if let Some(sender) = sender.filter(|_| fully_filtered) {

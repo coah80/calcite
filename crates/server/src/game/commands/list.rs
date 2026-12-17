@@ -27,7 +27,7 @@ fn list_uuids(game: &mut Game, context: &Ctx) -> Result<i32, CommandError> {
 }
 
 fn format(game: &Game, context: &Ctx, formatter: impl Fn(&PlayListener) -> Tag) -> i32 {
-    let names: Vec<Tag> = game.in_game().map(|(_, player)| formatter(player)).collect();
+    let names: Vec<Tag> = game.visible_players(&context.source).map(formatter).collect();
     let count = names.len() as i32;
     let max_players = game.shared.properties.max_players;
     game.send_success(

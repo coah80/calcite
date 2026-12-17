@@ -35,8 +35,7 @@ impl Game {
                 self.broadcast(&packet);
             }
             ADVANCE_TIME => {
-                let packet = play::set_time(self.shared.world.data.game_time, &clock_updates(&self.shared.world));
-                self.broadcast(&packet);
+                self.broadcast_clocks(&clock_updates(&self.shared.world));
             }
             LOCATOR_BAR => self.locator_bar_changed(enabled),
             SPAWN_MONSTERS => {

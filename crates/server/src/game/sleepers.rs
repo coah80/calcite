@@ -98,7 +98,7 @@ impl Game {
         for (other, player) in self.in_game() {
             if other != id && player.level_index() == level && !player.is_spectator() {
                 roommates.active += 1;
-                roommates.sleeping += i32::from(player.is_sleeping());
+                roommates.sleeping += i32::from(player.counts_as_sleeping());
             }
         }
         roommates
@@ -158,7 +158,7 @@ impl Game {
             .in_game()
             .map(|(_, player)| player)
             .filter(|player| player.level_index() == level && !player.is_spectator())
-            .map(PlayListener::is_sleeping)
+            .map(PlayListener::counts_as_sleeping)
             .collect();
         let sleeping = present.iter().filter(|&&sleeping| sleeping).count() as i32;
         let Some(packet) = self.sleep_status[level].announcement(present.len() as i32, sleeping, &self.shared.world.rules) else {
@@ -175,11 +175,14 @@ impl Game {
         let rules = &self.shared.world.rules;
         let percentage = rules.int(PLAYERS_SLEEPING_PERCENTAGE);
         let needed = self.sleep_status[level].sleepers_needed(percentage);
-        let deep = self
-            .in_game()
-            .filter(|(_, player)| player.level_index() == level && player.is_sleeping_long_enough())
-            .count() as i32;
-        if !self.sleep_status[level].enough_sleeping(percentage) || deep < needed {
+        let mut deep=0;
+        let mut sleeping=false;
+        for (_,player) in self.in_game().filter(|(_,player)|player.level_index()==level&&!player.is_spectator()){
+            let asleep=player.is_sleeping_long_enough();
+            sleeping|=asleep;
+            deep+=i32::from(asleep||player.sleeping_ignored);
+        }
+        if !sleeping||!self.sleep_status[level].enough_sleeping(percentage)||deep<needed{
             return;
         }
         let clock = self.shared.world.levels[level].dimension_type.default_clock.and_then(|name| self.shared.world.clocks.id_of(name));

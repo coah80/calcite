@@ -5,14 +5,12 @@ use calcite_protocol::EncodeError;
 
 use super::combat::DeathPlace;
 use super::join::{pack_block_position, spawn_position};
-use crate::game::clocks::clock_updates;
+use crate::game::clocks::{clock_updates,adjust_clocks};
+use calcite_plugins::PlayerTime;
 use crate::game::{Shared, send};
 use crate::messages::{Command, internal_exception};
 use crate::world::World;
 
-const START_RAINING: u8 = 1;
-const RAIN_LEVEL: u8 = 7;
-const THUNDER_LEVEL: u8 = 8;
 const LEVEL_CHUNKS_LOAD_START: u8 = 13;
 const ENCODER_EXCEPTION: &str = "io.netty.handler.codec.EncoderException";
 
@@ -50,7 +48,24 @@ pub fn common_spawn_info<'a>(
     }
 }
 
-pub fn send_level_info(commands: &Outbox, shared: &Shared, level: usize) {
+pub(super) fn send_time(commands:&Outbox, shared:&Shared, level:usize, time:PlayerTime){
+    let world=&shared.world;
+    let mut updates=clock_updates(world);
+    adjust_clocks(world,level,time,&mut updates);
+    send(commands,play::set_time(world.data.game_time,&updates));
+}
+
+pub(super) fn target_spawn(world:&World,loc:calcite_plugins::Location)->Option<calcite_world::Spawn>{
+    let dimension=world.levels.get(loc.world)?.name.clone();
+    Some(super::respawn_data(dimension,loc.position.map(|v|v.floor() as i32),loc.rotation))
+}
+
+pub(super) fn compass_packet(world:&World,target:Option<calcite_plugins::Location>)->Vec<u8>{
+    let target=target.and_then(|loc|target_spawn(world,loc));
+    spawn_position(target.as_ref().unwrap_or(&world.respawn_data))
+}
+
+pub fn send_level_info(commands: &Outbox, shared: &Shared, level: usize, time:PlayerTime,rain:Option<bool>,compass:Option<calcite_plugins::Location>) {
     let world = &shared.world;
     let border = &world.levels[level].border;
     let (center_x, center_z) = border.center();
@@ -67,14 +82,9 @@ pub fn send_level_info(commands: &Outbox, shared: &Shared, level: usize) {
             warning_time: border.warning_time(),
         }),
     );
-    send(commands, play::set_time(world.data.game_time, &clock_updates(world)));
-    send(commands, spawn_position(&world.respawn_data));
-    let sky = &world.levels[level].weather;
-    if sky.is_raining() {
-        send(commands, play::game_event(START_RAINING, 0.0));
-        send(commands, play::game_event(RAIN_LEVEL, sky.rain_level()));
-        send(commands, play::game_event(THUNDER_LEVEL, sky.thunder_level()));
-    }
+    send_time(commands,shared,level,time);
+    send(commands, compass_packet(world,compass));
+    super::super::weather::send_weather(commands,world,level,rain,true);
     send(commands, play::game_event(LEVEL_CHUNKS_LOAD_START, 0.0));
     send(commands, shared.tick_rate.state_packet());
     send(commands, shared.tick_rate.step_packet());

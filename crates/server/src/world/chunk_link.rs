@@ -117,6 +117,13 @@ impl Level {
         self.wait_for_status(pos, status)
     }
 
+    pub(crate) fn is_chunk_generated(&self, pos: ChunkPos) -> bool {
+        if self.loaded_chunk(pos.0, pos.1).is_some() || self.chunk_map.reached(pos, ChunkStatus::Full) { return true; }
+        let Some(link) = &self.link else { return false };
+        let Ok(Some(saved)) = link.scan(pos) else { return false };
+        saved.string("status").or_else(|| saved.string("Status")).and_then(ChunkStatus::read) == Some(ChunkStatus::Full)
+    }
+
     pub fn load_chunk_at(&mut self, [x, y, z]: [i32; 3]) {
         if self.is_inside_build_height(y) {
             self.load_chunk((x >> 4, z >> 4));

@@ -1,0 +1,169 @@
+use calcite_plugins::{Location, Message, Profiles};
+use calcite_protocol::play;
+use super::super::commands::GAME_MODES;
+use super::super::send;
+use super::component;
+
+use crate::messages::Profile;
+use crate::players::Cached;
+use super::super::player_files;
+use super::Game;
+
+impl Game{
+    pub(super) fn saved_player(&self,id:u128)->Option<calcite_world::SavedPlayer>{
+        calcite_world::SavedPlayer::load(&player_files::player_path(&self.shared.world.dir,id)).ok()?
+    }
+}
+
+impl Profiles for Game {
+    fn can_see(&self, viewer: u128, subject: u128) -> bool {
+        let Some(viewer) = self.player_by_uuid(viewer).and_then(|id| self.player(id)) else { return true };
+        if viewer.hidden_entities.is_empty() { return true; }
+        self.target_by_uuid(subject).and_then(|target| self.view(target))
+            .is_none_or(|view| !viewer.hidden_entities.contains(view.entity_id()))
+    }
+
+    fn set_hidden(&mut self, viewer: u128, subject: u128, owner: usize, hidden: bool) -> bool {
+        if viewer == subject { return false; }
+        let Some(id) = self.player_by_uuid(viewer) else { return false };
+        let Some(view) = self.target_by_uuid(subject).and_then(|target| self.view(target)) else { return false };
+        let entity = view.entity_id();
+        let Some(player) = self.player_mut(id) else { return false };
+        if !player.hidden_entities.change(entity, subject, owner, hidden) { return false; }
+        self.refresh_visibility(id, subject, hidden);
+        true
+    }
+
+    fn release_hidden(&mut self, owner: usize) {
+        let players = self.in_game().filter_map(|(id, player)| (!player.hidden_entities.is_empty()).then_some(id))
+            .collect::<Vec<_>>();
+        for id in players {
+            let Some(player) = self.player_mut(id) else { continue };
+            for subject in player.hidden_entities.release(owner) {
+                self.refresh_visibility(id, subject, false);
+            }
+        }
+    }
+
+    fn has_played_before(&self, uuid: u128) -> bool {
+        self.player_by_uuid(uuid).and_then(|id| self.player(id))
+            .map_or_else(|| player_files::player_path(&self.shared.world.dir, uuid).is_file(), |p| p.played_before)
+    }
+
+    fn profile_id(&mut self, name: &str, cached_only: bool) -> Option<u128> {
+        if let Some(player) = self.player_by_name(name).and_then(|id| self.player(id)) {
+            return Some(player.profile.id);
+        }
+        match self.shared.user_cache.cached(name) {
+            Cached::Hit(profile) => Some(profile.id),
+            Cached::Miss { .. } if !cached_only => Some(Profile::offline(name.to_owned()).id),
+            Cached::Miss { .. } => None,
+        }
+    }
+
+    fn profile_name(&mut self, id: u128) -> Option<String> {
+        self.player_name(id).or_else(|| self.shared.user_cache.by_id(id).map(|p| p.name))
+    }
+
+    fn signed_property(&self,payload:&[u8],signature:&[u8])->bool{
+        self.shared.services.validate_property(payload,signature)
+    }
+
+    fn profile_properties(&mut self,id:u128)->Vec<calcite_plugins::ProfileProperty>{
+        if let Some(player)=self.player_by_uuid(id).and_then(|id|self.player(id)){
+            return player.profile.properties.clone();
+        }
+        self.shared.user_cache.by_id(id).map(|profile|profile.properties).unwrap_or_default()
+    }
+
+    fn player_directory(&self)->std::path::PathBuf{player_files::player_directory(&self.shared.world.dir)}
+
+    fn saved_players(&self) -> Vec<u128> {
+        player_files::saved_players(&self.shared.world.dir)
+    }
+
+    fn saved_location(&self, id: u128) -> Option<Location> {
+        let world = &self.shared.world;
+        let saved = self.saved_player(id)?;
+        Some(Location {
+            world: world.level_index(saved.dimension.as_deref()?)?,
+            position: saved.position?,
+            rotation: saved.rotation.unwrap_or_default(),
+        })
+    }
+
+    fn played_time(&self, id: u128, first: bool) -> Option<i64> {
+        let metadata = player_files::player_path(&self.shared.world.dir, id).metadata().ok()?;
+        let time = if first { metadata.created().or_else(|_| metadata.modified()) } else { metadata.modified() };
+        Some(time.ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64)
+    }
+
+    fn is_banned(&self, id: u128) -> bool {
+        self.shared.players.is_banned(id)
+    }
+
+    fn is_whitelisted(&self, id: u128) -> bool {
+        self.shared.players.is_whitelisted(id)
+    }
+
+    fn online(&self) -> Vec<u128> {
+        self.in_game().map(|(_, player)| player.profile.id).collect()
+    }
+
+    fn player_name(&self, uuid: u128) -> Option<String> {
+        Some(self.player(self.player_by_uuid(uuid)?)?.profile.name.clone())
+    }
+
+    fn game_mode(&self, id: u128, previous: bool) -> Option<&'static str> {
+        let player = self.player(self.player_by_uuid(id)?)?;
+        let index = if previous { player.previous_game_mode()? as usize } else { usize::from(player.game_mode) };
+        GAME_MODES.get(index).copied()
+    }
+
+    fn set_mode(&mut self, id: u128, mode: &str) -> bool {
+        let Some(player) = self.player_by_uuid(id) else { return false };
+        let Some(index) = GAME_MODES.iter().position(|value| value.eq_ignore_ascii_case(mode)) else { return false };
+        self.set_game_mode(player, index as u8)
+    }
+
+    fn affects_spawning(&self, id: u128) -> bool {
+        self.player_by_uuid(id).and_then(|id| self.player(id)).is_some_and(|player| player.affects_spawning)
+    }
+
+    fn set_affects_spawning(&mut self, id: u128, affects: bool) {
+        if let Some(player) = self.player_by_uuid(id).and_then(|id| self.player_mut(id)) {
+            player.affects_spawning = affects;
+        }
+    }
+
+    fn update_list(&mut self, uuid: u128, name: Option<&Message>, order: i32) -> bool {
+        let Some(player) = self.player_by_uuid(uuid).and_then(|id| self.player_mut(id)) else { return false };
+        let tag = name.map(component);
+        if player.list_order == order && player.list_name.as_deref() == tag.as_ref() { return true; }
+        let Ok(packet) = play::player_info_list(uuid, tag.as_ref(), order) else { return false };
+        player.list_order = order;
+        player.list_name = tag.map(Box::new);
+        self.broadcast(&packet);
+        true
+    }
+
+    fn chat_completions(&self,uuid:u128,action:calcite_plugins::ChatCompletions,entries:&[&str])->bool{
+        use calcite_plugins::ChatCompletions;
+        let Some(id)=self.player_by_uuid(uuid)else{return false};
+        let code=match action{ChatCompletions::Add=>0,ChatCompletions::Remove=>1,ChatCompletions::Set=>2};
+        let Ok(packet)=play::custom_chat_completions(code,entries)else{return false};
+        send(&self.peers[&id].commands,packet);
+        true
+    }
+
+    fn tab_list(&self, uuid: u128, header: &Message, footer: &Message) -> bool {
+        let Some(id) = self.player_by_uuid(uuid) else { return false };
+        let Ok(packet) = play::tab_list(&component(header), &component(footer)) else { return false };
+        send(&self.peers[&id].commands, packet);
+        true
+    }
+
+    fn is_op(&self, uuid: u128) -> bool {
+        self.shared.players.op_level(uuid) > 0
+    }
+}

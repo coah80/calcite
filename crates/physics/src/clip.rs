@@ -67,23 +67,25 @@ impl ClipContext<'_> {
 }
 
 pub fn clip(getter: &impl BlockGetter, context: &ClipContext) -> BlockHitResult {
-    traverse_blocks(context.from, context.to, |pos| {
-        let state = getter.block_state(pos);
-        let fluid = FluidState::of(state);
-        let block_hit = if context.always_empty(state) {
-            None
-        } else {
-            let block_shape = context.block_shape(state, getter, pos);
-            clip_with_interaction_override(context.from, context.to, pos, &block_shape, state)
-        };
-        let fluid_hit = if context.fluid.can_pick(fluid) { fluid_shape(fluid, getter, pos).clip(context.from, context.to, pos) } else { None };
-        if block_hit.is_none() && fluid_hit.is_none() {
-            return None;
-        }
-        let distance = |hit: &Option<BlockHitResult>| hit.map_or(f64::MAX, |hit| distance_squared(context.from, hit.location));
-        if distance(&block_hit) <= distance(&fluid_hit) { block_hit } else { fluid_hit }
-    })
-    .unwrap_or_else(|| miss(context.from, context.to))
+    traverse_blocks(context.from,context.to,|pos|clip_block(getter,context,pos))
+        .unwrap_or_else(||miss(context.from,context.to))
+}
+
+pub fn clip_block(getter:&impl BlockGetter,context:&ClipContext,pos:[i32;3])->Option<BlockHitResult>{
+    let state = getter.block_state(pos);
+    let fluid = FluidState::of(state);
+    let block_hit = if context.always_empty(state) {
+        None
+    } else {
+        let block_shape = context.block_shape(state, getter, pos);
+        clip_with_interaction_override(context.from, context.to, pos, &block_shape, state)
+    };
+    let fluid_hit = if context.fluid.can_pick(fluid) { fluid_shape(fluid, getter, pos).clip(context.from, context.to, pos) } else { None };
+    if block_hit.is_none() && fluid_hit.is_none() {
+        return None;
+    }
+    let distance = |hit: &Option<BlockHitResult>| hit.map_or(f64::MAX, |hit| distance_squared(context.from, hit.location));
+    if distance(&block_hit) <= distance(&fluid_hit) { block_hit } else { fluid_hit }
 }
 
 fn miss(from: [f64; 3], to: [f64; 3]) -> BlockHitResult {

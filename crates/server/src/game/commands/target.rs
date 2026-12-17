@@ -57,6 +57,13 @@ impl<'a> View<'a> {
         }
     }
 
+    pub fn uuid(self) -> u128 {
+        match self {
+            View::Player(player) => player.profile.id,
+            View::Entity(_, entity) => entity.uuid,
+        }
+    }
+
     pub fn entity_id(self) -> i32 {
         match self {
             View::Player(player) => player.entity_id(),

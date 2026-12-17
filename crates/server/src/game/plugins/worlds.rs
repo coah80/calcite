@@ -1,0 +1,673 @@
+use calcite_data::{Block,BlockState};
+use calcite_plugins::{DataHolder,BlockInventory,Item,Border, Entity, Location, World, Worlds};
+use calcite_world::HeightmapKind;
+use calcite_protocol::play;
+use calcite_random::RandomSource;
+use super::super::{send, sounds::{PlacedSound, SOUND_EVENTS}};
+
+use super::Game;
+use super::super::commands::{Target, View, leave_vehicle, perform_teleport, vehicle_of};
+use super::super::mounting::Mount;
+use super::super::play::Relatives;
+use crate::world::blocks::{UPDATE_ALL, UPDATE_CLIENTS, UPDATE_KNOWN_SHAPE};
+
+pub(in crate::game) fn describe_block(state:BlockState)->calcite_plugins::BlockState{
+    let block=state.block();
+    calcite_plugins::BlockState{
+        id:state.id(),
+        kind:block.name(),
+        properties:block.properties().filter_map(|property|{
+            Some((property.name(),property.values()[state.value(property)?]))
+        }).collect(),
+        solid:state.is_solid(),
+        occluding:state.light().can_occlude(),
+        light:state.light().emission(),
+    }
+}
+
+fn describe_tile(entity:&crate::world::block_entities::BlockEntity)->calcite_plugins::BlockEntity{
+    calcite_plugins::BlockEntity{position:entity.pos,container:entity.items().is_some()}
+}
+
+fn valid_chunk(x: i32, z: i32) -> bool {
+    (-1_875_000..1_875_000).contains(&x) && (-1_875_000..1_875_000).contains(&z)
+}
+
+impl Game{
+    fn plugin_level_at(&mut self,index:usize,pos:[i32;3])->Option<&mut crate::world::Level>{
+        let level=self.shared.world.levels.get_mut(index)?;
+        if !level.is_in_world_bounds(pos){return None;}
+        level.load_chunk_at(pos);
+        Some(level)
+    }
+
+    fn plugin_container_slot(&mut self,inventory:BlockInventory,slot:usize,unpack:bool)->Option<(&mut crate::world::Level,[i32;3],usize)>{
+        let (pos,index)=inventory.slot(slot)?;
+        let level=self.plugin_level_at(inventory.world,pos)?;
+        if level.block(pos).block().name()!=inventory.block||level.container_items(pos)?.len()!=inventory.slots{return None;}
+        if unpack{level.unpack_loot(pos,None);}
+        Some((level,pos,index))
+    }
+
+    pub(super) fn load_plugin_spawns(&mut self){
+        let world=&self.shared.world;
+        self.plugin_spawns=world.levels.iter().map(|level|{
+            let path=calcite_world::dimension_folder(&world.dir,&level.name).join("data");
+            let tag=crate::world::saved_reads::read_saved(crate::log::SERVER_THREAD,&path,"calcite","spawn")?;
+            calcite_world::Spawn::from_nbt(&tag).filter(|spawn|spawn.dimension==level.name)
+        }).collect();
+    }
+}
+
+impl Worlds for Game {
+    fn save_world(&mut self,index:usize){
+        self.save_plugin_world(index);
+    }
+
+    fn set_difficulty(&mut self,difficulty:u8){
+        if self.shared.world.difficulty!=difficulty&&difficulty<=3{self.change_difficulty(difficulty);}
+    }
+
+    fn post_game_event(&mut self,world:usize,position:[f64;3],source:Option<u128>,event:&str)->bool{
+        use crate::world::game_events::Context;
+        let Some(event)=calcite_data::GameEvent::from_name(event) else{return false;};
+        if !position.iter().all(|value|value.is_finite()&&value.abs()<30_000_000.0){return false;}
+        let source=source.and_then(|id|self.source_of(world,id));
+        let Some(level)=self.shared.world.levels.get_mut(world) else{return false;};
+        level.game_event(event,position,Context::of(source,None));
+        true
+    }
+
+    fn set_world_spawn(&mut self,location:Location)->bool{
+        let world=&self.shared.world;
+        let Some(level)=world.levels.get(location.world) else{return false};
+        if !location.position.iter().all(|c|c.is_finite()&&c.abs()<30_000_000.0)
+            ||!location.rotation.iter().all(|n|n.is_finite()){return false;}
+        let block=location.position.map(|c|c.floor() as i32);
+        let spawn=super::super::play::respawn_data(level.name.clone(),block,location.rotation);
+        if location.world==world.respawn_level(){
+            self.set_respawn_data(spawn);
+        }else{
+            let Some(slot)=self.plugin_spawns.get_mut(location.world) else{return false};
+            let path=calcite_world::dimension_folder(&world.dir,&level.name).join("data");
+            if let Err(error)=calcite_world::write_named_saved_data(&path,"calcite","spawn",spawn.to_nbt()){
+                crate::log::error(&format!("Failed to save spawn for {}: {error}",level.name));
+                return false;
+            }
+            *slot=Some(spawn);
+        }
+        true
+    }
+
+    fn particles(&self,viewer:Option<u128>,world:usize,particles:&play::Particles<'_>){
+        let packet=play::level_particles(particles);
+        if let Some(viewer)=viewer{
+            if let Some(id)=self.player_by_uuid(viewer){send(&self.peers[&id].commands,packet);}
+        }else if particles.override_limiter{
+            self.send_forced_particles(world,particles.position,&packet);
+        }else{
+            self.broadcast_near(world,particles.position,32.,&packet);
+        }
+    }
+
+    fn effect(&self, player: Option<u128>, loc: Location, kind: i32, data: i32, radius: Option<i32>) {
+        let pos = loc.position.map(|c| c.floor() as i32);
+        if let Some(player) = player {
+            if let Some(id) = self.player_by_uuid(player) {
+                send(&self.peers[&id].commands, play::level_event(kind, play::pack_position(pos), data, false));
+            }
+        } else if let Some(radius) = radius {
+            let packet = play::level_event(kind, play::pack_position(pos), data, false);
+            self.broadcast_near(loc.world, loc.position, f64::from(radius), &packet);
+        } else {
+            self.broadcast_level_event(loc.world, kind, pos, data);
+        }
+    }
+
+    fn sound(&self, player: Option<u128>, loc: Location, sound: calcite_plugins::Sound) {
+        let Some(level) = self.shared.world.levels.get(loc.world) else { return };
+        let seed = sound.seed.unwrap_or_else(|| level.sound_seeds.borrow_mut().next_long());
+        let params = play::Sound { source: sound.source, position: loc.position, volume: sound.volume, pitch: sound.pitch, seed };
+        let packet = match calcite_data::entry_id(SOUND_EVENTS, &sound.name) {
+            Some(id) => play::sound(id as i32, &params),
+            None => match play::direct_sound(&sound.name, None, &params) {
+                Ok(packet) => packet,
+                Err(_) => return,
+            },
+        };
+        if let Some(player) = player {
+            if let Some(id) = self.player_by_uuid(player) { send(&self.peers[&id].commands, packet); }
+        } else {
+            self.send_sound(&PlacedSound {
+                level: loc.world, position: loc.position, volume: sound.volume, range: None, packet,
+            }, None);
+        }
+    }
+
+    fn feature_flags(&self,all:bool)->Vec<&'static str>{
+        if all {super::super::packs::Features::all()}else{self.packs.features}.names()
+    }
+
+    fn game_rules(&self)->Vec<calcite_plugins::GameRule>{
+        use calcite_data::GameRuleKind;
+        calcite_data::game_rules().iter().enumerate().filter_map(|(index,rule)|{
+            let current=self.shared.world.rules.get(index)?.command_result();
+            let (boolean,default)=match rule.kind{
+                GameRuleKind::Bool{default}=>(true,i32::from(default)),
+                GameRuleKind::Int(limits)=>(false,limits.default),
+            };
+            Some(calcite_plugins::GameRule{name:rule.name,boolean,default,current})
+        }).collect()
+    }
+
+    fn change_rule(&mut self,name:&str,value:i32)->bool{
+        use calcite_data::GameRuleKind;
+        use calcite_world::RuleValue;
+        let Some((index,rule))=calcite_data::game_rules().iter().enumerate().find(|(_,r)|r.name==name) else{return false};
+        let Some(before)=self.shared.world.rules.get(index) else{return false};
+        let after=match rule.kind{
+            GameRuleKind::Bool{..} if matches!(value,0|1)=>RuleValue::Bool(value!=0),
+            GameRuleKind::Int(limits) if limits.admits(value)=>RuleValue::Int(value),
+            _=>return false,
+        };
+        if before!=after{self.set_game_rule(index,after);}
+        true
+    }
+
+    fn set_weather(&mut self,weather:calcite_plugins::Weather){
+        self.shared.world.weather.set(weather.clear_ticks,weather.rain_ticks,weather.thunder_ticks,weather.raining,weather.thundering);
+    }
+
+    fn set_time(&mut self,index:usize,ticks:i64)->bool{
+        let Some(clock)=super::super::clocks::default_clock(&self.shared.world,index) else{return false;};
+        self.modify_clock(clock,|state|{
+            state.total_ticks=ticks;
+            state.partial_tick=0.0;
+        });
+        true
+    }
+
+    fn world_count(&self) -> usize {
+        self.shared.world.levels.len()
+    }
+
+    fn world(&self, index: usize) -> Option<World> {
+        let source = &self.shared.world;
+        let level = source.levels.get(index)?;
+        let base = &source.data.level_name;
+        let name = match level.name.as_str() {
+            "minecraft:overworld" => base.clone(),
+            "minecraft:the_nether" => format!("{base}_nether"),
+            "minecraft:the_end" => format!("{base}_the_end"),
+            _ => level.name.replace(':', "_"),
+        };
+        let uid = calcite_java::uuid::name_uuid_from_bytes(format!("{}:{base}:{}", source.seed, level.name).as_bytes());
+        let spawn = if source.respawn_level()==index{&source.respawn_data}else{
+            self.plugin_spawns.get(index).and_then(Option::as_ref).unwrap_or(&source.respawn_data)
+        };
+        let kind = level.dimension_type;
+        let time = super::super::clocks::default_clock(source,index)
+            .map_or(source.data.game_time, |id| source.clocks.state(id).total_ticks);
+        let border = &level.border;
+        Some(World {
+            flat: level.is_flat(), noise_settings: level.noise_settings_name(), generates_structures: level.generates_structures(),
+            weather:calcite_plugins::Weather{
+                raining:source.weather.raining(),thundering:source.weather.thundering(),
+                clear_ticks:source.weather.clear_weather_time(),rain_ticks:source.weather.rain_time(),thunder_ticks:source.weather.thunder_time(),
+            },
+            folder: calcite_world::dimension_folder(&source.dir, &level.name),
+            uid, name, key: level.name.clone(), seed: level.world_seed,
+            min_y: kind.min_y, height: kind.height, logical_height: kind.logical_height,
+            sea_level: level.sea_level, game_time: source.data.game_time, time,
+            difficulty: source.difficulty, hardcore: source.data.hardcore,
+            pvp: source.rules.boolean(calcite_data::game_rule_ids::PVP),
+            spawn: Location {
+                world: index, position: [spawn.x, spawn.y, spawn.z].map(f64::from), rotation: [spawn.yaw, spawn.pitch],
+            },
+            border: Border {
+                center: border.center().into(), size: border.size(), damage: border.damage_per_block(),
+                buffer: border.safe_zone(), warning_distance: border.warning_blocks(), warning_time: border.warning_time(),
+            },
+        })
+    }
+
+    fn persistent_values(&self, holder: DataHolder) -> Option<calcite_nbt::Compound> {
+        let levels=&self.shared.world.levels;
+        let data = match holder {
+            DataHolder::Entity(uuid)=>match self.view(self.target_by_uuid(uuid)?)? {
+                View::Player(player) => player.plugin_values(),
+                View::Entity(_,entity) => entity.plugin_values.as_deref(),
+            },
+            DataHolder::Chunk(level,x,z)=>levels.get(level)?.loaded_chunk(x,z)?.kept.plugin_values.as_deref(),
+            DataHolder::Tile(level,pos)=>levels.get(level)?.block_entity(pos)?.plugin_values.as_deref(),
+            DataHolder::World(level)=>Some(&levels.get(level)?.plugin_data.values),
+        };
+        Some(data.cloned().unwrap_or_default())
+    }
+
+    fn set_persistent_values(&mut self, holder: DataHolder, data: calcite_nbt::Compound) -> bool {
+        let levels=&mut self.shared.world.levels;
+        let uuid=match holder{
+            DataHolder::Entity(uuid)=>uuid,
+            DataHolder::Chunk(level,x,z)=>return levels.get_mut(level).is_some_and(|l|l.set_chunk_values((x,z),data)),
+            DataHolder::Tile(level,pos)=>return levels.get_mut(level).is_some_and(|l|l.set_tile_values(pos,data)),
+            DataHolder::World(level)=>return levels.get_mut(level).is_some_and(|l|l.plugin_data.set(data)),
+        };
+        match self.target_by_uuid(uuid) {
+            Some(Target::Player(id)) => {
+                let Some(player) = self.player_mut(id) else { return false };
+                player.set_plugin_values(data);
+            }
+            Some(Target::Entity(level,id)) => {
+                let Some(entity) = self.entities[level].get_mut(id) else { return false };
+                entity.plugin_values = (!data.is_empty()).then(|| Box::new(data));
+            }
+            None => return false,
+        }
+        true
+    }
+
+    fn spawn_entity(&mut self,mut spawn:calcite_plugins::EntitySpawn)->bool{
+        let level=spawn.location.world;
+        let Some(kind)=calcite_data::entity_type_id(&spawn.kind) else{return false;};
+        let position=spawn.location.position;
+        if level>=self.world_count()||!calcite_data::entity_types()[kind].summon
+            ||!position.iter().all(|n|n.is_finite())||!spawn.location.rotation.into_iter().all(f32::is_finite)
+            ||!self.shared.world.levels[level].is_in_world_bounds(position.map(|n|n.floor() as i32))
+            ||self.target_by_uuid(spawn.uuid).is_some()||self.entities[level].member(spawn.id).is_some(){
+            return false;
+        }
+        use calcite_nbt::Tag;
+        spawn.data.insert("id".into(),Tag::String(spawn.kind));
+        spawn.data.insert("UUID".into(),Tag::from_uuid(spawn.uuid));
+        spawn.data.insert("Rotation".into(),Tag::List(spawn.location.rotation.into_iter().map(Tag::Float).collect()));
+        let Some(mut entity)=super::super::entities::load_reserved(kind,spawn.id,&spawn.data,position,&mut self.shared) else{return false;};
+        if entity.removed||entity.uuid!=spawn.uuid{return false;}
+        entity.persistent=spawn.persistent;
+        self.shared.world.levels[level].load_chunk_at(position.map(|n|n.floor() as i32));
+        self.spawn_entity(level,entity);
+        self.target_by_uuid(spawn.uuid).is_some()
+    }
+
+    fn set_entity_flag(&mut self,uuid:u128,flag:calcite_plugins::EntityFlag,on:bool)->bool{
+        use super::super::entities::{Behavior,GLOWING_FLAG,INVISIBLE_FLAG,mob::MobKind};
+        match self.target_by_uuid(uuid){
+            Some(Target::Player(id))=>{
+                let Some(player)=self.player_mut(id) else{return false;};
+                player.set_entity_flag(flag,on);
+            }
+            Some(Target::Entity(level,id))=>{
+                let Some(entity)=self.entities[level].member_or_limb_mut(id)else{return false;};
+                match flag{
+                    calcite_plugins::EntityFlag::Glowing=>{
+                        entity.glowing_tag=on;
+                        let effect=matches!(&entity.behavior,Behavior::Mob(mob) if mob.living.effects.has(calcite_data::effect_ids::GLOWING));
+                        entity.data.set_flag(GLOWING_FLAG,on||effect);
+                    }
+                    calcite_plugins::EntityFlag::Invisible=>{
+                        if let Behavior::Mob(mob)=&mut entity.behavior&&let MobKind::ArmorStand(stand)=&mut mob.kind{
+                            stand.set_invisible(&mut entity.data,on);
+                        }else{entity.data.set_flag(INVISIBLE_FLAG,on);}
+                    }
+                }
+            }
+            None=>return false,
+        }
+        true
+    }
+
+    fn change_tag(&mut self,uuid:u128,name:&str,adding:bool)->bool{
+        if name.len()>32767{return false;}
+        self.target_by_uuid(uuid).and_then(|target|self.change_entity_tag(target,name,adding)).unwrap_or(false)
+    }
+
+    fn orb_experience(&mut self,uuid:u128,amount:Option<i32>)->Option<i32>{
+        let Target::Entity(world,id)=self.target_by_uuid(uuid)? else{return None};
+        let entity=self.entities[world].member_or_limb_mut(id)?;
+        let super::super::entities::Behavior::Orb(orb)=&mut entity.behavior else{return None};
+        if let Some(amount)=amount{orb.set_value(amount,&mut entity.data);}
+        Some(orb.value)
+    }
+
+    fn dropped_item(&mut self,uuid:u128,item:Option<&Item>)->Option<Item>{
+        let Target::Entity(world,id)=self.target_by_uuid(uuid)? else{return None};
+        let entity=self.entities[world].member_or_limb_mut(id)?;
+        let super::super::entities::Behavior::Item(state)=&mut entity.behavior else{return None};
+        if let Some(item)=item{state.set_stack(&mut entity.data,item.stack()?);}
+        Item::from_stack(&state.stack)
+    }
+
+    fn remove_entity(&mut self,uuid:u128)->bool{
+        let Some(Target::Entity(level,id))=self.target_by_uuid(uuid) else{return false;};
+        self.discard_entity(level,id);
+        true
+    }
+
+    fn entity(&self, uuid: u128) -> Option<Entity> {
+        let target = self.target_by_uuid(uuid)?;
+        let view = self.view(target)?;
+        let (passengers, velocity,scale,(glowing,invisible)) = match view {
+            View::Player(player) => (Vec::new(), player.velocity(),player.attributes().scale(),player.plugin_appearance()),
+            View::Entity(level, entity) => {
+                let passengers = entity.passengers.iter().filter_map(|&id| {
+                    let member = self.entities[level].member(id)?;
+                    Some(self.view(Target::of(level, member))?.uuid())
+                }).collect();
+                let scale=match &entity.behavior{
+                    super::super::entities::Behavior::Mob(mob)=>mob.scale(),
+                    _=>1.0,
+                };
+                (passengers, entity.body.delta,scale,(entity.glowing_tag,entity.data.flag(super::super::entities::INVISIBLE_FLAG)))
+            }
+        };
+        let vehicle = vehicle_of(self, target).and_then(|v| self.view(v)).map(|v| v.uuid());
+        Some(Entity { uuid,scale,glowing,invisible,bounds:view.bounding_box(&self.shared), id: view.entity_id(), kind: view.type_name(), name: view.plain_name(),
+            living: view.is_living(), alive: view.is_alive(), eye_height: view.eye_height(&self.shared),
+            tags: view.tags().into_iter().map(str::to_string).collect(), passengers, vehicle, velocity })
+    }
+
+    fn entities(&self, world: usize) -> Vec<u128> {
+        let Some(store) = self.entities.get(world) else { return Vec::new() };
+        store.members_with_entities().filter_map(|(member, _)| self.view(Target::of(world, member)).map(|v| v.uuid())).collect()
+    }
+
+    fn set_velocity(&mut self, uuid: u128, delta: [f64; 3]) -> bool {
+        match self.target_by_uuid(uuid) {
+            Some(Target::Player(id)) => {
+                let Some(player) = self.player_mut(id) else { return false };
+                player.set_velocity(delta);
+            }
+            Some(Target::Entity(level, id)) => {
+                self.pull_member(level, id, delta);
+                self.sync_member_velocity(level, id);
+            }
+            None => return false,
+        }
+        true
+    }
+
+    fn ride(&mut self, passenger: u128, vehicle: Option<u128>) -> bool {
+        let Some(target) = self.target_by_uuid(passenger) else { return false };
+        let current = vehicle_of(self, target);
+        if let Some(uuid) = vehicle {
+            let Some(Target::Entity(level, carrier)) = self.target_by_uuid(uuid) else { return false };
+            if current.is_some() || passenger == uuid || self.view(target).is_none_or(|v| v.level() != level) {
+                return false;
+            }
+            match target {
+                Target::Player(id) => self.start_player_riding(id, carrier, Mount::Command),
+                Target::Entity(_, id) => {
+                    if self.entities[level].root_vehicle(carrier) == id { return false; }
+                    self.start_riding_entity(level, id, carrier);
+                    vehicle_of(self, target).is_some()
+                }
+            }
+        } else if let Some(current) = current {
+            leave_vehicle(self, target, current);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn location(&self, id: u128) -> Option<Location> {
+        let view = self.view(self.target_by_uuid(id)?)?;
+        Some(Location { world: view.level(), position: view.position(), rotation: view.rotation() })
+    }
+
+    fn teleport(&mut self, player: u128, location: Location,relative_flags:i32) -> bool {
+        let Some(target) = self.target_by_uuid(player) else { return false };
+        if location.world >= self.world_count() || !location.position.into_iter().all(f64::is_finite)
+            || !location.rotation.into_iter().all(f32::is_finite) { return false; }
+        let Some(flags)=Relatives::from_bits(relative_flags)else{return false};
+        perform_teleport(self, (target, location.world), location.position, flags, location.rotation).is_ok()
+    }
+
+    fn loaded_chunks(&self, index: usize) -> Vec<(i32, i32)> {
+        self.shared.world.levels.get(index).map_or_else(Vec::new, |level| level.chunk_map.full_level_chunks())
+    }
+
+    fn generated_chunk(&self, index: usize, x: i32, z: i32) -> bool {
+        valid_chunk(x, z) && self.shared.world.levels.get(index).is_some_and(|level| level.is_chunk_generated((x, z)))
+    }
+
+    fn has_chunk(&self, index: usize, x: i32, z: i32) -> bool {
+        self.shared.world.levels.get(index).is_some_and(|level| level.loaded_chunk(x, z).is_some())
+    }
+
+    fn load_chunk(&mut self, index: usize, x: i32, z: i32, generate: bool) -> bool {
+        if !valid_chunk(x, z) { return false; }
+        let Some(level) = self.shared.world.levels.get_mut(index) else { return false };
+        if generate || level.is_chunk_generated((x, z)) { level.load_chunk((x, z)); }
+        level.loaded_chunk(x, z).is_some()
+    }
+
+    fn snapshot(&mut self,world:usize,x:i32,z:i32)->Option<std::sync::Arc<dyn calcite_plugins::ChunkSnapshot>>{
+        if !valid_chunk(x,z){return None;}
+        let level=self.shared.world.levels.get_mut(world)?;
+        level.load_chunk((x,z));
+        Some(super::snapshot::capture(level.loaded_chunk(x,z)?))
+    }
+
+    fn block_entity(&mut self,world:usize,pos:[i32;3])->Option<calcite_plugins::BlockEntity>{
+        self.plugin_level_at(world,pos)?.block_entity(pos).map(describe_tile)
+    }
+
+    fn block_light(&mut self,world:usize,pos:[i32;3])->Option<[i32;3]>{
+        use crate::world::LightReader;
+        use calcite_lighting::LightLayer;
+        let level=self.plugin_level_at(world,pos)?;
+        Some([level.brightness(LightLayer::Block,pos),level.brightness(LightLayer::Sky,pos),level.max_local_raw_brightness(pos)])
+    }
+
+    fn block_entities(&mut self,world:usize,x:i32,z:i32)->Vec<calcite_plugins::BlockEntity>{
+        let Some(level)=self.shared.world.levels.get_mut(world) else{return Vec::new()};
+        if !valid_chunk(x,z){return Vec::new();}
+        level.load_chunk((x,z));
+        level.chunk_block_entities((x,z)).into_iter().map(describe_tile).collect()
+    }
+
+    fn tag_entries(&self,registry:&str,name:&str)->Option<Vec<u32>>{
+        calcite_data::tags().get(registry,name).map(<[u32]>::to_vec)
+    }
+
+    fn tag_names(&self,registry:&str)->Vec<String>{
+        calcite_data::tags().names(registry).map(str::to_owned).collect()
+    }
+
+    fn container(&mut self,world:usize,pos:[i32;3],combined:bool)->Option<BlockInventory>{
+        use crate::world::blocks::{ChestHalves,chest_halves};
+        let level=self.plugin_level_at(world,pos)?;
+        let state=level.block(pos);
+        let slots=level.container_items(pos)?.len();
+        let block=state.block().name();
+        let (first,second)=if combined&&matches!(block,"minecraft:chest"|"minecraft:trapped_chest"){
+            match chest_halves(level,state,pos,|_|false)?{
+                ChestHalves::Double(a,b)=>(a,Some(b)),
+                ChestHalves::Single(a)=>(a,None)
+            }
+        }else{(pos,None)};
+        Some(BlockInventory{world,block,first,second,slots})
+    }
+
+    fn container_item(&mut self,inventory:BlockInventory,slot:usize,unpack:bool)->Option<Item>{
+        let (level,pos,index)=self.plugin_container_slot(inventory,slot,unpack)?;
+        Item::from_stack(level.container_items(pos)?.get(index)?.as_ref()?)
+    }
+
+    fn set_container_item(&mut self,inventory:BlockInventory,slot:usize,item:&Item)->bool{
+        let stack=item.stack();
+        if !item.is_empty()&&stack.is_none(){return false;}
+        let Some((level,pos,index))=self.plugin_container_slot(inventory,slot,true)else{return false;};
+        level.set_container_item(pos,index,stack);
+        level.send_block_updated(pos);
+        true
+    }
+
+    fn clear_container(&mut self,index:usize,pos:[i32;3])->bool{
+        let Some(level)=self.plugin_level_at(index,pos) else{return false;};
+        let Some(items)=level.container_items_mut(pos) else{return false;};
+        items.fill(None);
+        if let Some(container)=level.block_entity_mut(pos).and_then(|entity|entity.container_mut()) {
+            container.loot=None;
+        }
+        level.block_entity_changed(pos);
+        level.send_block_updated(pos);
+        true
+    }
+
+    fn block_spec(&self,kind:&str)->Option<calcite_plugins::BlockSpec>{
+        use calcite_data::PushReaction;
+        use calcite_worldgen::feature::traits::{ignite_odds,ignited_by_lava};
+        let block=Block::from_name(kind)?;
+        let state=block.default_state();
+        Some(calcite_plugins::BlockSpec{
+            properties:block.properties().map(|p|(p.name(),p.values())).collect(),
+            hardness:block.destroy_time(),
+            resistance:block.explosion_resistance(),
+            friction:state.friction(),
+            full_cube:state.is_collision_shape_full_block(),
+            air:state.is_air(),
+            liquid:state.is_liquid(),
+            opaque:state.is_solid_render(),
+            signal:state.is_signal_source(),
+            solid:state.is_solid(),
+            light:state.light().emission(),
+            break_on_push:block.push_reaction()==PushReaction::Popped,
+            immovable:block.push_reaction()==PushReaction::Immoveable,
+            random_ticks:state.is_randomly_ticking(),
+            blocks_motion:state.blocks_motion_in_heightmap()&&!state.is_liquid(),
+            burnable:ignite_odds(block)>0,
+            flammable:ignited_by_lava(block),
+            requires_tool:block.requires_correct_tool(),
+            replaceable:block.is_replaceable(),
+            block_entity:state.has_block_entity(),
+        })
+    }
+
+    fn resolve_block(&self,definition:&str)->Option<calcite_plugins::BlockState>{
+        if let Some(block)=Block::from_name(definition){return Some(describe_block(block.default_state()));}
+        if definition.contains('{')||definition.len()>4096{return None;}
+        let mut reader=calcite_brigadier::StringReader::new(definition);
+        let input=super::super::commands::parse_block_input(&mut reader).ok()?;
+        reader.remaining().is_empty().then(||describe_block(input.state))
+    }
+
+    fn clip_blocks(&self,index:usize,from:[f64;3],to:[f64;3],block:calcite_plugins::ClipBlock,fluid:calcite_plugins::ClipFluid,position:Option<[i32;3]>)->Option<calcite_plugins::BlockHitResult>{
+        let level=self.shared.world.levels.get(index)?;
+        if let Some(pos)=position{
+            return calcite_physics::clip_block(level,&calcite_physics::ClipContext{from,to,block,fluid,collision:&calcite_physics::CollisionContext::empty()},pos);
+        }
+        let hit=level.clip_with(from,to,block,fluid);
+        (!hit.miss).then_some(hit)
+    }
+
+    fn block_shape(&mut self,index:usize,pos:[i32;3],collision:bool)->Option<Vec<calcite_physics::Aabb>>{
+        let level=self.plugin_level_at(index,pos)?;
+        let block=level.block(pos);
+        let shape=if collision{
+            calcite_physics::block_collision_shape(block,&*level,pos)
+        }else{
+            calcite_physics::outline_shape(block,&*level,pos,&calcite_physics::CollisionContext::empty())
+        };
+        Some(if shape.is_empty(){Vec::new()}else if collision{shape.boxes().collect()}else{vec![shape.bounds()]})
+    }
+
+    fn block_loot(&mut self,world:usize,pos:[i32;3],tool:&Item,breaker:Option<u128>)->Option<Vec<Item>>{
+        use crate::world::drops::LootBreaker;
+        let params=breaker.and_then(|uuid| self.target_by_uuid(uuid)).and_then(|target|self.loot_facts(target))
+            .map(|this|calcite_loot::EntityParams{this,..Default::default()});
+        let source=params.as_ref().map_or(LootBreaker::Nobody,LootBreaker::Known);
+        let level=self.plugin_level_at(world,pos)?;
+        let state=level.block(pos);
+        let stack=tool.stack();
+        if !super::super::play::mining::correct_tool(state,stack.as_ref()){return Some(Vec::new());}
+        let tool=stack.unwrap_or_else(||calcite_items::ItemStack::new(0,0,Default::default()));
+        let tile=level.block_entity(pos).map(|v|v.loot());
+        let drops=level.block_loot(state,pos,&tool,source,tile.as_ref()).ok()?;
+        Some(drops.iter().filter_map(Item::from_stack).collect())
+    }
+
+    fn mining_experience(&mut self,world:usize,state:u16,tool:&Item)->Option<i32>{
+        let stack=tool.stack().unwrap_or_else(||calcite_items::ItemStack::new(0,0,Default::default()));
+        let rule=BlockState::from_id(state)?.block().after_break_rule();
+        Some(super::super::block_drops::mining_experience(self.shared.world.levels.get_mut(world)?,rule,&stack))
+    }
+
+    fn block(&mut self, index: usize, position: [i32; 3]) -> Option<calcite_plugins::BlockState> {
+        let level=self.plugin_level_at(index,position)?;
+        Some(describe_block(level.block(position)))
+    }
+
+    fn sign_editor(&mut self,index:usize,pos:[i32;3])->Option<u128>{
+        self.plugin_level_at(index,pos)?.sign(pos)?.editor
+    }
+
+    fn set_sign_editor(&mut self,index:usize,pos:[i32;3],editor:Option<u128>)->bool{
+        let Some(sign)=self.plugin_level_at(index,pos).and_then(|level|level.sign_mut(pos))else{return false;};
+        sign.editor=editor;
+        true
+    }
+
+    fn tile_data(&mut self,index:usize,pos:[i32;3],format:calcite_plugins::TileFormat)->Option<calcite_nbt::Compound>{
+        let entity=self.plugin_level_at(index,pos)?.block_entity(pos)?;
+        Some(match format{
+            calcite_plugins::TileFormat::Full=>entity.save_with_full_metadata(),
+            calcite_plugins::TileFormat::Components=>entity.save_without_metadata(),
+            calcite_plugins::TileFormat::Custom=>entity.save_custom_only(),
+        })
+    }
+
+    fn update_tile(&mut self,index:usize,pos:[i32;3],data:&calcite_nbt::Compound,custom:bool)->bool{
+        self.plugin_level_at(index,pos).is_some()&&self.apply_tile_data(index,pos,data,custom)
+    }
+
+    fn notify_block(&mut self,index:usize,pos:[i32;3],previous:u16,neighbors:bool,network:bool,validate:bool){
+        let Some(old)=BlockState::from_id(previous) else{return;};
+        let Some(level)=self.plugin_level_at(index,pos) else{return;};
+        let mut state=level.block(pos);
+        if validate {
+            let valid=level.update_from_neighbour_shapes_ticking(state,pos);
+            if valid!=state{
+                level.set_block(pos,valid,UPDATE_KNOWN_SHAPE);
+                state=level.block(pos);
+            }
+        }
+        if network {level.send_block_updated(pos);}
+        if neighbors {
+            level.update_neighbors_at(pos,old.block());
+            if state.has_analog_output_signal(){
+                level.update_neighbour_for_output_signal(pos,state.block());
+            }
+        }
+    }
+
+    fn set_block(&mut self, index: usize, position: [i32; 3], state:u16, physics: bool, nbt:Option<&[u8]>) -> bool {
+        let Some(state)=BlockState::from_id(state) else{return false};
+        let Some(level)=self.plugin_level_at(index,position) else{return false;};
+        let flags=if physics { UPDATE_ALL } else { UPDATE_CLIENTS | UPDATE_KNOWN_SHAPE };
+        if let Some(bytes)=nbt {
+            let Some(kind)=state.block_entity_type() else{return false;};
+            let Ok(tag)=calcite_nbt::read_named(bytes,&mut calcite_nbt::Accounter::default_quota()) else{return false;};
+            if let Some(id)=tag.get("id") && !matches!(id,calcite_nbt::Tag::String(name) if name==crate::world::block_entities::type_name(kind)){return false;}
+            let input=super::super::commands::BlockInput{state,properties:Vec::new(),nbt:Some(tag)};
+            return input.place(level,position,flags|UPDATE_KNOWN_SHAPE);
+        }
+        level.block(position) == state || level.set_block(position, state, flags)
+    }
+
+    fn send_block_change(&self,player:u128,location:Location,state:u16){
+        let Some(id)=self.player_by_uuid(player) else{return};
+        if self.player(id).is_none_or(|p|p.level_index()!=location.world){return;}
+        let pos=location.position.map(|v|v.floor() as i32);
+        if !self.shared.world.levels[location.world].is_in_world_bounds(pos){return;}
+        send(&self.peers[&id].commands,play::block_update(play::pack_position(pos),i32::from(state)));
+    }
+
+    fn highest_block(&mut self, index: usize, x: i32, z: i32) -> Option<i32> {
+        let level = self.shared.world.levels.get_mut(index)?;
+        if !valid_chunk(x >> 4, z >> 4) { return None; }
+        level.load_chunk((x >> 4, z >> 4));
+        Some(level.height(HeightmapKind::MotionBlocking, x, z) - 1)
+    }
+}

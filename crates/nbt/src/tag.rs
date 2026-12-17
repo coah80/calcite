@@ -1,4 +1,4 @@
-use calcite_java::{grown_capacity, hash_bucket, hash_map_order_in, string_hash};
+use calcite_java_core::hash::{grown_capacity, hash_bucket, hash_map_order_in, string_hash};
 
 const DEFAULT_CAPACITY: usize = 16;
 

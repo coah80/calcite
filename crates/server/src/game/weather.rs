@@ -25,6 +25,17 @@ fn step(level: f32, rising: bool) -> f32 {
     moved.java_clamp(0.0, 1.0)
 }
 
+pub(super) fn send_weather(commands:&crate::outbox::Outbox,world:&crate::world::World,level:usize,rain:Option<bool>,entering:bool){
+    let sky=&world.levels[level].weather;
+    let raining=rain.unwrap_or_else(||sky.is_raining());
+    if entering && !raining && rain.is_none(){return;}
+    let intensity=rain.map_or_else(||sky.rain_level(),|r|if r{1.0}else{0.0});
+    let thunder=if rain==Some(false){0.0}else{sky.thunder_level()};
+    send(commands,play::game_event(if raining{START_RAINING}else{STOP_RAINING},0.0));
+    send(commands,play::game_event(RAIN_LEVEL_CHANGE,intensity));
+    send(commands,play::game_event(THUNDER_LEVEL_CHANGE,thunder));
+}
+
 fn advance_timers(weather: &mut Weather, random: &mut LegacyRandom) {
     let mut clear_weather_time = weather.clear_weather_time();
     let mut thunder_time = weather.thunder_time();
@@ -89,6 +100,7 @@ impl Game {
             everyone.push(play::game_event(THUNDER_LEVEL_CHANGE, sky.thunder));
         }
         for (id, player) in self.in_game() {
+            if player.player_rain.is_some(){continue;}
             let local: &[Vec<u8>] = if player.level_index() == index { &in_level } else { &[] };
             for packet in local.iter().chain(&everyone) {
                 send(&self.peers[&id].commands, packet.clone());

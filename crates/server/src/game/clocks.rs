@@ -3,7 +3,8 @@ use calcite_data::{TimelineData, timelines};
 use calcite_protocol::play::{self, ClockUpdate};
 use calcite_world::{ClockState, Clocks};
 
-use super::Game;
+use super::{Game,send};
+use calcite_plugins::PlayerTime;
 use crate::world::World;
 
 fn clock_update(world: &World, id: usize, state: ClockState) -> ClockUpdate {
@@ -24,6 +25,19 @@ pub fn clock_updates(world: &World) -> Vec<ClockUpdate> {
         .enumerate()
         .map(|(id, state)| clock_update(world, id, *state))
         .collect()
+}
+
+pub(super) fn default_clock(world:&World,level:usize)->Option<usize>{
+    world.levels.get(level)?.dimension_type.default_clock.and_then(|key|world.clocks.id_of(key))
+}
+
+pub(super) fn adjust_clocks(world:&World,level:usize,time:PlayerTime,updates:&mut [ClockUpdate]){
+    if time==PlayerTime::default(){return;}
+    let Some(clock)=default_clock(world,level) else{return;};
+    if let Some(update)=updates.iter_mut().find(|c|c.id as usize==clock){
+        update.total_ticks=time.resolve(update.total_ticks);
+        if !time.relative{update.partial_tick=0.0;update.rate=0.0;}
+    }
 }
 
 struct TimeMarker {
@@ -78,6 +92,19 @@ pub(in crate::game) fn is_at_time_marker(clocks: &Clocks, clock: usize, marker_n
 }
 
 impl Game {
+    pub(super) fn broadcast_clocks(&self,updates:&[ClockUpdate]){
+        let world=&self.shared.world;
+        let ordinary=play::set_time(world.data.game_time,updates);
+        for (id,player) in self.in_game(){
+            let packet=if player.player_time==PlayerTime::default(){ordinary.clone()}else{
+                let mut adjusted=updates.to_vec();
+                adjust_clocks(world,player.level_index(),player.player_time,&mut adjusted);
+                play::set_time(world.data.game_time,&adjusted)
+            };
+            send(&self.peers[&id].commands,packet);
+        }
+    }
+
     pub(super) fn tick_clocks(&mut self) {
         if self.shared.world.rules.boolean(ADVANCE_TIME) {
             self.shared.world.clocks.tick();
@@ -92,8 +119,7 @@ impl Game {
             level.note_hazard(world.difficulty, &world.clocks);
         }
         let update = clock_update(world, id, world.clocks.state(id));
-        let packet = play::set_time(world.data.game_time, &[update]);
-        self.broadcast(&packet);
+        self.broadcast_clocks(&[update]);
     }
 
     pub(super) fn move_to_time_marker(&mut self, clock: usize, marker_name: &str) -> MoveResult {

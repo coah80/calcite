@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 calcite-brigadier.workspace = true
-calcite-java.workspace = true
+calcite-java-core.workspace = true
 calcite-nbt.workspace = true
 
 [lints]

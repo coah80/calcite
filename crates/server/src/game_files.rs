@@ -19,6 +19,7 @@ pub fn load(files: &Files) -> Result<(), String> {
             calcite_gamefiles::download(&http::agent(CONNECT_TIMEOUT, DOWNLOAD_TIMEOUT), &jar)?
         }
     };
-    calcite_data::install_game_files(calcite_gamefiles::read(file, bytes)?);
+    let plugins=calcite_plugins::has_plugins(Path::new("plugins"));
+    calcite_data::install_game_files(calcite_gamefiles::indexed(file,bytes,plugins)?);
     Ok(())
 }

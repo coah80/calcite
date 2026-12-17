@@ -1,0 +1,286 @@
+use std::env;
+use std::fs;
+use std::io::{self, BufRead, BufReader, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use calcite_gamefiles::game_jar;
+
+pub(super) struct BenchDirectory(pub(super) PathBuf);
+
+impl BenchDirectory {
+    pub(super) fn temporary()->io::Result<Self>{
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let root = env::temp_dir().join(format!("calcite-plugins-{}-{stamp}", std::process::id()));
+        fs::create_dir(&root)?;
+        Ok(Self(root))
+    }
+
+    fn create(plugins: &[PathBuf],extras:&[(PathBuf,&str)],setup:&[&str], port: u16) -> io::Result<Self> {
+        let world=Self::temporary()?;
+        let target = world.0.join("plugins");
+        fs::create_dir(&target)?;
+        for plugin in plugins {
+            let name = plugin.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+            fs::copy(plugin,target.join(name))?;
+        }
+        for (source,relative) in extras {
+            let file=target.join(relative);
+            fs::create_dir_all(file.parent().expect("plugin data directory"))?;
+            fs::copy(source,file)?;
+        }
+        super::setup::prepare(&target,setup)?;
+        match env::var_os("CALCITE_BENCH_NETWORK"){
+            Some(policy)=>{fs::copy(policy,target.join("network.yml"))?;}
+            None=>fs::write(target.join("network.yml"),"{}")?,
+        }
+        let jar=game_jar(Path::new(""));
+        let bundle = Path::new(".vanilla").join(calcite_data::VERSION_NAME).join("bundle/META-INF").join(&jar);
+        if let Some(cached) = [&jar, &bundle].into_iter().find(|file| file.is_file()) {
+            let file = world.0.join(&jar);
+            fs::create_dir_all(file.parent().expect("version directory"))?;
+            fs::copy(cached, file)?;
+        }
+        fs::write(world.0.join("eula.txt"), "eula=true\n")?;
+        let settings = format!("server-ip=127.0.0.1\nserver-port={port}
+online-mode=false
+white-list=false
+enforce-secure-profile=false
+level-type=minecraft:flat
+generator-settings={{\"layers\":[{{\"block\":\"minecraft:bedrock\",\"height\":1}},{{\"block\":\"minecraft:dirt\",\"height\":2}},{{\"block\":\"minecraft:grass_block\",\"height\":1}}],\"biome\":\"minecraft:plains\"}}
+generate-structures=false
+level-seed=1
+pause-when-empty-seconds=0
+view-distance=2
+simulation-distance=2
+spawn-protection=0
+function-permission-level=3
+");
+        fs::write(world.0.join("server.properties"), settings)?;
+        Ok(world)
+    }
+}
+
+impl Drop for BenchDirectory {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.0) {
+            eprintln!("Could not clean up {} ({error})", self.0.display());
+        }
+    }
+}
+
+pub struct Server {
+    pub address: SocketAddr,
+    count: usize,
+    enabled: usize,
+    failures: Vec<String>,
+    warnings: Vec<String>,
+    child: Child,
+    readers: Vec<thread::JoinHandle<()>>,
+    output: Receiver<String>,
+    messages: Vec<String>,
+    world: Rc<BenchDirectory>,
+}
+
+fn forward(pipe: impl io::Read + Send + 'static, sender: mpsc::SyncSender<String>) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+            if sender.send(line).is_err() { break; }
+        }
+    })
+}
+
+impl Server {
+    pub fn start(plugins: &[PathBuf],extras:&[(PathBuf,&str)],setup:&[&str]) -> Result<Self, String> {
+        let address = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).and_then(|s| s.local_addr())
+            .map_err(|e| e.to_string())?;
+        let world = BenchDirectory::create(plugins,extras,setup, address.port()).map_err(|e| e.to_string())?;
+        Self::boot(Rc::new(world), plugins.len(), address)
+    }
+
+    pub fn restart(&mut self) -> Result<(), String> {
+        self.stop()?;
+        self.validate()?;
+        *self = Self::boot(Rc::clone(&self.world), self.count, self.address)?;
+        Ok(())
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.enabled != self.count || !self.failures.is_empty() || !self.warnings.is_empty() {
+            let first = self.failures.first().or_else(||self.warnings.first()).map(|s| format!(" ({s})")).unwrap_or_default();
+            return Err(format!("{} of {} enabled, {} server errors{first}", self.enabled, self.count, self.failures.len()));
+        }
+        Ok(())
+    }
+
+    fn boot(world: Rc<BenchDirectory>, count: usize, address: SocketAddr) -> Result<Self, String> {
+        let executable = env::current_exe().map_err(|e| e.to_string())?
+            .with_file_name(format!("calcite-server{}", env::consts::EXE_SUFFIX));
+        let mut child = Command::new(&executable).current_dir(&world.0).arg("nogui")
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+            .map_err(|e| format!("{} ({e})", executable.display()))?;
+        let (sender, output) = mpsc::sync_channel(1024);
+        let stdout = forward(child.stdout.take().expect("piped output"),sender.clone());
+        let stderr = forward(child.stderr.take().expect("piped errors"),sender);
+        let mut server = Server {
+            address, count, enabled: 0, failures: Vec::new(),warnings:Vec::new(), child, readers: vec![stdout,stderr], output, messages: Vec::new(), world,
+        };
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(300) {
+            match server.output.recv_timeout(Duration::from_millis(250)) {
+                Ok(line) => {
+                    let ready = line.contains("]: Done (");
+                    server.record(line);
+                    if ready {
+                        println!("Ready in {:.2}s, {} of {count} enabled", start.elapsed().as_secs_f64(), server.enabled);
+                        static TRANSLATIONS:std::sync::OnceLock<()>=std::sync::OnceLock::new();
+                        if TRANSLATIONS.get().is_none(){
+                            let (file,bytes)=calcite_gamefiles::cached(&game_jar(&server.world.0)).ok_or("server has no verified game data")?;
+                            calcite_data::install_game_files(calcite_gamefiles::read(file,bytes)?);
+                            let _=TRANSLATIONS.set(());
+                        }
+                        return Ok(server);
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return Err("server stopped before startup completed".into()),
+            }
+        }
+        Err("server startup timed out".into())
+    }
+
+    fn record(&mut self, line: String) {
+        if line.contains("]: Enabled ") {
+            self.enabled += 1;
+        }
+        if line.contains("/ERROR]") || line.contains("panicked at") || line.contains("fatal runtime error") {
+            self.failures.push(line.clone());
+        }
+        if line.contains(" is not supported.") || line.contains("Unknown server version (") || line.contains("Unsupported Minecraft version") || line.contains("seems to be broken with your Spigot version") {
+            self.warnings.push(line.clone());
+        }
+        if line.contains("/ERROR]") || line.contains("]: Enabled ") || line.contains("System chat:")
+            || line.contains("joined the game") || line.contains("left the game") || line.contains("]: [")
+            || env::var_os("CALCITE_BENCH_VERBOSE").is_some()
+        {
+            println!("{line}");
+        }
+        self.messages.push(line);
+    }
+
+    pub fn wait(&mut self, timeout: Duration) -> Result<(), String> {
+        match self.output.recv_timeout(timeout) {
+            Ok(line) => self.record(line),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Err("server closed unexpectedly".into()),
+        }
+        Ok(())
+    }
+
+    pub fn with_connection<T:Send>(&mut self,connect:impl FnOnce(std::net::SocketAddr)->Result<T,String>+Send)->Result<T,String>{
+        let address=self.address;
+        thread::scope(|scope|{
+            let connection=scope.spawn(move||connect(address));
+            while !connection.is_finished(){
+                self.wait(Duration::from_millis(10))?;
+            }
+            connection.join().map_err(|_|"client connection panicked")?
+        })
+    }
+
+    pub fn drain(&mut self) {
+        while let Ok(line) = self.output.try_recv() {
+            self.record(line);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.messages.clear();
+    }
+
+    pub fn has(&self, text: &str) -> bool {
+        self.messages.iter().any(|line| line.contains(text))
+    }
+
+    pub fn send(&mut self, command: &str) -> Result<(), String> {
+        let console = self.child.stdin.as_mut().ok_or("server stdin closed")?;
+        writeln!(console, "{command}").and_then(|_| console.flush()).map_err(|e| e.to_string())
+    }
+
+    pub fn assert_file(&self,input:&str)->Result<(),String>{
+        let (file,content)=input.split_once(' ').ok_or("expected a plugin data path and text")?;
+        let root=self.world.0.join("plugins").canonicalize().map_err(|e|e.to_string())?;
+        let path=root.join(file).canonicalize().map_err(|e|e.to_string())?;
+        if !path.starts_with(root)||!path.is_file()||fs::metadata(&path).map_err(|e|e.to_string())?.len()>1<<20{return Err("expected a small file under plugins/".into());}
+        if !fs::read_to_string(path).map_err(|e|e.to_string())?.contains(content){return Err(format!("{file} is missing {content:?}"));}
+        Ok(())
+    }
+
+    pub fn assert_chunks(&self, request: &str) -> Result<(), String> {
+        let mut args = request.split_whitespace();
+        let key = args.next().ok_or("expected dimension key")?;
+        if !key.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c,b'_' | b'-' | b':')) {
+            return Err(format!("invalid dimension {key}"));
+        }
+        let mut coordinate = || args.next().ok_or("expected chunk coordinate")?.parse::<i32>().map_err(|_| "invalid chunk coordinate");
+        let (x0,z0,x1,z1) = (coordinate()?,coordinate()?,coordinate()?,coordinate()?);
+        if x0 > x1 || z0 > z1 || x1.abs_diff(x0) > 255 || z1.abs_diff(z0) > 255 { return Err("invalid chunk range".into()); }
+        let dir = calcite_world::dimension_folder(&self.world.0.join("world"),key).join("region");
+        let mut storage = calcite_world::ChunkStorage::new(dir);
+        let mut count = 0;
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                let chunk = storage.read(x,z)?.ok_or_else(|| format!("{key} chunk {x},{z} was never saved"))?;
+                let status = chunk.string("status").or_else(|| chunk.string("Status"));
+                if status != Some("minecraft:full") {
+                    return Err(format!("{key} chunk {x},{z} only reached {status:?}"));
+                }
+                count += 1;
+            }
+        }
+        println!("Verified {count} saved chunks at full status in {key}");
+        Ok(())
+    }
+
+    pub fn memory(&self) {
+        if let Ok(status) = fs::read_to_string(format!("/proc/{}/status", self.child.id())) {
+            for line in status.lines().filter(|s| s.starts_with("VmRSS:") || s.starts_with("VmHWM:")) {
+                println!("{line}");
+            }
+        }
+    }
+
+    pub fn stop(&mut self) -> Result<(), String> {
+        self.send("stop")?;
+        let deadline = Instant::now() + Duration::from_secs(45);
+        while Instant::now() < deadline {
+            if let Some(status) = self.child.try_wait().map_err(|e| e.to_string())? {
+                while let Ok(line) = self.output.recv() {
+                    self.record(line);
+                }
+                for reader in self.readers.drain(..) {
+                    reader.join().map_err(|_|"log reader panicked")?;
+                }
+                return if status.success() { Ok(()) } else { Err(format!("server ended with {status}")) };
+            }
+            if let Ok(line) = self.output.recv_timeout(Duration::from_millis(100)) {
+                self.record(line);
+            }
+        }
+        Err("server shutdown timed out".into())
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}

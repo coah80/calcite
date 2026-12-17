@@ -59,6 +59,18 @@ impl Food {
         self.tick_timer
     }
 
+    pub(super) fn set_level(&mut self, level:i32){
+        self.level=level.clamp(0,MAX_FOOD);
+    }
+
+    pub(super) fn set_saturation(&mut self,saturation:f32){
+        self.saturation=saturation;
+    }
+
+    pub(super) fn set_exhaustion(&mut self,exhaustion:f32){
+        self.exhaustion=exhaustion.min(MAX_EXHAUSTION);
+    }
+
     pub fn add_exhaustion(&mut self, amount: f32) {
         self.exhaustion = (self.exhaustion + amount).min(MAX_EXHAUSTION);
     }

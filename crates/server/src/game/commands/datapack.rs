@@ -3,7 +3,7 @@ use std::io;
 
 use calcite_brigadier::Suggestions;
 use calcite_java::gson::{self, Json, Style};
-use calcite_nbt::Tag;
+use calcite_nbt::{Tag,text::component_json};
 
 use super::super::Game;
 use super::super::component::encode;
@@ -24,11 +24,6 @@ const JSON_STYLE: Style = Style {
     pretty: true,
     html_safe: false,
 };
-const COMPONENT_FIELDS: [&str; 30] = [
-    "text", "translate", "fallback", "with", "keybind", "score", "name", "objective", "selector", "nbt", "interpret",
-    "plain", "separator", "entity", "storage", "atlas", "sprite", "extra", "color", "shadow_color", "bold", "italic",
-    "underlined", "strikethrough", "obfuscated", "click_event", "hover_event", "insertion", "font", "action",
-];
 
 pub const EXECUTORS: &[(&str, Executor)] = &[
     ("datapack enable name", enable_default),
@@ -277,19 +272,3 @@ fn pack_section(description: &Tag) -> Json {
     ])
 }
 
-fn component_json(tag: &Tag) -> Json {
-    match tag {
-        Tag::Byte(value) => Json::Bool(*value != 0),
-        Tag::Short(value) => Json::Int(i64::from(*value)),
-        Tag::Int(value) => Json::Int(i64::from(*value)),
-        Tag::Long(value) => Json::Int(*value),
-        Tag::String(text) => Json::Text(text.clone()),
-        Tag::List(items) => Json::Array(items.iter().map(component_json).collect()),
-        Tag::Compound(compound) => {
-            let mut fields: Vec<(String, Json)> = compound.iter().map(|(key, value)| (key.to_owned(), component_json(value))).collect();
-            fields.sort_by_key(|(key, _)| COMPONENT_FIELDS.iter().position(|known| known == key).unwrap_or(COMPONENT_FIELDS.len()));
-            Json::Object(fields)
-        }
-        other => Json::Text(other.to_string()),
-    }
-}

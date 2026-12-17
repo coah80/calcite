@@ -11,7 +11,6 @@ use calcite_random::RandomSource;
 use super::PlayListener;
 use super::combat::{Arena, DamageSource};
 use super::effects::EffectInstance;
-use super::entity_data::MAX_AIR;
 use super::sight::Signal;
 use crate::game::entities::Entities;
 use crate::game::entities::mob::dismounts_underwater;
@@ -76,8 +75,8 @@ impl PlayListener {
 
     fn refill_air(&mut self) {
         let air = self.entity_data.air();
-        if air < MAX_AIR {
-            self.entity_data.set_air((air + AIR_REFILL).min(MAX_AIR));
+        if air < self.max_air {
+            self.entity_data.set_air(air.saturating_add(AIR_REFILL).min(self.max_air));
         }
     }
 

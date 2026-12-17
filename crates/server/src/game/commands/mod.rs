@@ -4,10 +4,12 @@ pub(in crate::game) use experiment_rules::{enabled_features, set_features};
 pub(in crate::game) use give::{broadcast_inventory, play_pickup_sound};
 mod advancement;
 mod arguments;
-pub(in crate::game) use arguments::{CommandItems, GAME_MODES};
+pub(in crate::game) use arguments::{CommandItems, GAME_MODES, parse_entity, parse_item, parse_item_predicate, create_stack};
 mod attribute;
+pub(in crate::game) use attribute::{attributes_mut, attributes_of};
 mod bans;
 mod blocks;
+pub(super) use blocks::{BlockInput, parse_block_input, parse_block_predicate};
 mod bossbar;
 mod bounds;
 mod chain;
@@ -62,6 +64,7 @@ mod random;
 mod recipe;
 mod reload;
 mod ride;
+pub(in crate::game) use ride::{leave_vehicle, vehicle_of};
 mod rotate;
 mod schedule;
 mod scoreboard;
@@ -115,9 +118,11 @@ pub(in crate::game) use fetch_profile::{fetched_profile_report, profile_tag};
 pub(in crate::game) use execution::{Reentrant, Tracer};
 pub(in crate::game) use message::{CommandError, Message, failure, failure_at};
 pub use source::{CommandSource, FUNCTION_LEVEL, Source, Sources};
+pub(super) use source::Origin;
 pub(in crate::game) use validation::validate_deferred;
 pub(in crate::game) use messaging::Delivery;
 pub(in crate::game) use target::{Target, View};
+pub(in crate::game) use teleport::perform as perform_teleport;
 
 const CONTEXT_AMOUNT: usize = 10;
 const ELLIPSIS: &str = "...";
@@ -462,16 +467,30 @@ pub fn parse_line(command: &str, compilation: &Source) -> Result<Chain, CommandE
 }
 
 impl Game {
+    fn command_reader<'a>(&self, command: &'a str, start: usize) -> StringReader<'a> {
+        let mut reader = StringReader::new(command);
+        let namespaced = self.plugins.is_some() && command[start..].starts_with("minecraft:");
+        reader.set_cursor(if namespaced { start + "minecraft:".len() } else { start });
+        reader
+    }
+
+    fn parse_live_command<'a>(&self, source: Source, command: &'a str) -> Parse<'a> {
+        calcite_brigadier::parse::<Vanilla>(&COMMANDS.tree, self.command_reader(command, 0), source)
+    }
+
     pub(in crate::game) fn perform_prefixed_command(&mut self, source: Source, command: &str) {
         self.perform_command(source, trim_slash(command));
     }
 
     pub(in crate::game) fn perform_command(&mut self, source: Source, command: &str) {
-        self.perform_parsed(parse_command(source, command), command);
+        self.perform_parsed(self.parse_live_command(source, command), command);
     }
 
     pub(in crate::game) fn perform_parsed(&mut self, parse: Parse, command: &str) {
         let source = Rc::clone(&parse.context.source);
+        if self.plugin_command(source.origin, command) {
+            return;
+        }
         match finish_parsing(&parse, command) {
             Ok(chain) => {
                 self.place_players();

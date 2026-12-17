@@ -154,7 +154,26 @@ impl Game {
         match task {
             Chained::Chat(message) => {
                 if let Some(name) = self.player(id).map(|player| player.display_name(&self.scoreboard)) {
-                    self.broadcast_chat_message(&message.filter(mask), &ChatTypeBinding::bind(CHAT, name), Some(id));
+                    let change = self.with_plugins(|plugins, game| plugins.chat(game, calcite_plugins::ChatInput {
+                        sender: message.sender,
+                        display: &name,
+                        content: &message.content,
+                        timestamp: message.timestamp,
+                        salt: message.salt,
+                        signature: message.signature.as_deref().map(|s| s.as_slice()),
+                    }));
+                    let binding = ChatTypeBinding::bind(CHAT, name);
+                    let mut message = message.filter(mask);
+                    match change {
+                        calcite_plugins::Change::Keep => self.broadcast_chat_message(&message, &binding, Some(id)),
+                        calcite_plugins::Change::Cancel => {}
+                        calcite_plugins::Change::Replace(mut output) => {
+                            if let Some(text) = output.body.take() {
+                                message = message.with_unsigned_content(super::plugins::component(&text));
+                            }
+                            self.broadcast_custom(&message, &binding, Some(id), Some(&output));
+                        }
+                    }
                     self.detect_spam(id, Spam::Chat);
                 }
             }

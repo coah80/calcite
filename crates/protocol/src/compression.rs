@@ -1,5 +1,5 @@
 use flate2::{Decompress, FlushDecompress};
-use libdeflater::CompressionLvl;
+use calcite_archive::Deflater;
 
 use crate::reader::{DecodeError, Reader};
 use crate::writer::write_varint;
@@ -49,13 +49,13 @@ impl CompressionError {
 }
 
 pub struct Compressor {
-    compress: libdeflater::Compressor,
+    compress: Deflater,
 }
 
 impl Default for Compressor {
     fn default() -> Compressor {
         Compressor {
-            compress: libdeflater::Compressor::new(CompressionLvl::fastest()),
+            compress: Deflater::new(1),
         }
     }
 }
@@ -76,14 +76,8 @@ impl Compressor {
             return Ok(());
         }
         write_varint(out, packet.len() as i32);
-        let start = out.len();
-        out.resize(start + self.compress.zlib_compress_bound(packet.len()), 0);
-        let written = self
-            .compress
-            .zlib_compress(packet, &mut out[start..])
-            .expect("the bound always fits the compressed packet");
-        out.truncate(start + written);
-        Ok(())
+        self.compress.append(packet, out)
+            .map_err(|error| CompressionError::Corrupt(Some(error.to_string())))
     }
 }
 

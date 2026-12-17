@@ -3,9 +3,6 @@ use std::cell::Cell;
 use calcite_data::AttributeDefinition;
 use calcite_java::{JavaHash, OpenHashMap, identifier_hash};
 
-const ADD_VALUE: u8 = 0;
-const ADD_MULTIPLIED_BASE: u8 = 1;
-const ADD_MULTIPLIED_TOTAL: u8 = 2;
 const OPERATIONS: usize = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,12 +14,7 @@ impl JavaHash for ModifierKey {
     }
 }
 
-pub(super) struct Modifier {
-    pub(super) id: String,
-    pub(super) amount: f64,
-    pub(super) operation: u8,
-    pub(super) permanent: bool,
-}
+pub(super) use calcite_data::AttributeModifier as Modifier;
 
 #[repr(C)]
 pub(super) struct Instance {
@@ -105,18 +97,7 @@ impl Instance {
 
     fn computed(&self, definition: &AttributeDefinition) -> f64 {
         let amounts = |operation: u8| self.by_operation[usize::from(operation)].values().copied();
-        let mut base = self.base;
-        for amount in amounts(ADD_VALUE) {
-            base += amount;
-        }
-        let mut result = base;
-        for amount in amounts(ADD_MULTIPLIED_BASE) {
-            result += base * amount;
-        }
-        for amount in amounts(ADD_MULTIPLIED_TOTAL) {
-            result *= 1.0 + amount;
-        }
-        definition.sanitize(result)
+        definition.apply(self.base, amounts)
     }
 }
 
