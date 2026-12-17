@@ -1,4 +1,4 @@
-use super::{PROTOCOL, XUID};
+use super::{Protocol, XUID};
 use aes::cipher::{KeyIvInit, StreamCipher};
 use calcite_java_core::base64::{decode, encode};
 use calcite_protocol::write_varint;
@@ -44,7 +44,13 @@ fn sign(key: &SigningKey, public: &str, payload: Value, tamper: bool) -> Result<
     Ok(format!("{input}.{}", url(&bytes)))
 }
 
-pub fn login(secret: &SecretKey, name: &str, port: u16, tamper: bool) -> Result<Vec<u8>> {
+pub fn login(
+    secret: &SecretKey,
+    protocol: Protocol,
+    name: &str,
+    port: u16,
+    tamper: bool,
+) -> Result<Vec<u8>> {
     let key = SigningKey::from(secret);
     let public = encode(
         key.verifying_key()
@@ -74,7 +80,7 @@ pub fn login(secret: &SecretKey, name: &str, port: u16, tamper: bool) -> Result<
         &public,
         json!({
             "ClientRandomId":UUID as i64,"DeviceId":identity,"DeviceModel":"PC","DeviceOS":7,
-            "GameVersion":"1.26.50","LanguageCode":"en_US","CurrentInputMode":1,"DefaultInputMode":1,
+            "GameVersion":protocol.version(),"LanguageCode":"en_US","CurrentInputMode":1,"DefaultInputMode":1,
             "GuiScale":0,"UIProfile":0,"ServerAddress":format!("127.0.0.1:{port}"),
             "ThirdPartyName":name,"ThirdPartyNameOnly":false,"PlatformOnlineId":"","PlatformOfflineId":"",
             "SelfSignedId":identity,"SkinId":identity,"SkinImageWidth":64,"SkinImageHeight":64,
@@ -86,7 +92,7 @@ pub fn login(secret: &SecretKey, name: &str, port: u16, tamper: bool) -> Result<
         }),
         tamper,
     )?;
-    let mut body = PROTOCOL.to_be_bytes().to_vec();
+    let mut body = (protocol as i32).to_be_bytes().to_vec();
     write_varint(&mut body, (auth.len() + client.len() + 8) as i32);
     for part in [auth, client] {
         body.extend((part.len() as u32).to_le_bytes());
@@ -194,29 +200,38 @@ mod tests {
     fn self_signed_login_tampers_only_the_client_signature() {
         let key = generate().unwrap();
         let verifier = VerifyingKey::from(&key.public_key());
-        for tamper in [false, true] {
-            let packet = login(&key, "Test", 19132, tamper).unwrap();
-            let mut reader = calcite_protocol::Reader::new(&packet);
-            assert_eq!(reader.i32().unwrap(), PROTOCOL);
-            let mut payload = reader.byte_array(1 << 20).unwrap();
-            assert_eq!(reader.remaining(), 0);
-            let mut field = || {
-                let len = u32::from_le_bytes(payload.split_off(..4).unwrap().try_into().unwrap())
-                    as usize;
-                std::str::from_utf8(payload.split_off(..len).unwrap()).unwrap()
-            };
-            let auth: Value = serde_json::from_str(field()).unwrap();
-            assert_eq!(auth["AuthenticationType"], 2);
-            let certificate: Value =
-                serde_json::from_str(auth["Certificate"].as_str().unwrap()).unwrap();
-            let chain = certificate["chain"][0].as_str().unwrap();
-            assert!(verify(chain, &verifier));
-            let identity: Value =
-                serde_json::from_slice(&unurl(chain.split('.').nth(1).unwrap()).unwrap()).unwrap();
-            assert_eq!(identity["extraData"]["XUID"], XUID);
-            assert_eq!(identity["extraData"]["displayName"], "Test");
-            assert_eq!(verify(field(), &verifier), !tamper);
-            assert!(payload.is_empty());
+        for protocol in [Protocol::V2193, Protocol::V2259] {
+            for tamper in [false, true] {
+                let packet = login(&key, protocol, "Test", 19132, tamper).unwrap();
+                let mut reader = calcite_protocol::Reader::new(&packet);
+                assert_eq!(reader.i32().unwrap(), protocol as i32);
+                let mut payload = reader.byte_array(1 << 20).unwrap();
+                assert_eq!(reader.remaining(), 0);
+                let mut field = || {
+                    let len =
+                        u32::from_le_bytes(payload.split_off(..4).unwrap().try_into().unwrap())
+                            as usize;
+                    std::str::from_utf8(payload.split_off(..len).unwrap()).unwrap()
+                };
+                let auth: Value = serde_json::from_str(field()).unwrap();
+                assert_eq!(auth["AuthenticationType"], 2);
+                let certificate: Value =
+                    serde_json::from_str(auth["Certificate"].as_str().unwrap()).unwrap();
+                let chain = certificate["chain"][0].as_str().unwrap();
+                assert!(verify(chain, &verifier));
+                let identity: Value =
+                    serde_json::from_slice(&unurl(chain.split('.').nth(1).unwrap()).unwrap())
+                        .unwrap();
+                assert_eq!(identity["extraData"]["XUID"], XUID);
+                assert_eq!(identity["extraData"]["displayName"], "Test");
+                let client = field();
+                assert_eq!(verify(client, &verifier), !tamper);
+                let data: Value =
+                    serde_json::from_slice(&unurl(client.split('.').nth(1).unwrap()).unwrap())
+                        .unwrap();
+                assert_eq!(data["GameVersion"], protocol.version());
+                assert!(payload.is_empty());
+            }
         }
     }
 }

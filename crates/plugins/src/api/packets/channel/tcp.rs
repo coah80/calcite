@@ -2,7 +2,10 @@ use socket2::{Domain, Protocol, SockRef, Socket, Type};
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
 
 use super::{Data, Execution, Fault, PROMISE, Result, Value, closed, datagram};
 use crate::{Plugins, Server};
@@ -28,8 +31,54 @@ struct WriteRequest {
     promise: Value,
 }
 
+enum Stream {
+    Tcp(TcpStream),
+    Local(DuplexStream),
+}
+
+impl Stream {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Tcp(socket) => socket.read(bytes),
+            Self::Local(stream) => {
+                let mut buf = ReadBuf::new(bytes);
+                match Pin::new(stream).poll_read(&mut Context::from_waker(Waker::noop()), &mut buf)
+                {
+                    Poll::Ready(result) => result.map(|()| buf.filled().len()),
+                    Poll::Pending => Err(ErrorKind::WouldBlock.into()),
+                }
+            }
+        }
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Tcp(socket) => socket.write(bytes),
+            Self::Local(stream) => {
+                match Pin::new(stream).poll_write(&mut Context::from_waker(Waker::noop()), bytes) {
+                    Poll::Ready(result) => result,
+                    Poll::Pending => Err(ErrorKind::WouldBlock.into()),
+                }
+            }
+        }
+    }
+
+    fn shutdown(&mut self, how: Shutdown) -> io::Result<()> {
+        match self {
+            Self::Tcp(socket) => socket.shutdown(how),
+            Self::Local(_) if how == Shutdown::Read => Ok(()),
+            Self::Local(stream) => {
+                match Pin::new(stream).poll_shutdown(&mut Context::from_waker(Waker::noop())) {
+                    Poll::Ready(result) => result,
+                    Poll::Pending => Err(ErrorKind::WouldBlock.into()),
+                }
+            }
+        }
+    }
+}
+
 pub(super) struct Connection {
-    stream: TcpStream,
+    stream: Stream,
     connecting: Option<(Value, Option<Instant>)>,
     queue: VecDeque<WriteRequest>,
     flushed: usize,
@@ -93,22 +142,36 @@ impl Connection {
             return Err(e);
         }
         let deadline = (millis > 0).then(|| Instant::now() + Duration::from_millis(millis as u64));
-        Ok(Self {
-            stream: socket.into(),
-            connecting: Some((promise, deadline)),
+        Ok(Self::new(
+            Stream::Tcp(socket.into()),
+            Some((promise, deadline)),
+        ))
+    }
+
+    pub(super) fn local(stream: DuplexStream) -> Self {
+        Self::new(Stream::Local(stream), None)
+    }
+
+    fn new(stream: Stream, connecting: Option<(Value, Option<Instant>)>) -> Self {
+        Self {
+            stream,
+            connecting,
             queue: VecDeque::new(),
             flushed: 0,
             pending: 0,
             input_closed: false,
             output_closed: false,
-        })
+        }
     }
 
     fn connected(&self) -> io::Result<bool> {
-        if let Some(err) = self.stream.take_error()? {
+        let Stream::Tcp(socket) = &self.stream else {
+            return Ok(true);
+        };
+        if let Some(err) = socket.take_error()? {
             return Err(err);
         }
-        match self.stream.peer_addr() {
+        match socket.peer_addr() {
             Ok(_) => Ok(true),
             Err(err) if err.kind() == ErrorKind::NotConnected => {
                 if self
@@ -167,7 +230,7 @@ impl Connection {
 }
 
 impl Plugins {
-    pub(super) fn poll_tcp(&mut self, server: &mut dyn Server) {
+    pub(super) fn poll_streams(&mut self, server: &mut dyn Server) {
         let ids = self
             .bindings
             .channels
@@ -175,18 +238,18 @@ impl Plugins {
             .iter()
             .filter_map(|(&id, channel)| {
                 let t = channel.transport.as_ref()?;
-                t.tcp.as_ref().map(|_| (id, t.owner))
+                t.stream.as_ref().map(|_| (id, t.owner))
             })
             .collect::<Vec<_>>();
         for (id, owner) in ids {
             if !self.bindings.channels.active.contains_key(&id) {
                 continue;
             }
-            let result = self.attempt_once(Some(server), owner, "TCP channel", |exec| {
+            let result = self.attempt_once(Some(server), owner, "stream channel", |exec| {
                 exec.poll_stream(id)
             });
             if result.is_none() && self.bindings.channels.active.contains_key(&id) {
-                self.attempt_once(Some(server), owner, "TCP close", |exec| {
+                self.attempt_once(Some(server), owner, "stream close", |exec| {
                     exec.close_transport(id)
                 });
             }
@@ -195,7 +258,7 @@ impl Plugins {
 }
 
 impl Execution<'_> {
-    pub(super) fn tcp(&mut self, id: u128) -> Option<&mut Connection> {
+    pub(super) fn stream_connection(&mut self, id: u128) -> Option<&mut Connection> {
         self.vm
             .bindings
             .channels
@@ -203,14 +266,18 @@ impl Execution<'_> {
             .get_mut(&id)?
             .transport
             .as_mut()?
-            .tcp
+            .stream
             .as_mut()
     }
 
     pub(super) fn tcp_setting(&mut self, config: Value, name: &str) -> Result<Value> {
         let id = self.id(self.field(config, "channel"))?;
-        if let Some(tcp) = self.tcp(id) {
-            let socket = SockRef::from(&tcp.stream);
+        if let Some(Connection {
+            stream: Stream::Tcp(socket),
+            ..
+        }) = self.stream_connection(id)
+        {
+            let socket = SockRef::from(&*socket);
             match name {
                 "IP_TOS" => return Ok(Value::Int(socket.tos_v4()? as i32)),
                 "SO_KEEPALIVE" => return Ok(socket.keepalive()?.into()),
@@ -239,8 +306,12 @@ impl Execution<'_> {
             ));
         }
         let id = self.id(self.field(config, "channel"))?;
-        if let Some(tcp) = self.tcp(id) {
-            configure(&SockRef::from(&tcp.stream), name, value)?;
+        if let Some(Connection {
+            stream: Stream::Tcp(socket),
+            ..
+        }) = self.stream_connection(id)
+        {
+            configure(&SockRef::from(&*socket), name, value)?;
         }
         self.put(config, name, value)
     }
@@ -290,7 +361,7 @@ impl Execution<'_> {
                     .get_mut(&id)
                     .and_then(|c| c.transport.as_mut())
                     .ok_or_else(closed)?
-                    .tcp = Some(connection);
+                    .stream = Some(connection);
                 self.finish_connect(id)?;
             }
             Err(fault) => {
@@ -303,7 +374,7 @@ impl Execution<'_> {
     }
 
     fn finish_connect(&mut self, id: u128) -> Result<bool> {
-        let Some(tcp) = self.tcp(id) else {
+        let Some(tcp) = self.stream_connection(id) else {
             return Ok(false);
         };
         let Some((promise, _)) = tcp.connecting else {
@@ -324,31 +395,39 @@ impl Execution<'_> {
             }
             Ok(true) => {
                 tcp.connecting = None;
-                let local = tcp.stream.local_addr()?;
-                let remote = tcp.stream.peer_addr()?;
+                let Stream::Tcp(socket) = &tcp.stream else {
+                    return Err(closed());
+                };
+                let local = socket.local_addr()?;
+                let remote = socket.peer_addr()?;
                 let socket = self.vm.bindings.channels.channel(id)?.socket;
                 let local = self.socket_address(local)?;
                 let remote = self.socket_address(remote)?;
                 self.put(socket, "localAddress", local)?;
                 self.put(socket, "remoteAddress", remote)?;
                 self.complete_future(promise, Value::Null)?;
-                if self.tcp(id).is_some() {
+                if self.stream_connection(id).is_some() {
                     self.transport_event(id, "channelActive")?;
                 }
-                Ok(self.tcp(id).is_some())
+                Ok(self.stream_connection(id).is_some())
             }
         }
     }
 
-    pub(super) fn tcp_write(&mut self, id: u128, packet: Value, promise: Value) -> Result<()> {
+    pub(super) fn queue_stream_write(
+        &mut self,
+        id: u128,
+        packet: Value,
+        promise: Value,
+    ) -> Result<()> {
         let bytes = self.packet_contents(packet)?.to_vec();
         self.release_packet(packet)?;
-        let tcp = self.tcp(id).ok_or_else(closed)?;
+        let tcp = self.stream_connection(id).ok_or_else(closed)?;
         if tcp.output_closed {
             return Err(closed());
         }
         if bytes.len() + tcp.pending > crate::archive::MAX_ENTRY {
-            return Err(Fault::new("java/io/IOException", "TCP write queue full"));
+            return Err(Fault::new("java/io/IOException", "stream write queue full"));
         }
         tcp.pending += bytes.len();
         tcp.queue.push_back(WriteRequest {
@@ -359,11 +438,11 @@ impl Execution<'_> {
         Ok(())
     }
 
-    pub(super) fn flush_tcp(&mut self, id: u128, all: bool) -> Result<()> {
-        if all && let Some(tcp) = self.tcp(id) {
+    pub(super) fn flush_stream(&mut self, id: u128, all: bool) -> Result<()> {
+        if all && let Some(tcp) = self.stream_connection(id) {
             tcp.flushed = tcp.queue.len();
         }
-        while let Some(tcp) = self.tcp(id) {
+        while let Some(tcp) = self.stream_connection(id) {
             if tcp.connecting.is_some() {
                 break;
             }
@@ -385,14 +464,14 @@ impl Execution<'_> {
     }
 
     pub(super) fn fail_stream(&mut self, id: u128, cause: Value) -> Result<()> {
-        let Some(tcp) = self
+        let Some(mut tcp) = self
             .vm
             .bindings
             .channels
             .active
             .get_mut(&id)
             .and_then(|c| c.transport.as_mut())
-            .and_then(|t| t.tcp.take())
+            .and_then(|t| t.stream.take())
         else {
             return Ok(());
         };
@@ -412,7 +491,7 @@ impl Execution<'_> {
         let socket = self.vm.bindings.channels.channel(id)?.socket;
         let future = self.allocate(PROMISE, Data::Id(id))?;
         self.put(future, "channel", socket)?;
-        let tcp = self.tcp(id).ok_or_else(closed)?;
+        let tcp = self.stream_connection(id).ok_or_else(closed)?;
         let how = match method {
             "shutdownInput" => Shutdown::Read,
             "shutdownOutput" => Shutdown::Write,
@@ -434,7 +513,7 @@ impl Execution<'_> {
         if !self.finish_connect(id)? {
             return Ok(());
         }
-        self.flush_tcp(id, false)?;
+        self.flush_stream(id, false)?;
         let Some(channel) = self.vm.bindings.channels.active.get(&id) else {
             return Ok(());
         };
@@ -449,7 +528,7 @@ impl Execution<'_> {
             {
                 break;
             }
-            let Some(tcp) = self.tcp(id) else {
+            let Some(tcp) = self.stream_connection(id) else {
                 return Ok(());
             };
             if tcp.input_closed {
@@ -482,7 +561,7 @@ impl Execution<'_> {
         }
         if eof && self.vm.bindings.channels.active.contains_key(&id) {
             if self.field(config, "ALLOW_HALF_CLOSURE").truth()
-                && let Some(tcp) = self.tcp(id)
+                && let Some(tcp) = self.stream_connection(id)
             {
                 tcp.input_closed = true;
                 let event = self.named(INPUT_SHUTDOWN, "INSTANCE")?;
@@ -501,6 +580,39 @@ mod tests {
     use std::net::{Ipv4Addr, TcpListener};
 
     #[test]
+    fn local_stream_resumes_partial_writes_and_drains_before_eof() -> io::Result<()> {
+        let (client, server) = tokio::io::duplex(3);
+        let mut client = Connection::local(client);
+        let mut server = Stream::Local(server);
+        client.queue.push_back(WriteRequest {
+            bytes: vec![1, 2, 3, 4, 5],
+            offset: 0,
+            promise: Value::Int(1),
+        });
+        client.pending = 5;
+        let mut data = [0; 5];
+        assert_eq!(client.drain()?, None);
+        assert_eq!(
+            server.read(&mut data).unwrap_err().kind(),
+            ErrorKind::WouldBlock
+        );
+        client.flushed = 1;
+        assert_eq!(client.drain()?, None);
+        assert_eq!(client.pending, 2);
+        assert_eq!(server.read(&mut data)?, 3);
+        assert_eq!(client.drain()?, Some(Value::Int(1)));
+        assert_eq!(client.pending, 0);
+        client.stream.shutdown(Shutdown::Write)?;
+        assert_eq!(server.read(&mut data[3..])?, 2);
+        assert_eq!(data, [1, 2, 3, 4, 5]);
+        assert_eq!(server.read(&mut data)?, 0);
+        assert_eq!(server.write(&[6])?, 1);
+        assert_eq!(client.stream.read(&mut data)?, 1);
+        assert_eq!(data[0], 6);
+        Ok(())
+    }
+
+    #[test]
     fn nonblocking_write_respects_flush_boundary_and_shutdown() -> io::Result<()> {
         let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let mut client = Connection::open(
@@ -512,8 +624,11 @@ mod tests {
         let (mut peer, _) = server.accept()?;
         assert!(client.connected()?);
         client.connecting = None;
-        assert!(client.stream.nodelay()?);
-        assert!(SockRef::from(&client.stream).keepalive()?);
+        let Stream::Tcp(socket) = &client.stream else {
+            panic!("expected TCP")
+        };
+        assert!(socket.nodelay()?);
+        assert!(SockRef::from(socket).keepalive()?);
         for n in 1..=2 {
             client.queue.push_back(WriteRequest {
                 bytes: vec![n as u8; 8],

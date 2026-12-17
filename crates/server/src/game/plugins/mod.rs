@@ -209,6 +209,10 @@ impl Game {
 }
 
 impl Server for Game {
+    fn accept_local(&self, token: u128, remote: std::net::SocketAddr, stream: tokio::io::DuplexStream) -> std::io::Result<std::sync::Arc<calcite_plugins::PacketChannel>> {
+        self.shared.live.accept_local(token, remote, stream)
+    }
+
     fn save_players(&self){
         self.save_all_players();
     }

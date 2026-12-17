@@ -14,10 +14,22 @@ pub(in crate::api) const INTENTION: &str =
     "net/minecraft/network/protocol/handshake/ClientIntentionPacket";
 pub(in crate::api) const HELLO: &str =
     "net/minecraft/network/protocol/login/ServerboundHelloPacket";
+const SETUP: &str = "net/minecraft/network/protocol/login/ClientboundSetupCompressionPacket";
+const COMPRESSION: &str = "net/minecraft/network/protocol/login/ClientboundLoginCompressionPacket";
+const FINISHED: &str = "net/minecraft/network/protocol/login/ClientboundLoginFinishedPacket";
 const INTENT: &str = "net/minecraft/network/protocol/handshake/ClientIntent";
 
 pub(super) fn native(class: &str) -> bool {
-    matches!(class, INTENTION | HELLO | LISTENER)
+    matches!(
+        class,
+        INTENTION | HELLO | LISTENER | SETUP | COMPRESSION | FINISHED
+    )
+}
+
+pub(super) fn assignable(class: &str, target: &str) -> bool {
+    class == SETUP && target == COMPRESSION
+        || target == super::super::PACKET
+            && matches!(class, INTENTION | HELLO | SETUP | COMPRESSION | FINISHED)
 }
 
 fn invalid() -> Fault {
@@ -28,6 +40,71 @@ fn invalid() -> Fault {
 }
 
 impl Plugins {
+    fn login_handler(&self, endpoint: &PacketChannel) -> Option<usize> {
+        self.bindings
+            .channels
+            .active
+            .get(&endpoint.token)?
+            .packet_entries()
+            .find_map(|entry| entry.owner)
+    }
+
+    pub fn login_compression(
+        &mut self,
+        server: &mut dyn crate::Server,
+        endpoint: &PacketChannel,
+        threshold: i32,
+    ) -> Option<i32> {
+        let Some(owner) = self.login_handler(endpoint) else {
+            return Some(threshold);
+        };
+        self.attempt(Some(server), owner, "login compression", |exec| {
+            let packet = exec.new_object(SETUP)?;
+            exec.populate_initial(packet, &[Value::Int(threshold)])?;
+            let packet = exec.outbound_packet(endpoint.token, packet)?;
+            if packet == Value::Null {
+                return Ok(None);
+            }
+            Ok(Some(exec.field(packet, "compressionThreshold").int()?))
+        })
+        .flatten()
+    }
+
+    pub fn login_finished(
+        &mut self,
+        server: &mut dyn crate::Server,
+        endpoint: &PacketChannel,
+        profile: (u128, &str, &[crate::ProfileProperty]),
+        session: u128,
+        options: u8,
+    ) -> Option<Vec<u8>> {
+        let (id, name, properties) = profile;
+        let Some(owner) = self.login_handler(endpoint) else {
+            return login::login_finished(id, name, properties, session, options).ok();
+        };
+        self.attempt(Some(server), owner, "login finished", |exec| {
+            let profile = exec.make_game_profile(id, name.into(), properties.to_vec())?;
+            let uuid = exec.uuid(session)?;
+            let packet = exec.new_object(FINISHED)?;
+            exec.populate_initial(packet, &[profile, uuid, Value::Int(options.into())])?;
+            let packet = exec.outbound_packet(endpoint.token, packet)?;
+            if packet == Value::Null {
+                return Ok(None);
+            }
+            let profile = exec.field(packet, "gameProfile");
+            let bytes = login::login_finished(
+                exec.id(exec.field(profile, "id"))?,
+                exec.text(exec.field(profile, "name"))?,
+                &exec.profile_values(profile)?,
+                exec.id(exec.field(packet, "sessionId"))?,
+                exec.field(packet, "options").int()? as u8,
+            )
+            .map_err(|_| invalid())?;
+            Ok(Some(bytes))
+        })
+        .flatten()
+    }
+
     pub(in crate::api) fn pre_login_checked(&self, id: u128) -> bool {
         let channels = &self.bindings.channels;
         let Some(channel) = channels.active.get(&channels.token(id)) else {
@@ -62,10 +139,12 @@ impl Execution<'_> {
     }
 
     fn populate_initial(&mut self, packet: Value, args: &[Value]) -> Result<()> {
-        let names: &[&str] = if self.vm.heap.class(packet)? == INTENTION {
-            &["protocolVersion", "hostName", "port", "intention"]
-        } else {
-            &["name", "profileId"]
+        let names: &[&str] = match self.vm.heap.class(packet)? {
+            INTENTION => &["protocolVersion", "hostName", "port", "intention"],
+            SETUP | COMPRESSION => &["compressionThreshold"],
+            FINISHED => &["gameProfile", "sessionId", "options"],
+            HELLO => &["name", "profileId"],
+            _ => return Err(invalid()),
         };
         if names.len() != args.len() {
             return Err(invalid());
@@ -167,10 +246,17 @@ impl Execution<'_> {
                     self.populate_initial(this, args)?;
                     Value::Null
                 }
-                "protocolVersion" | "hostName" | "port" | "intention" | "name" | "profileId" => {
-                    self.field(this, m.name)
-                }
-                "isTerminal" => (m.class == INTENTION).into(),
+                "protocolVersion"
+                | "hostName"
+                | "port"
+                | "intention"
+                | "name"
+                | "profileId"
+                | "compressionThreshold"
+                | "gameProfile"
+                | "sessionId"
+                | "options" => self.field(this, m.name),
+                "isTerminal" => matches!(m.class, INTENTION | FINISHED).into(),
                 _ => return Ok(None),
             }));
         }

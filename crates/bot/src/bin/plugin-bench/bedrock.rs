@@ -6,7 +6,57 @@ use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use std::io::{Error, Read, Result, Write};
 use std::time::{Duration, Instant};
 
-const PROTOCOL: i32 = 2193;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Protocol {
+    V2193 = 2193,
+    V2259 = 2259,
+}
+
+impl Protocol {
+    pub fn selection(input: &str) -> Result<(Self, &str)> {
+        match input.split_once(' ') {
+            Some(("2259", rest)) => Ok((Self::V2259, rest)),
+            Some(("2193", rest)) => Ok((Self::V2193, rest)),
+            Some((prefix, _)) if prefix.parse::<u32>().is_ok() => {
+                Err(Error::other("unsupported Bedrock protocol"))
+            }
+            _ => Ok((Self::V2193, input)),
+        }
+    }
+
+    fn version(self) -> &'static str {
+        match self {
+            Self::V2193 => "1.26.50",
+            Self::V2259 => "1.26.70",
+        }
+    }
+
+    fn network_settings(self, input: &mut Reader<'_>) -> Result<usize> {
+        let fields = input.bytes(4).map_err(malformed)?;
+        if fields[2..] != [0, 0] {
+            return Err(Error::other("server did not negotiate DEFLATE"));
+        }
+        input.bool().map_err(malformed)?;
+        input.u8().map_err(malformed)?;
+        input.bytes(4).map_err(malformed)?;
+        if self == Self::V2259 {
+            input.u8().map_err(malformed)?;
+        }
+        complete(input)?;
+        Ok(u16::from_le_bytes([fields[0], fields[1]]) as usize)
+    }
+}
+
+fn complete(input: &Reader<'_>) -> Result<()> {
+    if input.remaining() != 0 {
+        return Err(Error::other(format!(
+            "{} unexpected Bedrock packet bytes",
+            input.remaining()
+        )));
+    }
+    Ok(())
+}
+
 const XUID: &str = "281474976710657";
 const MAX_BATCH: usize = 16 << 20;
 
@@ -23,7 +73,77 @@ fn text(input: &mut Reader<'_>) -> Result<String> {
     input.utf(32767).map_err(malformed)
 }
 
-fn message(input: &mut Reader<'_>) -> Result<String> {
+fn resource_packs(input: &mut Reader<'_>) -> Result<()> {
+    input.bytes(4 + 16).map_err(malformed)?;
+    text(input)?;
+    for _ in 0..input.length(1024).map_err(malformed)? {
+        input.bytes(16).map_err(malformed)?;
+        text(input)?;
+        input.bytes(8).map_err(malformed)?;
+        for _ in 0..3 {
+            text(input)?;
+        }
+        input.bytes(3).map_err(malformed)?;
+        text(input)?;
+    }
+    complete(input)
+}
+
+fn pack_stack(input: &mut Reader<'_>, protocol: Protocol) -> Result<()> {
+    input.bool().map_err(malformed)?;
+    for _ in 0..input.length(1024).map_err(malformed)? {
+        for _ in 0..3 {
+            text(input)?;
+        }
+    }
+    text(input)?;
+    let count = input.i32().map_err(malformed)?.swap_bytes();
+    if !(0..=1024).contains(&count) {
+        return Err(Error::other("invalid experiment count"));
+    }
+    for _ in 0..count {
+        text(input)?;
+        input.bool().map_err(malformed)?;
+    }
+    input.bool().map_err(malformed)?;
+    match protocol {
+        Protocol::V2193 => {
+            input.bool().map_err(malformed)?;
+        }
+        Protocol::V2259 => {
+            input.u8().map_err(malformed)?;
+        }
+    }
+    complete(input)
+}
+
+fn chat(input: &mut Reader<'_>) -> Result<String> {
+    for _ in 0..3 {
+        text(input)?;
+    }
+    let original = text(input)?;
+    let redacted = text(input)?;
+    text(input)?;
+    text(input)?;
+    if input.bool().map_err(malformed)? {
+        text(input)?;
+    }
+    if input.bool().map_err(malformed)? {
+        for _ in 0..4 {
+            if input.bool().map_err(malformed)? {
+                text(input)?;
+            }
+        }
+    }
+    complete(input)?;
+    Ok(if redacted.is_empty() {
+        original
+    } else {
+        redacted
+    })
+}
+
+fn message(input: &mut Reader<'_>, protocol: Protocol) -> Result<String> {
     input.bool().map_err(malformed)?;
     let layout = input.u8().map_err(malformed)?;
     input.u8().map_err(malformed)?;
@@ -36,6 +156,9 @@ fn message(input: &mut Reader<'_>) -> Result<String> {
             message.push(' ');
             message.push_str(&text(input)?);
         }
+        if protocol == Protocol::V2259 {
+            input.bool().map_err(malformed)?;
+        }
     } else if layout > 2 {
         return Err(Error::other("invalid text layout"));
     }
@@ -44,6 +167,7 @@ fn message(input: &mut Reader<'_>) -> Result<String> {
     if input.bool().map_err(malformed)? {
         text(input)?;
     }
+    complete(input)?;
     Ok(message)
 }
 
@@ -108,6 +232,7 @@ impl Batch {
 }
 
 pub struct Client {
+    protocol: Protocol,
     connection: Connection,
     batch: Batch,
     pub name: String,
@@ -122,8 +247,14 @@ impl Client {
         self.connection.send(&self.batch.encode(id, body)?)
     }
 
-    pub fn connect(port: u16, name: &str, rejection: Option<&str>) -> Result<Self> {
+    pub fn connect(
+        port: u16,
+        protocol: Protocol,
+        name: &str,
+        rejection: Option<&str>,
+    ) -> Result<Self> {
         let mut client = Self {
+            protocol,
             connection: Connection::connect(port)?,
             batch: Batch::default(),
             name: name.to_string(),
@@ -133,7 +264,7 @@ impl Client {
             initialized: false,
         };
         let key = crypto::generate()?;
-        client.packet(193, &PROTOCOL.to_be_bytes())?;
+        client.packet(193, &(protocol as i32).to_be_bytes())?;
         let deadline = Instant::now() + Duration::from_secs(90);
         let mut stage = "NetworkSettings";
         loop {
@@ -154,15 +285,16 @@ impl Client {
                 }
                 match id {
                     143 if stage == "NetworkSettings" => {
-                        let settings = input.bytes(4).map_err(malformed)?;
-                        if settings[2..] != [0, 0] {
-                            return Err(Error::other("server did not negotiate DEFLATE"));
-                        }
-                        client.batch.threshold =
-                            Some(u16::from_le_bytes([settings[0], settings[1]]) as usize);
+                        client.batch.threshold = Some(protocol.network_settings(&mut input)?);
                         client.packet(
                             1,
-                            &crypto::login(&key, name, port, rejection == Some("tamper"))?,
+                            &crypto::login(
+                                &key,
+                                protocol,
+                                name,
+                                port,
+                                rejection == Some("tamper"),
+                            )?,
                         )?;
                         if rejection.is_some() {
                             if batch.remaining() != 0 {
@@ -180,10 +312,12 @@ impl Client {
                         stage = "ResourcePacksInfo";
                     }
                     6 if stage == "ResourcePacksInfo" => {
+                        resource_packs(&mut input)?;
                         client.packs(2, "downloadingfinished")?;
                         stage = "ResourcePackStack";
                     }
                     7 if stage == "ResourcePackStack" => {
+                        pack_stack(&mut input, protocol)?;
                         client.packs(3, "resourcepackstackfinished")?;
                         stage = "StartGame";
                     }
@@ -199,8 +333,8 @@ impl Client {
             }
             if client.initialized && client.chunks > 0 {
                 println!(
-                    "{name} reached Play on {PROTOCOL}, {} chunks, PLAYER_SPAWN and SetLocalPlayerAsInitialized",
-                    client.chunks
+                    "{name} reached Play on {}, {} chunks, PLAYER_SPAWN and SetLocalPlayerAsInitialized",
+                    protocol as i32, client.chunks
                 );
                 return Ok(client);
             }
@@ -261,8 +395,13 @@ impl Client {
                 )));
             }
             9 => {
-                let line = message(input)?;
+                let line = message(input, self.protocol)?;
                 println!("{} Text {line}", self.name);
+                self.messages.push(line);
+            }
+            361 if self.protocol == Protocol::V2259 => {
+                let line = chat(input)?;
+                println!("{} Chat {line}", self.name);
                 self.messages.push(line);
             }
             58 if self.entity.is_some() => {
@@ -276,6 +415,9 @@ impl Client {
                 let blobs = input.length(MAX_BATCH / 8).map_err(malformed)?;
                 input.bytes(blobs * 8).map_err(malformed)?;
                 let payload = input.byte_array(MAX_BATCH).map_err(malformed)?;
+                if self.protocol == Protocol::V2259 {
+                    input.bool().map_err(malformed)?;
+                }
                 if input.remaining() != 0 || payload.is_empty() && blobs == 0 {
                     return Err(Error::other("invalid LevelChunk payload"));
                 }
@@ -345,6 +487,65 @@ fn disconnect(input: &mut Reader<'_>) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versioned_settings_and_translation_layouts() {
+        for protocol in [Protocol::V2193, Protocol::V2259] {
+            let mut settings = vec![0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+            let mut translated = vec![1, 2, 2];
+            string(&mut translated, "key");
+            translated.push(1);
+            string(&mut translated, "arg");
+            if protocol == Protocol::V2259 {
+                settings.push(0);
+                translated.push(1);
+            }
+            translated.extend([0, 0, 0]);
+            assert_eq!(
+                protocol
+                    .network_settings(&mut Reader::new(&settings))
+                    .unwrap(),
+                256
+            );
+            assert_eq!(
+                message(&mut Reader::new(&translated), protocol).unwrap(),
+                "key arg"
+            );
+            settings.pop();
+            translated.pop();
+            assert!(
+                protocol
+                    .network_settings(&mut Reader::new(&settings))
+                    .is_err()
+            );
+            assert!(message(&mut Reader::new(&translated), protocol).is_err());
+        }
+    }
+
+    #[test]
+    fn signed_chat_reads_optional_room_and_formatting() {
+        let mut packet = Vec::new();
+        for field in [
+            "key",
+            "sender",
+            "id",
+            "original",
+            "display",
+            "author",
+            "signature",
+        ] {
+            string(&mut packet, field);
+        }
+        packet.push(1);
+        string(&mut packet, "room");
+        packet.extend([1, 1]);
+        string(&mut packet, "prefix");
+        packet.extend([0, 0, 0]);
+        assert_eq!(chat(&mut Reader::new(&packet)).unwrap(), "display");
+        for end in 0..packet.len() {
+            assert!(chat(&mut Reader::new(&packet[..end])).is_err());
+        }
+    }
 
     #[test]
     fn encrypted_batches_span_compression_and_cipher_boundaries() {

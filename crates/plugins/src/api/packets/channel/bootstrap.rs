@@ -106,7 +106,8 @@ impl Execution<'_>{
         let handler=self.field(bootstrap,if child{"childHandler"}else{"handler"});
         if handler!=Value::Null{
             if self.is_instance(handler,INITIALIZER)?{
-                self.virtual_call(handler,"initChannel","(Lio/netty/channel/Channel;)V",&[socket])?;
+                let channel=self.field(pipeline,"channel");
+                self.virtual_call(handler,"initChannel","(Lio/netty/channel/Channel;)V",&[channel])?;
             }else{
                 self.virtual_call(pipeline,"addLast","(Ljava/lang/String;Lio/netty/channel/ChannelHandler;)Lio/netty/channel/ChannelPipeline;",&[Value::Null,handler])?;
             }
@@ -242,9 +243,7 @@ impl Execution<'_>{
             (CLIENT,"connect")=>self.connect_client(this,args)?,
             (LOCAL_SERVER|super::local::CHANNEL|tcp::NIO,"<init>")=>{
                 if let Some(&parent)=args.first(){self.put(this,"parent",parent)?;}
-                let pipeline=self.new_object(datagram::DEFAULT_PIPELINE)?;
-                self.transport_channel(this,pipeline)?;
-                self.object_mut(this)?.data=Data::Id(self.id(pipeline)?);
+                self.create_transport_pipeline(this)?;
                 Null
             }
             (CHANNEL|LOCAL_SERVER|super::local::CHANNEL|datagram::NIO|datagram::DATAGRAM|tcp::NIO|tcp::SOCKET,"parent")=>self.field(this,"parent"),

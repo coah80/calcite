@@ -144,6 +144,7 @@ pub struct ServerSettings<'a> {
 }
 
 pub trait Server: Combat + Attributes + Inventory + Worlds + Profiles + Players + scoreboard::Scoreboards + bossbars::BossBars {
+    fn accept_local(&self, token: u128, remote: std::net::SocketAddr, stream: tokio::io::DuplexStream) -> std::io::Result<std::sync::Arc<PacketChannel>>;
     fn next_entity_id(&mut self) -> i32;
     fn encode_entity_packet(&self, packet: EntityPacket) -> Option<Vec<u8>>;
     fn entity_packets(&mut self, viewer: u128, packets: Vec<EntityPacket>, bundle: bool) -> bool;

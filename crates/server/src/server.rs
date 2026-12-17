@@ -261,7 +261,9 @@ java.lang.IllegalArgumentException: {error}"));
         Err(error) => return crashed(config, &error, unstarted(&mut world)),
     };
     players.set_notifier(notifier.clone());
+    let (local_sender, local_connections) = tokio::sync::mpsc::channel(256);
     let live = Arc::new(LiveFlags {
+        local: Some(local_sender),
         channel_listeners: AtomicBool::new(false),
         replies_to_status: AtomicBool::new(properties.enable_status),
         accepts_transfers: AtomicBool::new(properties.accepts_transfers),
@@ -332,7 +334,6 @@ java.lang.IllegalArgumentException: {error}"));
             .then(|| properties.allowed_connection_ids.split(',').map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned).collect()),
         legacy_status: properties.enable_legacy_status,
         keys,
-        compression_threshold: crate::messages::requested_compression(properties.network_compression_threshold),
         services: Arc::clone(&services),
         log_ips: properties.log_ips,
         read_timeout: Duration::from_secs(config.network.read_timeout_seconds),
@@ -366,7 +367,7 @@ java.lang.IllegalArgumentException: {error}"));
     }
     drop(announce);
     let signalled = tokio::select! {
-        () = network::accept(listener, state) => None,
+        () = network::accept(listener, local_connections, state) => None,
         code = shutdown_requested() => Some(code),
         _ = game_finished => None,
     };

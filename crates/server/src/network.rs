@@ -10,19 +10,55 @@ use tokio::net::TcpListener;
 
 use crate::connection;
 use crate::log;
-use crate::messages::EventSender;
+use crate::messages::{EventSender, Link};
+use crate::outbox::Outbox;
 use crate::registry_sync::RegistrySync;
-use crate::session_keys::ServerKeys;
 use crate::services::Services;
+use crate::session_keys::ServerKeys;
 use crate::status::StatusBoard;
+use tokio::io::DuplexStream;
+use tokio::sync::mpsc;
+
+pub struct LocalConnection {
+    stream: DuplexStream,
+    address: SocketAddr,
+    link: Arc<Link>,
+    outbox: Outbox,
+}
 
 pub struct LiveFlags {
+    pub local: Option<mpsc::Sender<LocalConnection>>,
     pub channel_listeners: AtomicBool,
     pub replies_to_status: AtomicBool,
     pub accepts_transfers: AtomicBool,
 }
 
 impl LiveFlags {
+    pub fn accept_local(
+        &self,
+        token: u128,
+        address: SocketAddr,
+        stream: DuplexStream,
+    ) -> io::Result<Arc<calcite_plugins::PacketChannel>> {
+        let sender = self.local.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+        let outbox = Outbox::new();
+        let local = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let link = Arc::new(Link::new(token, local, address, outbox.clone()));
+        let endpoint = link.channel.clone();
+        sender
+            .try_send(LocalConnection {
+                stream,
+                address,
+                link,
+                outbox,
+            })
+            .map_err(|err| match err {
+                mpsc::error::TrySendError::Full(_) => io::ErrorKind::WouldBlock,
+                mpsc::error::TrySendError::Closed(_) => io::ErrorKind::ConnectionRefused,
+            })?;
+        Ok(endpoint)
+    }
+
     pub fn replies_to_status(&self) -> bool {
         self.replies_to_status.load(Ordering::Relaxed)
     }
@@ -40,7 +76,6 @@ pub struct NetworkState {
     pub allowed_connection_ids: Option<Vec<String>>,
     pub legacy_status: bool,
     pub keys: ServerKeys,
-    pub compression_threshold: Option<usize>,
     pub services: Arc<Services>,
     pub log_ips: bool,
     pub read_timeout: Duration,
@@ -63,22 +98,35 @@ impl NetworkState {
     }
 }
 
-pub async fn accept(listener: TcpListener, state: Arc<NetworkState>) {
+pub async fn accept(
+    listener: TcpListener,
+    mut local: mpsc::Receiver<LocalConnection>,
+    state: Arc<NetworkState>,
+) {
     let mut next_id = 0;
     loop {
-        match listener.accept().await {
-            Ok((stream, address)) => {
+        tokio::select! {
+            Some(client) = local.recv() => {
                 state.open.fetch_add(1, Ordering::Relaxed);
-                tokio::spawn(connection::run(
-                    stream,
-                    java_peer(address),
-                    next_id,
-                    Arc::clone(&state),
-                ));
-                next_id += 1;
+                tokio::spawn(connection::run(client.stream, client.link, client.outbox, client.address, next_id, state.clone()));
             }
-            Err(error) => log::warn(&format!("Failed to accept a connection: {error}")),
+            result = listener.accept() => {
+                let (stream, address) = match result {
+                    Ok(pair) => pair,
+                    Err(error) => {
+                        log::warn(&format!("Failed to accept a connection: {error}"));
+                        continue;
+                    }
+                };
+                let _ = stream.set_nodelay(true);
+                let address = java_peer(address);
+                let outbox = Outbox::new();
+                let link = Arc::new(Link::new(u128::from(next_id), stream.local_addr().unwrap_or(address), address, outbox.clone()));
+                state.open.fetch_add(1, Ordering::Relaxed);
+                tokio::spawn(connection::run(stream, link, outbox, address, next_id, state.clone()));
+            }
         }
+        next_id += 1;
     }
 }
 

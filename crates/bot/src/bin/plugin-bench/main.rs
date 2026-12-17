@@ -105,6 +105,7 @@ impl Bench {
             "bedrock-join"|"bedrock-reject"=>{
                 if self.client.is_some(){return Err("Bedrock client already connected".into());}
                 let port=self.raknet_port.ok_or("missing RakNet configuration")?;
+                let (protocol,input)=bedrock::Protocol::selection(input).map_err(|e|e.to_string())?;
                 let (name,mode)=input.split_once(' ').unwrap_or((input,""));
                 let rejection=match (actor,mode){
                     ("bedrock-join","")=>None,
@@ -112,7 +113,7 @@ impl Bench {
                     _=>return Err("invalid Bedrock login mode".into())
                 };
                 let mut client=self.server.connect_while(
-                    |_|bedrock::Client::connect(port,name,rejection).map_err(|e|e.to_string()),
+                    |_|bedrock::Client::connect(port,protocol,name,rejection).map_err(|e|e.to_string()),
                     ||self.players.values_mut().try_for_each(|player|player.poll(Duration::from_millis(1)))
                 )?;
                 if let Some(mode)=rejection{

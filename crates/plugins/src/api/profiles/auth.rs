@@ -53,8 +53,15 @@ impl Execution<'_> {
         if profile!=Value::Null {return Ok(profile);}
         let id=self.id(player)?;
         let name=self.server_mut()?.profile_name(id).ok_or_else(||Fault::invalid("profile unavailable"))?;
+        let properties=self.server_mut()?.profile_properties(id);
+        let profile=self.make_game_profile(id,name,properties)?;
+        self.put(player,"gameProfile",profile)?;
+        Ok(profile)
+    }
+
+    pub(in crate::api) fn make_game_profile(&mut self,id:u128,name:String,properties:Vec<ProfileProperty>)->Result<Value>{
         let values=self.allocate(PROPERTY_MAP,Data::Map(Vec::new()))?;
-        for property in self.server_mut()?.profile_properties(id) {
+        for property in properties {
             let item=self.property_value(PROPERTY,property)?;
             self.multi_add(values,self.field(item,"name"),item)?;
         }
@@ -65,7 +72,6 @@ impl Execution<'_> {
         self.put(profile,"id",uuid)?;
         self.put(profile,"name",name)?;
         self.put(profile,"properties",values)?;
-        self.put(player,"gameProfile",profile)?;
         Ok(profile)
     }
 

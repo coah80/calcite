@@ -42,7 +42,7 @@ impl Plugins{
             if self.attempt(Some(server),listener.owner,"channel initialization",|exec|{
                 let network=exec.make_channel(id,endpoint.clone())?;
                 let socket=exec.field(network,"channel");
-                exec.invoke(Member::new(LISTENER,"afterInitChannel","(Lio/netty/channel/Channel;)V"),Some(listener.handler),&[socket],false)
+                exec.notify_initializer(listener,socket)
             }).is_none(){return false;}
         }
         self.channel_event(server,id,"channelRegistered")&&self.channel_event(server,id,"channelActive")
@@ -50,6 +50,10 @@ impl Plugins{
 }
 
 impl Execution<'_>{
+    pub(super) fn notify_initializer(&mut self,listener:Listener,socket:Value)->Result<Value>{
+        self.invoke(Member::new(LISTENER,"afterInitChannel","(Lio/netty/channel/Channel;)V"),Some(listener.handler),&[socket],false)
+    }
+
     pub(super) fn initialize_listener_api(&mut self,m:Member<'_>,args:&[Value])->Result<Option<Value>>{
         if m.class!=HOLDER{return Ok(None);}
         if m.name=="getListeners"{

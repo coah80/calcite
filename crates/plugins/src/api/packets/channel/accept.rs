@@ -67,9 +67,16 @@ impl Execution<'_>{
             let name="ServerBootstrap$ServerBootstrapAcceptor#0";
             let context=self.handler_context(id,acceptor,name)?;
             channel.entries.push(Handler{name:name.into(),owner:None,object:acceptor,context,inbound:true,outbound:false});
-        }else if channel.endpoint.is_some()&&self.vm.bindings.channels.acceptor!=Value::Null{
+        }else if channel.endpoint.is_some(){
+            self.track_network(channel.network)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn track_network(&mut self,network:Value)->Result<()>{
+        if self.vm.bindings.channels.acceptor!=Value::Null{
             let connections=self.field(self.vm.bindings.channels.acceptor,"connections");
-            self.vm.heap.append_element(connections,channel.network)?;
+            self.vm.heap.append_element(connections,network)?;
         }
         Ok(())
     }

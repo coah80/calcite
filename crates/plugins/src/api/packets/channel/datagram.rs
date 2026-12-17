@@ -59,14 +59,14 @@ fn bind_socket<'a>(address:SocketAddr,options:impl Iterator<Item=(&'a str,Value)
 
 pub(super) struct Transport{
     pub(super) owner:usize,
-    pub(super) tcp:Option<super::tcp::Connection>,
+    pub(super) stream:Option<super::tcp::Connection>,
     pub(super) bound:Option<UdpSocket>,
 }
 
 impl Plugins{
     pub(in crate::api) fn poll_datagrams(&mut self,server:&mut dyn Server){
         self.expire_reads(server);
-        self.poll_tcp(server);
+        self.poll_streams(server);
         let ids=self.bindings.channels.active.iter().filter_map(|(&id,channel)|{
             let transport=channel.transport.as_ref()?;
             let config=self.heap.field(channel.socket,"config");
@@ -106,6 +106,26 @@ impl Plugins{
 }
 
 impl Execution<'_>{
+    pub(super) fn create_transport_pipeline(&mut self,socket:Value)->Result<()>{
+        let pipeline=if let Some(pipeline)=self.override_call(socket,"newChannelPipeline","()Lio/netty/channel/DefaultChannelPipeline;",&[])?{
+            let id=self.id(pipeline)?;
+            let channel=self.vm.bindings.channels.active.get_mut(&id).ok_or_else(closed)?;
+            channel.socket=socket;
+            let future=channel.close_future;
+            self.put(socket,"pipeline",pipeline)?;
+            self.put(socket,"closeFuture",future)?;
+            let facade=self.field(pipeline,"channel");
+            self.object_mut(facade)?.data=Data::Id(id);
+            pipeline
+        }else{
+            let pipeline=self.new_object(DEFAULT_PIPELINE)?;
+            self.transport_channel(socket,pipeline)?;
+            pipeline
+        };
+        self.object_mut(socket)?.data=Data::Id(self.id(pipeline)?);
+        Ok(())
+    }
+
     pub(super) fn transport_channel(&mut self,socket:Value,pipeline:Value)->Result<()>{
         let mut bytes=[0;16];
         getrandom::fill(&mut bytes).map_err(|e|Fault::invalid(e.to_string()))?;
@@ -114,7 +134,7 @@ impl Execution<'_>{
         self.object_mut(pipeline)?.data=Data::Id(id);
         if self.vm.heap.class(socket)?==NIO{self.object_mut(socket)?.data=Data::Id(id);}
         let close_future=self.channel_close_future(id,socket,pipeline)?;
-        let transport=Some(Transport{owner:self.principal,bound:None,tcp:None});
+        let transport=Some(Transport{owner:self.principal,bound:None,stream:None});
         let channel=Channel{network:Value::Null,socket,pipeline,entries:Vec::new(),endpoint:None,close_future,transport};
         self.vm.bindings.channels.active.insert(id,channel);
         Ok(())
@@ -136,9 +156,19 @@ impl Execution<'_>{
         result
     }
 
+    pub(super) fn detach_peer(&mut self,socket:Value)->Result<Value>{
+        let peer=self.field(socket,"peer");
+        if peer!=Value::Null{
+            self.put(socket,"peer",Value::Null)?;
+            self.put(peer,"peer",Value::Null)?;
+        }
+        Ok(peer)
+    }
+
     pub(super) fn close_transport(&mut self,id:u128)->Result<Value>{
         let channel=self.vm.bindings.channels.active.get_mut(&id).ok_or_else(closed)?;
         let future=channel.close_future;
+        if let Some(endpoint)=&channel.endpoint{endpoint.close();}
         let active=channel.transport.as_mut().and_then(|t|t.bound.take()).is_some();
         let socket=channel.socket;
         if self.field(socket,"closing").truth(){return Ok(future);}
@@ -146,15 +176,12 @@ impl Execution<'_>{
         let custom=self.field(socket,"outboundBuffer")!=Value::Null;
         if custom{self.override_call(socket,"doClose","()V",&[])?;}
         self.fail_stream(id,Value::Null)?;
-        let peer=self.field(socket,"peer");
-        if peer!=Value::Null{
-            self.put(socket,"peer",Value::Null)?;
-            self.put(peer,"peer",Value::Null)?;
-        }
+        let peer=self.detach_peer(socket)?;
         if active||custom||self.field(socket,"localAddress")!=Value::Null{self.transport_event(id,"channelInactive")?;}
         self.put(socket,"registered",false.into())?;
         self.transport_event(id,"channelUnregistered")?;
         self.complete_future(future,Value::Null)?;
+        self.vm.untrack_connection(id);
         self.destroy_pipeline(id)?;
         if peer!=Value::Null{
             let id=self.id(peer)?;

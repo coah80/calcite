@@ -28,6 +28,7 @@ const EVENT_LOOP:&str="io/netty/channel/EventLoop";
 const EXECUTOR:&str="io/netty/util/concurrent/EventExecutor";
 const INITIALIZER:&str="io/netty/channel/ChannelInitializer";
 const CHANNEL:&str="io/netty/channel/Channel";
+const CHANNEL_ID:&str="io/netty/channel/ChannelId";
 const PIPELINE:&str="io/netty/channel/ChannelPipeline";
 const HANDLER:&str="io/netty/channel/ChannelHandler";
 const CONTEXT:&str="io/netty/channel/ChannelHandlerContext";
@@ -45,12 +46,12 @@ const MAX_HANDLERS:usize=64;
 const WRITE:&str="(Lio/netty/channel/ChannelHandlerContext;Ljava/lang/Object;Lio/netty/channel/ChannelPromise;)V";
 
 pub(super) fn native(name:&str)->bool{
-    child::native(name)||datagram::native(name)||bootstrap::native(name)||login::native(name)||accept::native(name)||attributes::native(name)||future::native(name)||initialize::native(name)||codecs::native(name)||codecs::exception(name)||matches!(name,flow::FLOW|flow::READ|flow::WRITE|EVENT_LOOP|EXECUTOR|INITIALIZER|NETWORK|COMMON|CHANNEL|PIPELINE|HANDLER|CONTEXT|DUPLEX|INBOUND|OUTBOUND|ADAPTER|
+    child::native(name)||datagram::native(name)||bootstrap::native(name)||login::native(name)||accept::native(name)||attributes::native(name)||future::native(name)||initialize::native(name)||codecs::native(name)||codecs::exception(name)||matches!(name,flow::FLOW|flow::READ|flow::WRITE|EVENT_LOOP|EXECUTOR|INITIALIZER|NETWORK|COMMON|CHANNEL|CHANNEL_ID|PIPELINE|HANDLER|CONTEXT|DUPLEX|INBOUND|OUTBOUND|ADAPTER|
         SIMPLE|IN_ADAPTER|OUT_ADAPTER|PROMISE|FUTURE)
 }
 
 pub(super) fn assignable(class:&str,target:&str)->bool{
-    if class==child::ABSTRACT&&target==CHANNEL||datagram::assignable(class,target)||bootstrap::assignable(class,target)||codecs::assignable(class,target){return true;}
+    if login::assignable(class,target)||class==child::ABSTRACT&&target==CHANNEL||datagram::assignable(class,target)||bootstrap::assignable(class,target)||codecs::assignable(class,target){return true;}
     match target{
         EXECUTOR|"java/util/concurrent/Executor"|"java/util/concurrent/ExecutorService"|"java/util/concurrent/ScheduledExecutorService" if class==EVENT_LOOP=>true,
         IN_ADAPTER|ADAPTER|HANDLER|INBOUND if matches!(class,flow::READ|flow::FLOW)=>true,
@@ -138,7 +139,7 @@ impl Channels{
         roots.push(self.acceptor);
         roots.extend(self.listeners.iter().flat_map(|l|[l.key,l.handler]));
         for channel in self.active.values(){
-            if let Some(tcp)=channel.transport.as_ref().and_then(|t|t.tcp.as_ref()){roots.extend(tcp.roots());}
+            if let Some(tcp)=channel.transport.as_ref().and_then(|t|t.stream.as_ref()){roots.extend(tcp.roots());}
             roots.extend([channel.network,channel.socket,channel.pipeline,channel.close_future]);
             roots.extend(channel.entries.iter().flat_map(|item|[item.object,item.context]));
         }
@@ -201,7 +202,7 @@ impl Execution<'_>{
             self.put(future,"channel",socket)?;
             future
         }else{promise};
-        if immediate&&self.tcp(id).is_some(){
+        if immediate&&self.stream_connection(id).is_some(){
             let executor=self.field(self.field(socket,"group"),"loop");
             if executor!=Value::Null&&self.channel_loop!=executor&&self.active_worker().is_some_and(|task|self.field(task,"pool")!=executor){
                 while self.step_pool(0,Some(executor))?{}
@@ -269,7 +270,7 @@ impl Execution<'_>{
 
     fn handler_context(&mut self,id:u128,handler:Value,name:&str)->Result<Value>{
         let ctx=self.allocate(CONTEXT,Data::Id(id))?;
-        if let Some(channel)=self.vm.bindings.channels.active.get(&id){self.put(ctx,"channel",channel.socket)?;}
+        if let Some(channel)=self.vm.bindings.channels.active.get(&id){self.put(ctx,"channel",self.field(channel.pipeline,"channel"))?;}
         let key=self.string(name)?;
         self.put(ctx,"name",key)?;
         self.put(ctx,"handler",handler)?;
@@ -355,7 +356,9 @@ impl Execution<'_>{
                 let len=channel.entries.len();
                 let index=if relative{
                     self.handler_at(id,args[start])?.ok_or_else(missing)?+usize::from(m.name=="addAfter")
-                }else if m.name=="addFirst"{0}else{len};
+                }else if m.name=="addFirst"{
+                    usize::from(channel.entries.first().is_some_and(|entry|self.vm.heap.class(entry.object).ok()==Some(SERVER_ACCEPTOR)))
+                }else{len};
                 let entries=&self.vm.bindings.channels.channel(id)?.entries;
                 if name.len()>512||len>=MAX_HANDLERS&&!replace||entries.iter().enumerate().any(|(i,e)|e.name==name&&!(replace&&i==index)){
                     return Err(Fault::new("java/lang/IllegalArgumentException","duplicate or invalid channel handler"));
@@ -495,7 +498,7 @@ impl Execution<'_>{
                 let channel=self.vm.bindings.channels.active.get_mut(&id).ok_or_else(closed)?;
                 channel.network=network;
                 channel.entries.extend(entries);
-                channel.observe();
+                self.accept_local_child(id,socket,network)?;
                 Null
             }
             (INITIALIZER|DUPLEX|IN_ADAPTER|OUT_ADAPTER|ADAPTER,"<init>"|"handlerAdded"|"handlerRemoved")=>Null,
@@ -514,7 +517,7 @@ impl Execution<'_>{
                 let promise=args.get(1).copied().unwrap_or_else(||self.field(this,"promise"));
                 let future=self.outbound_write(this,first()?,promise)?;
                 if m.name=="writeAndFlush"&&self.vm.bindings.channels.active.get(&self.id(this)?).is_some_and(|c|
-                    c.transport.as_ref().is_some_and(|t|t.tcp.is_some())||self.field(c.socket,"outboundBuffer")!=Null){
+                    c.transport.as_ref().is_some_and(|t|t.stream.is_some())||self.field(c.socket,"outboundBuffer")!=Null){
                     self.flush_channel(this)?;
                 }
                 future
@@ -572,6 +575,16 @@ impl Execution<'_>{
             (EVENT_LOOP|EXECUTOR,"isShuttingDown"|"isShutdown"|"isTerminated")=>self.vm.stopping.into(),
             (EVENT_LOOP|EXECUTOR,"next")=>this,
             (CHANNEL|PIPELINE|CONTEXT,"bind")=>self.transport_operation(this,m.name,args)?,
+            (CHANNEL,"id")=>{
+                let value=self.field(this,"channelId");
+                if value!=Null{value}else{
+                    let value=self.allocate(CHANNEL_ID,Data::Id(self.id(this)?))?;
+                    self.put(this,"channelId",value)?;
+                    value
+                }
+            }
+            (CHANNEL_ID,"asShortText"|"toString")=>self.string(format!("{:08x}",self.id(this)? as u32))?,
+            (CHANNEL_ID,"asLongText")=>self.string(format!("{:032x}",self.id(this)?))?,
             (CHANNEL,"closeFuture") if self.field(this,"closeFuture")!=Null=>self.field(this,"closeFuture"),
             (CHANNEL,"close"|"disconnect") if self.field(self.field(this,"closeFuture"),"done").truth()=>self.field(this,"closeFuture"),
             (CHANNEL,"closeFuture")=>self.vm.bindings.channels.channel(self.id(this)?)?.close_future,
@@ -587,7 +600,7 @@ impl Execution<'_>{
             (CHANNEL|NETWORK,"localAddress"|"remoteAddress"|"getRemoteAddress")=>{
                 let id=self.id(this)?;
                 let channel=self.vm.bindings.channels.channel(id)?;
-                let address=if let Some(transport)=&channel.transport{
+                let address=if let Some(transport)=&channel.transport&&m.class!=NETWORK{
                     if m.name!="localAddress"{return Ok(Some(self.field(channel.socket,"remoteAddress")));}
                     if let Some(socket)=&transport.bound{Some(socket.local_addr()?)}else{return Ok(Some(self.field(channel.socket,"localAddress")));}
                 }else if let Some(endpoint)=&channel.endpoint{
@@ -607,7 +620,7 @@ impl Execution<'_>{
                 self.vm.bindings.channels.active.get(&id).is_some_and(|c|{
                     if let Some(t)=&c.transport{
                         if self.field(c.socket,"closing").truth(){return false;}
-                        if let Some(tcp)=&t.tcp{return tcp.state(m.name);}
+                        if let Some(tcp)=&t.stream{return tcp.state(m.name);}
                         match m.name{
                             "isInputShutdown"|"isOutputShutdown"|"isShutdown"=>false,
                             "isActive"=>t.bound.is_some()||self.field(c.socket,"localAddress")!=Null,

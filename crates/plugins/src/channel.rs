@@ -41,13 +41,13 @@ const PHASE: u8 = PLAY | HELLO | HANDSHAKE | TERMINAL;
 
 impl PacketChannel {
     pub fn new(
-        token: u64,
+        token: u128,
         local: SocketAddr,
         remote: SocketAddr,
         send: impl Fn(bool, Vec<u8>) -> bool + Send + Sync + 'static,
     ) -> Self {
         Self {
-            token: u128::from(token),
+            token,
             local,
             remote,
             flags: AtomicU8::new(HANDSHAKE),

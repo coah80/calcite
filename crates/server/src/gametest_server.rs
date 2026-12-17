@@ -143,7 +143,7 @@ pub fn run(config: &Config, universe: &Path, session: SessionLock, test_run: Hea
         services,
         events,
         notifier: Notifier::default(),
-        live: Arc::new(LiveFlags { channel_listeners: AtomicBool::new(false), replies_to_status: AtomicBool::new(false), accepts_transfers: AtomicBool::new(false) }),
+        live: Arc::new(LiveFlags { local: None, channel_listeners: AtomicBool::new(false), replies_to_status: AtomicBool::new(false), accepts_transfers: AtomicBool::new(false) }),
         text_filter: None,
         gui: None,
     };

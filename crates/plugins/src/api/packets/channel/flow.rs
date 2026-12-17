@@ -45,7 +45,7 @@ impl Execution<'_>{
         let id=self.id(origin)?;
         let socket=self.vm.bindings.channels.channel(id)?.socket;
         self.flush_child(socket)?;
-        self.flush_tcp(id,true)?;
+        self.flush_stream(id,true)?;
         Ok(origin)
     }
 

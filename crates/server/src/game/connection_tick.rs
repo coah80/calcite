@@ -210,21 +210,20 @@ impl Game {
         let Listener::Login(login) = &mut peer.listener else {
             return None;
         };
-        match login.check(peer.address, players_in_game, &peer.commands, &mut self.shared) {
+        match login.check(peer.address, players_in_game, &mut self.shared) {
             Verification::Refused(reason) => return Some(reason),
             Verification::Failed(exception) => {
                 self.fail_packet_handling(id, exception);
                 return None;
             }
             Verification::Accepted(profile_id) => {
-                let replaced = self.disconnect_players_with_profile(profile_id);
-                let peer = self.peers.get_mut(&id)?;
-                if let Listener::Login(login) = &mut peer.listener {
-                    if replaced {
+                self.setup_login_compression(id);
+                if self.disconnect_players_with_profile(profile_id) {
+                    if let Listener::Login(login) = &mut self.peers.get_mut(&id)?.listener {
                         login.wait_for_duplicates();
-                    } else {
-                        login.finish(&peer.commands, &mut self.shared);
                     }
+                } else {
+                    self.finish_login(id);
                 }
             }
             Verification::Unchanged => {}
@@ -235,13 +234,12 @@ impl Game {
                 .is_some_and(|profile_id| !self.in_world(profile_id)),
             _ => false,
         };
-        let peer = self.peers.get_mut(&id)?;
-        let Listener::Login(login) = &mut peer.listener else {
+        if duplicate_left {
+            self.finish_login(id);
+        }
+        let Listener::Login(login) = &mut self.peers.get_mut(&id)?.listener else {
             return None;
         };
-        if duplicate_left {
-            login.finish(&peer.commands, &mut self.shared);
-        }
         login.count_tick(&self.shared)
     }
 

@@ -1,10 +1,9 @@
-use crate::outbox::Outbox;
+use super::{Game, Listener};
 use std::mem;
 use std::net::SocketAddr;
 
 use calcite_protocol::Component;
 use calcite_protocol::login::{COMPRESSION, login_finished, setup_compression};
-
 
 use super::{Shared, translatable};
 use crate::messages::{Command, Profile, requested_compression};
@@ -30,6 +29,7 @@ pub struct LoginListener {
     ticks: u32,
     stage: Stage,
     requested_name: Option<String>,
+    compression: Option<usize>,
 }
 
 impl LoginListener {
@@ -58,20 +58,20 @@ impl LoginListener {
         &self,
         address: SocketAddr,
         players_in_game: usize,
-        commands: &Outbox,
         shared: &mut Shared,
     ) -> Verification {
         let Stage::Verifying(profile) = &self.stage else {
             return Verification::Unchanged;
         };
-        match shared.players.can_login(address, profile, players_in_game, shared.properties.white_list) {
+        match shared.players.can_login(
+            address,
+            profile,
+            players_in_game,
+            shared.properties.white_list,
+        ) {
             Ok(Some(reason)) => return Verification::Refused(reason),
             Ok(None) => {}
             Err(exception) => return Verification::Failed(exception),
-        }
-        let threshold = shared.settings.compression_threshold;
-        if requested_compression(threshold).is_some() {
-            let _ = commands.send(Command::Send(setup_compression(threshold)));
         }
         Verification::Accepted(profile.id)
     }
@@ -90,30 +90,87 @@ impl LoginListener {
         }
     }
 
-    pub fn finish(&mut self, commands: &Outbox, shared: &mut Shared) {
-        let profile = match mem::take(&mut self.stage) {
-            Stage::Verifying(profile) | Stage::WaitingForDuplicates(profile) => profile,
-            stage => {
-                self.stage = stage;
-                return;
-            }
-        };
-        let finished = login_finished(
-            profile.id,
-            &profile.name,
-            &profile.properties,
-            shared.session_id(),
-            if requested_compression(shared.settings.compression_threshold).is_some() { COMPRESSION } else { 0 },
-        )
-        .expect("player names are at most 16 characters");
-        let _ = commands.send(Command::FinishLogin(finished));
-        self.stage = Stage::Switching(profile);
-    }
-
     pub fn count_tick(&mut self, shared: &Shared) -> Option<Component> {
         let ticks = self.ticks;
         self.ticks += 1;
         (ticks == shared.settings.max_login_ticks)
             .then(|| translatable("multiplayer.disconnect.slow_login"))
+    }
+}
+
+impl Game {
+    pub(super) fn setup_login_compression(&mut self, id: super::ConnectionId) {
+        let threshold = self.shared.settings.compression_threshold;
+        if requested_compression(threshold).is_none() {
+            return;
+        }
+        let channel = self.peers[&id].link.channel.clone();
+        let threshold = if self.plugins.is_some() {
+            self.with_plugins(|plugins, game| plugins.login_compression(game, &channel, threshold))
+        } else {
+            Some(threshold)
+        };
+        if let Some(threshold) = threshold
+            && let Some(peer) = self.peers.get_mut(&id)
+            && let Listener::Login(login) = &mut peer.listener
+        {
+            login.compression = requested_compression(threshold);
+            let _ = peer
+                .commands
+                .send(Command::Send(setup_compression(threshold)));
+        }
+    }
+
+    pub(super) fn finish_login(&mut self, id: super::ConnectionId) {
+        let Some(peer) = self.peers.get_mut(&id) else {
+            return;
+        };
+        let Listener::Login(login) = &mut peer.listener else {
+            return;
+        };
+        let profile = match mem::take(&mut login.stage) {
+            Stage::Verifying(profile) | Stage::WaitingForDuplicates(profile) => profile,
+            stage => {
+                login.stage = stage;
+                return;
+            }
+        };
+        let channel = peer.link.channel.clone();
+        let commands = peer.commands.clone();
+        let compression = login.compression;
+        let session = self.shared.session_id();
+        let options = if compression.is_some() {
+            COMPRESSION
+        } else {
+            0
+        };
+        let finished = if self.plugins.is_some() {
+            self.with_plugins(|plugins, game| {
+                plugins.login_finished(
+                    game,
+                    &channel,
+                    (profile.id, &profile.name, &profile.properties),
+                    session,
+                    options,
+                )
+            })
+        } else {
+            login_finished(
+                profile.id,
+                &profile.name,
+                &profile.properties,
+                session,
+                options,
+            )
+            .ok()
+        };
+        if let Some(peer) = self.peers.get_mut(&id)
+            && let Listener::Login(login) = &mut peer.listener
+        {
+            login.stage = Stage::Switching(profile);
+            if let Some(packet) = finished {
+                let _ = commands.send(Command::FinishLogin(packet, compression));
+            }
+        }
     }
 }

@@ -30,6 +30,21 @@ impl Plugins{
     pub fn close_channel(&mut self,server:&mut dyn Server,endpoint:&PacketChannel){
         let token=endpoint.token;
         endpoint.close();
+        if let Some(channel)=self.bindings.channels.active.get(&token)
+            &&let Some(transport)=&channel.transport{
+            let owner=transport.owner;
+            let socket=channel.socket;
+            self.attempt(Some(server),owner,"channel close",|exec|{
+                exec.detach_peer(socket)?;
+                exec.close_transport(token)
+            });
+        }else{
+            self.close_network_channel(server,token);
+        }
+        self.bindings.channels.players.retain(|_,e|e.token!=token);
+    }
+
+    fn close_network_channel(&mut self,server:&mut dyn Server,token:u128){
         self.channel_event(server,token,"channelInactive");
         self.channel_event(server,token,"channelUnregistered");
         self.untrack_connection(token);
@@ -46,7 +61,6 @@ impl Plugins{
             }
         }
         self.bindings.channels.active.remove(&token);
-        self.bindings.channels.players.retain(|_,e|e.token!=token);
     }
 
     pub fn intercept_packets(&mut self,server:&mut dyn Server,endpoint:&PacketChannel,inbound:bool,
@@ -111,7 +125,7 @@ impl Execution<'_>{
             self.vm.heap.append_element(target,packet)?;
             return Ok(());
         }
-        if let Ok(id)=self.id(context)&&self.vm.bindings.channels.active.get(&id).is_some_and(|c|c.transport.is_some()){
+        if let Ok(id)=self.id(context)&&self.vm.bindings.channels.active.get(&id).is_some_and(|c|c.transport.is_some()&&c.endpoint.is_none()){
             let entries=&self.vm.bindings.channels.channel(id)?.entries;
             let at=entries.iter().position(|e|e.context==context);
             let mut handlers=entries.iter().enumerate().filter(|(i,e)|{
@@ -123,9 +137,9 @@ impl Execution<'_>{
             while let Some(value)=frames.next(){
                 let socket=self.vm.bindings.channels.channel(id)?.socket;
                 let peer=self.field(socket,"peer");
-                if self.tcp(id).is_some(){
+                if self.stream_connection(id).is_some(){
                     if inbound{self.release_packet(value)?;}
-                    else{self.tcp_write(id,value,if frames.peek().is_none(){promise}else{Value::Null})?;}
+                    else{self.queue_stream_write(id,value,if frames.peek().is_none(){promise}else{Value::Null})?;}
                 }else if inbound{self.pipeline_tail(id,value)?;}
                 else if self.field(socket,"outboundBuffer")!=Value::Null{
                     self.vm.heap.append_element(self.field(socket,"outboundBuffer"),value)?;
@@ -261,7 +275,7 @@ impl Execution<'_>{
             output.push(packet);
             return Ok(());
         }
-        if inbound&&is_bytes&&self.tcp(self.id(context)?).is_some(){
+        if inbound&&is_bytes&&self.stream_connection(self.id(context)?).is_some(){
             return self.decode_stream(handler,packet);
         }
         let to_bytes=is_bytes&&!inbound;
@@ -292,7 +306,7 @@ impl Execution<'_>{
         let buffer=if previous==Value::Null{packet}else{
             let mut bytes=self.packet_contents(previous)?.to_vec();
             let next=self.packet_contents(packet)?;
-            if bytes.len()+next.len()>MAX_UNCOMPRESSED+65536{return Err(Fault::invalid("TCP decoder cumulation too large"));}
+            if bytes.len()+next.len()>MAX_UNCOMPRESSED+65536{return Err(Fault::invalid("stream decoder cumulation too large"));}
             bytes.extend(next);
             self.release_packet(previous)?;
             self.release_packet(packet)?;
@@ -315,9 +329,9 @@ impl Execution<'_>{
                 }
                 for frame in frames{
                     self.forward_message(context,true,frame)?;
-                    if self.tcp(id).is_none(){break;}
+                    if self.stream_connection(id).is_none(){break;}
                 }
-                if self.tcp(id).is_none(){break;}
+                if self.stream_connection(id).is_none(){break;}
             }
             self.release_packet(buffer)
         })();

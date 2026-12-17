@@ -71,7 +71,7 @@ pub enum Command {
     Skip(&'static str, Option<Vec<u8>>),
     SendShared(Arc<SharedPacket>),
     ApplyEncryption(Profile),
-    FinishLogin(Vec<u8>),
+    FinishLogin(Vec<u8>, Option<usize>),
     Disconnect(Component),
     Reserved(oneshot::Receiver<Vec<Vec<u8>>>),
 }
@@ -107,7 +107,7 @@ pub struct Link {
 }
 
 impl Link {
-    pub fn new(id: ConnectionId, local: SocketAddr, remote: SocketAddr,outbox:Outbox) -> Self {
+    pub fn new(id: u128, local: SocketAddr, remote: SocketAddr,outbox:Outbox) -> Self {
         Self {
             channel: Arc::new(calcite_plugins::PacketChannel::new(id,local,remote,move |inbound,packet|outbox.send(Command::Filtered{inbound,packet}).is_ok())),
             closed: Default::default(),

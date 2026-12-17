@@ -34,9 +34,7 @@ impl Execution<'_> {
             (ABSTRACT, "<init>") => {
                 let parent = first()?;
                 self.put(this, "parent", parent)?;
-                let pipeline = self.new_object(datagram::DEFAULT_PIPELINE)?;
-                self.transport_channel(this, pipeline)?;
-                self.object_mut(this)?.data = Data::Id(self.id(pipeline)?);
+                self.create_transport_pipeline(this)?;
                 let buffer = self.allocate(BUFFER, Data::Values(Vec::new()))?;
                 self.put(this, "outboundBuffer", buffer)?;
                 Null

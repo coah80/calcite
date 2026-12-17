@@ -13,8 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use calcite_protocol::crypto::Cipher;
 use calcite_protocol::legacy::{self, LegacyPing};
 use calcite_protocol::{Component, Compressor, Decompressor, MAX_UNCOMPRESSED, frame_into, frame_too_large, split_frame};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until};
 
 use crate::log;
@@ -66,6 +65,7 @@ struct Connection<'a> {
     scratch: Vec<u8>,
     pending_packets: Vec<Vec<u8>>,
     compression: Option<Compression>,
+    compression_threshold: Option<usize>,
     commands: Option<Outbox>,
     joined: bool,
     link: Arc<Link>,
@@ -85,14 +85,15 @@ impl Drop for OpenConnection<'_> {
     }
 }
 
-pub async fn run(
-    stream: TcpStream,
+pub async fn run<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    link: Arc<Link>,
+    outbox: Outbox,
     address: SocketAddr,
     id: ConnectionId,
     state: Arc<NetworkState>,
 ) {
     let _open = OpenConnection(&state.open);
-    let outbox = Outbox::new();
     let mut connection = Connection {
         id,
         address,
@@ -102,9 +103,10 @@ pub async fn run(
         scratch: Vec::new(),
         pending_packets: Vec::new(),
         compression: None,
+        compression_threshold: None,
         commands: Some(outbox.clone()),
         joined: false,
-        link: Arc::new(Link::new(id,stream.local_addr().unwrap_or(address),address,outbox.clone())),
+        link,
         closed_by: None,
         requested_name: None,
         exchange: None,
@@ -124,13 +126,12 @@ pub async fn run(
 }
 
 impl Connection<'_> {
-    async fn serve(
+    async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         &mut self,
-        mut stream: TcpStream,
+        mut stream: S,
         outbox: &Outbox,
     ) -> Component {
         let mut taken = Vec::new();
-        let _ = stream.set_nodelay(true);
         let mut buffer = Vec::with_capacity(1024);
         let mut first_read = true;
         let mut deadline = Instant::now() + crate::clock::real(self.state.read_timeout);
@@ -323,7 +324,8 @@ impl Connection<'_> {
                 }
             }
             Command::ApplyEncryption(profile) => return self.apply_encryption(profile),
-            Command::FinishLogin(packet) => {
+            Command::FinishLogin(packet, threshold) => {
+                self.compression_threshold = threshold;
                 self.send(&packet);
                 self.phase = Phase::Login(LoginState::Switching);
             }
@@ -340,7 +342,7 @@ impl Connection<'_> {
     }
 
     fn enable_compression(&mut self) {
-        if let Some(threshold) = self.state.compression_threshold {
+        if let Some(threshold) = self.compression_threshold {
             self.compression = Some(Compression {
                 threshold,
                 compressor: Compressor::default(),

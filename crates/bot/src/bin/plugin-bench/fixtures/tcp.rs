@@ -17,11 +17,11 @@ const BOOTSTRAP: &str = "io/netty/bootstrap/Bootstrap";
 const BASE: &str = "io/netty/bootstrap/AbstractBootstrap";
 const GROUP: &str = "io/netty/channel/nio/NioEventLoopGroup";
 
-fn auto_read(b: &mut Code<'_>, enabled: bool) -> Build<()> {
+fn auto_read(b: &mut Code<'_>, transport: &str, enabled: bool) -> Build<()> {
     let channel = "io/netty/channel/Channel";
     let config = "io/netty/channel/ChannelConfig";
     b.console(|b| {
-        b.text("TCP auto-read ")?;
+        b.text(&format!("{transport} auto-read "))?;
         b.op(Aload_1);
         b.interface(CTX, "channel", &format!("()L{channel};"), 1)?;
         b.interface(channel, "config", &format!("()L{config};"), 1)?;
@@ -37,7 +37,7 @@ fn auto_read(b: &mut Code<'_>, enabled: bool) -> Build<()> {
     })
 }
 
-fn receiver() -> Build<Class> {
+fn receiver(transport: &str) -> Build<Class> {
     let mut receiver = Class::new(RECEIVER, ADAPTER, &[])?;
     receiver.constructor(ADAPTER)?;
     let handshake = Intention {
@@ -52,7 +52,7 @@ fn receiver() -> Build<Class> {
         Serverbound::PingRequest(101).encode(),
     ];
     receiver.method("channelActive", &format!("(L{CTX};)V"), None, |b| {
-        auto_read(b, false)?;
+        auto_read(b, transport, false)?;
         b.op(Aload_1);
         b.interface(CTX, "read", &format!("()L{CTX};"), 1)?;
         b.op(Pop);
@@ -87,7 +87,7 @@ fn receiver() -> Build<Class> {
         &format!("(L{CTX};Ljava/lang/Object;)V"),
         None,
         |b| {
-            auto_read(b, true)?;
+            auto_read(b, transport, true)?;
             b.console(|b| {
                 b.op(Aload_2);
                 b.cast(BUF)?;
@@ -111,7 +111,7 @@ fn receiver() -> Build<Class> {
         "channelUnregistered",
     ] {
         receiver.method(event, &format!("(L{CTX};)V"), None, |b| {
-            b.log(&format!("TCP {event}"))?;
+            b.log(&format!("{transport} {event}"))?;
             b.op(Return);
             Ok(())
         })?;
@@ -119,26 +119,48 @@ fn receiver() -> Build<Class> {
     Ok(receiver)
 }
 
+pub(super) fn bootstrap(b: &mut Code<'_>, kind: &str, channel: &str) -> Build<()> {
+    b.new_object(kind)?;
+    b.init(kind, "()V")?;
+    b.new_object(GROUP)?;
+    b.init(GROUP, "()V")?;
+    b.invoke(
+        BASE,
+        "group",
+        &format!("(Lio/netty/channel/EventLoopGroup;)L{BASE};"),
+    )?;
+    b.text(channel)?;
+    b.static_call(
+        "java/lang/Class",
+        "forName",
+        "(Ljava/lang/String;)Ljava/lang/Class;",
+    )?;
+    b.invoke(BASE, "channel", &format!("(Ljava/lang/Class;)L{BASE};"))?;
+    b.cast(kind)
+}
+
 pub fn run(dir: &Path) -> Build<()> {
+    status(dir, false)?;
+    status(dir, true)
+}
+
+fn status(dir: &Path, local: bool) -> Build<()> {
+    let transport = if local { "Local" } else { "TCP" };
     let mut plugin = Class::new("example/StatusClient", PLUGIN, &[])?;
     plugin.constructor(PLUGIN)?;
     plugin.method("onEnable", "()V", None, |b| {
-        b.new_object(BOOTSTRAP)?;
-        b.init(BOOTSTRAP, "()V")?;
-        b.new_object(GROUP)?;
-        b.init(GROUP, "()V")?;
-        b.invoke(
-            BASE,
-            "group",
-            &format!("(Lio/netty/channel/EventLoopGroup;)L{BASE};"),
+        if local {
+            super::local::bind(b)?;
+        }
+        bootstrap(
+            b,
+            BOOTSTRAP,
+            if local {
+                "io.netty.channel.local.LocalChannel"
+            } else {
+                "io.netty.channel.socket.nio.NioSocketChannel"
+            },
         )?;
-        b.text("io.netty.channel.socket.nio.NioSocketChannel")?;
-        b.static_call(
-            "java/lang/Class",
-            "forName",
-            "(Ljava/lang/String;)Ljava/lang/Class;",
-        )?;
-        b.invoke(BASE, "channel", &format!("(Ljava/lang/Class;)L{BASE};"))?;
         b.new_object(RECEIVER)?;
         b.init(RECEIVER, "()V")?;
         b.invoke(
@@ -147,13 +169,22 @@ pub fn run(dir: &Path) -> Build<()> {
             &format!("(Lio/netty/channel/ChannelHandler;)L{BASE};"),
         )?;
         b.cast(BOOTSTRAP)?;
-        b.text("127.0.0.1")?;
-        b.static_call("org/bukkit/Bukkit", "getPort", "()I")?;
-        b.invoke(
-            BOOTSTRAP,
-            "connect",
-            "(Ljava/lang/String;I)Lio/netty/channel/ChannelFuture;",
-        )?;
+        if local {
+            b.op(Aload_1);
+            b.invoke(
+                BOOTSTRAP,
+                "connect",
+                "(Ljava/net/SocketAddress;)Lio/netty/channel/ChannelFuture;",
+            )?;
+        } else {
+            b.text("127.0.0.1")?;
+            b.static_call("org/bukkit/Bukkit", "getPort", "()I")?;
+            b.invoke(
+                BOOTSTRAP,
+                "connect",
+                "(Ljava/lang/String;I)Lio/netty/channel/ChannelFuture;",
+            )?;
+        }
         b.op(Pop);
         b.op(Return);
         Ok(())
@@ -162,28 +193,29 @@ pub fn run(dir: &Path) -> Build<()> {
         dir,
         "paper-plugin.yml",
         "name: StatusClient\nmain: example.StatusClient\nversion: '1'\napi-version: '1.21'\n",
-        vec![receiver()?],
+        vec![receiver(transport)?],
     )?;
     let mut server = Server::start(&[jar], &[], &[])?;
     server.validate()?;
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !server.has("TCP channelUnregistered") && Instant::now() < deadline {
+    while !server.has(&format!("{transport} channelUnregistered")) && Instant::now() < deadline {
         server.wait(Duration::from_millis(25))?;
     }
     server.stop()?;
     server.validate()?;
     for expected in [
-        "TCP auto-read false",
-        "TCP auto-read true",
+        &format!("{transport} auto-read false"),
+        &format!("{transport} auto-read true"),
         "2270726f746f636f6c223a",
-        "TCP channelReadComplete",
-        "TCP channelInactive",
-        "TCP channelUnregistered",
+        "09010000000000000065",
+        &format!("{transport} channelReadComplete"),
+        &format!("{transport} channelInactive"),
+        &format!("{transport} channelUnregistered"),
     ] {
         if !server.has(expected) {
-            return Err(format!("TCP client did not receive {expected}").into());
+            return Err(format!("{transport} client did not receive {expected}").into());
         }
     }
-    println!("fixture\ttcp\tpass");
+    println!("fixture\t{}\tpass", transport.to_lowercase());
     Ok(())
 }
