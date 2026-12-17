@@ -40,12 +40,13 @@ impl World {
     }
 
     pub fn wait_for_entities(&mut self) -> Vec<LoadedEntities> {
-        if let Some(read) = self.io.next_entity_read(ENTITY_WAIT) {
+        if !self.has_light_work() && let Some(read) = self.io.next_entity_read(ENTITY_WAIT) {
             self.keep_entity_read(read);
         }
         while let Some(result) = self.workers.try_next(Crashes::Surface) {
             self.apply_background(result);
         }
+        self.update_light();
         self.update_chunk_maps();
         self.receive_background()
     }
