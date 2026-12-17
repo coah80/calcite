@@ -105,7 +105,7 @@ impl Execution<'_>{
                     let data=match m.name{
                         "putString"=>super::charset::encode(self.text(value)?,self.text(arg(args,1)?)?)?,
                         "putUnencodedChars"=>self.text(value)?.encode_utf16().flat_map(u16::to_le_bytes).collect(),
-                        "putBytes"|"update"|"digest"=>if let Int(n)=value{vec![n as u8]}else{self.digest_slice(args)?.to_vec()},
+                        "putBytes"|"update"|"digest"=>self.digest_input(args)?,
                         _=>{
                             let mut bytes=super::binary::encode_number(&m.name[3..],value)?;
                             bytes.reverse();
@@ -124,6 +124,20 @@ impl Execution<'_>{
                         self.allocate("[B",Data::Bytes(bytes(self.text(algorithm)?,&input)?))?
                     }
                 }else if m.result()=="V"{Null}else{this}
+            }
+            (HEX,"fromHexDigitsToLong"|"fromHexDigits")=>{
+                let digits=self.text(first()?)?.encode_utf16().collect::<Vec<_>>();
+                let (from,to)=if args.len()==1{(0,digits.len())}else{(arg(args,1)?.int()? as usize,arg(args,2)?.int()? as usize)};
+                let digits=digits.get(from..to).ok_or_else(||Fault::new("java/lang/IndexOutOfBoundsException","invalid hex range"))?;
+                let long=m.name=="fromHexDigitsToLong";
+                let invalid=||Fault::new("java/lang/NumberFormatException","invalid hexadecimal digits");
+                if digits.len()>if long{16}else{8}{return Err(invalid());}
+                let mut value=0u64;
+                for &digit in digits{
+                    let nibble=char::from_u32(digit.into()).and_then(|c|c.to_digit(16)).ok_or_else(invalid)?;
+                    value=(value<<4)|u64::from(nibble);
+                }
+                if long{Value::Long(value as i64)}else{Int(value as i32)}
             }
             (HEX,"of"|"withLowerCase"|"withUpperCase")=>self.named(HEX,if m.name=="withUpperCase"{"upper"}else{"lower"})?,
             (HEX,"formatHex") if args.len()==1=>{
@@ -168,6 +182,18 @@ impl Execution<'_>{
         };
         self.put(this,"checksum",Value::Int(next as i32))?;
         Ok(Some(Value::Null))
+    }
+
+    pub(super) fn digest_input(&mut self,args:&[Value])->Result<Vec<u8>>{
+        match arg(args,0)?{
+            Value::Int(n)=>Ok(vec![n as u8]),
+            value if self.vm.heap.class(value)?=="java/nio/ByteBuffer"=>{
+                let bytes=self.buffer_segment(value)?.to_vec();
+                self.put(value,"position",self.field(value,"limit"))?;
+                Ok(bytes)
+            }
+            _=>Ok(self.digest_slice(args)?.to_vec())
+        }
     }
 
     pub(super) fn digest_slice(&self,args:&[Value])->Result<&[u8]>{

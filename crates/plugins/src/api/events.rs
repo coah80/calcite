@@ -668,6 +668,8 @@ impl Execution<'_> {
             (_, name) if this != Null && (m.class.starts_with("org/bukkit/event/")
                 || self.vm.heap.class(this)?.ends_with("Event")) => match name {
                 "getEntity"=>self.field(this,"entity"),
+                "getEntityType" if self.field(this,"entity")!=Null=>
+                    self.virtual_call(self.field(this,"entity"),"getType","()Lorg/bukkit/entity/EntityType;",&[])?,
                 "getBlock"=>self.field(this,"block"),
                 "getWorld"=>self.field(this,"world"),
                 "getPlayer" | "getSender" => self.field(this, "player"),

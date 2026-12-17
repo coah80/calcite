@@ -7,21 +7,31 @@ use aes_gcm::{
 use super::{arg, random::rng_error};
 use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 
+pub(super) const MGF: &str = "java/security/spec/MGF1ParameterSpec";
+pub(super) const SPECIFIED: &str = "javax/crypto/spec/PSource$PSpecified";
+const SOURCE: &str = "javax/crypto/spec/PSource";
+const OAEP: &str = "javax/crypto/spec/OAEPParameterSpec";
+const MAC: &str = "javax/crypto/Mac";
 const CIPHER: &str = "javax/crypto/Cipher";
 const GENERATOR: &str = "javax/crypto/KeyGenerator";
 const SECRET: &str = "javax/crypto/SecretKey";
 const KEY: &str = "javax/crypto/spec/SecretKeySpec";
+const IV: &str = "javax/crypto/spec/IvParameterSpec";
 const PARAMETERS: &str = "javax/crypto/spec/GCMParameterSpec";
 
 pub(super) fn native(class: &str) -> bool {
-    matches!(class, CIPHER | GENERATOR | SECRET | KEY | PARAMETERS)
+    matches!(
+        class,
+        MGF | SPECIFIED | SOURCE | OAEP | MAC | CIPHER | GENERATOR | SECRET | KEY | PARAMETERS | IV
+    )
 }
 
 pub(super) fn assignable(name: &str, target: &str) -> bool {
     match target {
         "java/security/Key" | "java/io/Serializable" => matches!(name, KEY | SECRET),
         SECRET | "java/security/spec/KeySpec" => name == KEY,
-        "java/security/spec/AlgorithmParameterSpec" => name == PARAMETERS,
+        "java/security/spec/AlgorithmParameterSpec" => matches!(name, MGF | OAEP | PARAMETERS | IV),
+        SOURCE => name == SPECIFIED,
         _ => false,
     }
 }
@@ -64,7 +74,149 @@ fn transform(key: &[u8], iv: &[u8], input: &[u8], encrypt: bool) -> Result<Vec<u
     })
 }
 
+fn crypt_stream(
+    key: &[u8],
+    iv: &mut [u8],
+    offset: u64,
+    mode: &str,
+    encrypt: bool,
+    bytes: &mut [u8],
+) -> Result<()> {
+    use aes::cipher::{AsyncStreamCipher, KeyIvInit, StreamCipher, StreamCipherSeek};
+    macro_rules! apply {
+        ($aes:ty) => {{
+            if mode.eq_ignore_ascii_case("AES/CTR/NoPadding") {
+                let mut cipher =
+                    ctr::Ctr128BE::<$aes>::new_from_slices(key, iv).map_err(|_| invalid_key())?;
+                cipher.try_seek(offset).map_err(|_| invalid_key())?;
+                cipher
+                    .try_apply_keystream(bytes)
+                    .map_err(|_| invalid_key())?;
+            } else {
+                let advance = |iv: &mut [u8], data: &[u8]| {
+                    let n = data.len().min(16);
+                    iv.copy_within(n.., 0);
+                    iv[16 - n..].copy_from_slice(&data[data.len() - n..]);
+                };
+                if encrypt {
+                    cfb8::Encryptor::<$aes>::new_from_slices(key, iv)
+                        .map_err(|_| invalid_key())?
+                        .encrypt(bytes);
+                    advance(iv, bytes);
+                } else {
+                    let cipher = cfb8::Decryptor::<$aes>::new_from_slices(key, iv)
+                        .map_err(|_| invalid_key())?;
+                    advance(iv, bytes);
+                    cipher.decrypt(bytes);
+                }
+            }
+        }};
+    }
+    match key.len() {
+        16 => apply!(aes::Aes128),
+        24 => apply!(aes::Aes192),
+        32 => apply!(aes::Aes256),
+        _ => return Err(invalid_key()),
+    }
+    Ok(())
+}
+
 impl Execution<'_> {
+    fn stream_cipher(&mut self, this: Value, m: Member<'_>, args: &[Value]) -> Result<Value> {
+        use Value::{Int, Null};
+        let short = || {
+            Fault::new(
+                "javax/crypto/ShortBufferException",
+                "cipher output too small",
+            )
+        };
+        let buffers = m.descriptor.starts_with("(Ljava/nio/ByteBuffer;");
+        let (mut bytes, out, start) = if buffers {
+            let src = arg(args, 0)?;
+            let dst = arg(args, 1)?;
+            if src == dst {
+                return Err(Fault::new(
+                    "java/lang/IllegalArgumentException",
+                    "identical buffers",
+                ));
+            }
+            if self.field(dst, "readonly").truth() {
+                return Err(Fault::new(
+                    "java/nio/ReadOnlyBufferException",
+                    "read-only buffer",
+                ));
+            }
+            let bytes = self.buffer_segment(src)?.to_vec();
+            if self.buffer_segment(dst)?.len() < bytes.len() {
+                return Err(short());
+            }
+            let start =
+                self.field(dst, "position").int()? + self.field(dst, "offset").int().unwrap_or(0);
+            (bytes, self.field(dst, "array"), start as usize)
+        } else if m.result() == "[B" {
+            (
+                if args.is_empty() {
+                    Vec::new()
+                } else {
+                    self.digest_slice(args)?.to_vec()
+                },
+                Null,
+                0,
+            )
+        } else {
+            let n = if args.len() == 2 { 0 } else { 3 };
+            let input = if n == 0 {
+                Vec::new()
+            } else {
+                self.digest_slice(&args[..n])?.to_vec()
+            };
+            let start = if let Some(v) = args.get(n + 1) {
+                v.int()? as usize
+            } else {
+                0
+            };
+            (input, arg(args, n)?, start)
+        };
+        let size = bytes.len();
+        if out != Null && start.saturating_add(size) > self.bytes(out)?.len() {
+            return Err(short());
+        }
+        self.charge(size / 4 + 32)?;
+        let mut iv = self.bytes(this)?.to_vec();
+        let offset = self.field(this, "position").long()?;
+        crypt_stream(
+            self.bytes(self.field(this, "key"))?,
+            &mut iv,
+            offset as u64,
+            self.text(self.field(this, "algorithm"))?,
+            self.field(this, "mode") == Int(1),
+            &mut bytes,
+        )?;
+        let value = if out == Null {
+            self.allocate("[B", Data::Bytes(bytes))?
+        } else {
+            self.write_slice(out, start, &bytes)?;
+            if buffers {
+                self.put(args[0], "position", self.field(args[0], "limit"))?;
+                self.put(
+                    args[1],
+                    "position",
+                    Int(self.field(args[1], "position").int()? + size as i32),
+                )?;
+            }
+            Int(size as i32)
+        };
+        let next = if m.name == "doFinal" {
+            iv = self.bytes(self.field(this, "spec"))?.to_vec();
+            0
+        } else {
+            offset + size as i64
+        };
+        self.object_mut(this)?.data = Data::Bytes(iv);
+        self.put(this, "position", Value::Long(next))?;
+        Ok(value)
+    }
+
     pub(super) fn cipher(
         &mut self,
         m: Member<'_>,
@@ -74,13 +226,159 @@ impl Execution<'_> {
         use Value::{Int, Null};
         let first = || arg(args, 0);
         Ok(Some(match (m.class, m.name) {
-            (GENERATOR | CIPHER, "getInstance") => {
-                let expected = if m.class == GENERATOR {
-                    "AES"
+            (MGF | SOURCE, "<init>") => {
+                if first()? == Null {
+                    return Err(Fault::null());
+                }
+                self.put(this, "algorithm", first()?)?;
+                Null
+            }
+            (SPECIFIED, "<init>") => {
+                let value = self.allocate("[B", Data::Bytes(self.bytes(first()?)?.to_vec()))?;
+                self.put(this, "value", value)?;
+                Null
+            }
+            (SPECIFIED, "getValue") => {
+                let value = self.field(this, "value");
+                let bytes = if value == Null {
+                    Vec::new()
                 } else {
-                    "AES/GCM/NoPadding"
+                    self.bytes(value)?.to_vec()
                 };
-                if !self.text(first()?)?.eq_ignore_ascii_case(expected) || args.len() != 1 {
+                self.allocate("[B", Data::Bytes(bytes))?
+            }
+            (SPECIFIED | SOURCE, "getAlgorithm") if self.vm.heap.class(this)? == SPECIFIED => {
+                self.string("PSpecified")?
+            }
+            (SOURCE, "getAlgorithm") | (MGF, "getDigestAlgorithm") => self.field(this, "algorithm"),
+            (OAEP, "<init>") => {
+                for (i, key) in [
+                    "getDigestAlgorithm",
+                    "getMGFAlgorithm",
+                    "getMGFParameters",
+                    "getPSource",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let value = arg(args, i)?;
+                    if value == Null && i != 2 {
+                        return Err(Fault::null());
+                    }
+                    self.put(this, key, value)?;
+                }
+                Null
+            }
+            (
+                OAEP,
+                "getDigestAlgorithm" | "getMGFAlgorithm" | "getMGFParameters" | "getPSource",
+            ) => self.field(this, m.name),
+            (MAC, "getInstance") => {
+                if !matches!(
+                    self.text(first()?)?.to_ascii_uppercase().as_str(),
+                    "HMACSHA256" | "HMACSHA384" | "HMACSHA512"
+                ) {
+                    return Err(Fault::new(
+                        "java/security/NoSuchAlgorithmException",
+                        self.text(first()?)?,
+                    ));
+                }
+                let mac = self.allocate(MAC, Data::Bytes(Vec::new()))?;
+                self.put(mac, "algorithm", first()?)?;
+                mac
+            }
+            (MAC, "init") => {
+                let key = first()?;
+                if !self.is_instance(key, KEY)? {
+                    return Err(Fault::new(
+                        "java/security/InvalidKeyException",
+                        "expected secret key",
+                    ));
+                }
+                self.put(this, "key", key)?;
+                self.object_mut(this)?.data = Data::Bytes(Vec::new());
+                Null
+            }
+            (MAC, "reset") => {
+                self.object_mut(this)?.data = Data::Bytes(Vec::new());
+                Null
+            }
+            (MAC, "getMacLength") => Int(
+                match self
+                    .text(self.field(this, "algorithm"))?
+                    .to_ascii_uppercase()
+                    .as_str()
+                {
+                    "HMACSHA256" => 32,
+                    "HMACSHA384" => 48,
+                    _ => 64,
+                },
+            ),
+            (MAC, "update" | "doFinal") => {
+                let key = self.field(this, "key");
+                if key == Null {
+                    return Err(Fault::new(
+                        "java/lang/IllegalStateException",
+                        "MAC is uninitialized",
+                    ));
+                }
+                if !args.is_empty() && (m.name == "update" || args.len() == 1) {
+                    let data = self.digest_input(args)?;
+                    self.update_digest(this, &data)?;
+                }
+                if m.name == "update" {
+                    Null
+                } else {
+                    use hmac::{Hmac, KeyInit, Mac};
+                    macro_rules! authenticate {
+                        ($digest:ty) => {{
+                            let mut mac = Hmac::<$digest>::new_from_slice(self.bytes(key)?)
+                                .map_err(|_| invalid_key())?;
+                            mac.update(self.bytes(this)?);
+                            mac.finalize().into_bytes().to_vec()
+                        }};
+                    }
+                    self.charge(self.bytes(this)?.len() / 16 + 16)?;
+                    let tag = match self
+                        .text(self.field(this, "algorithm"))?
+                        .to_ascii_uppercase()
+                        .as_str()
+                    {
+                        "HMACSHA256" => authenticate!(sha2::Sha256),
+                        "HMACSHA384" => authenticate!(sha2::Sha384),
+                        _ => authenticate!(sha2::Sha512),
+                    };
+                    self.object_mut(this)?.data = Data::Bytes(Vec::new());
+                    if let [array, offset] = args {
+                        self.write_slice(*array, offset.int()? as usize, &tag)?;
+                        Null
+                    } else {
+                        self.allocate("[B", Data::Bytes(tag))?
+                    }
+                }
+            }
+            (CIPHER, "getMaxAllowedKeyLength") => {
+                let transformation = self.text(first()?)?;
+                if transformation.is_empty() || !matches!(transformation.split('/').count(), 1 | 3)
+                {
+                    return Err(Fault::new(
+                        "java/security/NoSuchAlgorithmException",
+                        "invalid transformation",
+                    ));
+                }
+                Int(i32::MAX)
+            }
+            (GENERATOR | CIPHER, "getInstance") => {
+                let algorithm = self.text(first()?)?.to_ascii_uppercase();
+                let supported = if m.class == GENERATOR {
+                    algorithm == "AES"
+                } else {
+                    matches!(
+                        algorithm.as_str(),
+                        "AES/GCM/NOPADDING" | "AES/CTR/NOPADDING" | "AES/CFB8/NOPADDING"
+                    )
+                };
+                if !supported || args.len() != 1 {
                     return Err(Fault::new(
                         "java/security/NoSuchAlgorithmException",
                         self.text(first()?)?,
@@ -90,7 +388,7 @@ impl Execution<'_> {
                 self.put(service, "algorithm", first()?)?;
                 service
             }
-            (GENERATOR | CIPHER | KEY, "getAlgorithm") => self.field(this, "algorithm"),
+            (MAC | GENERATOR | CIPHER | KEY, "getAlgorithm") => self.field(this, "algorithm"),
             (GENERATOR, "init") => {
                 let (bits, rng) = match first()? {
                     Int(n) => (n, args.get(1).copied().unwrap_or(Null)),
@@ -132,8 +430,12 @@ impl Execution<'_> {
                 Null
             }
             (KEY, "getFormat") => self.string("RAW")?,
-            (KEY, "getEncoded") | (PARAMETERS, "getIV") => {
+            (KEY, "getEncoded") | (PARAMETERS | IV, "getIV") => {
                 self.allocate("[B", Data::Bytes(self.bytes(this)?.to_vec()))?
+            }
+            (IV, "<init>") => {
+                self.object_mut(this)?.data = Data::Bytes(self.digest_slice(args)?.to_vec());
+                Null
             }
             (PARAMETERS, "<init>") => {
                 if first()?.int()? < 0 {
@@ -156,7 +458,7 @@ impl Execution<'_> {
                         "unsupported cipher mode",
                     ));
                 }
-                if self.vm.heap.class(key)? != KEY
+                if !self.is_instance(key, KEY)?
                     || !self
                         .text(self.field(key, "algorithm"))?
                         .eq_ignore_ascii_case("AES")
@@ -164,7 +466,19 @@ impl Execution<'_> {
                 {
                     return Err(invalid_key());
                 }
-                if self.vm.heap.class(spec)? != PARAMETERS
+                let algorithm = self
+                    .text(self.field(this, "algorithm"))?
+                    .to_ascii_uppercase();
+                if algorithm != "AES/GCM/NOPADDING" {
+                    if self.vm.heap.class(spec)? != IV || self.bytes(spec)?.len() != 16 {
+                        return Err(Fault::new(
+                            "java/security/InvalidAlgorithmParameterException",
+                            "AES requires 16-byte IV",
+                        ));
+                    }
+                    self.put(this, "position", Value::Long(0))?;
+                    self.object_mut(this)?.data = Data::Bytes(self.bytes(spec)?.to_vec());
+                } else if self.vm.heap.class(spec)? != PARAMETERS
                     || self.field(spec, "bits") != Int(128)
                     || self.bytes(spec)?.len() != 12
                 {
@@ -177,6 +491,24 @@ impl Execution<'_> {
                 self.put(this, "spec", spec)?;
                 self.put(this, "mode", first()?)?;
                 Null
+            }
+            (CIPHER, "getBlockSize") => Int(16),
+            (CIPHER, "getIV") => {
+                let spec = self.field(this, "spec");
+                if spec == Null {
+                    Null
+                } else {
+                    self.allocate("[B", Data::Bytes(self.bytes(spec)?.to_vec()))?
+                }
+            }
+            (CIPHER, "update" | "doFinal" | "getOutputSize")
+                if self.field(this, "position") != Null =>
+            {
+                if m.name == "getOutputSize" {
+                    first()?
+                } else {
+                    self.stream_cipher(this, m, args)?
+                }
             }
             (CIPHER, "doFinal") if m.result() == "[B" => {
                 let mode = self.field(this, "mode");
@@ -208,6 +540,36 @@ impl Execution<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streaming_modes_keep_feedback_across_updates() {
+        let key = 0x2b7e151628aed2a6abf7158809cf4f3cu128.to_be_bytes();
+        let input = 0x6bc1bee22e409f96e93d7e117393172au128.to_be_bytes();
+        for (algorithm, iv, expected) in [
+            (
+                "AES/CTR/NoPadding",
+                0xf0f1f2f3f4f5f6f7f8f9fafbfcfdfeffu128,
+                0x874d6191b620e3261bef6864990db6ceu128,
+            ),
+            (
+                "AES/CFB8/NoPadding",
+                0x000102030405060708090a0b0c0d0e0fu128,
+                0x3b79424c9c0dd436bace9e0ed4586a4fu128,
+            ),
+        ] {
+            let mut state = iv.to_be_bytes();
+            let mut bytes = input;
+            for (i, chunk) in bytes.chunks_mut(5).enumerate() {
+                crypt_stream(&key, &mut state, (i * 5) as u64, algorithm, true, chunk).unwrap();
+            }
+            assert_eq!(bytes, expected.to_be_bytes());
+            let mut state = iv.to_be_bytes();
+            for (i, chunk) in bytes.chunks_mut(3).enumerate() {
+                crypt_stream(&key, &mut state, (i * 3) as u64, algorithm, false, chunk).unwrap();
+            }
+            assert_eq!(bytes, input);
+        }
+    }
 
     #[test]
     fn gcm_matches_empty_message_vector_and_rejects_tampering() {

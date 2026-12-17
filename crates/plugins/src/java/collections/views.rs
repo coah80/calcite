@@ -84,3 +84,76 @@ impl Execution<'_>{
         Ok(value)
     }
 }
+
+impl Execution<'_>{
+    pub(super) fn range_map(&mut self,parent:Value,method:&str,args:&[Value])->Result<Value>{
+        use Value::Null;
+        let root=self.field(parent,"rangeSource");
+        let root=if root==Null{parent}else{root};
+        let view=self.allocate("java/util/TreeMap",crate::vm::Data::Map(Vec::new()))?;
+        self.put(view,"rangeSource",root)?;
+        self.put(view,"comparator",self.field(root,"comparator"))?;
+        if self.field(parent,"immutable").truth(){self.put(view,"immutable",true.into())?;}
+        for (lower,key,flag) in [(true,"lower","lowerInclusive"),(false,"upper","upperInclusive")]{
+            let inherited=if lower{method=="headMap"}else{method=="tailMap"};
+            let (bound,inclusive)=if inherited{(self.field(parent,key),self.field(parent,flag).truth())}else{
+                let i=if lower||method=="headMap"{0}else{args.len()/2};
+                let explicit=args.len()==if method=="subMap"{4}else{2};
+                let bound=crate::java::arg(args,i)?;
+                let inclusive=if explicit{crate::java::arg(args,i+1)?.truth()}else{lower};
+                if bound==Null{return Err(Fault::null());}
+                self.range_check(parent,bound,inclusive)?;
+                (bound,inclusive)
+            };
+            self.put(view,key,bound)?;
+            self.put(view,flag,inclusive.into())?;
+        }
+        let lower=self.field(view,"lower");
+        let upper=self.field(view,"upper");
+        if lower!=Null&&upper!=Null&&self.order(self.field(view,"comparator"),lower,upper)?.is_gt(){
+            return Err(Fault::new("java/lang/IllegalArgumentException","reversed map bounds"));
+        }
+        self.sync_range_map(view,false)?;
+        Ok(view)
+    }
+
+    fn range_check(&mut self,view:Value,key:Value,inclusive:bool)->Result<()>{
+        for (lower,bound,flag) in [(true,"lower","lowerInclusive"),(false,"upper","upperInclusive")]{
+            let limit=self.field(view,bound);
+            if limit==Value::Null{continue;}
+            let comparison=self.order(self.field(view,"comparator"),key,limit)?;
+            if comparison.is_eq()&&inclusive&&!self.field(view,flag).truth()||comparison.is_lt()&&lower||comparison.is_gt()&&!lower{
+                return Err(Fault::new("java/lang/IllegalArgumentException","key outside map range"));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn sync_range_map(&mut self,view:Value,write:bool)->Result<()>{
+        let root=self.field(view,"rangeSource");
+        let lower_after=!self.field(view,"lowerInclusive").truth();
+        let upper_after=self.field(view,"upperInclusive").truth();
+        let length=self.pairs(root)?.len();
+        let mut bound=|key:&str,after:bool,default:usize|->Result<usize>{
+            let value=self.field(view,key);
+            if value==Value::Null{return Ok(default);}
+            Ok(match self.ordered_index(root,value)?{Ok(i)=>i+usize::from(after),Err(i)=>i})
+        };
+        let start=bound("lower",lower_after,0)?;
+        let end=bound("upper",upper_after,length)?.max(start);
+        if write{
+            let items=self.pairs(view)?.to_vec();
+            if let (Some(&(first,_)),Some(&(last,_)))=(items.first(),items.last()){
+                self.range_check(view,first,true)?;
+                self.range_check(view,last,true)?;
+            }
+            self.vm.heap.reserve(items.len().saturating_sub(end-start)*size_of::<(Value,Value)>())?;
+            self.pairs_mut(root)?.splice(start..end,items);
+        }else{
+            self.charge(end-start)?;
+            self.vm.heap.reserve((end-start).saturating_sub(self.pairs(view)?.len())*size_of::<(Value,Value)>())?;
+            *self.pairs_mut(view)?=self.pairs(root)?[start..end].to_vec();
+        }
+        Ok(())
+    }
+}

@@ -13,6 +13,8 @@ struct Field {
     property: String,
     ty: String,
     descriptor: String,
+    adapter: Option<String>,
+    null_safe:bool,
 }
 
 impl Field {
@@ -36,7 +38,22 @@ fn fields(class: &Class) -> Result<Vec<Field>> {
         }
         let name = class.utf8(field.name_index)?;
         let mut property = name;
+        let mut adapter=None;
+        let mut null_safe=true;
         for annotation in class.annotations(&field.attributes) {
+            if class.utf8(annotation.type_index)?=="Lcom/google/gson/annotations/JsonAdapter;"{
+                for element in &annotation.elements{
+                    match (class.utf8(element.name_index)?,&element.value){
+                        ("value",AnnotationElement::Class{class_info_index})=>{
+                            adapter=crate::vm::reference_type(class.utf8(*class_info_index)?).map(str::to_owned);
+                        }
+                        ("nullSafe",AnnotationElement::Boolean{const_value_index})=>{
+                            null_safe=*class.file.constant_pool.try_get_integer(*const_value_index).map_err(|e|syntax(e.to_string()))?!=0;
+                        }
+                        _=>{}
+                    }
+                }
+            }
             if class.utf8(annotation.type_index)? == "Lcom/google/gson/annotations/SerializedName;" {
                 for element in &annotation.elements {
                     if class.utf8(element.name_index)? == "value"
@@ -55,6 +72,8 @@ fn fields(class: &Class) -> Result<Vec<Field>> {
             property: property.into(),
             ty: ty.into(),
             descriptor: descriptor.into(),
+            adapter,
+            null_safe,
         });
     }
     Ok(fields)
@@ -171,21 +190,17 @@ impl Execution<'_> {
     }
 
     pub(super) fn decode_typed(&mut self, gson:Value, data: Json, signature: &str, depth: usize) -> Result<Value> {
+        self.decode_adapted(gson,data,signature,depth,Value::Null)
+    }
+
+    fn decode_adapted(&mut self,gson:Value,data:Json,signature:&str,depth:usize,custom:Value)->Result<Value>{
         if depth > 64 { return Err(syntax("JSON nesting exceeds 64")); }
         self.charge(1)?;
-        if data.is_null() { return Ok(Value::Null); }
+        if data.is_null()&&custom==Value::Null { return Ok(Value::Null); }
         let sig = signature.trim_start_matches(['+', '-']);
-        if let Some(item) = sig.strip_prefix('[') {
-            let Json::Array(items) = data else { return Err(syntax("expected an array")) };
-            let values = items.into_iter().map(|v| self.decode_typed(gson,v, item, depth + 1)).collect::<Result<Vec<_>>>()?;
-            let bytes = if item == "B" {
-                Data::Bytes(values.into_iter().map(|v| v.int().map(|n| n as u8)).collect::<Result<_>>()?)
-            } else { Data::Values(values) };
-            return self.allocate(sig, bytes);
-        }
         let name = sig.strip_prefix('L').and_then(|s| s.strip_suffix(';')).unwrap_or(sig);
         let (ty, params) = name.split_once('<').unwrap_or((name, ""));
-        let adapter=self.field(gson,&format!("adapter:{ty}"));
+        let adapter=if custom!=Value::Null{custom}else{self.field(gson,&format!("adapter:{ty}"))};
         if adapter!=Value::Null&&self.is_instance(adapter,super::gson::ADAPTER)?{
             let input=self.json_element(data,depth as u32)?;
             return self.read_adapter(adapter,input);
@@ -199,6 +214,14 @@ impl Execution<'_> {
             return self.virtual_call(adapter,"deserialize",
                 "(Lcom/google/gson/JsonElement;Ljava/lang/reflect/Type;Lcom/google/gson/JsonDeserializationContext;)Ljava/lang/Object;",
                 &[input,target,context]);
+        }
+        if let Some(item) = sig.strip_prefix('[') {
+            let Json::Array(items) = data else { return Err(syntax("expected an array")) };
+            let values = items.into_iter().map(|v| self.decode_typed(gson,v, item, depth + 1)).collect::<Result<Vec<_>>>()?;
+            let bytes = if item == "B" {
+                Data::Bytes(values.into_iter().map(|v| v.int().map(|n| n as u8)).collect::<Result<_>>()?)
+            } else { Data::Values(values) };
+            return self.allocate(sig, bytes);
         }
         let mut args = type_sequence(params);
         if ty == OBJECT || ty.is_empty() || ty == "*" || ty.starts_with('T') && ty.ends_with(';') {
@@ -288,7 +311,22 @@ impl Execution<'_> {
             if field.excluded(self,gson,false)?{continue;}
             let Some(input) = map.remove(&field.property) else { continue };
             if input.is_null() && field.descriptor.len() == 1 { continue; }
-            let value = self.decode_typed(gson,input, &field.ty, depth + 1)?;
+            let mut adapter=Value::Null;
+            if let Some(name)=&field.adapter&&(!field.null_safe||!input.is_null()){
+                let cache=format!("fieldAdapter:{}",field.key);
+                adapter=self.field(gson,&cache);
+                if adapter==Value::Null{
+                    adapter=self.construct(name)?;
+                    if self.is_instance(adapter,"com/google/gson/TypeAdapterFactory")?{
+                        let ty=self.generic_type(self.owner,&field.ty)?;
+                        let token=self.new_object(super::gson::TOKEN)?;
+                        self.token_type(token,ty)?;
+                        adapter=self.create_gson_adapter(adapter,gson,token)?;
+                    }
+                    self.put(gson,&cache,adapter)?;
+                }
+            }
+            let value = self.decode_adapted(gson,input, &field.ty, depth + 1,adapter)?;
             self.put(result, &field.key, value)?;
         }
         Ok(result)

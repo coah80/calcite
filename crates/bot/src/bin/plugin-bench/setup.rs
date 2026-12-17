@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use calcite_archive::zip::ZipArchive;
 
 pub fn is_setup(step:&str)->bool{
-    matches!(step.split_once(' '),Some(("configure"|"seed"|"setting"|"raknet-config",_)))
+    matches!(step.split_once(' '),Some(("configure"|"seed"|"setting"|"raknet-config"|"game-resource",_)))
 }
 
 fn invalid()->io::Error{ io::ErrorKind::InvalidInput.into() }
@@ -66,6 +66,13 @@ pub fn prepare(folder:&Path,setup:&[&str])->io::Result<()>{
         match op{
             "configure"=>line(&data_file(folder,&format!("{name}/config.yml"))?,text)?,
             "seed"=>line(&data_file(folder,name)?,text)?,
+            "game-resource"=>{
+                let jar=calcite_gamefiles::game_jar(folder.parent().ok_or_else(invalid)?);
+                let (_,bytes)=calcite_gamefiles::cached(&jar).ok_or_else(||io::Error::other("missing verified game data"))?;
+                let archive=ZipArchive::from_bytes(bytes).map_err(io::Error::other)?;
+                let entry=archive.entry(text).ok_or_else(invalid)?;
+                fs::write(data_file(folder,name)?,archive.read_limited(entry,1<<22).map_err(io::Error::other)?)?;
+            }
             "setting"=>{
                 let (file,option)=text.split_once(' ').ok_or_else(invalid)?;
                 setting(folder,name,file,option)?;

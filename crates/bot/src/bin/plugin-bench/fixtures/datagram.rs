@@ -16,19 +16,23 @@ const DATAGRAM:&str="io/netty/channel/socket/DatagramPacket";
 const CTX:&str="io/netty/channel/ChannelHandlerContext";
 const ADDRESS:&str="java/net/InetSocketAddress";
 
-fn receiver()->Build<Class>{
+fn receiver(connected:bool)->Build<Class>{
     let mut class=Class::new(HANDLER,ADAPTER,&[])?;
     class.constructor(ADAPTER)?;
     class.method("channelRead",&format!("(L{CTX};Ljava/lang/Object;)V"),None,|b|{
         b.op(Aload_1);
-        b.new_object(DATAGRAM)?;
-        b.op(Aload_2);
-        b.cast(DATAGRAM)?;
-        b.invoke(DATAGRAM,"content","()Lio/netty/buffer/ByteBuf;")?;
-        b.op(Aload_2);
-        b.cast(DATAGRAM)?;
-        b.invoke(DATAGRAM,"sender",&format!("()L{ADDRESS};"))?;
-        b.init(DATAGRAM,&format!("(Lio/netty/buffer/ByteBuf;L{ADDRESS};)V"))?;
+        if connected{
+            b.op(Aload_2);
+        }else{
+            b.new_object(DATAGRAM)?;
+            b.op(Aload_2);
+            b.cast(DATAGRAM)?;
+            b.invoke(DATAGRAM,"content","()Lio/netty/buffer/ByteBuf;")?;
+            b.op(Aload_2);
+            b.cast(DATAGRAM)?;
+            b.invoke(DATAGRAM,"sender",&format!("()L{ADDRESS};"))?;
+            b.init(DATAGRAM,&format!("(Lio/netty/buffer/ByteBuf;L{ADDRESS};)V"))?;
+        }
         b.interface(CTX,"writeAndFlush",&format!("(Ljava/lang/Object;)L{FUTURE};"),2)?;
         b.op(Pop);
         b.op(Return);
@@ -120,14 +124,28 @@ pub fn run(dir:&Path,transport:Option<&Path>)->Build<()>{
         b.op(Return);
         Ok(())
     })?;
-    let jar=class.jar_with(dir,"paper-plugin.yml","name: Datagrams\nmain: example.Datagrams\nversion: '1'\napi-version: '1.21'\n",vec![receiver()?])?;
+    let jar=class.jar_with(dir,"paper-plugin.yml","name: Datagrams\nmain: example.Datagrams\nversion: '1'\napi-version: '1.21'\n",vec![receiver(transport.is_some())?])?;
     if let Some(source)=transport{include_transport(&jar,source)?;}
     let mut server=Server::start(&[jar],&[],&[])?;
     server.validate()?;
     if transport.is_none()&&!server.has("java.nio.channels.ClosedChannelException"){return Err("missing closed write failure".into());}
     let port=server.message_suffix("Bound UDP port ").ok_or("missing bound port")?.parse::<u16>()?;
     if port==0{return Err("ephemeral UDP port not assigned".into());}
-    let exchange=if transport.is_some(){super::super::raknet::transport_ping(port).map_err(Into::into)}else{echo(port)};
+    let exchange=if transport.is_some(){
+        use super::super::raknet;
+        raknet::transport_ping(port)?;
+        let mut client=server.with_connection(|_|raknet::connected::Connection::connect(port).map_err(|e|e.to_string()))?;
+        for len in [32,4096]{
+            let mut data=vec![254;len];
+            getrandom::fill(&mut data[1..]).map_err(|e|e.to_string())?;
+            client.send(&data)?;
+            let reply=server.with_connection(|_|client.receive(std::time::Instant::now()+Duration::from_secs(5)).map_err(|e|e.to_string()))?;
+            if reply.as_deref()!=Some(&data[..]){return Err("RakNet echo payload changed or timed out".into());}
+        }
+        client.send(&[21])?;
+        server.wait(Duration::from_millis(250))?;
+        Ok(())
+    }else{echo(port)};
     server.stop()?;
     server.validate()?;
     exchange?;

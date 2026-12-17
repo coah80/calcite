@@ -13,6 +13,14 @@ pub(crate) enum Codec{
     Inflate(Decompress),
 }
 
+fn compression(level:i32)->Result<Compression>{
+    match level{
+        -1=>Ok(Compression::default()),
+        n @ 0..=9=>Ok(Compression::new(n as u32)),
+        _=>Err(Fault::new("java/lang/IllegalArgumentException","invalid compression level"))
+    }
+}
+
 fn closed()->Fault{Fault::new("java/lang/NullPointerException","compression stream closed")}
 
 impl Codec{
@@ -74,11 +82,7 @@ impl Execution<'_>{
                 let raw=args.get(usize::from(deflate)).is_some_and(|v|v.truth());
                 self.vm.heap.reserve(512<<10)?;
                 let codec=if deflate{
-                    let level=match args.first().map_or(Ok(-1),|v|v.int())?{
-                        -1=>Compression::default(),
-                        n @ 0..=9=>Compression::new(n as u32),
-                        _=>return Err(Fault::new("java/lang/IllegalArgumentException","invalid compression level"))
-                    };
+                    let level=compression(args.first().map_or(Ok(-1),|v|v.int())?)?;
                     Codec::Deflate(Compress::new(level,!raw))
                 }else{Codec::Inflate(Decompress::new(!raw))};
                 self.object_mut(this)?.data=Data::Zlib(Arc::new(Mutex::new(codec)));
@@ -103,6 +107,14 @@ impl Execution<'_>{
                 if m.name=="needsInput"{(count==0).into()}else{Int(count as i32)}
             }
             _ if !matches!(self.object(this)?.data,Data::Zlib(_))=>return Err(closed()),
+            "setLevel" if m.class==DEFLATER=>{
+                let level=compression(arg(args,0)?.int()?)?;
+                let Data::Zlib(codec)=&self.object(this)?.data else{return Err(closed())};
+                let mut state=codec.lock().map_err(|_|closed())?;
+                let Codec::Deflate(stream)=&mut *state else{return Err(closed())};
+                stream.set_level(level).map_err(|e|Fault::new("java/lang/InternalError",e.to_string()))?;
+                Null
+            }
             "getBytesRead"|"getBytesWritten"=>self.field(this,m.name),
             "getTotalIn"|"getTotalOut"=>Int(self.field(this,if m.name=="getTotalIn"{"getBytesRead"}else{"getBytesWritten"}).long()? as i32),
             "reset"=>{

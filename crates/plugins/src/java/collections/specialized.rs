@@ -14,6 +14,9 @@ fn strip_type(name:&str)->Option<&str>{
 }
 
 pub(in crate::java) fn fastutil(class:&str)->Option<&'static str>{
+    if let Some(name)=class.strip_prefix("io/netty/util/collection/"){
+        return matches!(strip_type(name),Some("ObjectHashMap"|"ObjectMap")).then_some("Map");
+    }
     let tail=strip_type(family(class)?)?;
     Some(if let Some(value)=tail.strip_prefix('2'){
         match strip_type(value)?{
@@ -36,6 +39,9 @@ pub(in crate::java) fn fastutil(class:&str)->Option<&'static str>{
 }
 
 pub(super) fn assignable(ty:&str,target:&str,base:&str)->bool{
+    if let Some(kind)=target.strip_prefix("io/netty/util/collection/").and_then(|name|name.strip_suffix("ObjectMap")){
+        return ty.strip_prefix("io/netty/util/collection/").and_then(|name|name.strip_suffix("ObjectHashMap"))==Some(kind);
+    }
     let Some(name)=family(target)else{return false};
     let k=kind(ty);
     if matches!(base,"Iterator"|"ListIterator"){return k==base||k=="ListIterator";}

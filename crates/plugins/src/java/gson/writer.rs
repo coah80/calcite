@@ -11,6 +11,11 @@ fn state(message:&str)->Fault{
 }
 
 impl Execution<'_>{
+    pub(in crate::java) fn create_gson_adapter(&mut self,factory:Value,gson:Value,token:Value)->Result<Value>{
+        self.virtual_call(factory,"create",
+            "(Lcom/google/gson/Gson;Lcom/google/gson/reflect/TypeToken;)Lcom/google/gson/TypeAdapter;",&[gson,token])
+    }
+
     pub(super) fn gson_adapter(&mut self,gson:Value,ty:Value)->Result<Value>{
         use Value::Null;
         let (raw,token)=if self.vm.heap.class(ty)?==TOKEN{(self.field(ty,"type"),ty)}else{
@@ -32,8 +37,7 @@ impl Execution<'_>{
         }
         let factories=self.field(gson,"factories");
         for factory in self.vm.heap.values(factories).unwrap_or_default().to_vec(){
-            let adapter=self.virtual_call(factory,"create",
-                "(Lcom/google/gson/Gson;Lcom/google/gson/reflect/TypeToken;)Lcom/google/gson/TypeAdapter;",&[gson,token])?;
+            let adapter=self.create_gson_adapter(factory,gson,token)?;
             if adapter!=Null{
                 self.put(gson,&key,adapter)?;
                 return Ok(adapter);

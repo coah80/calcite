@@ -1,4 +1,4 @@
-use super::{arg,datagram,Data,Execution,Fault,Member,Result,Value,CHANNEL,EVENT_LOOP,
+use super::{arg,datagram,tcp,Data,Execution,Fault,Member,Result,Value,CHANNEL,EVENT_LOOP,
     EXECUTOR,FUTURE,INBOUND,INITIALIZER,PROMISE};
 
 const BOOTSTRAP:&str="io/netty/bootstrap/AbstractBootstrap";
@@ -30,13 +30,13 @@ const EVENT_GROUP:&str="io/netty/util/concurrent/EventExecutorGroup";
 pub(super) fn native(class:&str)->bool{
     matches!(class,super::local::CHANNEL|BOOTSTRAP|CLIENT|SERVER|SERVER_ACCEPTOR|LOCAL_SERVER|LOCAL|GROUP|DEFAULT|MULTI|NIO_GROUP|
         NIO_HANDLER|FACTORY|REFLECT|OPTION|NIO_OPTION|OPTIONS|CONFIG|DEFAULT_CONFIG|UDP_CONFIG|EPOLL|
-        KQUEUE|URING|IO_FACTORY|EVENT_GROUP|"io/netty/channel/socket/nio/NioSocketChannel"|
+        KQUEUE|URING|IO_FACTORY|EVENT_GROUP|tcp::NIO|tcp::SOCKET|tcp::CONFIG|tcp::INPUT_SHUTDOWN|"io/netty/channel/socket/DuplexChannel"|
         "io/netty/channel/ChannelFutureListener"|"io/netty/util/concurrent/GenericFutureListener")
 }
 
 pub(super) fn assignable(class:&str,target:&str)->bool{
     matches!((class,target),(SERVER|CLIENT,BOOTSTRAP)|(REFLECT,FACTORY)|(NIO_OPTION,OPTION)|
-        (DEFAULT_CONFIG|UDP_CONFIG,CONFIG)|(LOCAL,"java/net/SocketAddress")|
+        (DEFAULT_CONFIG|UDP_CONFIG|tcp::CONFIG,CONFIG)|(tcp::NIO,tcp::SOCKET)|(tcp::SOCKET|tcp::NIO,CHANNEL|"io/netty/channel/socket/DuplexChannel")|(LOCAL,"java/net/SocketAddress")|
         (super::local::CHANNEL,CHANNEL)|(LOCAL_SERVER,"io/netty/channel/ServerChannel"|CHANNEL)|(SERVER_ACCEPTOR,INBOUND|super::HANDLER)|
         (DEFAULT|MULTI|NIO_GROUP|EVENT_LOOP,GROUP)|(DEFAULT|MULTI|NIO_GROUP|EVENT_LOOP|GROUP,EVENT_GROUP)|
         (NIO_GROUP,MULTI)|("io/netty/channel/ChannelFutureListener","io/netty/util/concurrent/GenericFutureListener"))
@@ -45,10 +45,11 @@ pub(super) fn assignable(class:&str,target:&str)->bool{
 impl Execution<'_>{
     pub(in crate::api::packets) fn transport_field(&mut self,m:Member<'_>)->Result<Option<Value>>{
         match (m.class,m.name){
+            (tcp::INPUT_SHUTDOWN,"INSTANCE")=>self.named(m.class,m.name).map(Some),
             (LOCAL,"ANY")=>self.named(LOCAL,"ANY").map(Some),
             (OPTIONS,"SO_REUSEPORT"|"SO_BROADCAST"|"SO_REUSEADDR"|"SO_RCVBUF"|"SO_SNDBUF")=>
                 self.named("java/net/SocketOption",m.name).map(Some),
-            (OPTION,"SO_REUSEADDR"|"SO_BROADCAST"|"SO_RCVBUF"|"SO_SNDBUF"|"AUTO_READ"|"ALLOCATOR"|
+            (OPTION,"TCP_FASTOPEN_CONNECT"|"TCP_NODELAY"|"SO_KEEPALIVE"|"ALLOW_HALF_CLOSURE"|"SO_REUSEADDR"|"SO_BROADCAST"|"SO_RCVBUF"|"SO_SNDBUF"|"AUTO_READ"|"ALLOCATOR"|
                 "WRITE_BUFFER_WATER_MARK"|"CONNECT_TIMEOUT_MILLIS"|"IP_TOS"|"RCVBUF_ALLOCATOR")=>
                 self.named(OPTION,m.name).map(Some),
             _=>Ok(None)
@@ -238,20 +239,20 @@ impl Execution<'_>{
                 let socket=self.field(future,"channel");
                 self.virtual_call(socket,"bind","(Ljava/net/SocketAddress;)Lio/netty/channel/ChannelFuture;",&[address])?
             }
-            (CLIENT,"connect")=>self.connect_local(this,args)?,
-            (LOCAL_SERVER|super::local::CHANNEL,"<init>")=>{
+            (CLIENT,"connect")=>self.connect_client(this,args)?,
+            (LOCAL_SERVER|super::local::CHANNEL|tcp::NIO,"<init>")=>{
                 if let Some(&parent)=args.first(){self.put(this,"parent",parent)?;}
                 let pipeline=self.new_object(datagram::DEFAULT_PIPELINE)?;
                 self.transport_channel(this,pipeline)?;
                 self.object_mut(this)?.data=Data::Id(self.id(pipeline)?);
                 Null
             }
-            (CHANNEL|LOCAL_SERVER|super::local::CHANNEL|datagram::NIO|datagram::DATAGRAM,"parent")=>self.field(this,"parent"),
-            (CHANNEL|LOCAL_SERVER|super::local::CHANNEL|datagram::NIO|datagram::DATAGRAM,"isRegistered")=>self.field(this,"registered").truth().into(),
-            (CHANNEL|LOCAL_SERVER|super::local::CHANNEL|datagram::NIO|datagram::DATAGRAM,"config")=>{
+            (CHANNEL|LOCAL_SERVER|super::local::CHANNEL|datagram::NIO|datagram::DATAGRAM|tcp::NIO|tcp::SOCKET,"parent")=>self.field(this,"parent"),
+            (CHANNEL|LOCAL_SERVER|super::local::CHANNEL|datagram::NIO|datagram::DATAGRAM|tcp::NIO|tcp::SOCKET,"isRegistered")=>self.field(this,"registered").truth().into(),
+            (CHANNEL|LOCAL_SERVER|super::local::CHANNEL|datagram::NIO|datagram::DATAGRAM|tcp::NIO|tcp::SOCKET,"config")=>{
                 let config=self.field(this,"config");
                 if config!=Null{config}else{
-                    let config=self.new_object(if self.vm.heap.class(this)?==datagram::NIO{UDP_CONFIG}else{DEFAULT_CONFIG})?;
+                    let config=self.new_object(match self.vm.heap.class(this)?{datagram::NIO=>UDP_CONFIG,tcp::NIO=>tcp::CONFIG,_=>DEFAULT_CONFIG})?;
                     self.put(config,"channel",this)?;
                     self.put(this,"config",config)?;
                     config
@@ -262,30 +263,55 @@ impl Execution<'_>{
                 self.virtual_call(first()?,"validate","(Ljava/lang/Object;)V",&[arg(args,1)?])?;
                 Null
             }
-            (DEFAULT_CONFIG|CONFIG|UDP_CONFIG,"getAllocator")=>{
+            (DEFAULT_CONFIG|CONFIG|UDP_CONFIG|tcp::CONFIG,"getAllocator")=>{
                 let allocator=self.field(this,"ALLOCATOR");
                 if allocator==Null{self.named("io/netty/buffer/PooledByteBufAllocator","DEFAULT")?}else{allocator}
             }
-            (DEFAULT_CONFIG|CONFIG|UDP_CONFIG,"isAutoRead")=>(self.field(this,"AUTO_READ")!=Value::Int(0)).into(),
-            (DEFAULT_CONFIG|CONFIG|UDP_CONFIG,"setAutoRead")=>{self.auto_read(this,first()?)?;this}
+            (DEFAULT_CONFIG|CONFIG|UDP_CONFIG|tcp::CONFIG,"isAutoRead")=>(self.field(this,"AUTO_READ")!=Value::Int(0)).into(),
+            (DEFAULT_CONFIG|CONFIG|UDP_CONFIG|tcp::CONFIG,"setAutoRead")=>{self.auto_read(this,first()?)?;this}
+            (tcp::CONFIG|CONFIG|DEFAULT_CONFIG,"setTcpNoDelay"|"setKeepAlive"|"setSendBufferSize"|"setReceiveBufferSize"|"setReuseAddress"|"setConnectTimeoutMillis"|"setAllowHalfClosure"|
+                "isTcpNoDelay"|"isKeepAlive"|"getSendBufferSize"|"getReceiveBufferSize"|"isReuseAddress"|"getConnectTimeoutMillis"|"isAllowHalfClosure")=>{
+                let option=match m.name.trim_start_matches("set").trim_start_matches("get").trim_start_matches("is"){
+                    "TcpNoDelay"=>"TCP_NODELAY","KeepAlive"=>"SO_KEEPALIVE","SendBufferSize"=>"SO_SNDBUF","ReceiveBufferSize"=>"SO_RCVBUF",
+                    "ReuseAddress"=>"SO_REUSEADDR","AllowHalfClosure"=>"ALLOW_HALF_CLOSURE",_=>"CONNECT_TIMEOUT_MILLIS"
+                };
+                if m.name.starts_with("set"){self.tcp_option(this,option,first()?)?;this}
+                else{self.tcp_setting(this,option)?}
+            }
             (UDP_CONFIG,"isBroadcast")=>self.field(this,"SO_BROADCAST").truth().into(),
-            (DEFAULT_CONFIG|CONFIG|UDP_CONFIG,"getOptions")=>self.channel_options(this,"options")?,
-            (DEFAULT_CONFIG|CONFIG|UDP_CONFIG,"setOption"|"getOption")=>{
+            (DEFAULT_CONFIG|CONFIG|UDP_CONFIG|tcp::CONFIG,"getOptions")=>self.channel_options(this,"options")?,
+            (DEFAULT_CONFIG|CONFIG|UDP_CONFIG|tcp::CONFIG,"setOption"|"getOption")=>{
                 let option=first()?;
                 let name=self.text(option)?.to_owned();
-                let supported=matches!(name.as_str(),"AUTO_READ"|"ALLOCATOR")||
+                let tcp=self.vm.heap.class(this)?==tcp::CONFIG&&tcp::OPTIONS.contains(&name.as_str());
+                let supported=tcp||matches!(name.as_str(),"AUTO_READ"|"ALLOCATOR")||
                     datagram::OPTIONS.contains(&name.as_str())&&self.vm.heap.class(this)?==UDP_CONFIG;
                 if m.name=="setOption"{
                     if supported{
                         let value=arg(args,1)?;
                         if value==Null{return Err(Fault::null());}
                         let setting=if name=="ALLOCATOR"{value}else{self.field(value,"value")};
-                        if datagram::OPTIONS.contains(&name.as_str()){self.update_datagram_option(this,&name,setting)?;}
-                        if name=="AUTO_READ"{self.auto_read(this,setting)?;}else{self.put(this,&name,setting)?;}
+                        if tcp{self.tcp_option(this,&name,setting)?;}
+                        else if name=="AUTO_READ"{self.auto_read(this,setting)?;}
+                        else{
+                            if datagram::OPTIONS.contains(&name.as_str()){self.update_datagram_option(this,&name,setting)?;}
+                            self.put(this,&name,setting)?;
+                        }
                         let options=self.channel_options(this,"options")?;
                         self.map_put(options,option,value)?;
                     }
                     supported.into()
+                }else if tcp{
+                    let setting=self.tcp_setting(this,&name)?;
+                    let class=match name.as_str(){
+                        "SO_SNDBUF"|"SO_RCVBUF"|"CONNECT_TIMEOUT_MILLIS"|"IP_TOS"=>"java/lang/Integer",
+                        _=>"java/lang/Boolean"
+                    };
+                    self.boxed(class,setting)?
+                }else if name=="AUTO_READ"{
+                    self.boxed("java/lang/Boolean",(self.field(this,"AUTO_READ")!=Value::Int(0)).into())?
+                }else if name=="ALLOCATOR"{
+                    self.virtual_call(this,"getAllocator","()Lio/netty/buffer/ByteBufAllocator;",&[])?
                 }else{
                     let options=self.channel_options(this,"options")?;
                     self.pairs(options)?.iter().find(|(key,_)|*key==option).map_or(Null,|(_,v)|*v)

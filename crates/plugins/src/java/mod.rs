@@ -108,6 +108,8 @@ pub(crate) fn native_class(class: &str) -> bool {
 }
 
 pub(crate) fn assignable(name: &str, target: &str) -> bool {
+    if matches!((name,target),("java/net/Inet4Address"|"java/net/Inet6Address","java/net/InetAddress")|
+        ("java/net/InetSocketAddress","java/net/SocketAddress")){return true;}
     if cipher::assignable(name,target)||locks::assignable(name,target)||maven::assignable(name,target)||netty::assignable(name,target)||sql::assignable(name,target){return true;}
     if name==strings::TOKENIZER&&target=="java/util/Enumeration"{return true;}
     if vectors::native(name)&&target.strip_suffix('c')==Some(name){return true;}
@@ -333,6 +335,14 @@ impl Execution<'_> {
         if field.class==maven::RESOLVER&&field.name=="MAVEN_CENTRAL_DEFAULT_MIRROR"{return self.string(maven::CENTRAL).map(Some);}
         if netty::native(field.class)&&let Some(value)=self.buffer_field(field)?{return Ok(Some(value));}
         let value = match (field.class, field.name) {
+            (cipher::MGF,name @ ("SHA1"|"SHA224"|"SHA256"|"SHA384"|"SHA512"|"SHA512_224"|"SHA512_256"|"SHA3_224"|"SHA3_256"|"SHA3_384"|"SHA3_512"))=>{
+                let value=self.named(field.class,name)?;
+                let algorithm=if name.starts_with("SHA3_"){name.replace('_',"-")}else{format!("SHA-{}",&name[3..].replace('_',"/"))};
+                let algorithm=self.string(algorithm)?;
+                self.put(value,"algorithm",algorithm)?;
+                value
+            }
+            (cipher::SPECIFIED,"DEFAULT")=>self.named(field.class,field.name)?,
             (handles::LOOKUP,"IMPL_LOOKUP")=>{
                 let lookup=self.named(handles::LOOKUP,field.name)?;
                 let class=self.vm.heap.class_object(0,"java/lang/Object")?;
@@ -510,6 +520,14 @@ impl Execution<'_> {
             (ty, _) if ty.starts_with("com/google/gson/") => return self.gson(m, this, args),
             ("java/lang/Object" | "java/lang/Record" | "java/io/OutputStream" | "java/io/InputStream"
                 | "java/io/Reader" | "java/io/Writer", "<init>") => Null,
+            ("java/lang/System","mapLibraryName")=>{
+                let name=self.text(first()?)?;
+                self.string(format!("{}{}{}",std::env::consts::DLL_PREFIX,name,std::env::consts::DLL_SUFFIX))?
+            }
+            ("java/lang/System"|"java/lang/Runtime","load"|"loadLibrary")=>{
+                let name=self.text(first()?)?;
+                return Err(Fault::new("java/lang/UnsatisfiedLinkError",format!("native library loading is unavailable: {name}")));
+            }
             ("java/lang/System"|"java/lang/Runtime","gc")=>{self.vm.heap.request_gc();Null}
             ("java/lang/Runtime", "getRuntime") => self.named(m.class, "Calcite")?,
             ("java/lang/Runtime","addShutdownHook"|"removeShutdownHook")=>{

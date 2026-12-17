@@ -90,7 +90,11 @@ impl Execution<'_> {
     }
 
     pub(super) fn chunk_object(&mut self, world: Value, x: i32, z: i32) -> Result<Value> {
-        let obj = self.new_object(CHUNK)?;
+        self.chunk_handle(CHUNK,world,x,z)
+    }
+
+    pub(super) fn chunk_handle(&mut self,class:&str,world:Value,x:i32,z:i32)->Result<Value>{
+        let obj = self.new_object(class)?;
         self.put(obj, "world", world)?;
         self.put(obj, "x", Value::Int(x))?;
         self.put(obj, "z", Value::Int(z))?;

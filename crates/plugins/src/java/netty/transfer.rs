@@ -227,6 +227,21 @@ impl Execution<'_>{
         let first=||arg(args,0);
         let n=||index(first()?);
         let value=match m.name{
+            "addComponent" if args.len()==1||m.descriptor.starts_with("(ZL")=>{
+                let component=*args.last().ok_or_else(bounds)?;
+                let (_,part)=self.buffer_handle(component)?;
+                if part.storage==buffer.storage{return Err(bounds());}
+                let bytes=self.packet_contents(component)?.to_vec();
+                let size=capacity.checked_add(bytes.len()).ok_or_else(bounds)?;
+                self.buffer_capacity(&mut buffer,size)?;
+                self.write_buffer_at(&mut buffer,Some(capacity),&bytes)?;
+                if args.len()==2&&first()?.truth(){buffer.writer+=bytes.len();}
+                let components=self.field(buffer.storage,"components");
+                self.vm.heap.append_element(components,component)?;
+                this
+            }
+            "numComponents"=>Int(self.vm.heap.values(self.field(buffer.storage,"components"))?.len() as i32),
+            "maxNumComponents"=>self.field(buffer.storage,"maxComponents"),
             "alloc"=>self.named(POOL,"DEFAULT")?,
             "equals" if m.class==UTIL&&args.len()==4=>{
                 let (_,other)=self.buffer_handle(args[1])?;

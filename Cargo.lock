@@ -551,6 +551,7 @@ dependencies = [
 name = "calcite-bot"
 version = "0.1.0"
 dependencies = [
+ "aes 0.8.4",
  "aes-gcm 0.10.3",
  "calcite-archive",
  "calcite-data",
@@ -561,9 +562,13 @@ dependencies = [
  "calcite-nbt",
  "calcite-protocol",
  "calcite-world",
+ "ctr 0.9.2",
+ "flate2",
  "getrandom 0.4.3",
+ "p384",
  "ristretto_classfile",
  "serde_json",
+ "sha2",
  "zip",
 ]
 
@@ -797,6 +802,7 @@ dependencies = [
 name = "calcite-plugins"
 version = "0.1.0"
 dependencies = [
+ "aes 0.8.4",
  "aes-gcm 0.10.3",
  "bigdecimal",
  "calcite-archive",
@@ -814,11 +820,14 @@ dependencies = [
  "calcite-protocol",
  "calcite-random",
  "calcite-snbt",
+ "cfb8",
  "crc32fast",
+ "ctr 0.9.2",
  "fancy-regex",
  "flate2",
  "getrandom 0.4.3",
  "glob",
+ "hmac",
  "i_overlay",
  "icu_locale_core",
  "idna",
@@ -830,6 +839,7 @@ dependencies = [
  "percent-encoding",
  "quick-xml",
  "ristretto_classfile",
+ "rsa",
  "serde",
  "serde-saphyr",
  "serde_json",

@@ -7,6 +7,11 @@ publish.workspace = true
 
 [dependencies]
 aes-gcm.workspace = true
+aes.workspace = true
+ctr.workspace = true
+p384.workspace = true
+flate2.workspace = true
+sha2.workspace = true
 getrandom.workspace = true
 calcite-java-core.workspace = true
 ristretto_classfile.workspace = true

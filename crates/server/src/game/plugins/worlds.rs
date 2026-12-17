@@ -11,6 +11,11 @@ use super::super::mounting::Mount;
 use super::super::play::Relatives;
 use crate::world::blocks::{UPDATE_ALL, UPDATE_CLIENTS, UPDATE_KNOWN_SHAPE};
 
+pub(super) fn section_empty(chunk:&calcite_world::Chunk,y:i32)->bool{
+    let index=y.saturating_sub(chunk.min_y>>4);
+    chunk.sections.get(index as usize).is_none_or(|section|section.has_only_air())
+}
+
 pub(in crate::game) fn describe_block(state:BlockState)->calcite_plugins::BlockState{
     let block=state.block();
     calcite_plugins::BlockState{
@@ -433,6 +438,11 @@ impl Worlds for Game {
 
     fn has_chunk(&self, index: usize, x: i32, z: i32) -> bool {
         self.shared.world.levels.get(index).is_some_and(|level| level.loaded_chunk(x, z).is_some())
+    }
+
+    fn section_empty(&self,index:usize,x:i32,y:i32,z:i32)->bool{
+        self.shared.world.levels.get(index).and_then(|level|level.loaded_chunk(x,z))
+            .is_none_or(|chunk|section_empty(chunk,y))
     }
 
     fn load_chunk(&mut self, index: usize, x: i32, z: i32, generate: bool) -> bool {

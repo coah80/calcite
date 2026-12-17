@@ -2208,3 +2208,64 @@ expect Sam /geyser list
 restart
 expect console Started Geyser on
 raknet 2259 0
+
+[bedrock-tcp geyser floodgate viaversion viabackwards]
+raknet-config Geyser-Spigot
+game-resource Geyser-Spigot/locales/en_us.json assets/minecraft/lang/en_us.json
+setting floodgate.jar floodgate/config.yml player-link.enabled: false
+configure Geyser-Spigot debug-mode: true
+configure Geyser-Spigot advanced:
+configure Geyser-Spigot   java:
+configure Geyser-Spigot     use-direct-connection: false
+configure Geyser-Spigot   bedrock:
+configure Geyser-Spigot     validate-bedrock-login: false
+expect console Started Geyser on
+expect console Auto-setting to Floodgate authentication.
+expect console Loaded Floodgate key!
+await console Finished mapping loading
+join Sam
+console op Sam
+bedrock-join BedrockUser
+expect Sam .BedrockUser joined the game
+expect Sam profile added .BedrockUser 00000000000000000001000000000001
+raknet 2259 2
+Sam /geyser list
+expect Sam Online Players (1): BedrockUser
+Sam /list
+expect Sam .BedrockUser
+BedrockUser /list
+expect BedrockUser Sam
+expect BedrockUser .BedrockUser
+BedrockUser hello from Bedrock
+expect Sam hello from Bedrock
+Sam hello from Java
+expect BedrockUser hello from Java
+quit BedrockUser
+await Sam .BedrockUser left the game
+bedrock-join BedrockUser
+expect Sam .BedrockUser joined the game
+expect Sam profile added .BedrockUser 00000000000000000001000000000001
+BedrockUser reconnected from Bedrock
+expect Sam reconnected from Bedrock
+Sam welcome back
+expect BedrockUser welcome back
+quit BedrockUser
+await Sam .BedrockUser left the game
+bedrock-reject BedrockUser tamper
+reject Sam .BedrockUser joined
+raknet 2259 1
+quit Sam
+
+[bedrock-auth-reject geyser floodgate viaversion viabackwards]
+raknet-config Geyser-Spigot
+configure Geyser-Spigot debug-mode: true
+configure Geyser-Spigot advanced:
+configure Geyser-Spigot   java:
+configure Geyser-Spigot     use-direct-connection: false
+expect console Started Geyser on
+await console Finished mapping loading
+join Sam
+bedrock-reject BedrockUser authority
+reject Sam .BedrockUser joined
+raknet 2259 1
+quit Sam

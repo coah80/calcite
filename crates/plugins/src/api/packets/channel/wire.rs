@@ -87,6 +87,18 @@ impl Plugins{
 
 impl Execution<'_>{
     pub(super) fn forward_message(&mut self,context:Value,inbound:bool,packet:Value)->Result<()>{
+        self.forward_with_promise(context,inbound,packet,Value::Null)
+    }
+
+    pub(super) fn forward_stream(&mut self,context:Value,packet:Value,promise:Value)->Result<()>{
+        self.forward_with_promise(context,false,packet,promise)
+    }
+
+    fn forward_with_promise(&mut self,context:Value,inbound:bool,packet:Value,promise:Value)->Result<()>{
+        self.in_channel_loop(context,|exec|exec.route_message(context,inbound,packet,promise))
+    }
+
+    fn route_message(&mut self,context:Value,inbound:bool,packet:Value,promise:Value)->Result<()>{
         let queue=active_queue(inbound);
         let active=self.field(context,queue);
         if active!=Value::Null{
@@ -106,10 +118,18 @@ impl Execution<'_>{
                 if inbound{e.inbound&&at.is_none_or(|j|*i>j)}else{e.outbound&&at.is_none_or(|j|*i<j)}
             }).map(|(_,e)|e.clone()).collect::<Vec<_>>();
             if !inbound{handlers.reverse();}
-            for value in self.route_bytes(&handlers,inbound,packet)?{
+            let mut frames=self.route_bytes(&handlers,inbound,packet)?.into_iter().peekable();
+            if frames.peek().is_none()&&promise!=Value::Null{self.complete_future(promise,Value::Null)?;}
+            while let Some(value)=frames.next(){
                 let socket=self.vm.bindings.channels.channel(id)?.socket;
                 let peer=self.field(socket,"peer");
-                if inbound{self.release_packet(self.field(value,"content"))?;}
+                if self.tcp(id).is_some(){
+                    if inbound{self.release_packet(value)?;}
+                    else{self.tcp_write(id,value,if frames.peek().is_none(){promise}else{Value::Null})?;}
+                }else if inbound{self.pipeline_tail(id,value)?;}
+                else if self.field(socket,"outboundBuffer")!=Value::Null{
+                    self.vm.heap.append_element(self.field(socket,"outboundBuffer"),value)?;
+                }
                 else if peer!=Value::Null{
                     let other=self.id(peer)?;
                     let pipeline=self.vm.bindings.channels.channel(other)?.pipeline;
@@ -229,13 +249,20 @@ impl Execution<'_>{
             let promise=if inbound{Value::Null}else{self.allocate(PROMISE,Data::Id(id))?};
             let next=self.pipeline_forward(handler,inbound,packet,promise)?;
             if next!=Value::Null{output.push(next);}
-            if !inbound{self.complete_future(promise,Value::Null)?;}
+            if !inbound&&(next!=Value::Null||matches!(self.field(context,"writeQueue"),Value::Ref(_))){
+                self.complete_future(promise,Value::Null)?;
+            }
             return Ok(());
         }
         let accept=if inbound{"acceptInboundMessage"}else{"acceptOutboundMessage"};
-        if self.override_call(object,accept,"(Ljava/lang/Object;)Z",&[packet])?.is_some_and(|v|!v.truth()){
+        let accepted=if is_bytes&&inbound{self.is_instance(packet,"io/netty/buffer/ByteBuf")?}
+            else{self.virtual_call(object,accept,"(Ljava/lang/Object;)Z",&[packet])?.truth()};
+        if !accepted{
             output.push(packet);
             return Ok(());
+        }
+        if inbound&&is_bytes&&self.tcp(self.id(context)?).is_some(){
+            return self.decode_stream(handler,packet);
         }
         let to_bytes=is_bytes&&!inbound;
         let target=if to_bytes{self.byte_buf(Vec::new())?}else{self.list(Vec::new())?};
@@ -257,6 +284,45 @@ impl Execution<'_>{
             output.extend_from_slice(&self.vm.heap.values(target)?);
         }
         Ok(())
+    }
+
+    fn decode_stream(&mut self,handler:&Handler,packet:Value)->Result<()>{
+        let context=handler.context;
+        let previous=self.field(context,"cumulation");
+        let buffer=if previous==Value::Null{packet}else{
+            let mut bytes=self.packet_contents(previous)?.to_vec();
+            let next=self.packet_contents(packet)?;
+            if bytes.len()+next.len()>MAX_UNCOMPRESSED+65536{return Err(Fault::invalid("TCP decoder cumulation too large"));}
+            bytes.extend(next);
+            self.release_packet(previous)?;
+            self.release_packet(packet)?;
+            self.put(context,"cumulation",Value::Null)?;
+            self.byte_buf(bytes)?
+        };
+        let id=self.id(context)?;
+        let queue=self.field(context,"readQueue");
+        self.put(context,"readQueue",Value::Null)?;
+        let result=(||{
+            while !self.packet_contents(buffer)?.is_empty(){
+                let before=self.packet_contents(buffer)?.len();
+                let output=self.list(Vec::new())?;
+                self.virtual_call(handler.object,"decode",BYTE_DECODE,&[context,buffer,output])?;
+                let frames=self.vm.heap.values(output)?.to_vec();
+                if self.packet_contents(buffer)?.len()>=before{
+                    if !frames.is_empty(){return Err(Fault::new("io/netty/handler/codec/DecoderException","decoder produced messages without consuming input"));}
+                    self.put(context,"cumulation",buffer)?;
+                    return Ok(())
+                }
+                for frame in frames{
+                    self.forward_message(context,true,frame)?;
+                    if self.tcp(id).is_none(){break;}
+                }
+                if self.tcp(id).is_none(){break;}
+            }
+            self.release_packet(buffer)
+        })();
+        self.put(context,"readQueue",queue)?;
+        result
     }
 
     pub(super) fn pipeline_forward(&mut self,handler:&Handler,inbound:bool,packet:Value,promise:Value)->Result<Value>{

@@ -418,7 +418,9 @@ impl Execution<'_> {
 
     fn sync_linked_map(&mut self,map:Value,write:bool)->Result<()>{
         let source=self.field(map,"persistentSource");
-        if source!=Value::Null{
+        if self.field(map,"rangeSource")!=Value::Null{
+            self.sync_range_map(map,write)?;
+        }else if source!=Value::Null{
             self.sync_persistent_map(map,source,write)?;
         }else if self.field(map,"commandView").truth(){
             self.sync_command_map(map,write)?;
@@ -427,7 +429,7 @@ impl Execution<'_> {
     }
 
     fn map_method(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
-        if self.field(this,"persistentSource")==Value::Null&&!self.field(this,"commandView").truth(){
+        if self.field(this,"rangeSource")==Value::Null&&self.field(this,"persistentSource")==Value::Null&&!self.field(this,"commandView").truth(){
             return self.map_operation(m,this,args)
         }
         self.sync_linked_map(this,false)?;
@@ -482,27 +484,7 @@ impl Execution<'_> {
                 }else if m.name.ends_with("Entry"){Null}
                 else{return Err(Fault::new("java/util/NoSuchElementException","empty map"));}
             }
-            "headMap"|"tailMap"|"subMap"=>{
-                let n=map.len();
-                let mut bound=|key:Value,inclusive:bool|->Result<usize>{
-                    Ok(match self.ordered_index(this,key)?{
-                        Ok(i)=>i+usize::from(inclusive),
-                        Err(i)=>i
-                    })
-                };
-                let start=if m.name=="headMap"{0}else{
-                    bound(first()?,matches!(args.len(),2|4)&&m.descriptor.starts_with("(Ljava/lang/Object;Z")&&!second()?.truth())?
-                };
-                let end=if m.name=="tailMap"{n}else{
-                    let index=if m.name=="headMap"{0}else if args.len()==4{2}else{1};
-                    bound(arg(args,index)?,args.get(index+1).is_some_and(|v|v.truth()))?
-                };
-                if start>end||end>self.pairs(this)?.len(){return Err(Fault::new("java/lang/IllegalArgumentException","invalid submap range"));}
-                let items=self.pairs(this)?[start..end].to_vec();
-                let result=self.allocate("java/util/TreeMap",Data::Map(items))?;
-                self.put(result,"comparator",self.field(this,"comparator"))?;
-                result
-            }
+            "headMap"|"tailMap"|"subMap"=>self.range_map(this,m.name,args)?,
             "floorKey"|"ceilingKey"|"lowerKey"|"higherKey"|"floorEntry"|"ceilingEntry"|"lowerEntry"|"higherEntry"=>{
                 let position=self.ordered_index(this,first()?)?;
                 let i=position.unwrap_or_else(|n|n);
@@ -1107,7 +1089,10 @@ impl Execution<'_> {
                 let map=self.field(this,"entryMap");
                 let old=if map!=Null{
                     if self.field(map,"immutable").truth(){return Err(Fault::new("java/lang/UnsupportedOperationException","immutable map"));}
-                    self.map_put(map,self.field(this,"key"),first()?)?
+                    self.sync_linked_map(map,false)?;
+                    let previous=self.map_put(map,self.field(this,"key"),first()?)?;
+                    self.sync_linked_map(map,true)?;
+                    previous
                 }else{self.field(this,"value")};
                 self.put(this,"value",first()?)?;
                 old
@@ -1333,8 +1318,8 @@ impl Execution<'_> {
                         *self.vm.heap.values_mut(this)? = kept;
                         changed.into()
                     }
-                    "getFirst"|"getLast"|"first"|"last" if list.is_empty()=>return Err(Fault::new("java/util/NoSuchElementException","empty collection")),
-                    "first" | "getFirst" | "peek" | "peekFirst" => list.first().copied().unwrap_or_default(),
+                    "element"|"getFirst"|"getLast"|"first"|"last" if list.is_empty()=>return Err(Fault::new("java/util/NoSuchElementException","empty collection")),
+                    "element" | "first" | "getFirst" | "peek" | "peekFirst" => list.first().copied().unwrap_or_default(),
                     "last" | "getLast" | "peekLast" => list.last().copied().unwrap_or_default(),
                     "lastIndexOf"=>{
                         let item=first()?;

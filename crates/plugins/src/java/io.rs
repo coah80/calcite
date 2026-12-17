@@ -990,7 +990,7 @@ impl Execution<'_> {
                 }else{self.stream_write(this,text.as_bytes())?;}
                 if m.result() == "V" { Null } else { this }
             }
-            (class, "write") if class.ends_with("OutputStream") => {
+            (class, "write") if class.ends_with("OutputStream") || class=="java/io/DataOutput" => {
                 let bytes = if let Int(v) = first()? { vec![v as u8] } else {
                     let data = self.bytes(first()?)?;
                     let start = args.get(1).map_or(Ok(0), |x| x.int())? as usize;

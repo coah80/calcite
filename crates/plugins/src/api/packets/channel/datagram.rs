@@ -11,15 +11,16 @@ pub(super) const DEFAULT_PIPELINE:&str="io/netty/channel/DefaultChannelPipeline"
 const PACKET:&str="io/netty/channel/socket/DatagramPacket";
 const ENVELOPE:&str="io/netty/channel/AddressedEnvelope";
 const DEFAULT_ENVELOPE:&str="io/netty/channel/DefaultAddressedEnvelope";
+const DEFAULT_HOLDER:&str="io/netty/buffer/DefaultByteBufHolder";
 const HOLDER:&str="io/netty/buffer/ByteBufHolder";
 const COUNTED:&str="io/netty/util/ReferenceCounted";
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,NIO|DATAGRAM|DEFAULT_PIPELINE|PACKET|ENVELOPE|DEFAULT_ENVELOPE|HOLDER)
+    matches!(class,NIO|DATAGRAM|DEFAULT_PIPELINE|PACKET|ENVELOPE|DEFAULT_ENVELOPE|HOLDER|DEFAULT_HOLDER)
 }
 
 pub(super) fn assignable(class:&str,target:&str)->bool{
-    matches!((class,target),(NIO,DATAGRAM)|(NIO|DATAGRAM,CHANNEL)|(DEFAULT_PIPELINE,PIPELINE)|
+    matches!((class,target),(DEFAULT_HOLDER,HOLDER|COUNTED)|(NIO,DATAGRAM)|(NIO|DATAGRAM,CHANNEL)|(DEFAULT_PIPELINE,PIPELINE)|
         (PACKET,HOLDER|DEFAULT_ENVELOPE)|(PACKET|DEFAULT_ENVELOPE,ENVELOPE)|
         (ENVELOPE|DEFAULT_ENVELOPE|PACKET|HOLDER,COUNTED))
 }
@@ -30,10 +31,10 @@ pub(super) const OPTIONS:&[&str]=&[
     "SO_REUSEPORT",
 ];
 
-fn apply_option(socket:&Socket,name:&str,value:Value)->std::io::Result<()>{
+pub(super) fn apply_option(socket:&Socket,name:&str,value:Value)->std::io::Result<()>{
     let size=||match value{
         Value::Int(n) if n>0=>Ok(n as usize),
-        _=>Err(std::io::Error::new(ErrorKind::InvalidInput,"invalid datagram buffer size"))
+        _=>Err(std::io::Error::new(ErrorKind::InvalidInput,"invalid socket buffer size"))
     };
     match name{
         "SO_BROADCAST"=>socket.set_broadcast(value.truth()),
@@ -42,7 +43,7 @@ fn apply_option(socket:&Socket,name:&str,value:Value)->std::io::Result<()>{
         "SO_REUSEPORT"=>socket.set_reuse_port(value.truth()),
         "SO_RCVBUF"=>socket.set_recv_buffer_size(size()?),
         "SO_SNDBUF"=>socket.set_send_buffer_size(size()?),
-        _=>Err(std::io::Error::new(ErrorKind::Unsupported,"unsupported UDP option"))
+        _=>Err(std::io::Error::new(ErrorKind::Unsupported,"unsupported socket option"))
     }
 }
 
@@ -58,12 +59,14 @@ fn bind_socket<'a>(address:SocketAddr,options:impl Iterator<Item=(&'a str,Value)
 
 pub(super) struct Transport{
     pub(super) owner:usize,
+    pub(super) tcp:Option<super::tcp::Connection>,
     pub(super) bound:Option<UdpSocket>,
 }
 
 impl Plugins{
     pub(in crate::api) fn poll_datagrams(&mut self,server:&mut dyn Server){
         self.expire_reads(server);
+        self.poll_tcp(server);
         let ids=self.bindings.channels.active.iter().filter_map(|(&id,channel)|{
             let transport=channel.transport.as_ref()?;
             let config=self.heap.field(channel.socket,"config");
@@ -87,6 +90,7 @@ impl Plugins{
                 let pipeline=channel.pipeline;
                 let local=udp.local_addr();
                 self.attempt_once(Some(server),owner,"UDP packet",|exec|{
+                    exec.allow_packet_work(len);
                     let content=exec.byte_buf(bytes[..len].to_vec())?;
                     let recipient=exec.socket_address(local?)?;
                     let sender=exec.socket_address(remote)?;
@@ -95,6 +99,7 @@ impl Plugins{
                     exec.forward_message(pipeline,true,packet)?;
                     exec.transport_event(id,"channelReadComplete")
                 });
+                self.run_ready_tasks(server);
             }
         }
     }
@@ -109,18 +114,26 @@ impl Execution<'_>{
         self.object_mut(pipeline)?.data=Data::Id(id);
         if self.vm.heap.class(socket)?==NIO{self.object_mut(socket)?.data=Data::Id(id);}
         let close_future=self.channel_close_future(id,socket,pipeline)?;
-        let transport=Some(Transport{owner:self.principal,bound:None});
+        let transport=Some(Transport{owner:self.principal,bound:None,tcp:None});
         let channel=Channel{network:Value::Null,socket,pipeline,entries:Vec::new(),endpoint:None,close_future,transport};
         self.vm.bindings.channels.active.insert(id,channel);
         Ok(())
     }
 
     pub(super) fn transport_event(&mut self,id:u128,name:&str)->Result<()>{
-        let entries=self.vm.bindings.channels.channel(id)?.entries.clone();
-        for entry in entries.iter().filter(|e|e.inbound){
-            self.handler_event(entry,name)?;
-        }
-        Ok(())
+        let channel=self.vm.bindings.channels.channel(id)?;
+        let entries=channel.entries.clone();
+        self.in_channel_loop(channel.pipeline,|exec|{
+            entries.iter().filter(|e|e.inbound).try_for_each(|entry|exec.handler_event(entry,name))
+        })
+    }
+
+    fn destroy_pipeline(&mut self,id:u128)->Result<()>{
+        let Some(channel)=self.vm.bindings.channels.active.get_mut(&id)else{return Ok(())};
+        let handlers=std::mem::take(&mut channel.entries);
+        let result=handlers.iter().rev().try_for_each(|entry|self.handler_event(entry,"handlerRemoved"));
+        self.vm.bindings.channels.active.remove(&id);
+        result
     }
 
     pub(super) fn close_transport(&mut self,id:u128)->Result<Value>{
@@ -128,21 +141,21 @@ impl Execution<'_>{
         let future=channel.close_future;
         let active=channel.transport.as_mut().and_then(|t|t.bound.take()).is_some();
         let socket=channel.socket;
+        if self.field(socket,"closing").truth(){return Ok(future);}
+        self.put(socket,"closing",true.into())?;
+        let custom=self.field(socket,"outboundBuffer")!=Value::Null;
+        if custom{self.override_call(socket,"doClose","()V",&[])?;}
+        self.fail_stream(id,Value::Null)?;
         let peer=self.field(socket,"peer");
         if peer!=Value::Null{
             self.put(socket,"peer",Value::Null)?;
             self.put(peer,"peer",Value::Null)?;
         }
-        if active||self.field(socket,"localAddress")!=Value::Null{self.transport_event(id,"channelInactive")?;}
+        if active||custom||self.field(socket,"localAddress")!=Value::Null{self.transport_event(id,"channelInactive")?;}
         self.put(socket,"registered",false.into())?;
         self.transport_event(id,"channelUnregistered")?;
         self.complete_future(future,Value::Null)?;
-        if let Some(channel)=self.vm.bindings.channels.active.get_mut(&id){
-            let handlers=std::mem::take(&mut channel.entries);
-            let result=handlers.iter().rev().try_for_each(|entry|self.handler_event(entry,"handlerRemoved"));
-            self.vm.bindings.channels.active.remove(&id);
-            result?;
-        }
+        self.destroy_pipeline(id)?;
         if peer!=Value::Null{
             let id=self.id(peer)?;
             if self.vm.bindings.channels.active.contains_key(&id){self.close_transport(id)?;}
@@ -157,7 +170,7 @@ impl Execution<'_>{
         self.put(this,"recipient",recipient)
     }
 
-    fn udp_address(&self,address:Value)->Result<SocketAddr>{
+    pub(super) fn inet_address(&self,address:Value)->Result<SocketAddr>{
         let host=self.field(address,"host");
         if host==Value::Null{return Err(Fault::new("java/nio/channels/UnresolvedAddressException","unresolved socket address"));}
         let ip=self.text(self.field(host,"ip"))?.parse().map_err(|_|Fault::invalid("invalid socket address"))?;
@@ -165,7 +178,7 @@ impl Execution<'_>{
     }
 
     pub(super) fn send_datagram(&mut self,id:u128,packet:Value)->Result<()>{
-        let target=self.udp_address(self.field(packet,"recipient"))?;
+        let target=self.inet_address(self.field(packet,"recipient"))?;
         let content=self.field(packet,"content");
         let bytes=self.packet_contents(content)?;
         let socket=self.vm.bindings.channels.channel(id)?.transport.as_ref()
@@ -185,7 +198,7 @@ impl Execution<'_>{
     }
 
     pub(super) fn bind_datagram(&mut self,id:u128,address:Value,promise:Value)->Result<Value>{
-        let address=self.udp_address(address)?;
+        let address=self.inet_address(address)?;
         let config=self.field(self.vm.bindings.channels.channel(id)?.socket,"config");
         let options=OPTIONS.iter().map(|&name|(name,self.vm.heap.field(config,name)));
         let channel=self.vm.bindings.channels.active.get_mut(&id).ok_or_else(closed)?;
@@ -213,24 +226,38 @@ impl Execution<'_>{
                 Null
             }
             (DEFAULT_PIPELINE,"<init>")=>{self.transport_channel(arg(args,0)?,this)?;Null}
-            (DEFAULT_PIPELINE,"destroy")=>{self.close_transport(self.id(this)?)?;Null}
+            (DEFAULT_PIPELINE,"destroy")=>{self.destroy_pipeline(self.id(this)?)?;Null}
+            (DEFAULT_HOLDER,"<init>")=>{
+                let content=arg(args,0)?;
+                if content==Null{return Err(Fault::null());}
+                self.put(this,"content",content)?;
+                Null
+            }
             (PACKET|DEFAULT_ENVELOPE,"<init>")=>{
                 self.envelope(this,arg(args,0)?,arg(args,1)?,args.get(2).copied().unwrap_or(Null))?;
                 Null
             }
-            (PACKET|DEFAULT_ENVELOPE|ENVELOPE|HOLDER,"content"|"recipient"|"sender")=>self.field(this,m.name),
-            (PACKET|DEFAULT_ENVELOPE|ENVELOPE|HOLDER,"retain"|"release"|"touch"|"refCnt")=>{
+            (PACKET|DEFAULT_ENVELOPE|ENVELOPE|HOLDER|DEFAULT_HOLDER,"content"|"recipient"|"sender")=>self.field(this,m.name),
+            (PACKET|DEFAULT_ENVELOPE|ENVELOPE|HOLDER|DEFAULT_HOLDER,"retain"|"release"|"touch"|"refCnt")=>{
                 let content=self.field(this,"content");
                 let result=self.virtual_call(content,m.name,m.descriptor,args)?;
                 if matches!(m.name,"retain"|"touch"){this}else{result}
             }
-            (PACKET|HOLDER,"replace"|"copy"|"duplicate"|"retainedDuplicate")=>{
+            (PACKET|HOLDER|DEFAULT_HOLDER,"replace"|"copy"|"duplicate"|"retainedDuplicate")=>{
                 let content=if m.name=="replace"{arg(args,0)?}else{
                     self.virtual_call(self.field(this,"content"),m.name,"()Lio/netty/buffer/ByteBuf;",&[])?
                 };
-                let packet=self.new_object(PACKET)?;
-                self.envelope(packet,content,self.field(this,"recipient"),self.field(this,"sender"))?;
-                packet
+                if m.name!="replace"{
+                    self.virtual_call(this,"replace","(Lio/netty/buffer/ByteBuf;)Lio/netty/buffer/ByteBufHolder;",&[content])?
+                }else if self.is_instance(this,PACKET)?{
+                    let packet=self.new_object(PACKET)?;
+                    self.envelope(packet,content,self.field(this,"recipient"),self.field(this,"sender"))?;
+                    packet
+                }else{
+                    let holder=self.new_object(DEFAULT_HOLDER)?;
+                    self.put(holder,"content",content)?;
+                    holder
+                }
             }
             _=>return Ok(None)
         };

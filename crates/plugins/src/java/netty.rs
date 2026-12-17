@@ -7,6 +7,7 @@ pub(super) fn is_stream(class:&str)->bool{matches!(class,streams::INPUT|streams:
 use super::{arg,charset};
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 
+const COMPOSITE:&str="io/netty/buffer/CompositeByteBuf";
 const BUF:&str="io/netty/buffer/ByteBuf";
 const ALLOC:&str="io/netty/buffer/ByteBufAllocator";
 const POOL:&str="io/netty/buffer/PooledByteBufAllocator";
@@ -21,14 +22,14 @@ pub(super) const REGISTRY:&str="net/minecraft/network/RegistryFriendlyByteBuf";
 const LIMIT:usize=16<<20;
 
 pub(super) fn native(class:&str)->bool{
-    class==matcher::MATCHER||pool::native(class)||is_stream(class)||matches!(class,BUF|ALLOC|POOL|UNPOOLED_ALLOC|UNPOOLED|UTIL|ABSTRACT|COUNTED|COUNTS|FRIENDLY|REGISTRY)
+    class==matcher::MATCHER||pool::native(class)||is_stream(class)||matches!(class,COMPOSITE|BUF|ALLOC|POOL|UNPOOLED_ALLOC|UNPOOLED|UTIL|ABSTRACT|COUNTED|COUNTS|FRIENDLY|REGISTRY)
 }
 
 pub(super) fn assignable(class:&str,target:&str)->bool{
     matches!((class,target),(streams::INPUT,"java/io/InputStream"|"java/io/DataInput"|"java/io/Closeable"|"java/lang/AutoCloseable")|
         (streams::OUTPUT,"java/io/OutputStream"|"java/io/DataOutput"|"java/io/Closeable"|"java/lang/AutoCloseable"|"java/io/Flushable")|
         (POOL|UNPOOLED_ALLOC,ALLOC)|(REGISTRY,FRIENDLY)|(FRIENDLY|REGISTRY,BUF)|
-        (ABSTRACT,COUNTED)|(BUF|FRIENDLY|REGISTRY,COUNTED|"java/lang/Comparable"))
+        (ABSTRACT,COUNTED)|(COMPOSITE,BUF)|(COMPOSITE|BUF|FRIENDLY|REGISTRY,COUNTED|"java/lang/Comparable"))
 }
 
 fn bounds()->Fault{Fault::new("java/lang/IndexOutOfBoundsException","buffer range exceeds available bytes")}
@@ -152,7 +153,13 @@ impl Execution<'_>{
     fn adjust_references(&mut self,buffer:Buffer,amount:i32,retaining:bool)->Result<bool>{
         if buffer.immortal{return Ok(false);}
         let released=self.change_count(buffer.storage,amount,retaining)?;
-        if released{self.put(buffer.storage,"array",Value::Null)?;}
+        if released{
+            self.put(buffer.storage,"array",Value::Null)?;
+            let components=self.field(buffer.storage,"components");
+            if components!=Value::Null{
+                for component in std::mem::take(self.vm.heap.values_mut(components)?){self.release_packet(component)?;}
+            }
+        }
         Ok(released)
     }
 
@@ -201,6 +208,19 @@ impl Execution<'_>{
 
     fn make_buffer(&mut self,m:Member<'_>,args:&[Value])->Result<Option<Value>>{
         let value=match m.name{
+            "compositeBuffer"|"compositeDirectBuffer"|"compositeHeapBuffer"=>{
+                let max=args.first().map_or(Ok(16),|&value|index(value))?;
+                if max==0{return Err(bounds());}
+                let storage=self.new_object(COUNTED)?;
+                let array=self.allocate("[B",Data::Bytes(Vec::new()))?;
+                let components=self.list(Vec::new())?;
+                self.put(storage,"components",components)?;
+                self.put(storage,"array",array)?;
+                self.put(storage,"refCnt",Value::Int(1))?;
+                self.put(storage,"maxComponents",Value::Int(max as i32))?;
+                let buffer=Buffer{storage,maximum:i32::MAX as usize,..Default::default()};
+                self.allocate(COMPOSITE,Data::Buffer(Box::new(buffer)))?
+            }
             "buffer"|"heapBuffer"|"ioBuffer"|"directBuffer"=>{
                 let initial=args.first().map_or(Ok(256),|&v|index(v))?;
                 let max=args.get(1).map_or(Ok(i32::MAX as usize),|&v|index(v))?;

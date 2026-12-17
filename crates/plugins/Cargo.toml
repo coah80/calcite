@@ -40,7 +40,12 @@ serde_json = { workspace = true, features = ["preserve_order"] }
 fancy-regex.workspace = true
 getrandom.workspace = true
 aes-gcm.workspace = true
+aes.workspace = true
+ctr.workspace = true
+cfb8.workspace = true
 sha2.workspace = true
+rsa.workspace = true
+hmac.workspace = true
 p256.workspace = true
 p384.workspace = true
 socket2 = { workspace = true, features = ["all"] }

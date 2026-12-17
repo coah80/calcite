@@ -38,6 +38,44 @@ fn recycle(b:&mut Code<'_>)->Build<()>{
     })
 }
 
+fn ranges(b:&mut Code<'_>)->Build<()>{
+    let tree="java/util/TreeMap";
+    let sorted="java/util/NavigableMap";
+    b.new_object(tree)?;
+    b.init(tree,"()V")?;
+    b.op(Astore_1);
+    b.op(Aload_1);
+    b.text("b")?;
+    b.op(Iconst_1);
+    b.text("d")?;
+    b.op(Iconst_0);
+    b.invoke(tree,"subMap","(Ljava/lang/Object;ZLjava/lang/Object;Z)Ljava/util/NavigableMap;")?;
+    b.op(Astore_2);
+    for key in ["d","c","b","a"]{
+        b.op(Aload_1);
+        b.text(key)?;
+        b.text(key)?;
+        b.invoke(tree,"put","(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;")?;
+        b.op(Pop);
+    }
+    for (method,label,key) in [("pollFirstEntry","Lower bound ","b"),("pollLastEntry","Upper bound ","c")]{
+        check(b,label,|b|{
+            b.op(Aload_2);
+            b.interface(sorted,method,"()Ljava/util/Map$Entry;",1)?;
+            b.interface("java/util/Map$Entry","getKey","()Ljava/lang/Object;",1)?;
+            b.text(key)?;
+            b.invoke("java/lang/Object","equals","(Ljava/lang/Object;)Z")
+        })?;
+    }
+    check(b,"Range removal ",|b|{
+        b.op(Aload_1);
+        b.invoke(tree,"keySet","()Ljava/util/Set;")?;
+        b.invoke("java/lang/Object","toString","()Ljava/lang/String;")?;
+        b.text("[a, d]")?;
+        b.invoke("java/lang/String","equals","(Ljava/lang/Object;)Z")
+    })
+}
+
 fn multimap(b:&mut Code<'_>)->Build<()>{
     let builder="com/google/common/collect/MultimapBuilder";
     let keys=format!("{builder}$MultimapBuilderWithKeys");
@@ -131,6 +169,7 @@ pub fn run(dir:&Path)->Build<()>{
     })?;
     plugin.method("onEnable","()V",None,|b|{
         recycle(b)?;
+        ranges(b)?;
         check(b,"Little-endian short ",|b|{
             b.op(Bipush(-128));
             b.static_call("java/lang/Short","reverseBytes","(S)S")?;
@@ -146,7 +185,7 @@ pub fn run(dir:&Path)->Build<()>{
     let jar=plugin.jar(dir,"plugin.yml","name: Primitives\nmain: example.Primitives\nversion: '1'\napi-version: '1.21'\n")?;
     let mut server=Server::start(&[jar],&[],&[])?;
     server.validate()?;
-    for label in ["Reused object ","Little-endian short ","Ordered values ","Round trip ","Deflated ","Inflated "]{
+    for label in ["Lower bound ","Upper bound ","Range removal ","Reused object ","Little-endian short ","Ordered values ","Round trip ","Deflated ","Inflated "]{
         if server.message_suffix(label)!=Some("true"){return Err(format!("failed {label}").into());}
     }
     server.stop()?;

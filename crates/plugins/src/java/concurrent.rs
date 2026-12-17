@@ -697,6 +697,9 @@ impl Execution<'_> {
                     task
                 };
                 self.put(task, "pool", this)?;
+                if matches!(m.name,"execute"|"submit")&&delay<=1&&!self.field(this,"shutdown").truth(){
+                    self.run_after_call(task)?;
+                }
                 if m.result()=="V"{Null}else if action!=first()?{
                     self.put(action,"scheduled",task)?;
                     action

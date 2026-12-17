@@ -70,6 +70,10 @@ impl Plugins {
 
     pub(crate) fn run_immediate(&mut self, server: &mut dyn Server) {
         self.poll_datagrams(server);
+        self.run_ready_tasks(server);
+    }
+
+    pub(crate) fn run_ready_tasks(&mut self,server:&mut dyn Server){
         for _ in 0..MAX_IMMEDIATE_ROUNDS {
             let ready=std::mem::take(&mut self.bindings.scheduler.immediate);
             if ready.is_empty(){return;}
@@ -95,9 +99,6 @@ impl Plugins {
         for id in pending {
             let Some(task) = self.bindings.scheduler.tasks.get(&id).copied() else { continue };
             self.attempt(Some(server),task.owner,"scheduled task",|exec|{
-                if task.startup&& !exec.vm.bindings.scheduler.suspended.contains_key(&id) {
-                    exec.allow_lifecycle_work();
-                }
                 exec.run_pending(id,task)
             });
             self.bindings.scheduler.active=None;
@@ -127,6 +128,11 @@ pub(crate) fn time_ticks(unit: &str, amount: i64) -> Result<u64> {
 
 impl Execution<'_> {
     fn run_pending(&mut self,id:i32,task:Task)->Result<Value>{
+        if task.startup&&self.vm.bindings.scheduler.active.is_none()&&!self.vm.bindings.scheduler.suspended.contains_key(&id){
+            self.allow_lifecycle_work();
+        }else if self.vm.bindings.scheduler.active.is_none()&&self.field(task.object,"channelTask").truth(){
+            self.allow_packet_work(0);
+        }
         let previous=self.vm.bindings.scheduler.active.replace(id);
         let now=self.vm.bindings.scheduler.tick;
         let result=self.run_scheduled(id,task,now);

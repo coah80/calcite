@@ -33,11 +33,22 @@ impl Execution<'_>{
                 let provider=self.named(PROVIDER,"RustCrypto")?;
                 self.allocate(m.result(),Data::Values(vec![provider]))?
             }
-            (PROVIDER,"getServices"|"getService")=>{
+            (SECURITY,"getAlgorithms")|(PROVIDER,"getServices"|"getService")=>{
                 let mut services=Vec::new();
                 let algorithms=crate::java::random::RANDOM_ALGORITHMS.into_iter().map(|name|("SecureRandom",name))
-                    .chain([("KeyManagerFactory","SunX509"),("TrustManagerFactory","PKIX"),("SSLContext","TLS")]);
+                    .chain(crate::java::signature::SIGNATURES.into_iter().map(|name|("Signature",name)))
+                    .chain(["SHA-1","SHA-224","SHA-256","SHA-384","SHA-512","MD5"].into_iter().map(|name|("MessageDigest",name)))
+                    .chain(["HmacSHA256","HmacSHA384","HmacSHA512"].into_iter().map(|name|("Mac",name)))
+                    .chain(["AES/GCM/NoPadding","AES/CTR/NoPadding","AES/CFB8/NoPadding"].into_iter().map(|name|("Cipher",name)))
+                    .chain([("KeyManagerFactory","SunX509"),("TrustManagerFactory","PKIX"),("SSLContext","TLS"),
+                        ("KeyAgreement","ECDH"),("KeyPairGenerator","EC"),("KeyFactory","EC"),("KeyFactory","RSA"),("AlgorithmParameters","EC"),("KeyGenerator","AES")]);
                 for (kind,name) in algorithms{
+                    if m.name=="getAlgorithms"{
+                        if self.text(first()?).is_ok_and(|requested|requested.eq_ignore_ascii_case(kind)){
+                            services.push(self.string(name.to_ascii_uppercase())?);
+                        }
+                        continue;
+                    }
                     if m.name=="getService"&&(!self.text(first()?)?.eq_ignore_ascii_case(kind)||!self.text(arg(args,1)?)?.eq_ignore_ascii_case(name)){
                         continue;
                     }

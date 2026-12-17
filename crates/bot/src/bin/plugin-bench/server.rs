@@ -34,7 +34,6 @@ impl BenchDirectory {
             fs::create_dir_all(file.parent().expect("plugin data directory"))?;
             fs::copy(source,file)?;
         }
-        super::setup::prepare(&target,setup)?;
         match env::var_os("CALCITE_BENCH_NETWORK"){
             Some(policy)=>{fs::copy(policy,target.join("network.yml"))?;}
             None=>fs::write(target.join("network.yml"),"{}")?,
@@ -46,6 +45,7 @@ impl BenchDirectory {
             fs::create_dir_all(file.parent().expect("version directory"))?;
             fs::copy(cached, file)?;
         }
+        super::setup::prepare(&target,setup)?;
         fs::write(world.0.join("eula.txt"), "eula=true\n")?;
         let settings = format!("server-ip=127.0.0.1\nserver-port={port}
 online-mode=false
@@ -186,10 +186,15 @@ impl Server {
     }
 
     pub fn with_connection<T:Send>(&mut self,connect:impl FnOnce(std::net::SocketAddr)->Result<T,String>+Send)->Result<T,String>{
+        self.connect_while(connect,||Ok(()))
+    }
+
+    pub fn connect_while<T:Send>(&mut self,connect:impl FnOnce(std::net::SocketAddr)->Result<T,String>+Send,mut poll:impl FnMut()->Result<(),String>)->Result<T,String>{
         let address=self.address;
         thread::scope(|scope|{
             let connection=scope.spawn(move||connect(address));
             while !connection.is_finished(){
+                poll()?;
                 self.wait(Duration::from_millis(10))?;
             }
             connection.join().map_err(|_|"client connection panicked")?
@@ -208,6 +213,20 @@ impl Server {
 
     pub fn message_suffix(&self,text:&str)->Option<&str>{
         self.messages.iter().find_map(|line|line.split_once(text).map(|(_,value)|value))
+    }
+
+    pub fn expect_failure(&mut self,header:&str,causes:&[&str])->Result<(),String>{
+        let mut matches=self.messages.iter().enumerate().filter(|(_,line)|line.contains("/ERROR]")&&line.contains(header));
+        let Some((index,line))=matches.next()else{return Err(format!("missing expected server rejection {header}"));};
+        if matches.next().is_some()||self.failures.as_slice()!=[line.as_str()]{return Err(format!("unexpected server failures {:?}",self.failures));}
+        for (offset,cause) in causes.iter().enumerate(){
+            if !self.messages.get(index+offset+1).is_some_and(|s|s.ends_with(cause)){
+                return Err(format!("missing rejection cause {cause}"));
+            }
+        }
+        println!("Observed expected rejection {header} ({})",causes.join(", "));
+        self.failures.remove(0);
+        Ok(())
     }
 
     pub fn has(&self, text: &str) -> bool {

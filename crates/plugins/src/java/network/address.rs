@@ -4,7 +4,6 @@ use crate::java::arg;
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 
 const SOCKET:&str="java/net/InetSocketAddress";
-const ADDRESS:&str="java/net/InetAddress";
 
 impl Execution<'_>{
     pub(crate) fn socket_address(&mut self,addr:SocketAddr)->Result<Value>{
@@ -35,7 +34,7 @@ impl Execution<'_>{
     }
 
     fn ip_address(&mut self,ip:IpAddr)->Result<Value>{
-        let address=self.allocate(ADDRESS,Data::Text(format!("/{ip}")))?;
+        let address=self.allocate(if ip.is_ipv4(){"java/net/Inet4Address"}else{"java/net/Inet6Address"},Data::Text(format!("/{ip}")))?;
         let host=self.string(ip.to_string())?;
         self.put(address,"ip",host)?;
         Ok(address)
@@ -87,6 +86,7 @@ impl Execution<'_>{
                 let address=self.ip_address(ip)?;
                 if m.name=="getAllByName"{self.allocate("[Ljava/net/InetAddress;",Data::Values(vec![address]))?}else{address}
             }
+            "getScopeId"=>Value::Int(self.field(this,"scope").int().unwrap_or(0)),
             "getByAddress"=>{
                 let bytes=self.bytes(*args.last().ok_or_else(Fault::null)?)?;
                 let ip=match bytes.len(){

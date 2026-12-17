@@ -10,7 +10,7 @@ use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 const GSON: &str = "com/google/gson/Gson";
 const BUILDER: &str = "com/google/gson/GsonBuilder";
 pub(super) const TYPES:&str="com/google/gson/internal/$Gson$Types";
-const TOKEN: &str = "com/google/gson/reflect/TypeToken";
+pub(super) const TOKEN: &str = "com/google/gson/reflect/TypeToken";
 const PARSER: &str = "com/google/gson/JsonParser";
 const ELEMENT: &str = "com/google/gson/JsonElement";
 const ARRAY: &str = "com/google/gson/JsonArray";

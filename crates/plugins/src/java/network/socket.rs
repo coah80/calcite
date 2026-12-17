@@ -12,6 +12,17 @@ pub(in crate::java) const CONTEXT:&str="javax/naming/directory/InitialDirContext
 const ERROR:&str="java/net/SocketException";
 
 impl Execution<'_>{
+    pub(crate) fn check_tcp_destination(&self,addr:SocketAddr)->Result<()>{
+        if self.vm.network.policy.open{return Ok(());}
+        let settings=self.server()?.settings();
+        if addr.ip().is_loopback()&&settings.port==i32::from(addr.port())
+            && (settings.host.is_empty()||settings.host.eq_ignore_ascii_case("localhost")||
+                settings.host.parse::<IpAddr>().is_ok_and(|host|host.is_unspecified()||host==addr.ip())){
+            return Ok(());
+        }
+        Err(Fault::new(ERROR,"raw TCP connections are restricted by plugins/network.yml"))
+    }
+
     fn dns_context(&mut self,context:Value,environment:Value)->Result<()>{
         let environment=self.copy_object(environment,"java/util/Hashtable")?;
         for &(key,value) in self.pairs(environment)?{
@@ -65,10 +76,10 @@ impl Execution<'_>{
                 let timeout=args.get(1).copied().unwrap_or_default();
                 let millis=if timeout==Null{0}else{timeout.int()?};
                 if millis<0{return Err(Fault::new("java/lang/IllegalArgumentException","negative timeout"));}
-                if !self.vm.network.policy.open{return Err(Fault::new(ERROR,"raw TCP connections are restricted by plugins/network.yml"));}
                 let ip=self.field(self.field(target,"host"),"ip");
                 if ip==Null{return Err(Fault::new("java/net/UnknownHostException",self.text(self.field(target,"hostname"))?));}
                 let ip:IpAddr=self.text(ip)?.parse().map_err(|_|Fault::new(ERROR,"invalid destination"))?;
+                self.check_tcp_destination(SocketAddr::new(ip,self.field(target,"port").int()? as u16))?;
                 let addr=SocketAddr::new(match ip{IpAddr::V4(v4)=>IpAddr::V6(v4.to_ipv6_mapped()),v6=>v6},self.field(target,"port").int()? as u16);
                 let timeout=if millis==0{super::TIMEOUT}else{Duration::from_millis(millis as u64).min(super::TIMEOUT)};
                 socket.connect_timeout(&addr.into(),timeout).map_err(|error|Fault::new("java/net/ConnectException",error.to_string()))?;

@@ -32,12 +32,20 @@ impl Plugins{
 
 impl Execution<'_>{
     pub(super) fn flush_channel(&mut self,origin:Value)->Result<Value>{
+        self.in_channel_loop(origin,|exec|exec.flush_pipeline(origin))
+    }
+
+    fn flush_pipeline(&mut self,origin:Value)->Result<Value>{
         let channel=self.vm.bindings.channels.channel(self.id(origin)?)?;
         let limit=channel.entries.iter().position(|entry|entry.context==origin).unwrap_or(channel.entries.len());
         let handlers=channel.entries[..limit].iter().rev().filter(|entry|entry.outbound).cloned().collect::<Vec<_>>();
         for entry in handlers{
-            if self.override_call(entry.object,"flush","(Lio/netty/channel/ChannelHandlerContext;)V",&[entry.context])?.is_some(){break;}
+            if self.override_call(entry.object,"flush","(Lio/netty/channel/ChannelHandlerContext;)V",&[entry.context])?.is_some(){return Ok(origin);}
         }
+        let id=self.id(origin)?;
+        let socket=self.vm.bindings.channels.channel(id)?.socket;
+        self.flush_child(socket)?;
+        self.flush_tcp(id,true)?;
         Ok(origin)
     }
 

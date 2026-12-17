@@ -24,7 +24,7 @@ impl Execution<'_>{
             if self.text(raw)?==base{
                 let parameters=self.type_variables(raw,raw,None)?;
                 let variables=self.vm.heap.values(parameters)?;
-                let index=if variables.is_empty(){0}else{
+                let index=if variables.is_empty(){usize::from(parameter=="OUTBOUND_IN"&&arguments.len()>1)}else{
                     variables.iter().position(|&v|self.text(v).ok()==Some(parameter))
                         .ok_or_else(||Fault::new("java/lang/IllegalStateException","unknown type parameter"))?
                 };

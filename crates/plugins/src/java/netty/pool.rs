@@ -5,16 +5,24 @@ const POOL:&str="io/netty/util/internal/ObjectPool";
 const CREATOR:&str="io/netty/util/internal/ObjectPool$ObjectCreator";
 const HANDLE:&str="io/netty/util/internal/ObjectPool$Handle";
 const RUNTIME:&str="io/netty/util/NettyRuntime";
+const PLATFORM:&str="io/netty/util/internal/PlatformDependent";
 const PROPERTY:&str="io/netty/util/internal/SystemPropertyUtil";
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,POOL|CREATOR|HANDLE|RUNTIME|PROPERTY)
+    matches!(class,POOL|CREATOR|HANDLE|RUNTIME|PROPERTY|PLATFORM|"io/netty/util/internal/ObjectUtil")
 }
 
 impl Execution<'_>{
     pub(in crate::java) fn netty_util(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         let value=match (m.class,m.name){
             (super::matcher::MATCHER,_)=>return self.type_matcher(m,this,args),
+            ("io/netty/util/internal/ObjectUtil","checkNotNull")=>return self.library(Member::new("java/util/Objects","requireNonNull",m.descriptor),this,args),
+            (PLATFORM,"newMpscQueue"|"newSpscQueue")=>{
+                let class=if args.is_empty(){"java/util/concurrent/ConcurrentLinkedQueue"}else{"java/util/concurrent/LinkedBlockingQueue"};
+                let queue=self.new_object(class)?;
+                self.virtual_call(queue,"<init>",if args.is_empty(){"()V"}else{"(I)V"},args)?;
+                queue
+            }
             (POOL,"newPool")=>{
                 let creator=arg(args,0)?;
                 if creator==Value::Null{return Err(Fault::null());}

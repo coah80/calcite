@@ -334,7 +334,7 @@ impl Execution<'_> {
         if ping::applies(m.class)&&let Some(value)=self.ping_api(m,this,args)?{return Ok(Some(value));}
         if proxy::applies(m.class)&&let Some(value)=self.proxy_server_api(m,this,args)?{return Ok(Some(value));}
         if matches!(m.name,"isEnabled"|"requiredFeatures"|"getFeatureFlags"|"getKey"|"key")&&let Some(value)=self.feature_api(m,this,args)?{return Ok(Some(value));}
-        if (registry::blocks::native(m.class)||m.name=="getBlockState")&&let Some(value)=self.native_blocks(m,this,args)?{return Ok(Some(value));}
+        if (registry::blocks::native(m.class)||matches!(m.name,"getBlockState"|"getChunkIfLoaded"))&&let Some(value)=self.native_blocks(m,this,args)?{return Ok(Some(value));}
         let m=if m.class==SIMPLE_MANAGER{Member::new(MANAGER,m.name,m.descriptor)}else{m};
         let id = self.module(this);
         let ty = self.vm.heap.class(this).unwrap_or_default().to_owned();

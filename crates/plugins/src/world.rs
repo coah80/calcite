@@ -222,6 +222,7 @@ pub trait Worlds {
     fn loaded_chunks(&self, index: usize) -> Vec<(i32, i32)>;
     fn generated_chunk(&self, index: usize, x: i32, z: i32) -> bool;
     fn has_chunk(&self, index: usize, x: i32, z: i32) -> bool;
+    fn section_empty(&self,index:usize,x:i32,y:i32,z:i32)->bool;
     fn load_chunk(&mut self, index: usize, x: i32, z: i32, generate: bool) -> bool;
     fn block_entity(&mut self,world:usize,pos:[i32;3])->Option<BlockEntity>;
     fn block_light(&mut self,world:usize,pos:[i32;3])->Option<[i32;3]>;

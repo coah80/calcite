@@ -4,11 +4,15 @@ pub(super) const CHANNEL:&str="io/netty/channel/local/LocalChannel";
 const PAIR:&str="(Lio/netty/channel/local/LocalServerChannel;Lio/netty/channel/local/LocalChannel;)V";
 
 impl Execution<'_>{
-    pub(super) fn connect_local(&mut self,bootstrap:Value,args:&[Value])->Result<Value>{
+    pub(super) fn connect_client(&mut self,bootstrap:Value,args:&[Value])->Result<Value>{
         use Value::Null;
+        let (args,bind)=match args{
+            [remote,local] if !matches!(local,Value::Int(_))=>(std::slice::from_ref(remote),*local),
+            _=>(args,self.field(bootstrap,"localAddress"))
+        };
         let remote=if args.is_empty(){self.field(bootstrap,"remoteAddress")}else{self.bootstrap_address(bootstrap,args)?};
         if remote==Null{return Err(Fault::new("java/lang/IllegalStateException","remote address not set"));}
-        if self.vm.heap.class(remote)?!=bootstrap::LOCAL{return Err(Fault::new("java/nio/channels/UnsupportedAddressTypeException","expected local address"));}
+        if self.vm.heap.class(remote)?!=bootstrap::LOCAL{return self.connect_tcp(bootstrap,remote,bind);}
         let (server,pipeline)=self.vm.bindings.channels.active.values().find(|c|
             c.transport.is_some()&&self.equal(self.field(c.socket,"localAddress"),remote)&&self.field(c.socket,"peer")==Null
         ).map(|c|(c.socket,c.pipeline)).ok_or_else(||Fault::new("java/net/ConnectException","local address not bound"))?;
@@ -16,7 +20,7 @@ impl Execution<'_>{
         let registered=self.register_server(bootstrap)?;
         let client=self.field(registered,"channel");
         let client_id=self.id(client)?;
-        let local=match self.field(bootstrap,"localAddress"){
+        let local=match bind{
             Null=>self.named(bootstrap::LOCAL,&format!("local:E{client_id:x}"))?,
             value=>value
         };

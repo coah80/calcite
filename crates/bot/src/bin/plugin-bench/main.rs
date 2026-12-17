@@ -1,3 +1,4 @@
+mod bedrock;
 mod corpus;
 mod fixtures;
 mod floodgate;
@@ -22,6 +23,7 @@ struct Bench {
     server: Server,
     status: String,
     raknet_port: Option<u16>,
+    client: Option<bedrock::Client>,
     players: BTreeMap<String, Player>,
 }
 
@@ -30,7 +32,7 @@ impl Bench {
         let end = Instant::now() + duration;
         while Instant::now() < end {
             let wait = Duration::from_millis(10).min(end.saturating_duration_since(Instant::now()));
-            if self.players.is_empty() {
+            if let Some(client)=&mut self.client{client.poll(wait).map_err(|e|e.to_string())?;}else if self.players.is_empty() {
                 self.server.wait(wait)?;
             }
             for player in self.players.values_mut() {
@@ -48,7 +50,9 @@ impl Bench {
     }
 
     fn has(&self, name: &str, message: &str) -> Result<bool, String> {
-        if name=="status"{
+        if let Some(client)=&self.client && client.name==name{
+            Ok(client.messages.iter().any(|line|line.contains(message)))
+        }else if name=="status"{
             Ok(self.status.contains(message))
         }else if name == "console" {
             Ok(self.server.has(message))
@@ -58,6 +62,7 @@ impl Bench {
     }
 
     fn disconnect_players(&mut self)->Result<(),String>{
+        if let Some(client)=self.client.take(){client.quit().map_err(|e|e.to_string())?;}
         std::mem::take(&mut self.players).into_values().try_for_each(Player::quit)
     }
 
@@ -92,10 +97,50 @@ impl Bench {
             }
             _ => {}
         }
+        if let Some(client)=&mut self.client{client.messages.clear();}
         self.server.clear();
         self.status.clear();
         for player in self.players.values_mut() { player.clear(); }
         match actor {
+            "bedrock-join"|"bedrock-reject"=>{
+                if self.client.is_some(){return Err("Bedrock client already connected".into());}
+                let port=self.raknet_port.ok_or("missing RakNet configuration")?;
+                let (name,mode)=input.split_once(' ').unwrap_or((input,""));
+                let rejection=match (actor,mode){
+                    ("bedrock-join","")=>None,
+                    ("bedrock-reject","authority"|"tamper")=>Some(mode),
+                    _=>return Err("invalid Bedrock login mode".into())
+                };
+                let mut client=self.server.connect_while(
+                    |_|bedrock::Client::connect(port,name,rejection).map_err(|e|e.to_string()),
+                    ||self.players.values_mut().try_for_each(|player|player.poll(Duration::from_millis(1)))
+                )?;
+                if let Some(mode)=rejection{
+                    let tamper=mode=="tamper";
+                    let reason=if tamper{"disconnectionScreen.internalError.cantConnect"}else{"Please log into Xbox to join this server."};
+                    let logged=format!("has disconnected for reason §r{reason}");
+                    let cause="Client data isn't signed by the given chain data";
+                    let deadline=Instant::now()+Duration::from_secs(20);
+                    let mut closed=false;
+                    loop{
+                        if Instant::now()>=deadline{return Err(format!("no confirmed {mode} rejection"));}
+                        if !closed{closed=client.poll_rejection(reason).map_err(|e|e.to_string())?;}
+                        self.drive(Duration::from_millis(25),None)?;
+                        let removed=self.server.has("Received unexpected message in server channel: io.netty.channel.socket.DatagramPacket");
+                        if (removed||closed)&&self.server.has(&logged)&&self.server.has("Is player data signed? false")
+                            &&(!tamper||self.server.has(cause)){break;}
+                    }
+                    if tamper{
+                        self.server.expect_failure("Exception in child pipeline for /127.0.0.1:",
+                            &["Unable to complete login",cause])?;
+                    }
+                    println!("Rejected Login ({mode}, {reason})");
+                }else{self.client=Some(client);}
+            }
+            "quit" if self.client.as_ref().is_some_and(|c|c.name==input)=>{
+                self.client.take().ok_or("no client")?.quit().map_err(|e|e.to_string())?;
+            }
+            name if let Some(client)=&mut self.client && client.name==name=>client.send(input).map_err(|e|e.to_string())?,
             "raknet"=>{
                 let port=self.raknet_port.ok_or("missing RakNet configuration")?;
                 let (protocol,players)=input.split_once(' ').ok_or("expected protocol and player count")?;
@@ -154,7 +199,7 @@ fn play(plugins: &[PathBuf], extras:&[(PathBuf,&str)], steps: &[&str]) -> Result
     }
     let setup=prelude.iter().map(String::as_str).collect::<Vec<_>>();
     let server=Server::start(plugins,extras,&setup)?;
-    let mut bench=Bench{server,raknet_port,players:BTreeMap::new(),status:String::new()};
+    let mut bench=Bench{server,raknet_port,client:None,players:BTreeMap::new(),status:String::new()};
     let result = steps.iter().filter(|s| !s.starts_with("chunks ")).try_for_each(|step| bench.step(step));
     let disconnected=bench.disconnect_players();
     let drained=bench.drive(Duration::from_millis(300),None);

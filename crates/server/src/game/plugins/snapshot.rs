@@ -48,8 +48,7 @@ impl ChunkSnapshot for Snapshot{
         self.0.height(HeightmapKind::MotionBlocking,x,z)
     }
     fn empty(&self,section:i32)->bool{
-        let index=section.saturating_sub(self.0.min_y>>4);
-        self.0.sections.get(index as usize).is_none_or(|s|s.has_only_air())
+        super::worlds::section_empty(&self.0,section)
     }
     fn light(&self,[x,y,z]:[i32;3],sky:bool)->i32{
         let layer=if sky{&self.0.sky_light}else{&self.0.block_light};

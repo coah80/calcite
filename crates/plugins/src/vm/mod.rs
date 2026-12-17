@@ -36,6 +36,7 @@ pub(crate) struct Execution<'a> {
     pub bindings:Vec<(Value,Value)>,
     pub event_failures:usize,
     pub background:bool,
+    pub channel_loop:Value,
     pub suspended:Option<Continuation>,
     pub resuming:Continuation,
     depth: u16,
@@ -47,7 +48,7 @@ pub(crate) struct Execution<'a> {
 
 impl<'a> Execution<'a> {
     pub fn new(vm: &'a mut Plugins, server: Option<&'a mut dyn Server>, owner: usize) -> Self {
-        Self { vm, server, owner, principal:owner,bindings:Vec::new(),event_failures:0,background:false,suspended:None,resuming:Continuation::default(), depth: 0, stack_start:0, frames: Vec::new(), remaining: MAX_INSTRUCTIONS, write_allowance: MAX_WRITTEN }
+        Self { vm, server, owner, principal:owner,bindings:Vec::new(),event_failures:0,background:false,channel_loop:Value::Null,suspended:None,resuming:Continuation::default(), depth: 0, stack_start:0, frames: Vec::new(), remaining: MAX_INSTRUCTIONS, write_allowance: MAX_WRITTEN }
     }
 
     pub(crate) fn as_plugin<T>(&mut self,plugin:usize,run:impl FnOnce(&mut Self)->T)->T{

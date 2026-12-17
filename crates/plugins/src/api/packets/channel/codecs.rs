@@ -33,15 +33,26 @@ impl Execution<'_>{
     pub(super) fn channel_codec_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         Ok(Some(match m.name{
             "<init>"=>{
-                if let Some(&class)=args.first()&&self.vm.heap.class(class).ok()==Some("java/lang/Class"){
-                    self.put(this,"matcher",class)?;
+                for inbound in [true,false]{
+                    if !matches!((inbound,m.class),(true,MESSAGE_IN|BOTH)|(false,BYTES_OUT|MESSAGE_OUT|BOTH|BYTE_CODEC)){continue;}
+                    let index=usize::from(!inbound&&m.class==BOTH);
+                    let variable=match (m.class,inbound){
+                        (BOTH,true)=>"INBOUND_IN",
+                        (BOTH,false)=>"OUTBOUND_IN",
+                        _=>"I"
+                    };
+                    let class=match args.get(index){
+                        Some(&class) if self.vm.heap.class(class).ok()==Some("java/lang/Class")=>class,
+                        _=>self.netty_parameter(this,m.class,variable)?
+                    };
+                    self.put(this,if inbound{"inboundType"}else{"outboundType"},class)?;
                 }
                 Value::Null
             }
             "handlerAdded"|"handlerRemoved"=>Value::Null,
             "exceptionCaught"=>return Err(self.throwable(arg(args,1)?)?),
             "acceptInboundMessage"|"acceptOutboundMessage"=>{
-                let class=self.field(this,"matcher");
+                let class=self.field(this,if m.name=="acceptInboundMessage"{"inboundType"}else{"outboundType"});
                 (class==Value::Null||self.is_instance(arg(args,0)?,&self.text(class)?.to_owned())?).into()
             }
             "isSharable"=>false.into(),
