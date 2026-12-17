@@ -215,6 +215,9 @@ pub trait Worlds {
     fn persistent_values(&self, holder:DataHolder) -> Option<calcite_nbt::Compound>;
     fn set_persistent_values(&mut self, holder:DataHolder, data:calcite_nbt::Compound) -> bool;
     fn snapshot(&mut self,world:usize,x:i32,z:i32)->Option<std::sync::Arc<dyn ChunkSnapshot>>;
+    fn trading_player(&self, uuid:u128) -> Option<u128>;
+    fn merchant_offers(&mut self, uuid:u128) -> Option<calcite_nbt::Compound>;
+    fn entity_snapshot(&self, uuid:u128) -> Option<calcite_nbt::Compound>;
     fn spawn_entity(&mut self,entity:EntitySpawn)->bool;
     fn orb_experience(&mut self,uuid:u128,amount:Option<i32>)->Option<i32>;
     fn dropped_item(&mut self,uuid:u128,item:Option<&crate::Item>)->Option<crate::Item>;
@@ -229,6 +232,7 @@ pub trait Worlds {
     fn ride(&mut self, passenger: u128, vehicle: Option<u128>) -> bool;
     fn effect(&self, player: Option<u128>, loc: Location, kind: i32, data: i32, radius: Option<i32>);
     fn particles(&self,viewer:Option<u128>,world:usize,particles:&calcite_protocol::play::Particles<'_>);
+    fn level_particles(&self,viewer:Option<u128>,world:usize,particles:&calcite_protocol::play::Particles<'_>)->i32;
     fn sound(&self, player: Option<u128>, loc: Location, sound: Sound);
     fn set_time(&mut self,index:usize,ticks:i64)->bool;
     fn world_count(&self) -> usize;

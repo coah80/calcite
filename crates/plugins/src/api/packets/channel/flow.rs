@@ -4,6 +4,7 @@ use crate::java::monotonic_nanos;
 
 pub(super) const READ:&str="io/netty/handler/timeout/ReadTimeoutHandler";
 pub(super) const WRITE:&str="io/netty/handler/timeout/WriteTimeoutHandler";
+pub(super) const FLUSH:&str="io/netty/handler/flush/FlushConsolidationHandler";
 pub(super) const FLOW:&str="io/netty/handler/flow/FlowControlHandler";
 
 impl Plugins{
@@ -40,6 +41,14 @@ impl Execution<'_>{
         let limit=channel.entries.iter().position(|entry|entry.context==origin).unwrap_or(channel.entries.len());
         let handlers=channel.entries[..limit].iter().rev().filter(|entry|entry.outbound).cloned().collect::<Vec<_>>();
         for entry in handlers{
+            if let Value::Int(limit)=self.field(entry.object,"flushLimit"){
+                let pending=self.field(entry.object,"pendingFlushes").int().unwrap_or(0)+1;
+                if self.field(entry.object,"reading").truth()&&pending<limit{
+                    self.put(entry.object,"pendingFlushes",Value::Int(pending))?;
+                    return Ok(origin);
+                }
+                self.put(entry.object,"pendingFlushes",Value::Int(0))?;
+            }
             if self.override_call(entry.object,"flush","(Lio/netty/channel/ChannelHandlerContext;)V",&[entry.context])?.is_some(){return Ok(origin);}
         }
         let id=self.id(origin)?;
@@ -78,6 +87,12 @@ impl Execution<'_>{
     pub(super) fn flow_method(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::Null;
         let result=match (m.class,m.name){
+            (FLUSH,"<init>")=>{
+                let limit=args.first().copied().unwrap_or(Value::Int(256));
+                if limit.int()?<=0{return Err(Fault::new("java/lang/IllegalArgumentException","flush threshold must be positive"));}
+                self.put(this,"flushLimit",limit)?;
+                Null
+            }
             (READ|WRITE,"<init>")=>{
                 let timeout=if args.len()==1{i64::from(arg(args,0)?.int()?)*1_000_000_000}
                     else{self.virtual_call(arg(args,1)?,"toNanos","(J)J",&[arg(args,0)?])?.long()?};
@@ -104,8 +119,20 @@ impl Execution<'_>{
         Ok(Some(result))
     }
 
+    pub(super) fn finish_flush_batch(&mut self,handler:&Handler,event:&str)->Result<()>{
+        if matches!(event,"channelReadComplete"|"channelInactive"|"handlerRemoved")&&self.field(handler.object,"reading").truth(){
+            self.put(handler.object,"reading",false.into())?;
+            if self.field(handler.object,"pendingFlushes").int().unwrap_or(0)>0{
+                self.put(handler.object,"pendingFlushes",Value::Int(0))?;
+                self.flush_channel(handler.context)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn flow_packet(&mut self,handler:&Handler,packet:Value)->Result<bool>{
         self.reset_read_timer(handler)?;
+        if self.field(handler.object,"flushLimit")!=Value::Null{self.put(handler.object,"reading",true.into())?;}
         let queue=self.field(handler.object,"backlog");
         if queue==Value::Null{return Ok(true);}
         let channel=self.vm.bindings.channels.channel(self.id(handler.context)?)?;

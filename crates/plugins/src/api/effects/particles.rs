@@ -11,6 +11,9 @@ const TRAIL:&str="org/bukkit/Particle$Trail";
 const SPELL:&str="org/bukkit/Particle$Spell";
 
 const PARTICLE:&str="org/bukkit/Particle";
+const CRAFT:&str="org/bukkit/craftbukkit/CraftParticle";
+const OPTIONS:&str="net/minecraft/core/particles/ParticleOptions";
+const TYPE:&str="net/minecraft/core/particles/ParticleType";
 const RANDOMIZATION:&str="org/bukkit/Particle$RandomizationType";
 const BUILDER:&str="com/destroystokyo/paper/ParticleBuilder";
 
@@ -28,11 +31,34 @@ struct Emission{
 }
 
 pub(in crate::api) fn native(class:&str)->bool{
-    matches!(class,DUST|TRANSITION|TRAIL|SPELL|BUILDER)
+    matches!(class,DUST|TRANSITION|TRAIL|SPELL|BUILDER|CRAFT|OPTIONS|TYPE)
 }
 
 impl Execution<'_>{
+    fn native_particle_type(&mut self,particle:Value)->Result<Value>{
+        let name=self.text(particle)?.to_owned();
+        let ty=self.named(TYPE,&name)?;
+        self.put(ty,"particle",particle)?;
+        Ok(ty)
+    }
+
     fn particle_option(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        match (m.class,m.name){
+            (CRAFT,"minecraftToBukkit")=>return Ok(Some(self.field(arg(args,0)?,"particle"))),
+            (CRAFT,"bukkitToMinecraft")=>return self.native_particle_type(arg(args,0)?).map(Some),
+            (OPTIONS,"getType")=>return self.native_particle_type(self.field(this,"particle")).map(Some),
+            (CRAFT,"createParticleParam")=>{
+                let particle=arg(args,0)?;
+                let data=arg(args,1)?;
+                let options=self.particle_options(self.text(particle)?,data)?;
+                let tag=self.native_tag(&Tag::Compound(options))?;
+                let result=self.new_object(OPTIONS)?;
+                self.put(result,"particle",particle)?;
+                self.put(result,"options",tag)?;
+                return Ok(Some(result));
+            }
+            _=>{}
+        }
         let keys:&[&str]=match m.class{
             DUST=>&["color","size"],
             TRANSITION=>&["color","to","size"],
@@ -104,15 +130,40 @@ impl Execution<'_>{
     }
 
 
-    fn emit_particles(&mut self,world:usize,viewer:Option<u128>,emission:Emission)->Result<()>{
-        let Emission{particle,receivers,source,position,count,spread,speed,data,force,randomization}=emission;
+    fn encode_particles(&self,particle:Value,options:Compound,position:[f64;3],spread:[f32;3],speed:[f32;3])->Result<Vec<u8>>{
         let ty=self.field(particle,"ordinal").int()?;
         if (self.vm.environment.registry)("minecraft:particle_type").get(ty as usize).is_none(){return Err(illegal("unknown particle"));}
         if !position.into_iter().all(f64::is_finite)||!spread.into_iter().chain(speed).all(f32::is_finite){return Err(illegal("non-finite particle coordinates"));}
-        let tag=Tag::Compound(self.particle_options(self.text(particle)?,data)?);
+        let tag=Tag::Compound(options);
         let options=calcite_items::decode_particle(&calcite_items::Stored,ty as u32,&tag).into_result().map_err(|e|illegal(e.to_string()))?;
         let mut encoded=Vec::new();
         calcite_items::write_particle(ty as u32,&options,&mut encoded);
+        Ok(encoded)
+    }
+
+    pub(in crate::api) fn send_level_particles(&mut self,level:Value,m:Member<'_>,args:&[Value])->Result<Option<Value>>{
+        let index=usize::from(m.descriptor.starts_with("(Lnet/minecraft/server/level/ServerPlayer;"));
+        if args.len()!=index+11 || !m.descriptor.contains("ParticleOptions;ZZDDDIDDDD)"){return Ok(None);}
+        let viewer=if index==1{Some(self.id(args[0])?)}else{None};
+        let args=&args[index..];
+        let particle=self.field(args[0],"particle");
+        let options=self.native_compound(self.field(args[0],"options"))?;
+        let position=[args[3].double()?,args[4].double()?,args[5].double()?];
+        let spread=[args[7].double()? as f32,args[8].double()? as f32,args[9].double()? as f32];
+        let speed=[args[10].double()? as f32;3];
+        let encoded=self.encode_particles(particle,options,position,spread,speed)?;
+        let packet=calcite_protocol::play::Particles{
+            position,particle:&encoded,spread,speed,count:args[6].int()?,randomization:0,
+            override_limiter:args[1].truth(),always_show:args[2].truth(),
+        };
+        let reached=self.server()?.level_particles(viewer,self.level_index(level)?,&packet);
+        Ok(Some(Value::Int(reached)))
+    }
+
+    fn emit_particles(&mut self,world:usize,viewer:Option<u128>,emission:Emission)->Result<()>{
+        let Emission{particle,receivers,source,position,count,spread,speed,data,force,randomization}=emission;
+        let options=self.particle_options(self.text(particle)?,data)?;
+        let encoded=self.encode_particles(particle,options,position,spread,speed)?;
         let packet=calcite_protocol::play::Particles{
             position,particle:&encoded,spread,speed,count,randomization,override_limiter:force,always_show:false
         };

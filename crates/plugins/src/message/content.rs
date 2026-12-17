@@ -172,10 +172,21 @@ impl Message {
     }
 
     pub(crate) fn with_root(&self,content:Content)->Self{
+        self.replace_root(|result,style|result.push_content(content,style))
+    }
+
+    pub(crate) fn with_text_root(&self,text:&str)->Self{
+        self.replace_root(|result,style|{
+            if text.is_empty(){*result=Self::style_only(style.clone());}else{result.push(text,style);}
+        })
+    }
+
+    fn replace_root(&self,write:impl FnOnce(&mut Self,&Style))->Self{
         let mut result=Self::default();
         let mut parts=self.parts();
-        let style=parts.next().map(|(_,style)|style.clone()).unwrap_or_default();
-        result.push_content(content,&style);
+        let mut style=parts.next().map(|(_,style)|style.clone()).unwrap_or_default();
+        style.content=None;
+        write(&mut result,&style);
         for (text,style) in parts{result.push(text,style);}
         result
     }

@@ -25,6 +25,7 @@ pub(crate) use value::{Data, Fault, Handle, Member, Object, Result, Value, type_
 const MAX_DEPTH: u16 = 768;
 const MAX_STACK:usize=10<<20;
 const MAX_INSTRUCTIONS: usize = 4_000_000;
+const COMPLETION_INSTRUCTIONS: usize = MAX_INSTRUCTIONS * 3;
 const LIFECYCLE_INSTRUCTIONS: usize = 1_536_000_000;
 const MAX_WRITTEN: usize = crate::java::io::MAX_TRANSFER;
 
@@ -71,6 +72,13 @@ impl<'a> Execution<'a> {
 
     pub fn server_mut(&mut self) -> Result<&mut (dyn Server + 'a)> {
         self.server.as_deref_mut().ok_or_else(|| Fault::invalid("server not available during bootstrap"))
+    }
+
+    pub(crate) fn completion_handler<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        let caller = std::mem::replace(&mut self.remaining, COMPLETION_INSTRUCTIONS);
+        let result = run(self);
+        self.remaining = caller;
+        result
     }
 
     pub(crate) fn allow_packet_work(&mut self,length:usize){
@@ -437,4 +445,41 @@ impl<'a> Execution<'a> {
             fault
         })
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_plugins() -> Plugins {
+    let environment = crate::Environment {
+        version: "26.4",
+        protocol: 0,
+        data_version: 0,
+        dye_color: |_, _| unreachable!(),
+        mix_dyes: |_, _| unreachable!(),
+        entity_layout: |_| unreachable!(),
+        entity_fields: |_| unreachable!(),
+        entity_traits: |_| unreachable!(),
+        registry: |_| unreachable!(),
+        entry_id: |_, _| unreachable!(),
+        log: |_, message| panic!("{message}"),
+    };
+    Plugins::bootstrap(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/vm"), environment).unwrap()
+}
+
+#[cfg(test)]
+#[test]
+fn completion_handlers_restore_the_caller_and_isolate_exhaustion() {
+    let mut plugins = test_plugins();
+    let mut exec = Execution::new(&mut plugins, None, 0);
+    exec.charge(MAX_INSTRUCTIONS - 1).unwrap();
+    for owner in [1, 0, 1] {
+        exec.completion_handler(|vm| {
+            vm.as_plugin(owner, |vm| vm.charge(COMPLETION_INSTRUCTIONS)).unwrap();
+            let error = vm.as_plugin(2, |vm| vm.charge(1)).unwrap_err();
+            assert_eq!(error.message, "plugin instruction budget exceeded");
+        });
+        assert_eq!(exec.remaining, 1);
+        assert_eq!(exec.principal, 0);
+    }
+    exec.charge(1).unwrap();
+    assert!(exec.charge(1).is_err());
 }

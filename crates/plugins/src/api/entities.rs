@@ -1,5 +1,9 @@
 mod types;
 mod spawn;
+mod snapshot;
+mod merchants;
+pub(super) use merchants::OFFER;
+pub(super) use snapshot::{FACTORY,SNAPSHOT};
 mod projectile;
 pub(crate) use types::EntityTypes;
 
@@ -53,6 +57,10 @@ impl Execution<'_> {
             let tags=self.tag_set(entity.tags)?;
             let name=self.string(entity.name)?;
             let ty=self.registry_entry(ENTITY_TYPE,entity.kind)?;
+            if let Some(location)=self.server()?.location(id){
+                let location=self.location_object(location,None)?;
+                self.put(object,"sessionLocation",location)?;
+            }
             self.put(object,"lastTags",tags)?;
             self.put(object,"lastId",Value::Int(entity.id))?;
             self.put(object,"lastName",name)?;
@@ -83,6 +91,10 @@ impl Execution<'_> {
         use Value::{Int, Null};
         let first = || arg(args, 0);
         let class = self.vm.heap.class(this).unwrap_or_default();
+        if matches!(m.class,FACTORY|SNAPSHOT) || server && m.name=="getEntityFactory"
+            || m.name=="createSnapshot" && self.is_entity_class(class) {
+            return self.entity_snapshot_api(m,this,args);
+        }
         if projectile::method(m.name) && self.vm.classes.entities.assignable(class, "org/bukkit/entity/Projectile") {
             return self.projectile_api(m, this, args).map(Some);
         }
@@ -109,7 +121,11 @@ impl Execution<'_> {
             }
             return self.entity_list(&ids, m.name == "getLivingEntities", &filters).map(Some);
         }
+        if self.is_entity_class(class)&&matches!(m.name,"isTrading"|"getTrader"|"getProfession"|"getVillagerType"|"getVillagerLevel"|"getVillagerExperience"|"getRecipes"){
+            return self.merchant_api(m,this);
+        }
         if !self.is_entity_class(class) || !matches!(m.name, "getEntityId" | "getType" | "isDead" | "isValid" | "getUniqueId"
+            | "getCustomName" | "isLeashed" | "isTamed" | "isSilent" | "isAdult" | "getAge"
             | "getHandle" | "remove" | "getName" | "getVehicle" | "isInsideVehicle" | "getPassengers" | "getPassenger" | "isEmpty"
             | "leaveVehicle" | "addPassenger" | "removePassenger" | "eject" | "getScoreboardTags" | "addScoreboardTag" | "removeScoreboardTag"
             | "isGlowing" | "setGlowing" | "isInvisible" | "setInvisible"
@@ -145,6 +161,20 @@ impl Execution<'_> {
             });
         };
         let result = match m.name {
+            "getCustomName"|"isLeashed"|"isTamed"|"isSilent"|"isAdult"|"getAge"=>{
+                let Some(data)=self.server()?.entity_snapshot(id) else{return Ok(None)};
+                match m.name {
+                    "getCustomName"=>match data.get("CustomName") {
+                        Some(tag)=>self.string(crate::Message::from_tag(tag).serialize_legacy('§',true,true))?,
+                        None=>Null,
+                    },
+                    "isLeashed"=>data.contains_key("leash").into(),
+                    "isTamed"=>data.contains_key("Owner").into(),
+                    "isSilent"=>data.boolean("Silent").unwrap_or(false).into(),
+                    "getAge"=>Int(data.int("Age").unwrap_or(0)),
+                    _=>(data.int("Age").unwrap_or(0)>=0 && !data.boolean("IsBaby").unwrap_or(false)).into(),
+                }
+            }
             "isGlowing"=>entity.glowing.into(),
             "isInvisible"=>entity.invisible.into(),
             "setGlowing"|"setInvisible"=>{

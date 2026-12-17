@@ -46,7 +46,7 @@ const MAX_HANDLERS:usize=64;
 const WRITE:&str="(Lio/netty/channel/ChannelHandlerContext;Ljava/lang/Object;Lio/netty/channel/ChannelPromise;)V";
 
 pub(super) fn native(name:&str)->bool{
-    child::native(name)||datagram::native(name)||bootstrap::native(name)||login::native(name)||accept::native(name)||attributes::native(name)||future::native(name)||initialize::native(name)||codecs::native(name)||codecs::exception(name)||matches!(name,flow::FLOW|flow::READ|flow::WRITE|EVENT_LOOP|EXECUTOR|INITIALIZER|NETWORK|COMMON|CHANNEL|CHANNEL_ID|PIPELINE|HANDLER|CONTEXT|DUPLEX|INBOUND|OUTBOUND|ADAPTER|
+    child::native(name)||datagram::native(name)||bootstrap::native(name)||login::native(name)||accept::native(name)||attributes::native(name)||future::native(name)||initialize::native(name)||codecs::native(name)||codecs::exception(name)||matches!(name,flow::FLOW|flow::FLUSH|flow::READ|flow::WRITE|EVENT_LOOP|EXECUTOR|INITIALIZER|NETWORK|COMMON|CHANNEL|CHANNEL_ID|PIPELINE|HANDLER|CONTEXT|DUPLEX|INBOUND|OUTBOUND|ADAPTER|
         SIMPLE|IN_ADAPTER|OUT_ADAPTER|PROMISE|FUTURE)
 }
 
@@ -54,8 +54,10 @@ pub(super) fn assignable(class:&str,target:&str)->bool{
     if login::assignable(class,target)||class==child::ABSTRACT&&target==CHANNEL||datagram::assignable(class,target)||bootstrap::assignable(class,target)||codecs::assignable(class,target){return true;}
     match target{
         EXECUTOR|"java/util/concurrent/Executor"|"java/util/concurrent/ExecutorService"|"java/util/concurrent/ScheduledExecutorService" if class==EVENT_LOOP=>true,
+        DUPLEX|IN_ADAPTER|ADAPTER|HANDLER|INBOUND|OUTBOUND if class==flow::FLUSH=>true,
         IN_ADAPTER|ADAPTER|HANDLER|INBOUND if matches!(class,flow::READ|flow::FLOW)=>true,
         OUT_ADAPTER|ADAPTER|HANDLER|OUTBOUND if matches!(class,flow::WRITE|flow::FLOW)=>true,
+        DUPLEX|IN_ADAPTER|ADAPTER|HANDLER|INBOUND|OUTBOUND if class==flow::FLUSH=>true,
         IN_ADAPTER|ADAPTER|HANDLER|INBOUND if matches!(class,INITIALIZER|SIMPLE)=>true,
         HANDLER=>matches!(class,NETWORK|INBOUND|OUTBOUND|ADAPTER|IN_ADAPTER|OUT_ADAPTER|DUPLEX),
         INBOUND=>matches!(class,NETWORK|IN_ADAPTER|DUPLEX),
@@ -345,6 +347,7 @@ impl Execution<'_>{
     }
 
     fn handler_event(&mut self,entry:&Handler,event:&str)->Result<()>{
+        self.finish_flush_batch(entry,event)?;
         if matches!(event,"channelActive"|"handlerAdded"){self.reset_read_timer(entry)?;}
         if matches!(event,"channelInactive"|"handlerRemoved")&&self.field(entry.object,"releaseMessages").truth(){
             let queue=self.field(entry.object,"backlog");
@@ -447,11 +450,12 @@ impl Execution<'_>{
     pub(super) fn channel_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::Null;
         let first=||arg(args,0);
-        if matches!(m.class,flow::READ|flow::WRITE|flow::FLOW){return self.flow_method(m,this,args);}
+        if matches!(m.class,flow::READ|flow::WRITE|flow::FLOW|flow::FLUSH){return self.flow_method(m,this,args);}
         if child::native(m.class)&&let Some(value)=self.child_method(m,this,args)?{return Ok(Some(value));}
         if datagram::native(m.class)&&let Some(value)=self.datagram_method(m,this,args)?{return Ok(Some(value));}
         if let Some(value)=self.bootstrap_method(m,this,args)?{return Ok(Some(value));}
         let m=match m.class{
+            bootstrap::GLOBAL=>Member::new(EXECUTOR,m.name,m.descriptor),
             SIMPLE if !matches!(m.name,"<init>"|"acceptInboundMessage"|"channelRead")=>Member::new(IN_ADAPTER,m.name,m.descriptor),
             datagram::DEFAULT_PIPELINE=>Member::new(PIPELINE,m.name,m.descriptor),
             child::ABSTRACT|tcp::NIO|tcp::SOCKET|"io/netty/channel/socket/DuplexChannel"|datagram::DATAGRAM|datagram::NIO|bootstrap::LOCAL_SERVER|local::CHANNEL=>Member::new(CHANNEL,m.name,m.descriptor),

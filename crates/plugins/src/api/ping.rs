@@ -9,6 +9,7 @@ use crate::{Message,Plugins,Sender,Server};
 
 pub(super) const BUKKIT:&str="org/bukkit/event/server/ServerListPingEvent";
 pub(super) const PAPER:&str="com/destroystokyo/paper/event/server/PaperServerListPingEvent";
+const LISTED:&str="com/destroystokyo/paper/event/server/PaperServerListPingEvent$ListedPlayerInfo";
 const CLIENT:&str="com/destroystokyo/paper/network/StatusClient";
 const NETWORK:&str="com/destroystokyo/paper/network/NetworkClient";
 const ICON:&str="org/bukkit/util/CachedServerIcon";
@@ -42,7 +43,7 @@ pub struct PingReply{
 }
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,PAPER|BUKKIT|CLIENT|NETWORK|ICON|B_EVENT|V_EVENT)||proxy::native(class)
+    matches!(class,PAPER|LISTED|BUKKIT|CLIENT|NETWORK|ICON|B_EVENT|V_EVENT)||proxy::native(class)
 }
 
 pub(super) fn applies(class:&str)->bool{
@@ -145,7 +146,7 @@ impl Execution<'_>{
 
     pub(super) fn ping_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::{Int,Null};
-        if !matches!(m.class,BUKKIT|PAPER|PENDING|INBOUND|CLIENT|NETWORK|ICON){
+        if !matches!(m.class,BUKKIT|PAPER|LISTED|PENDING|INBOUND|CLIENT|NETWORK|ICON){
             return self.proxy_ping_api(m,this,args);
         }
         let first=||arg(args,0);
@@ -158,6 +159,13 @@ impl Execution<'_>{
             (CLIENT|NETWORK|INBOUND|PENDING,"getAddress"|"getRemoteAddress"|"getSocketAddress")=>self.field(this,"remote"),
             (CLIENT|NETWORK|PENDING,"getProtocolVersion"|"getVersion")=>self.field(this,"protocol"),
             (CLIENT,"isLegacy")=>false.into(),
+            (LISTED,"<init>")=>{
+                self.put(this,"name",first()?)?;
+                self.put(this,"uuid",arg(args,1)?)?;
+                Null
+            }
+            (LISTED,"name")=>self.field(this,"name"),
+            (LISTED,"id")=>self.field(this,"uuid"),
             (ICON,"getData")=>self.string(self.text(this)?.to_owned())?,
             (PAPER,"<init>") if matches!(args.len(),7|8)=>{
                 self.put(this,"client",args[0])?;

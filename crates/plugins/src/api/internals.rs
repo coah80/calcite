@@ -138,7 +138,10 @@ pub(crate) fn fields(class:&str)->&'static [(&'static str,&'static str,u16)]{
         SYNCHRONIZED_REFERENCES=>&[("collection","Lit/unimi/dsi/fastutil/objects/ReferenceCollection;",20)],
         brigadier::COMMANDS=>&[("invalid","Z",2)],
         super::brigadier::registry::INFOS=>&[("BY_CLASS","Ljava/util/Map;",26)],
-        super::inventory::CRAFT_META=>&[("unhandledTags","Ljava/util/Map;",18)],
+        "org/bukkit/inventory/meta/SkullMeta"=>&[("profile","Lcom/mojang/authlib/GameProfile;",2)],
+        super::inventory::CRAFT_META=>&[
+            ("unhandledTags","Ljava/util/Map;",18),("displayName","Lnet/minecraft/network/chat/Component;",2),
+            ("lore","Ljava/util/List;",2)],
         super::inventory::CRAFT_STACK=>&[("handle","Lnet/minecraft/world/item/ItemStack;",1)],
         crate::java::loaders::URL_LOADER=>&[("ucp","Ljdk/internal/loader/URLClassPath;",18)],
         crate::java::loaders::URL_PATH=>&[("path","Ljava/util/ArrayList;",18),("unopenedUrls","Ljava/util/ArrayDeque;",18)],
@@ -272,6 +275,21 @@ impl Execution<'_>{
     pub(crate) fn internal_field(&mut self,m:Member<'_>,this:Value,write:Option<Value>)->Result<Option<Value>>{
         let readonly=||Fault::new("java/lang/IllegalAccessException","final field");
         Ok(Some(match (m.class,m.name){
+            ("org/bukkit/inventory/meta/SkullMeta","profile")=>{
+                if let Some(value)=write{
+                    self.item_meta(Member::new(m.class,"setOwnerProfile","(Lorg/bukkit/profile/PlayerProfile;)V"),this,&[value])?;
+                    Value::Null
+                }else{
+                    let profile=self.virtual_call(this,"getOwnerProfile","()Lorg/bukkit/profile/PlayerProfile;",&[])?;
+                    if profile==Value::Null{Value::Null}else{
+                        let id=self.field(profile,"uuid");
+                        let id=if id==Value::Null{0}else{self.id(id)?};
+                        let name=self.text(self.field(profile,"name")).unwrap_or_default().to_owned();
+                        self.make_game_profile(id,name,self.profile_values(profile)?)?
+                    }
+                }
+            }
+            (super::inventory::CRAFT_META,"displayName"|"lore")=>return self.item_meta(m,this,write.as_slice()),
             ("com/velocitypowered/proxy/connection/MinecraftConnection","remoteAddress")=>self.connection_address(self.field(this,"network"),write)?,
             ("net/md_5/bungee/BungeeCord","eventLoops")|("com/velocitypowered/proxy/network/ConnectionManager","workerGroup")=>self.proxy_workers(this)?,
             ("com/velocitypowered/api/proxy/ProxyServer","cm")=>self.velocity_connections()?,

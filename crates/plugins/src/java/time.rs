@@ -706,7 +706,7 @@ impl Execution<'_> {
                 Null
             }
             (FORMAT | SIMPLE | "java/text/DateFormat" | "java/text/Format", "format") => self.format_date(this, first()?)?,
-            ("java/time/temporal/ChronoUnit",name)=>{
+            ("java/time/temporal/ChronoUnit",name) if this!=Null=>{
                 let duration=chrono_unit(self.text(this)?)?;
                 let day=86400*1_000_000_000i128;
                 let forever=duration==chrono_unit("FOREVER")?;

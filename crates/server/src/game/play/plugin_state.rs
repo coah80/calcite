@@ -171,6 +171,7 @@ impl PlayListener {
                 super::level_info::send_time(arena.commands,arena.shared,self.level,time);
                 return true;
             }
+            ResendHealth=>self.vitals.resend_health(),
             HealthScale(n,scaled) if n>0.0&&n.is_finite()=>{
                 if self.health_scaled!=scaled||self.health_scale!=n{
                     self.health_scale=n;

@@ -122,6 +122,10 @@ fn crypt_stream(
 }
 
 impl Execution<'_> {
+    fn rsa_cipher(&self,cipher:Value)->bool{
+        self.text(self.field(cipher,"algorithm")).is_ok_and(|name|name.eq_ignore_ascii_case("RSA")||name.eq_ignore_ascii_case("RSA/ECB/PKCS1Padding"))
+    }
+
     fn stream_cipher(&mut self, this: Value, m: Member<'_>, args: &[Value]) -> Result<Value> {
         use Value::{Int, Null};
         let short = || {
@@ -375,7 +379,7 @@ impl Execution<'_> {
                 } else {
                     matches!(
                         algorithm.as_str(),
-                        "AES/GCM/NOPADDING" | "AES/CTR/NOPADDING" | "AES/CFB8/NOPADDING"
+                        "AES/GCM/NOPADDING" | "AES/CTR/NOPADDING" | "AES/CFB8/NOPADDING" | "RSA" | "RSA/ECB/PKCS1PADDING"
                     )
                 };
                 if !supported || args.len() != 1 {
@@ -449,6 +453,23 @@ impl Execution<'_> {
                 Null
             }
             (PARAMETERS, "getTLen") => self.field(this, "bits"),
+            (CIPHER, "init") if self.rsa_cipher(this) => {
+                if first()? != Int(1) || self.vm.heap.class(arg(args,1)?)? != "java/security/interfaces/RSAPublicKey" {
+                    return Err(Fault::new("java/security/InvalidKeyException","RSA encryption requires a public key"));
+                }
+                self.put(this,"key",arg(args,1)?)?;
+                self.put(this,"mode",Int(1))?;
+                Null
+            }
+            (CIPHER, "doFinal") if self.rsa_cipher(this) => {
+                use rsa::pkcs8::DecodePublicKey;
+                let key=self.field(this,"key");
+                if key==Null{return Err(Fault::new("java/lang/IllegalStateException","cipher requires initialization"));}
+                let key=rsa::PublicKey::from_public_key_der(self.bytes(key)?).map_err(|_|Fault::new("java/security/InvalidKeyException","invalid RSA key"))?;
+                self.charge(4096)?;
+                let output=key.pkcs1v15_encrypt(self.digest_slice(args)?).map_err(|e|Fault::new("javax/crypto/IllegalBlockSizeException",e.to_string()))?;
+                self.allocate("[B",Data::Bytes(output))?
+            }
             (CIPHER, "init") if args.len() >= 3 => {
                 let key = arg(args, 1)?;
                 let spec = arg(args, 2)?;

@@ -119,6 +119,16 @@ impl Game {
                 Signal::WakeUp { forceful, risen } => self.end_sleep(id, forceful, risen),
                 Signal::RidingJump(amount) => self.start_riding_jump(level, id, amount),
                 Signal::LeftVehicle(vehicle) => self.left_vehicle(level, id, vehicle),
+                Signal::OpenSign(pos,slot,placed)=>{
+                    let Some(uuid)=self.player(id).map(PlayListener::uuid) else{continue};
+                    if !self.with_plugins(|plugins,game|plugins.cancel_sign_editor(game,uuid,level,pos,slot.id()==1,placed)){
+                        self.with_player(id,|player,commands,shared|{
+                            if player.level_index()==level&&shared.world.levels[level].sign(pos).is_some(){
+                                player.open_sign_editor(pos,slot,commands,shared);
+                            }
+                        });
+                    }
+                }
                 Signal::OpenVehicleInventory => self.open_vehicle_inventory(level, id),
                 Signal::Experience(experience) => self.pop_recipe_experience(level, experience.position, experience.count, experience.experience),
                 Signal::Global { kind, pos, data } => self.global_level_event(level, kind, pos, data),

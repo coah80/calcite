@@ -96,6 +96,7 @@ pub enum PlayerUpdate {
     Weather(Option<bool>),
     Health(f32),
     HealthScale(f64,bool),
+    ResendHealth,
     Absorption(f32),
     Food(i32),
     Saturation(f32),

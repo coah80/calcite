@@ -160,7 +160,21 @@ fn compress(b:&mut Code<'_>)->Build<()>{
 }
 
 pub fn run(dir:&Path)->Build<()>{
-    let mut plugin=Class::new("example/Primitives",PLUGIN,&[CREATOR])?;
+    let kinds=[("Int","I"),("Long","J"),("Double","D")];
+    let mappers=kinds.map(|(kind,_)|format!("java/util/stream/{kind}Stream${kind}MapMultiConsumer"));
+    let mut plugin=Class::new("example/Primitives",PLUGIN,&[CREATOR,&mappers[0],&mappers[1],&mappers[2]])?;
+    for (kind,ty) in kinds {
+        let consumer=format!("java/util/function/{kind}Consumer");
+        plugin.method("accept",&format!("({ty}L{consumer};)V"),None,|b|{
+            for _ in 0..2 {
+                b.op(if ty=="I"{Aload_2}else{Aload_3});
+                b.op(match ty{"I"=>Iload_1,"J"=>Lload_1,_=>Dload_1});
+                b.interface(&consumer,"accept",&format!("({ty})V"),if ty=="I"{2}else{3})?;
+            }
+            b.op(Return);
+            Ok(())
+        })?;
+    }
     plugin.constructor(PLUGIN)?;
     plugin.method("newObject",&format!("(L{HANDLE};)Ljava/lang/Object;"),None,|b|{
         b.op(Aload_1);
@@ -168,6 +182,20 @@ pub fn run(dir:&Path)->Build<()>{
         Ok(())
     })?;
     plugin.method("onEnable","()V",None,|b|{
+        for ((kind,ty),mapper) in kinds.into_iter().zip(&mappers){
+            let stream=format!("java/util/stream/{kind}Stream");
+            check(b,&format!("{kind} mapMulti "),|b|{
+                b.op(match ty{"I"=>Iconst_1,"J"=>Lconst_1,_=>Dconst_1});
+                b.static_interface(&stream,"of",&format!("({ty})L{stream};"))?;
+                b.op(Aload_0);
+                b.interface(&stream,"mapMulti",&format!("(L{mapper};)L{stream};"),2)?;
+                b.interface(&stream,"sum",&format!("(){ty}"),1)?;
+                if ty!="I"{b.op(if ty=="J"{L2i}else{D2i});}
+                b.static_call("java/lang/Integer","toString","(I)Ljava/lang/String;")?;
+                b.text("2")?;
+                b.invoke("java/lang/String","equals","(Ljava/lang/Object;)Z")
+            })?;
+        }
         recycle(b)?;
         ranges(b)?;
         check(b,"Little-endian short ",|b|{
@@ -185,7 +213,7 @@ pub fn run(dir:&Path)->Build<()>{
     let jar=plugin.jar(dir,"plugin.yml","name: Primitives\nmain: example.Primitives\nversion: '1'\napi-version: '1.21'\n")?;
     let mut server=Server::start(&[jar],&[],&[])?;
     server.validate()?;
-    for label in ["Lower bound ","Upper bound ","Range removal ","Reused object ","Little-endian short ","Ordered values ","Round trip ","Deflated ","Inflated "]{
+    for label in ["Int mapMulti ","Long mapMulti ","Double mapMulti ","Lower bound ","Upper bound ","Range removal ","Reused object ","Little-endian short ","Ordered values ","Round trip ","Deflated ","Inflated "]{
         if server.message_suffix(label)!=Some("true"){return Err(format!("failed {label}").into());}
     }
     server.stop()?;

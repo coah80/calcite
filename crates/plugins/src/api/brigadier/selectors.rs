@@ -6,14 +6,15 @@ const SELECTOR:&str="net/minecraft/commands/arguments/selector/EntitySelector";
 pub(super) const FACTORY:&str="io/papermc/paper/command/brigadier/argument/ArgumentTypes";
 pub(super) const RESOLVER:&str="io/papermc/paper/command/brigadier/argument/resolvers/ArgumentResolver";
 const BASE:&str="io/papermc/paper/command/brigadier/argument/resolvers/selector/SelectorArgumentResolver";
+const PROFILES:&str="io/papermc/paper/command/brigadier/argument/resolvers/PlayerProfileListResolver";
 const PLAYERS:&str="io/papermc/paper/command/brigadier/argument/resolvers/selector/PlayerSelectorArgumentResolver";
 const ENTITIES:&str="io/papermc/paper/command/brigadier/argument/resolvers/selector/EntitySelectorArgumentResolver";
 
-pub(super) fn native(class:&str)->bool{matches!(class,ENTITY|SELECTOR|FACTORY|RESOLVER|BASE|PLAYERS|ENTITIES)}
+pub(super) fn native(class:&str)->bool{matches!(class,ENTITY|SELECTOR|FACTORY|RESOLVER|BASE|PLAYERS|PROFILES|ENTITIES)}
 pub(super) fn assignable(class:&str,target:&str)->bool{
     match target{
         "com/mojang/brigadier/arguments/ArgumentType"=>class==ENTITY,
-        RESOLVER=>matches!(class,BASE|PLAYERS|ENTITIES),
+        RESOLVER=>matches!(class,BASE|PLAYERS|PROFILES|ENTITIES),
         BASE=>matches!(class,PLAYERS|ENTITIES),
         _=>false
     }
@@ -26,7 +27,7 @@ impl Execution<'_>{
         let players=self.field(this,"playersOnly").truth();
         let result=self.server()?.select(input,single,players,None).map_err(|e|Fault::new(SYNTAX,e))?;
         let text=self.advance_command_reader(reader,result.consumed)?;
-        let class=if self.field(this,"resolver").truth(){if players{PLAYERS}else{ENTITIES}}else{SELECTOR};
+        let class=if self.field(this,"profiles").truth(){PROFILES}else if self.field(this,"resolver").truth(){if players{PLAYERS}else{ENTITIES}}else{SELECTOR};
         let value=self.allocate(class,Data::Text(text))?;
         self.put(value,"playersOnly",players.into())?;
         self.put(value,"single",single.into())?;
@@ -58,14 +59,24 @@ impl Execution<'_>{
                 self.put(this,"playersOnly",arg(args,1)?)?;
                 Value::Null
             }
-            (ENTITY|FACTORY,"entity"|"entities"|"player"|"players")=>{
+            (ENTITY|FACTORY,"entity"|"entities"|"player"|"players"|"playerProfiles")=>{
                 let value=self.new_object(ENTITY)?;
                 self.put(value,"single",matches!(m.name,"player"|"entity").into())?;
                 self.put(value,"playersOnly",m.name.starts_with("player").into())?;
+                self.put(value,"profiles",(m.name=="playerProfiles").into())?;
                 self.put(value,"resolver",(m.class==FACTORY).into())?;
                 value
             }
             (_,"parse") if self.vm.heap.class(this).ok()==Some(ENTITY)=>self.parse_selector(this,arg(args,0)?)?,
+            (_,"resolve") if self.vm.heap.class(this).ok()==Some(PROFILES)=>{
+                let from=self.as_sender(self.field(arg(args,0)?,"sender")).ok_or_else(Fault::null)?;
+                let players=self.select_entities(from,this,false,true,true)?;
+                let mut profiles=Vec::new();
+                for player in self.vm.heap.values(players)?.to_vec(){
+                    profiles.push(self.virtual_call(player,"getPlayerProfile","()Lcom/destroystokyo/paper/profile/PlayerProfile;",&[])?);
+                }
+                self.list(profiles)?
+            }
             (_,"resolve") if matches!(self.vm.heap.class(this).ok(),Some(PLAYERS|ENTITIES))=>{
                 let from=self.as_sender(self.field(arg(args,0)?,"sender")).ok_or_else(Fault::null)?;
                 self.select_entities(from,this,self.field(this,"single").truth(),self.field(this,"playersOnly").truth(),true)?

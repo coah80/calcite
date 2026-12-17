@@ -111,7 +111,8 @@ impl Execution<'_>{
             if super::assignable(class,ELEMENT){return Ok(value);}
             let class=class.to_owned();
             let ty=if ty==Null{self.vm.heap.class_object(self.module(value),&class)?}else{ty};
-            let adapter=self.gson_adapter(gson,ty)?;
+            let registered=self.field(gson,&format!("writer:{}",self.text(ty)?));
+            let adapter=if registered==Null{self.gson_adapter(gson,ty)?}else{registered};
             if adapter!=Null&&(!self.is_instance(adapter,"com/google/gson/JsonDeserializer")?
                 ||self.is_instance(adapter,"com/google/gson/JsonSerializer")?){
                 return self.adapter_tree(gson,adapter,value,ty);

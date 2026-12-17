@@ -43,6 +43,23 @@ fn column_type(data:&ResultSet,col:usize,row:Option<usize>)->String{
     }.into()
 }
 
+pub(super) fn jdbc_type(name:&str)->(i32,&'static str){
+    match name{
+        "BIGINT"|"INT8"|"UNSIGNED BIG INT"=>(-5,"java/lang/Long"),
+        "INT"|"INTEGER"|"MEDIUMINT"|"INT2"|"INT4"=>(4,"java/lang/Integer"),
+        "BOOLEAN"|"BOOL"=>(16,"java/lang/Boolean"),
+        "DOUBLE"|"DOUBLE PRECISION"=>(8,"java/lang/Double"),
+        "REAL"=>(7,"java/lang/Double"),
+        "FLOAT"=>(6,"java/lang/Double"),
+        "BLOB"=>(2004,"[B"),
+        "NUMERIC"=>(2,"java/lang/Double"),
+        "DECIMAL"=>(3,"java/math/BigDecimal"),
+        "DATE"=>(91,"java/sql/Date"),
+        "TIMESTAMP"|"DATETIME"=>(93,"java/sql/Timestamp"),
+        _=>(12,"java/lang/String"),
+    }
+}
+
 fn sql_time(cell:&Cell)->Result<i64>{
     match cell {
         Cell::Real(julian)=>Ok(((julian-2_440_587.5)*86_400_000.).round() as i64),
@@ -123,20 +140,7 @@ impl Execution<'_>{
             "getColumnCount"=>Int(data.columns.len() as i32),
             "getColumnTypeName"|"getColumnType"|"getColumnClassName"=>{
                 let name=column_type(&data,column()?,current.then_some((row-1) as usize));
-                let (code,class)=match name.as_str(){
-                    "BIGINT"|"INT8"|"UNSIGNED BIG INT"=>(-5,"java/lang/Long"),
-                    "INT"|"INTEGER"|"MEDIUMINT"|"INT2"|"INT4"=>(4,"java/lang/Integer"),
-                    "BOOLEAN"|"BOOL"=>(16,"java/lang/Boolean"),
-                    "DOUBLE"|"DOUBLE PRECISION"=>(8,"java/lang/Double"),
-                    "REAL"=>(7,"java/lang/Double"),
-                    "FLOAT"=>(6,"java/lang/Double"),
-                    "BLOB"=>(2004,"[B"),
-                    "NUMERIC"=>(2,"java/lang/Double"),
-                    "DECIMAL"=>(3,"java/math/BigDecimal"),
-                    "DATE"=>(91,"java/sql/Date"),
-                    "TIMESTAMP"|"DATETIME"=>(93,"java/sql/Timestamp"),
-                    _=>(12,"java/lang/String"),
-                };
+                let (code,class)=jdbc_type(&name);
                 match m.name{
                     "getColumnTypeName"=>self.string(name)?,
                     "getColumnClassName"=>self.string(class.replace('/',"."))?,

@@ -33,6 +33,7 @@ mod enums;
 pub(crate) use enums::{BUNGEE_COLOR, CHAT_COLOR};
 mod lifecycle;
 mod messaging;
+mod recipes;
 pub(crate) mod registry;
 mod effects;
 pub(crate) mod entities;
@@ -113,11 +114,17 @@ pub(crate) struct Bindings {
     services: Vec<services::Registration>,
     windows: HashMap<u128, inventory::Window>,
     senders: HashMap<u128, Value>,
+    recipes: HashMap<String,usize>,
     serializers: HashMap<String,(usize,String)>,
 }
 
 impl Bindings {
     pub fn remove(&mut self, owner: usize) {
+        self.recipes.retain(|name,id|{
+            if *id!=owner{return true;}
+            calcite_data::RecipeData::remove_shapeless(name);
+            false
+        });
         self.serializers.retain(|_,(id,_)|*id!=owner);
         self.services.retain(|s| s.owner != owner);
         self.bars.remove(owner);
@@ -173,6 +180,7 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
         SERVER=>name==CRAFT_SERVER,
         profiles::API_PROFILE=>name==profiles::PROFILE,
         keys::ADVENTURE_KEY => name == keys::KEY,
+        recipes::RECIPE if name==recipes::SHAPELESS=>true,
         serialization::SERIALIZABLE => matches!(name,location::LOCATION|location::VECTOR|color::COLOR|inventory::STACK|inventory::CRAFT_STACK)||inventory::assignable(name,target),
         "java/lang/Enum" => enum_class(name),
         "io/papermc/paper/entity/TeleportFlag"=>matches!(name,"io/papermc/paper/entity/TeleportFlag$EntityState"|"io/papermc/paper/entity/TeleportFlag$Relative"),
@@ -189,6 +197,7 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
         MANAGER=>name==SIMPLE_MANAGER,
         "org/bukkit/command/CommandMap"=>name=="org/bukkit/command/SimpleCommandMap",
         "org/bukkit/command/PluginIdentifiableCommand"=>name==commands::PLUGIN_COMMAND,
+        adventure::OBJECT_CONTENTS=>name==adventure::SPRITE,
         "net/kyori/adventure/text/ComponentBuilder"=>name.starts_with("net/kyori/adventure/text/")&&name.ends_with("Component$Builder"),
         "net/kyori/adventure/text/ComponentLike" if name=="net/kyori/adventure/text/TranslationArgument"=>true,
         COMPONENT | "net/kyori/adventure/text/ComponentLike" | "net/kyori/adventure/text/BuildableComponent" =>
@@ -203,13 +212,13 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
 
 impl Execution<'_> {
     pub(crate) fn native_class(&self, class: &str) -> bool {
-        class.starts_with("net/minecraft/")&&calcite_data::vanilla_class(class).is_some()||config::configuration_class(class)||effects::particles::native(class)||lifecycle::native(class)||block_data::native(class)||signs::native(class)||rays::native(class)||damage::native(class)||class==adventure::DECORATION_STATE||adventure::pointers::native(class)||events::chat::native(class)||codecs::native(class)||inventory::vanilla::native(class)||adventure::json::native(class)||ping::native(class)||proxy::native(class)||attributes::native(class)||class==angle::ANGLE||matches!(class,bounds::BOX|bounds::SHAPE|features::FLAG|features::HOLDER|features::DEPENDENT)||matches!(class,scheduler::TASK|scheduler::PAPER_TASK|scheduler::WORKER|scheduler::RUNNABLE|scheduler::SCHEDULER)||bossbars::native(class)||scoreboards::native(class)||profiles::auth::native(class)||registry::blocks::native(class)||packets::native(class)||!self.data_accessors(class).is_empty()||nbt::native(class)||registry::game::native(class)||self.is_entity_class(class) || internals::superclass(class).is_some() || crate::java::native_class(class) || brigadier::native(class) || registry::entry_type(class) || inventory::native(class) || enums::variants(class).is_some() || matches!(class, worldedit::ADAPTER | CRAFT_SERVER | MINECRAFT_SERVER | SERVER | BUKKIT | PLAYER | PLAYER_API | permissions::BASE | "org/bukkit/permissions/Permissible" | "org/bukkit/permissions/ServerOperator" | profiles::storage::LIST | profiles::storage::STORAGE | rules::RULE | rules::RULES | profiles::TEXTURES | profiles::PROFILE | profiles::API_PROFILE | profiles::PROPERTY | profiles::OFFLINE | profiles::OFFLINE_API | JAVA_PLUGIN | PLUGIN | COMPONENT | audience::AUDIENCE | MANAGER | SIMPLE_MANAGER
-            | enums::BUNGEE_COLOR | commands::tab::ASYNC | commands::tab::COMPLETE | commands::tab::ENTRY | events::PAPER_CHAT | audience::PLAYER_SPIGOT | audience::SENDER_SPIGOT | settings::GLOBAL | settings::PROXIES | settings::BUNGEE_CONFIG | settings::VELOCITY_CONFIG | settings::EXTENSIONS | settings::PAPER | settings::SPIGOT | events::MOUNT | events::DISMOUNT | events::SNEAK | events::SWIM | events::HANDLERS | events::REGISTERED | interact::EVENT | events::FOOD | events::REGAIN | potions::EFFECT | potions::MOB_EFFECT | potions::EFFECTS | potions::INSTANCE | tags::TAG | "org/bukkit/UnsafeValues" | color::AWT | color::COLOR | effects::SOUND_GROUP | location::BLOCK | location::CRAFT_BLOCK | worlds::ACCESSOR | worlds::WORLD_API | worlds::WORLD | worlds::LEVEL | "org/bukkit/Material" | "org/bukkit/Location" | "org/bukkit/ChatColor"
+        class.starts_with("net/minecraft/")&&calcite_data::vanilla_class(class).is_some()||config::configuration_class(class)||effects::particles::native(class)||lifecycle::native(class)||block_data::native(class)||signs::native(class)||rays::native(class)||damage::native(class)||class==adventure::DECORATION_STATE||adventure::pointers::native(class)||events::chat::native(class)||codecs::native(class)||inventory::vanilla::native(class)||adventure::json::native(class)||ping::native(class)||proxy::native(class)||attributes::native(class)||class==angle::ANGLE||matches!(class,bounds::BOX|bounds::SHAPE|features::FLAG|features::HOLDER|features::DEPENDENT)||matches!(class,scheduler::TASK|scheduler::PAPER_TASK|scheduler::WORKER|scheduler::RUNNABLE|scheduler::SCHEDULER)||bossbars::native(class)||scoreboards::native(class)||profiles::auth::native(class)||registry::blocks::native(class)||packets::native(class)||!self.data_accessors(class).is_empty()||nbt::native(class)||registry::game::native(class)||self.is_entity_class(class) || internals::superclass(class).is_some() || crate::java::native_class(class) || brigadier::native(class) || registry::entry_type(class) || matches!(class,recipes::SHAPELESS|recipes::RECIPE|entities::OFFER) || inventory::native(class) || enums::variants(class).is_some() || matches!(class, worldedit::ADAPTER | CRAFT_SERVER | MINECRAFT_SERVER | SERVER | BUKKIT | PLAYER | PLAYER_API | permissions::BASE | "org/bukkit/permissions/Permissible" | "org/bukkit/permissions/ServerOperator" | profiles::storage::LIST | profiles::storage::STORAGE | rules::RULE | rules::RULES | profiles::TEXTURES | profiles::PROFILE | profiles::API_PROFILE | profiles::PROPERTY | profiles::OFFLINE | profiles::OFFLINE_API | JAVA_PLUGIN | PLUGIN | COMPONENT | audience::AUDIENCE | MANAGER | SIMPLE_MANAGER
+            | enums::BUNGEE_COLOR | commands::tab::STRING_UTIL | commands::tab::ASYNC | commands::tab::COMPLETE | commands::tab::ENTRY | events::PAPER_CHAT | events::INITIAL_SPAWN | events::CONFIGURATION | events::OPEN_SIGN | audience::PLAYER_SPIGOT | audience::SENDER_SPIGOT | settings::GLOBAL | settings::PROXIES | settings::BUNGEE_CONFIG | settings::VELOCITY_CONFIG | settings::EXTENSIONS | settings::PAPER | settings::SPIGOT | events::MOUNT | events::DISMOUNT | events::SNEAK | events::SWIM | events::HANDLERS | events::REGISTERED | interact::EVENT | events::FOOD | events::REGAIN | potions::EFFECT | potions::MOB_EFFECT | potions::EFFECTS | potions::INSTANCE | tags::TAG | "org/bukkit/UnsafeValues" | color::AWT | color::COLOR | effects::SOUND_GROUP | location::BLOCK | location::CRAFT_BLOCK | worlds::ACCESSOR | worlds::WORLD_API | worlds::WORLD | worlds::LEVEL | "org/bukkit/Material" | "org/bukkit/Location" | "org/bukkit/ChatColor"
             | "org/bukkit/command/Command" | commands::FORMATTED | commands::PLUGIN_COMMAND | "org/bukkit/command/SimpleCommandMap"
             | "org/bukkit/help/HelpMap" | "org/bukkit/help/HelpTopic" | "org/bukkit/help/HelpTopicFactory" | "org/bukkit/Keyed" | "org/bukkit/event/Listener" | "org/bukkit/event/server/ServerLoadEvent"
             | registry::KEY | registry::TYPED | registry::ACCESS | registry::REGISTRY | registry::SOUND | keys::CRAFT_KEY | keys::KEY | keys::ADVENTURE_KEY
             | CONFIGURATION | keys::BUILD_INFO | PAPER_META | messaging::MESSENGER | "org/bukkit/command/CommandMap"
-            | "org/bukkit/event/Event" | "org/bukkit/entity/Entity" | "org/bukkit/entity/LivingEntity")
+            | entities::FACTORY | entities::SNAPSHOT | "org/bukkit/event/Event" | "org/bukkit/entity/Entity" | "org/bukkit/entity/LivingEntity")
     }
 
     pub fn api_field(&mut self, field: Member<'_>) -> Result<Option<Value>> {
@@ -357,7 +366,7 @@ impl Execution<'_> {
         if (attributes::native(m.class)||matches!(m.name,"getAttribute"|"getAttributes"|"getAttributeBaseValue"|"getAttributeValue"))&&let Some(value)=self.attribute_api(m,this,args)?{return Ok(Some(value));}
         if matches!(m.class,shapes::SHAPES|shapes::VOXEL){return self.shape_api(m,this,args);}
         if matches!(m.class,bounds::BOX|bounds::SHAPE){return self.bounds_api(m,this,args);}
-        if matches!(m.class,commands::tab::ASYNC|commands::tab::COMPLETE|commands::tab::ENTRY)&&let Some(value)=self.tab_api(m,this,args)?{return Ok(Some(value));}
+        if matches!(m.class,commands::tab::STRING_UTIL|commands::tab::ASYNC|commands::tab::COMPLETE|commands::tab::ENTRY)&&let Some(value)=self.tab_api(m,this,args)?{return Ok(Some(value));}
         if matches!(m.class,CRAFT_SERVER|MINECRAFT_SERVER|profiles::storage::LIST|profiles::storage::DEDICATED|profiles::storage::STORAGE)
             &&let Some(value)=self.player_storage(m,args)?{return Ok(Some(value));}
         if profiles::auth::native(m.class) {return self.auth_profile(m,this,args);}
@@ -370,8 +379,12 @@ impl Execution<'_> {
         if tiles::applies(m.class)&&let Some(value)=self.tile_api(m,this,args)?{return Ok(Some(value));}
         if nbt::native(m.class)||nbt::native(&ty){return self.nbt_api(m,this,args);}
         if ty.starts_with("io/calcite/worldedit/"){return self.worldedit_api(m,this,args);}
+        if m.class==events::CONFIGURATION&&m.name=="getProfile"{return Ok(Some(self.field(this,"profile")));}
         if matches!(ty.as_str(),login::PRE|login::LOGIN)&&let Some(v)=self.login_api(m,this,args)?{return Ok(Some(v));}
         let server = matches!(m.class, BUKKIT | SERVER | CRAFT_SERVER) || matches!(ty.as_str(),SERVER|CRAFT_SERVER);
+        if matches!(m.class,recipes::SHAPELESS|recipes::RECIPE|entities::OFFER)||server&&matches!(m.name,"addRecipe"|"removeRecipe"){
+            return self.recipe_api(m,this,args);
+        }
         if bossbars::native(m.class)||server&&matches!(m.name,"createBossBar"|"getBossBar"|"getBossBars"|"removeBossBar")||m.name=="getKey"&&ty==bossbars::KEYED {
             return self.boss_bar_api(m,this,args,server);
         }
@@ -421,6 +434,7 @@ impl Execution<'_> {
                 let ty = self.vm.classes.required(self.owner, &name)?;
                 self.vm.plugins[ty.owner].instance
             }
+            (worlds::LEVEL,"sendParticles")=>return self.send_level_particles(this,m,args),
             ("org/bukkit/Particle","builder")=>return self.particle_builder(this).map(Some),
             (ty,_) if effects::particles::native(ty)||m.name=="spawnParticle"=>return self.particles_api(m,this,args),
             (effects::SOUND_GROUP | effects::EMITTER | effects::EFFECT | effects::ADVENTURE_SOUND | effects::SOUND_BUILDER, _) | (_, "playEffect" | "playSound") => return self.effects(m, this, args),
@@ -582,7 +596,7 @@ impl Execution<'_> {
                 if let Some(value) = self.brigadier(m, this, args, plugin)? { return Ok(Some(value)); }
                 if let Some(value) = self.player_list(m,this,args)? { return Ok(Some(value)); }
                 if let Some(value) = self.profiles(m,this,args,server)? {return Ok(Some(value));}
-                if (matches!(m.class,potions::TYPE|potions::EFFECT|potions::INSTANCE)||matches!(ty.as_str(),PLAYER|inventory::NMS_PLAYER))&&let Some(value)=self.potions(m,this,args)?{return Ok(Some(value));}
+                if (matches!(m.class,potions::TYPE|potions::EFFECT|potions::INSTANCE)||matches!(ty.as_str(),PLAYER|inventory::NMS_PLAYER)||matches!(m.name,"hasPotionEffect"|"getPotionEffect"|"getActivePotionEffects")&&self.is_entity_class(&ty))&&let Some(value)=self.potions(m,this,args)?{return Ok(Some(value));}
                 if let Some(value)=self.player_state(m,this,args)?{return Ok(Some(value));}
                 if let Some(value) = self.entities(m, this, args, server)? { return Ok(Some(value)); }
                 if let Some(value) = self.worlds(m, this, args, server)? { return Ok(Some(value)); }

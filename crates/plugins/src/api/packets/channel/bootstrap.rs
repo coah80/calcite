@@ -28,12 +28,16 @@ const KQUEUE:&str="io/netty/channel/kqueue/KQueue";
 const URING:&str="io/netty/channel/uring/IoUring";
 const GENERIC:&str="io/netty/util/concurrent/Future";
 const IO_FACTORY:&str="io/netty/channel/IoHandlerFactory";
+const CHANNEL_GROUP:&str="io/netty/channel/group/ChannelGroup";
+const CHANNELS:&str="io/netty/channel/group/DefaultChannelGroup";
+const GROUP_FUTURE:&str="io/netty/channel/group/ChannelGroupFuture";
+pub(super) const GLOBAL:&str="io/netty/util/concurrent/GlobalEventExecutor";
 const EVENT_GROUP:&str="io/netty/util/concurrent/EventExecutorGroup";
 
 pub(super) fn native(class:&str)->bool{
     matches!(class,super::local::CHANNEL|BOOTSTRAP|CLIENT|SERVER|SERVER_ACCEPTOR|LOCAL_SERVER|LOCAL|GROUP|DEFAULT|MULTI|NIO_GROUP|
         LOCAL_HANDLER|IO_GROUP|WATER_MARK|NIO_HANDLER|FACTORY|REFLECT|OPTION|NIO_OPTION|OPTIONS|CONFIG|DEFAULT_CONFIG|UDP_CONFIG|EPOLL|
-        KQUEUE|URING|IO_FACTORY|EVENT_GROUP|tcp::NIO|tcp::SOCKET|tcp::CONFIG|tcp::INPUT_SHUTDOWN|"io/netty/channel/socket/DuplexChannel"|
+        KQUEUE|URING|IO_FACTORY|GLOBAL|CHANNEL_GROUP|CHANNELS|GROUP_FUTURE|EVENT_GROUP|tcp::NIO|tcp::SOCKET|tcp::CONFIG|tcp::INPUT_SHUTDOWN|"io/netty/channel/socket/DuplexChannel"|
         "io/netty/channel/ChannelFutureListener"|"io/netty/util/concurrent/GenericFutureListener")
 }
 
@@ -41,14 +45,15 @@ pub(super) fn assignable(class:&str,target:&str)->bool{
     matches!((class,target),(SERVER|CLIENT,BOOTSTRAP)|(REFLECT,FACTORY)|(NIO_OPTION,OPTION)|
         (DEFAULT_CONFIG|UDP_CONFIG|tcp::CONFIG,CONFIG)|(tcp::NIO,tcp::SOCKET)|(tcp::SOCKET|tcp::NIO,CHANNEL|"io/netty/channel/socket/DuplexChannel")|(LOCAL,"java/net/SocketAddress")|
         (super::local::CHANNEL,CHANNEL)|(LOCAL_SERVER,"io/netty/channel/ServerChannel"|CHANNEL)|(SERVER_ACCEPTOR,INBOUND|super::HANDLER)|
-        (DEFAULT|MULTI|NIO_GROUP|EVENT_LOOP,GROUP)|(DEFAULT|MULTI|NIO_GROUP|EVENT_LOOP|GROUP,EVENT_GROUP)|
+        (CHANNELS,CHANNEL_GROUP)|(CHANNELS|CHANNEL_GROUP,"java/util/Set"|"java/util/Collection"|"java/lang/Iterable")|
+        (GROUP_FUTURE,"io/netty/util/concurrent/Future")|(GLOBAL,EXECUTOR|EVENT_GROUP)|(DEFAULT|MULTI|NIO_GROUP|EVENT_LOOP,GROUP)|(DEFAULT|MULTI|NIO_GROUP|EVENT_LOOP|GROUP,EVENT_GROUP)|
         (MULTI|NIO_GROUP,IO_GROUP)|(IO_GROUP,GROUP|EVENT_GROUP)|(NIO_GROUP,MULTI)|("io/netty/channel/ChannelFutureListener","io/netty/util/concurrent/GenericFutureListener"))
 }
 
 impl Execution<'_>{
     pub(in crate::api::packets) fn transport_field(&mut self,m:Member<'_>)->Result<Option<Value>>{
         match (m.class,m.name){
-            (tcp::INPUT_SHUTDOWN,"INSTANCE")=>self.named(m.class,m.name).map(Some),
+            (GLOBAL|tcp::INPUT_SHUTDOWN,"INSTANCE")=>self.named(m.class,m.name).map(Some),
             (LOCAL,"ANY")=>self.named(LOCAL,"ANY").map(Some),
             (OPTIONS,"SO_REUSEPORT"|"SO_BROADCAST"|"SO_REUSEADDR"|"SO_RCVBUF"|"SO_SNDBUF")=>
                 self.named("java/net/SocketOption",m.name).map(Some),
@@ -200,6 +205,35 @@ impl Execution<'_>{
     }
 
     pub(super) fn bootstrap_method(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        if m.class==GROUP_FUTURE{return self.future_method(m,this,args);}
+        if matches!(m.class,CHANNEL_GROUP|CHANNELS){
+            return Ok(Some(match m.name{
+                "<init>"=>{
+                    self.object_mut(this)?.data=crate::vm::Data::Values(Vec::new());
+                    let executor=arg(args,usize::from(m.descriptor.starts_with("(Ljava/lang/String;")))?;
+                    self.put(this,"executor",executor)?;
+                    Value::Null
+                }
+                "add"=>{
+                    let channel=arg(args,0)?;
+                    if !self.is_instance(channel,CHANNEL)?{return Err(Fault::new("java/lang/ClassCastException","expected a channel"));}
+                    self.add_element(this,channel,true)?.into()
+                }
+                "close" if args.is_empty()=>{
+                    let future=self.new_object(GROUP_FUTURE)?;
+                    let channels=std::mem::take(self.vm.heap.values_mut(this)?);
+                    let mut failure=Value::Null;
+                    for channel in channels{
+                        if self.field(channel,"closing").truth(){continue;}
+                        let closed=self.virtual_call(channel,"close","()Lio/netty/channel/ChannelFuture;",&[])?;
+                        if failure==Value::Null{failure=self.field(closed,"cause");}
+                    }
+                    self.complete_future(future,failure)?;
+                    future
+                }
+                _=>return self.library(Member::new("java/util/Set",m.name,m.descriptor),this,args),
+            }));
+        }
         use Value::Null;
         let first=||arg(args,0);
         let result=match (m.class,m.name){

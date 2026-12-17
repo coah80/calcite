@@ -17,7 +17,6 @@ const SPEED: &str = "speed";
 const COUNT: &str = "count";
 const VIEWERS: &str = "viewers";
 const RANGE: f64 = 32.0;
-const CENTER: f64 = 0.5;
 
 pub const EXECUTORS: &[(&str, Executor)] = &[
     ("particle name", |game, context| send_particles(game, context, Mode::Normal, Viewers::Everyone)),
@@ -64,7 +63,7 @@ fn send_particles(game: &mut Game, context: &Ctx, mode: Mode, viewers: Viewers) 
     };
     let mut encoded = Vec::new();
     write_particle(input.kind, &input.options, &mut encoded);
-    let packet = play::level_particles(&Particles {
+    let particles = Particles {
         particle: &encoded,
         override_limiter: mode == Mode::Force,
         position: at,
@@ -73,21 +72,8 @@ fn send_particles(game: &mut Game, context: &Ctx, mode: Mode, viewers: Viewers) 
         randomization: 0,
         count,
         always_show: false,
-    });
-    let range = if mode == Mode::Force { FORCED_PARTICLE_RANGE } else { RANGE };
-    let mut reached = 0;
-    for id in players {
-        let Some(player) = game.player(id) else {
-            continue;
-        };
-        if player.level_index() != source.level || !closer_to_center(player.position(), at, range) {
-            continue;
-        }
-        if let Some(peer) = game.peers.get(&id) {
-            send(&peer.commands, packet.clone());
-        }
-        reached += 1;
-    }
+    };
+    let reached = game.send_level_particles(source.level, players, &particles);
     if reached == 0 {
         return Err(failure("commands.particle.failed", Vec::new()));
     }
@@ -98,12 +84,22 @@ fn send_particles(game: &mut Game, context: &Ctx, mode: Mode, viewers: Viewers) 
     Ok(reached)
 }
 
-fn closer_to_center(position: [f64; 3], target: [f64; 3], range: f64) -> bool {
-    let distance: f64 = (0..3)
-        .map(|axis| {
-            let offset = position[axis].floor() + CENTER - target[axis];
-            offset * offset
-        })
-        .sum();
-    distance < range * range
+impl Game {
+    pub(in crate::game) fn send_level_particles(
+        &self, level: usize, players: impl IntoIterator<Item = ConnectionId>, particles: &Particles<'_>,
+    ) -> i32 {
+        let packet = play::level_particles(particles);
+        let range = if particles.override_limiter { FORCED_PARTICLE_RANGE } else { RANGE };
+        let mut reached = 0;
+        for id in players {
+            let Some(player) = self.player(id) else { continue };
+            if player.level_index() == level && player.block_center_within(particles.position, range)
+                && let Some(peer) = self.peers.get(&id)
+            {
+                send(&peer.commands, packet.clone());
+                reached += 1;
+            }
+        }
+        reached
+    }
 }

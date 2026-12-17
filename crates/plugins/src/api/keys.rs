@@ -28,6 +28,7 @@ impl Execution<'_> {
     pub(super) fn keys(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
         let first = || arg(args, 0);
         let value = match (m.class, m.name) {
+            (ADVENTURE_KEY, "parseableNamespace" | "parseableValue") => valid(self.text(first()?)?, m.name=="parseableValue").into(),
             (CRAFT_KEY, "toMinecraft" | "fromMinecraft" | "fromString") => {
                 let class = if m.name=="toMinecraft"{IDENTIFIER}else{KEY};
                 self.key_class(&self.text(first()?)?.to_owned(),class)?

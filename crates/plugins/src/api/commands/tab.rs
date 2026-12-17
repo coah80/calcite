@@ -4,6 +4,7 @@ use crate::java::arg;
 use crate::vm::{Execution,Fault,Member,Result,Value};
 use crate::{Message,Plugins,Sender,Server};
 
+pub(in crate::api) const STRING_UTIL:&str="org/bukkit/util/StringUtil";
 pub(in crate::api) const ASYNC:&str="com/destroystokyo/paper/event/server/AsyncTabCompleteEvent";
 pub(in crate::api) const COMPLETE:&str="org/bukkit/event/server/TabCompleteEvent";
 pub(in crate::api) const ENTRY:&str="com/destroystokyo/paper/event/server/AsyncTabCompleteEvent$Completion";
@@ -21,7 +22,8 @@ impl Plugins{
             vm.tab_fields(event,actor,list,input,true.into(),Value::Null)?;
             vm.background=asynchronous;
             vm.put(event,"async",asynchronous.into())?;
-            if !vm.fire_checked(event)?||vm.cancelled(event){return Ok(Some(Suggestions::empty()));}
+            vm.dispatch_listeners(event, true)?;
+            if vm.cancelled(event){return Ok(Some(Suggestions::empty()));}
             let completions=vm.field(event,"completions");
             let entries=vm.iterable_items(completions)?;
             if asynchronous && entries.is_empty()&&!vm.field(event,"handled").truth(){return Ok(None);}
@@ -77,6 +79,18 @@ impl Execution<'_>{
     pub(in crate::api) fn tab_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::Null;
         let value=match (m.class,m.name){
+            (STRING_UTIL,"startsWithIgnoreCase"|"copyPartialMatches")=>{
+                let prefix=arg(args,usize::from(m.name=="startsWithIgnoreCase"))?;
+                let length=Value::Int(self.text(prefix)?.encode_utf16().count() as i32);
+                let matches=|vm:&mut Self,word|vm.virtual_call(word,"regionMatches","(ZILjava/lang/String;II)Z",&[true.into(),Value::Int(0),prefix,Value::Int(0),length]);
+                if m.name=="startsWithIgnoreCase"{return matches(self,arg(args,0)?).map(Some);}
+                let target=arg(args,2)?;
+                self.object(target)?;
+                for word in self.iterable_items(arg(args,1)?)?{
+                    if matches(self,word)?.truth(){self.virtual_call(target,"add","(Ljava/lang/Object;)Z",&[word])?;}
+                }
+                target
+            }
             (ENTRY,"completion")=>self.tab_entry(arg(args,0)?,args.get(1).copied().unwrap_or_default())?,
             (ENTRY,"suggestion"|"tooltip")=>self.field(this,m.name),
             (ASYNC|COMPLETE,"<init>")=>{

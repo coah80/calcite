@@ -34,8 +34,11 @@ const SUGGESTION:&str="net/minecraft/commands/suggestions/ServerOnlyCustomSugges
 const ITEM_STACK:&str="io/calcite/brigadier/ItemStackArgument";
 const SIMPLE_EXCEPTION: &str = "com/mojang/brigadier/exceptions/SimpleCommandExceptionType";
 
+const CUSTOM_ARGUMENT:&str="io/papermc/paper/command/brigadier/argument/CustomArgumentType";
+const CONVERTED_ARGUMENT:&str="io/papermc/paper/command/brigadier/argument/CustomArgumentType$Converted";
+
 pub(super) fn native(class: &str) -> bool {
-    class==registry::INFOS||exceptions::native(class)||coordinates::native(class)||selectors::native(class)||matches!(class, ITEM_STACK | VANILLA_WRAPPER|NATIVE_SOURCE| COMMANDS | BASIC | SOURCE | LITERAL | REQUIRED | BUILDER | COMMAND | LITERAL_NODE
+    class==registry::INFOS||exceptions::native(class)||coordinates::native(class)||selectors::native(class)||matches!(class, CUSTOM_ARGUMENT | CONVERTED_ARGUMENT | ITEM_STACK | VANILLA_WRAPPER|NATIVE_SOURCE| COMMANDS | BASIC | SOURCE | LITERAL | REQUIRED | BUILDER | COMMAND | LITERAL_NODE
         | ARGUMENT_NODE | CONTEXT | RANGE | PARSED | SYNTAX | EXCEPTIONS | SIMPLE_EXCEPTION
         | dispatcher::DISPATCHER | dispatcher::ROOT_NODE | dispatcher::RESULTS | reader::READER
         | suggestions::BUILDER | suggestions::RESULT | suggestions::ENTRY
@@ -52,7 +55,8 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
         BUILDER => matches!(name, LITERAL | REQUIRED),
         SOURCE=>name==NATIVE_SOURCE,
         COMMAND => matches!(name, LITERAL_NODE | ARGUMENT_NODE | dispatcher::ROOT_NODE),
-        "com/mojang/brigadier/arguments/ArgumentType" =>matches!(name,ITEM_STACK|BLOCK_PREDICATE|ITEM_PREDICATE)||name.starts_with("com/mojang/brigadier/arguments/"),
+        CUSTOM_ARGUMENT=>name==CONVERTED_ARGUMENT,
+        "com/mojang/brigadier/arguments/ArgumentType" =>matches!(name,CUSTOM_ARGUMENT|CONVERTED_ARGUMENT|ITEM_STACK|BLOCK_PREDICATE|ITEM_PREDICATE)||name.starts_with("com/mojang/brigadier/arguments/"),
         _ => false,
     }
 }
@@ -86,7 +90,7 @@ impl Execution<'_> {
                 Some("java/lang/String") if label == Null => label = v,
                 Some("java/lang/String") => description = v,
                 Some("java/util/Collection" | "java/util/List" | "java/util/Set") if v != Null => {
-                    aliases = self.vm.heap.values(v)?.iter().map(|&alias| self.text(alias).map(str::to_owned)).collect::<Result<Vec<_>>>()?;
+                    aliases = self.iterable_items(v)?.iter().map(|&alias| self.text(alias).map(str::to_owned)).collect::<Result<Vec<_>>>()?;
                 }
                 Some(BASIC) => executor = v,
                 _ => (),

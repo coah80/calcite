@@ -7,6 +7,7 @@ mod raknet;
 mod suite;
 mod server;
 mod setup;
+mod voice;
 mod status;
 mod standalone;
 
@@ -27,6 +28,7 @@ struct Bench {
     client: Option<bedrock::Client>,
     players: BTreeMap<String, Player>,
     snapshots: BTreeMap<String,Vec<u8>>,
+    voice_servers: std::collections::BTreeSet<std::net::SocketAddr>,
 }
 
 impl Bench {
@@ -39,6 +41,9 @@ impl Bench {
             }
             for player in self.players.values_mut() {
                 player.poll(wait)?;
+                if let Some(socket)=&player.voice{
+                    self.voice_servers.insert(socket.peer_addr().map_err(|e|e.to_string())?);
+                }
             }
             self.server.drain();
             if let Some((name, text)) = until && self.has(name, text)? {
@@ -248,7 +253,7 @@ fn play(plugins: &[PathBuf], extras:&[(PathBuf,&str)], steps: &[&str]) -> Result
 }
 
 fn exercise(server: Server, raknet_port: Option<u16>, steps: &[&str]) -> Result<(), String> {
-    let mut bench=Bench{server,raknet_port,client:None,players:BTreeMap::new(),snapshots:BTreeMap::new(),status:String::new()};
+    let mut bench=Bench{server,raknet_port,client:None,players:BTreeMap::new(),snapshots:BTreeMap::new(),voice_servers:Default::default(),status:String::new()};
     let result = steps.iter().filter(|s| !s.starts_with("chunks ")).try_for_each(|step| bench.step(step));
     let disconnected=bench.disconnect_players();
     let drained=bench.drive(Duration::from_millis(300),None);
@@ -258,6 +263,10 @@ fn exercise(server: Server, raknet_port: Option<u16>, steps: &[&str]) -> Result<
     disconnected?;
     drained?;
     stopped?;
+    for address in bench.voice_servers {
+        std::net::UdpSocket::bind(address).map_err(|error|format!("voice UDP socket {address} was not released: {error}"))?;
+        println!("Rebound voice UDP socket {address} after shutdown");
+    }
     for request in steps.iter().filter_map(|s| s.strip_prefix("chunks ")) {
         bench.server.assert_chunks(request)?;
     }

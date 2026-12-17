@@ -160,6 +160,7 @@ impl Execution<'_>{
 
     pub(in crate::java) fn netty_buffer(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::{Int,Null};
+        if m.class==BUF && m.name=="<init>" && m.descriptor=="()V" {return Ok(Some(Null));}
         if m.name=="alloc"&&m.class.starts_with("io/netty/channel/"){return self.named(POOL,"DEFAULT").map(Some);}
         if self.vm.heap.class(this).ok()==Some(super::PREFERRED){
             match m.name{

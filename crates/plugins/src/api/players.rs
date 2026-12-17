@@ -159,6 +159,7 @@ impl Execution<'_>{
             "isSneaking"=>state()?.sneaking.into(),
             _=>{
                 let update=match m.name{
+                    "sendHealthUpdate" if args.is_empty()=>PlayerUpdate::ResendHealth,
                     "setSleepingIgnored"=>PlayerUpdate::IgnoreSleep(first()?.truth()),
                     "setCompassTarget"=>PlayerUpdate::Compass(self.location(first()?)?),
                     "setBedSpawnLocation"|"setRespawnLocation"=>{

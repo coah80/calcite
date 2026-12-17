@@ -119,8 +119,11 @@ impl Execution<'_> {
                     }
                     self.map_put(map,target,adapter)?;
                 }
-                let key=format!("adapter:{}",self.text(target)?);
-                self.put(this,&key,adapter)?;
+                let ty=self.text(target)?.to_owned();
+                let serializer=self.is_instance(adapter,"com/google/gson/JsonSerializer")?;
+                let deserializer=self.is_instance(adapter,"com/google/gson/JsonDeserializer")?;
+                if serializer || !deserializer{self.put(this,&format!("writer:{ty}"),adapter)?;}
+                if deserializer || !serializer{self.put(this,&format!("adapter:{ty}"),adapter)?;}
                 this
             }
             (GSON,"getAdapter")=>{

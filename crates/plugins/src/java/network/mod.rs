@@ -1,4 +1,5 @@
 pub(super) mod socket;
+pub(crate) mod datagram;
 pub(super) mod cookies;
 mod transport;
 mod client;
@@ -36,6 +37,7 @@ struct Pending {
 pub(crate) struct Network {
     policy:Policy,
     pending:Vec<Pending>,
+    datagrams:std::collections::HashMap<usize, datagram::Bound>,
 }
 
 impl Network{
@@ -44,14 +46,18 @@ impl Network{
             log(Log::Error,&format!("Plugin network disabled: {e}"));
             Policy::default()
         });
-        Self{policy,pending:Vec::new()}
+        Self{policy,pending:Vec::new(),datagrams:Default::default()}
     }
 
     pub(crate) fn roots(&self,roots:&mut Vec<Value>){
+        roots.extend(self.datagrams.keys().copied().map(Value::Ref));
         for task in &self.pending {roots.extend([task.future,task.request,task.handler]);}
     }
 
-    pub(crate) fn remove(&mut self,owner:usize){self.pending.retain(|task|task.owner!=owner);}
+    pub(crate) fn remove(&mut self,owner:usize){
+        self.pending.retain(|task|task.owner!=owner);
+        self.datagrams.retain(|_,bound|bound.owner!=owner);
+    }
 }
 
 impl Plugins{

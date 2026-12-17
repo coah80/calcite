@@ -70,6 +70,21 @@ impl Execution<'_>{
                 self.put(this,"profileName",self.field(identity,"name"))?;
                 Null
             }
+            "setPlayerProfile"|"refreshPlayer" if self.vm.heap.class(this).ok()==Some(PLAYER)=>{
+                let id=self.id(this)?;
+                let properties=if m.name=="refreshPlayer"{
+                    self.server_mut()?.profile_properties(id)
+                }else{
+                    let profile=arg(args,0)?;
+                    self.object(profile)?;
+                    self.profile_values(profile)?
+                };
+                if !self.server_mut()?.set_profile_properties(id,properties){
+                    return Err(Fault::new("java/lang/IllegalArgumentException","unavailable player or invalid profile properties"));
+                }
+                self.put(this,"gameProfile",Null)?;
+                Null
+            }
             "getProfile" if m.class==PLAYER=>self.game_profile(this)?,
             "getOfflinePlayer"|"getOfflinePlayerIfCached" if server=>{
                 let lookup=arg(args,0)?;
@@ -177,11 +192,13 @@ impl Execution<'_>{
             "isOnline" | "isConnected"=>(!self.field(this,"disconnected").truth()&&self.server()?.player_name(self.id(this)?).is_some()).into(),
             "hasPlayedBefore"=>self.server()?.has_played_before(self.id(this)?).into(),
             "isBanned"=>self.server()?.is_banned(self.id(this)?).into(),
-            "setWhitelisted"=>{
+            "setWhitelisted"|"setOp"=>{
                 let id=self.id(this)?;
                 let name=self.server_mut()?.profile_name(id)
                     .or_else(||self.text(self.field(this,"profileName")).ok().map(str::to_owned)).unwrap_or_default();
-                self.server_mut()?.set_whitelisted(id,name,arg(args,0)?.truth());
+                let enabled=arg(args,0)?.truth();
+                if m.name=="setOp"{self.server_mut()?.set_op(id,name,enabled);}
+                else{self.server_mut()?.set_whitelisted(id,name,enabled);}
                 Null
             }
             "isWhitelisted"=>self.server()?.is_whitelisted(self.id(this)?).into(),

@@ -285,8 +285,21 @@ impl Execution<'_> {
         Ok((values, stages))
     }
 
+    fn stream_sink(&mut self, output: &str) -> Result<Value> {
+        let consumer = match output {
+            "I" => "java/util/function/IntConsumer",
+            "J" => "java/util/function/LongConsumer",
+            "D" => "java/util/function/DoubleConsumer",
+            _ => "java/util/function/Consumer",
+        };
+        let sink = self.allocate(consumer, Data::Values(Vec::new()))?;
+        self.put(sink, "streamSink", true.into())?;
+        Ok(sink)
+    }
+
     fn stream_items(&mut self, stream: Value, mut visit: impl FnMut(&mut Self, Value) -> Result<bool>) -> Result<()> {
         let (items, mut stages) = self.stream_stages(stream)?;
+        if stages.iter().any(|stage| stage.method == "limit" && stage.remaining == 0) { return Ok(()); }
         let mut pending = items.into_iter().rev().map(|v| (0, v)).collect::<Vec<_>>();
         'items: while let Some((start, mut v)) = pending.pop() {
             self.charge(1)?;
@@ -320,6 +333,20 @@ impl Execution<'_> {
                         stage.seen.push(v);
                     }
                     "boxed" => v = self.adapt(v, "Ljava/lang/Object;")?,
+                    "mapMulti" | "mapMultiToInt" | "mapMultiToLong" | "mapMultiToDouble" => {
+                        let sink = self.stream_sink(output)?;
+                        let descriptor = match input.as_str() {
+                            "I" => "(ILjava/util/function/IntConsumer;)V",
+                            "J" => "(JLjava/util/function/LongConsumer;)V",
+                            "D" => "(DLjava/util/function/DoubleConsumer;)V",
+                            _ => "(Ljava/lang/Object;Ljava/lang/Object;)V",
+                        };
+                        self.virtual_call(arg, "accept", descriptor, &[v, sink])?;
+                        let values = std::mem::take(self.vm.heap.values_mut(sink)?);
+                        bounded_len(pending.len() + values.len())?;
+                        pending.extend(values.into_iter().rev().map(|v| (i + 1, v)));
+                        continue 'items;
+                    }
                     "flatMap" => {
                         let nested = self.virtual_call(arg, "apply", &format!("({input})Ljava/lang/Object;"), &[v])?;
                         if nested != Value::Null {
@@ -396,11 +423,8 @@ impl Execution<'_> {
                 let source=if m.descriptor.starts_with("(Ljava/util/function/Supplier;"){
                     self.virtual_call(first()?,"get","()Ljava/lang/Object;",&[])?
                 }else{first()?};
-                let kind=match output{INT=>"IntConsumer",LONG=>"LongConsumer",DOUBLE=>"DoubleConsumer",_=>"Consumer"};
-                let consumer=format!("java/util/function/{kind}");
-                let sink=self.allocate(&consumer,Data::Values(Vec::new()))?;
-                self.put(sink,"streamSink",true.into())?;
-                let desc=format!("(L{consumer};)Z");
+                let sink=self.stream_sink(element(output))?;
+                let desc=format!("(L{};)Z",self.vm.heap.class(sink)?);
                 while self.virtual_call(source,"tryAdvance",&desc,&[sink])?.truth(){self.charge(2)?;}
                 let items=std::mem::take(self.vm.heap.values_mut(sink)?);
                 self.value_stream(output,items)?
@@ -448,9 +472,11 @@ impl Execution<'_> {
             (_, "isParallel") => false.into(),
             (_, "parallel" | "sequential" | "unordered") => this,
             (_, "map" | "mapToObj" | "mapToInt" | "mapToLong" | "mapToDouble" | "filter" | "limit" | "skip"
+                | "mapMulti" | "mapMultiToInt" | "mapMultiToLong" | "mapMultiToDouble"
                 | "boxed" | "flatMap" | "peek" | "distinct" | "takeWhile" | "dropWhile") => {
                 if self.field(this, "used").truth() { return Err(consumed()); }
                 let arg = args.first().copied().unwrap_or_default();
+                if arg == Null && !args.is_empty() { return Err(Fault::null()); }
                 if matches!(arg, Long(n) if n < 0) { return Err(illegal("negative stream count")); }
                 self.put(this, "used", true.into())?;
                 let stage = self.allocate(output, Data::Text(m.name.into()))?;
@@ -519,15 +545,18 @@ impl Execution<'_> {
                 }else{combined.unwrap_or_default()}
             }
             (_, "findFirst" | "findAny" | "min" | "max") => {
-                let mut found = Null;
+                let mut found = None;
                 let cmp = args.first().copied().unwrap_or_default();
                 self.stream_items(this, |vm, item| {
-                    if found == Null || vm.order(cmp, item, found)? == if m.name == "max" { Ordering::Greater } else { Ordering::Less } {
-                        found = item;
-                    }
+                    if let Some(previous) = found {
+                        if vm.order(cmp, item, previous)? == if m.name == "max" { Ordering::Greater } else { Ordering::Less } {
+                            found = Some(item);
+                        }
+                    } else { found = Some(item); }
                     Ok(!m.name.starts_with("find"))
                 })?;
-                self.boxed(output, found)?
+                if found == Some(Null) { return Err(Fault::null()); }
+                self.boxed(output, found.unwrap_or_default())?
             }
             (_, "sum") => {
                 let mut sum = Value::zero(m.result());
@@ -556,5 +585,91 @@ impl Execution<'_> {
             _ => return Ok(None),
         };
         Ok(Some(result))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vm::{Handle, test_plugins};
+    use ristretto_classfile::ReferenceKind;
+    use Value::{Int, Long, Double, Null};
+
+    fn for_each(vm: &mut Execution<'_>, class: &str, kind: &str) -> Result<Value> {
+        let target = Handle {
+            method: Some(("accept".into(), "(Ljava/lang/Object;Ljava/lang/Object;)V".into())),
+            kind: ReferenceKind::InvokeInterface,
+            class: class.into(),
+            name: "forEach".into(),
+            descriptor: format!("(Ljava/util/function/{kind};)V"),
+        };
+        vm.allocate("java/util/function/BiConsumer", Data::Lambda(target.into(), Vec::new()))
+    }
+
+    fn expand(vm: &mut Execution<'_>, values: Vec<Vec<Value>>) -> Result<Value> {
+        let inputs = values.into_iter().map(|v|vm.value_stream(STREAM, v)).collect::<Result<_>>()?;
+        let source = vm.value_stream(STREAM, inputs)?;
+        let mapper = for_each(vm, STREAM, "Consumer")?;
+        vm.virtual_call(source, "mapMulti", "(Ljava/util/function/BiConsumer;)Ljava/util/stream/Stream;", &[mapper])
+    }
+
+    #[test]
+    fn map_multi_preserves_order_duplicates_and_nulls() -> Result<()> {
+        let mut plugins = test_plugins();
+        let mut vm = Execution::new(&mut plugins, None, 0);
+        let a = vm.string("a")?;
+        let b = vm.string("b")?;
+        let stream = expand(&mut vm, vec![vec![], vec![a], vec![b, Null, b, a]])?;
+        assert_eq!(vm.stream_values(stream)?, [a, b, Null, b, a]);
+        assert_eq!(vm.stream_values(stream).unwrap_err().class, "java/lang/IllegalStateException");
+        Ok(())
+    }
+
+    #[test]
+    fn map_multi_uses_primitive_consumers() -> Result<()> {
+        let mut plugins = test_plugins();
+        let mut vm = Execution::new(&mut plugins, None, 0);
+        for (ty, kind, value) in [(INT, "Int", Int(-8)), (LONG, "Long", Long(i64::MAX)), (DOUBLE, "Double", Double(0.25))] {
+            let inner = vm.value_stream(ty, vec![value, value])?;
+            let stream = vm.value_stream(STREAM, vec![inner])?;
+            let mapper = for_each(&mut vm, ty, &format!("{kind}Consumer"))?;
+            let output = vm.virtual_call(stream, &format!("mapMultiTo{kind}"), &format!("(Ljava/util/function/BiConsumer;)L{ty};"), &[mapper])?;
+            assert_eq!(vm.stream_values(output)?, [value, value]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn map_multi_short_circuits_and_propagates_mapper_exceptions() -> Result<()> {
+        let mut plugins = test_plugins();
+        let mut vm = Execution::new(&mut plugins, None, 0);
+        let word = vm.string("first")?;
+        let predicate = Handle {
+            method: Some(("test".into(), "(Ljava/lang/Object;)Z".into())),
+            class: "java/util/Objects".into(),
+            name: "nonNull".into(),
+            descriptor: "(Ljava/lang/Object;)Z".into(),
+            kind: ReferenceKind::InvokeStatic,
+        };
+        let predicate = vm.allocate("java/util/function/Predicate", Data::Lambda(predicate.into(), Vec::new()))?;
+        for limit in [0, 1, 2] {
+            let first = vm.value_stream(STREAM, vec![Null, word, word])?;
+            let stream = vm.value_stream(STREAM, vec![first, first])?;
+            let mapper = for_each(&mut vm, STREAM, "Consumer")?;
+            let mapped = vm.virtual_call(stream, "mapMulti", "(Ljava/util/function/BiConsumer;)Ljava/util/stream/Stream;", &[mapper])?;
+            let filtered = vm.virtual_call(mapped, "filter", "(Ljava/util/function/Predicate;)Ljava/util/stream/Stream;", &[predicate])?;
+            let limited = vm.virtual_call(filtered, "limit", "(J)Ljava/util/stream/Stream;", &[Long(limit)])?;
+            let found = vm.virtual_call(limited, "findFirst", "()Ljava/util/Optional;", &[])?;
+            assert_eq!(vm.field(found, "value"), if limit == 0 { Null } else { word });
+            assert_eq!(vm.field(first, "used").truth(), limit != 0);
+        }
+        let inner = vm.value_stream(STREAM, vec![])?;
+        let stream = vm.value_stream(STREAM, vec![inner, inner])?;
+        let mapper = for_each(&mut vm, STREAM, "Consumer")?;
+        let desc = "(Ljava/util/function/BiConsumer;)Ljava/util/stream/Stream;";
+        assert_eq!(vm.virtual_call(stream, "mapMulti", desc, &[Null]).unwrap_err().class, "java/lang/NullPointerException");
+        let mapped = vm.virtual_call(stream, "mapMulti", desc, &[mapper])?;
+        assert_eq!(vm.stream_values(mapped).unwrap_err().class, "java/lang/IllegalStateException");
+        Ok(())
     }
 }

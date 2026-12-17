@@ -18,6 +18,8 @@ pub struct Player {
     sequence: i32,
     entity_id:i32,
     loading:bool,
+    sneaking: bool,
+    pub(super) voice:Option<std::net::UdpSocket>,
     menu: i32,
     state: i32,
 }
@@ -34,6 +36,8 @@ impl Player {
             sequence: 0,
             entity_id:0,
             loading:true,
+            sneaking: false,
+            voice:None,
             menu: 0,
             state: 0,
         };
@@ -89,7 +93,7 @@ impl Player {
             .filter(|id|self.entities.contains_key(id)).ok_or_else(||format!("{} cannot see {target}",self.name))?;
         if op=="attack"{return self.session.send(&play::attack(selected));}
         self.session.send(&play::interact(&play::InteractRequest{
-            entity:selected,hand:i32::from(op=="offhand"),location:[0.,0.75,0.],secondary:false,
+            entity:selected,hand:i32::from(op=="offhand"),location:[0.,0.75,0.],secondary:self.sneaking,
         }))
     }
 
@@ -97,7 +101,8 @@ impl Player {
         if let Some(command) = input.strip_prefix('/') {
             self.session.send(&play::chat_command(command))
         } else if matches!(input,"sneak"|"stand"){
-            self.session.send(&play::player_input(input=="sneak"))
+            self.sneaking=input=="sneak";
+            self.session.send(&play::player_input(self.sneaking))
         } else if let Some(slot)=input.strip_prefix("slot "){
             self.session.send(&play::set_carried_item(slot.parse().map_err(|_|"expected a hotbar slot")?))
         } else if matches!(input,"sprint"|"walk"){
@@ -134,10 +139,18 @@ impl Player {
             self.session.send(&play::container_click(&play::ContainerClick{
                 container:self.menu,state_id:self.state,slot,button,input,changed:Vec::new(),carried:None
             }))
-        } else if let Some(input) = input.strip_prefix("payload ") {
-            let (channel, data) = input.split_once(' ').unwrap_or((input, ""));
+        } else if matches!(input,"voice"|"plasmo") || input.starts_with("payload ") {
+            let info;
+            let version=20i32.to_be_bytes();
+            let (channel, data) = if let Some(payload)=input.strip_prefix("payload "){
+                let (channel,data)=payload.split_once(' ').unwrap_or((payload,""));
+                (channel,data.as_bytes())
+            }else if input=="plasmo"{
+                info=super::voice::player_info()?;
+                ("plasmo:voice/v2",info.as_slice())
+            }else{("voicechat:request_secret",version.as_slice())};
             let mut packet = PacketWriter::new(serverbound::CUSTOM_PAYLOAD);
-            packet.utf(channel, 32767).map_err(|e| format!("{e:?}"))?.bytes(data.as_bytes());
+            packet.utf(channel, 32767).map_err(|e| format!("{e:?}"))?.bytes(data);
             self.session.send(&packet.finish())
         } else if let Some((action,coords)) = input.split_once(' ').filter(|(a,_)|matches!(*a,"dig"|"finish"|"abort"|"place")) {
             let position:[i32;3]=coords.split_whitespace().map(str::parse::<i32>)
@@ -164,7 +177,8 @@ impl Player {
                 sequence:self.sequence,
             }))
         } else if let Some(input) = input.strip_prefix("suggest ") {
-            self.session.send(&play::command_suggestion(42, input))
+            let input = input.replace("\\s", " ");
+            self.session.send(&play::command_suggestion(42, &input))
         } else {
             let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
             self.session.send(&play::chat(&ChatMessage {
@@ -390,7 +404,22 @@ impl Player {
             clientbound::CUSTOM_PAYLOAD => {
                 let channel = reader.identifier().map_err(|e| format!("{e:?}"))?;
                 let data = reader.rest();
-                self.record(format!("payload {channel} {} bytes {}", data.len(), String::from_utf8_lossy(data).escape_debug()));
+                if channel=="plasmo:voice/v2"{
+                    if let Some((&kind,body))=data.split_first(){
+                        if kind==1{
+                            self.voice=Some(super::voice::plasmo(body)?);
+                            self.record("Plasmo Voice UDP keepalive".into());
+                        }else{
+                            self.record(format!("Plasmo Voice packet {kind}"));
+                        }
+                    }
+                }else if channel=="voicechat:secret" {
+                    let player=self.session.profile.as_ref().ok_or("missing player profile")?.0;
+                    self.voice=Some(super::voice::connect(data,player)?);
+                    self.record("voice authenticated and connection checked".into());
+                }else{
+                    self.record(format!("payload {channel} {} bytes {}", data.len(), String::from_utf8_lossy(data).escape_debug()));
+                }
             }
             clientbound::BLOCK_UPDATE=>{
                 let [x,y,z]=play::unpack_block_position(reader.i64().map_err(|e|format!("{e:?}"))?);
@@ -510,6 +539,11 @@ fn attributes(reader:&mut Reader<'_>)->Result<Vec<(&'static str,f64)>,calcite_pr
     Ok(values)
 }
 
+pub(super) fn texture_hash(value:&str)->String{
+    use sha2::{Digest,Sha256};
+    Sha256::digest(value.as_bytes()).iter().map(|b|format!("{b:02x}")).collect()
+}
+
 fn player_info(reader: &mut Reader<'_>,mask:u8) -> Result<Vec<String>, calcite_protocol::DecodeError> {
     use calcite_protocol::DecodeError;
     let mut players = Vec::new();
@@ -518,9 +552,12 @@ fn player_info(reader: &mut Reader<'_>,mask:u8) -> Result<Vec<String>, calcite_p
         let name=if mask&play::ADD_PLAYER!=0{
             let name = reader.utf(16)?;
             for _ in 0..reader.length(1024)? {
-                reader.utf(32767)?;
-                reader.utf(32767)?;
+                let property = reader.utf(32767)?;
+                let value = reader.utf(32767)?;
                 if reader.bool()? { reader.utf(32767)?; }
+                if property=="textures" {
+                    players.push(format!("textures {name} {}",texture_hash(&value)));
+                }
             }
             players.push(format!("profile added {name} {id:032x}"));
             Some(name)

@@ -97,6 +97,11 @@ impl Execution<'_>{
             (HASH,"asBytes")=>self.allocate("[B",Data::Bytes(self.bytes(self.field(this,"bytes"))?.to_vec()))?,
             (HASH,"bits")=>Int(self.text(this)?.len() as i32*4),
             (FUNCTION,"bits")=>Int(bytes(self.text(this)?,&[])?.len() as i32*8),
+            (DIGEST,"isEqual")=>{
+                use subtle::ConstantTimeEq;
+                let (a,b)=(first()?,arg(args,1)?);
+                (a==b || a!=Null && b!=Null && bool::from(self.bytes(a)?.ct_eq(self.bytes(b)?))).into()
+            }
             (DIGEST,"getAlgorithm")=>self.field(this,"algorithm"),
             (DIGEST,"getDigestLength")=>Int(bytes(self.text(self.field(this,"algorithm"))?,&[])?.len() as i32),
             (DIGEST,"reset")=>{self.object_mut(this)?.data=Data::Bytes(Vec::new()); Null}
@@ -203,4 +208,24 @@ impl Execution<'_>{
         let count=arg(args,2)?.int()? as usize;
         input.get(start..start.saturating_add(count)).ok_or_else(||Fault::new("java/lang/IndexOutOfBoundsException","invalid byte range"))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn digest_equality_and_unsigned_hex() -> Result<()> {
+    let mut plugins = crate::vm::test_plugins();
+    let mut vm = Execution::new(&mut plugins, None, 0);
+    let data = bytes("SHA-256", b"abc")?;
+    let a = vm.allocate("[B", Data::Bytes(data.clone()))?;
+    let b = vm.allocate("[B", Data::Bytes(data))?;
+    let c = vm.allocate("[B", Data::Bytes(bytes("SHA-256", b"xyz")?))?;
+    for (other, expected) in [(a, true), (b, true), (c, false), (Value::Null, false)] {
+        let equal = vm.invoke(Member::new(DIGEST, "isEqual", "([B[B)Z"), None, &[a, other], false)?;
+        assert_eq!(equal.truth(), expected);
+    }
+    let integer = vm.new_object(super::decimal::INTEGER)?;
+    vm.virtual_call(integer, "<init>", "(I[B)V", &[Value::Int(1), a])?;
+    let hash = vm.string_format("%066x", &[integer])?;
+    assert_eq!(vm.text(hash)?, "00ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    Ok(())
 }

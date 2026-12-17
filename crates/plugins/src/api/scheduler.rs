@@ -17,6 +17,7 @@ const MAX_IMMEDIATE_ROUNDS: usize = 64;
 #[derive(Clone, Copy)]
 struct Task {
     startup:bool,
+    background_sync:bool,
     parent: Option<i32>,
     owner: usize,
     object: Value,
@@ -274,14 +275,18 @@ impl Execution<'_> {
                 &&pool.is_none_or(|executor|self.field(task.object,"pool")==executor)&&task.due<=scheduler.tick.saturating_add(1)
                 &&(scheduler.active.is_none()||task.parent==scheduler.active)&&scheduler.active!=Some(id)
                 &&(!scheduler.suspended.contains_key(&id)||self.field(task.object,"notified").truth())
-                &&self.vm.heap.class(task.object).ok()==Some("java/util/concurrent/ScheduledFuture")
+                &&(self.vm.heap.class(task.object).ok()==Some("java/util/concurrent/ScheduledFuture")
+                    || self.background && pool.is_none() && task.background_sync)
                 &&self.field(task.object,"timerNext")==Value::Null).then_some((id,task))
         });
         let Some((id,task))=ready else{return Ok(false);};
         self.charge(16)?;
         let frames=std::mem::take(&mut self.frames);
         let bindings=std::mem::take(&mut self.bindings);
+        let background=self.background;
+        if task.background_sync{self.background=false;}
         let result=self.as_plugin(task.owner,|exec|exec.run_pending(id,task));
+        self.background=background;
         self.bindings=bindings;
         self.frames=frames;
         result?;
@@ -323,6 +328,7 @@ impl Execution<'_> {
         let loading=scheduler.tick==0||scheduler.tick<100&&scheduler.active.and_then(|parent|scheduler.tasks.get(&parent))
             .is_some_and(|parent|parent.startup);
         scheduler.tasks.insert(id, Task {
+            background_sync:self.background && sync,
             startup:loading&&period.is_none()&&delay<=20,
             parent: scheduler.active,
             owner: self.principal, object, action, due, period: period.map(|p| p.max(1)), consumer,

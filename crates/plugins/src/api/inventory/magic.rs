@@ -5,7 +5,7 @@ use super::super::registry::{blocks::BLOCK,game::ITEM};
 pub(super) const MAGIC:&str="org/bukkit/craftbukkit/util/CraftMagicNumbers";
 
 impl Execution<'_>{
-    fn material_key(&self,material:Value)->Result<String>{
+    pub(in crate::api) fn material_key(&self,material:Value)->Result<String>{
         Ok(self.text(self.field(material,"registryKey"))?.to_owned())
     }
 

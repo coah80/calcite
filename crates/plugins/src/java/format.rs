@@ -166,6 +166,11 @@ impl Execution<'_> {
                     if let Some(n) = precision { text.chars().take(n).collect() } else { text }
                 }
                 'c' => char::from_u32(inner.int()? as u32).ok_or_else(invalid)?.to_string(),
+                spec @ ('d' | 'o' | 'x') if self.vm.heap.class(input).ok()==Some(super::decimal::INTEGER) => {
+                    let radix = match spec { 'o' => 8, 'x' => 16, _ => 10 };
+                    let digits = self.virtual_call(input,"toString","(I)Ljava/lang/String;",&[Value::Int(radix)])?;
+                    self.text(digits)?.to_owned()
+                }
                 'd' => self.describe(inner,"")?,
                 'o' => match inner { Value::Long(v) => format!("{v:o}"), _ => format!("{:o}",inner.int()?) },
                 'x' => match inner { Value::Long(v) => format!("{v:x}"), _ => format!("{:x}",inner.int()?) },

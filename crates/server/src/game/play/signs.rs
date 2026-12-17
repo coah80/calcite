@@ -196,23 +196,23 @@ impl PlayListener {
         }
         let editable = sign.text(click.slot).has_editable_text(self.information.text_filtering);
         if !self.other_editing(sign) && self.abilities.may_build() && editable {
-            self.open_sign_editor(pos, click.slot, commands, shared);
+            self.signal(super::Signal::OpenSign(pos,click.slot,false));
             return Used::Success { to_self: true };
         }
         Used::Pass
     }
 
-    pub fn sign_placed(&mut self, pos: Pos, commands: &Outbox, shared: &mut Shared) {
+    pub fn sign_placed(&mut self, pos: Pos, shared: &mut Shared) {
         let filtering = self.information.text_filtering;
         let editable = shared.world.levels[self.level]
             .sign(pos)
             .is_some_and(|sign| !sign.waxed && sign.front.has_editable_text(filtering));
         if editable {
-            self.open_sign_editor(pos, TextSlot::Front, commands, shared);
+            self.signal(super::Signal::OpenSign(pos,TextSlot::Front,true));
         }
     }
 
-    fn open_sign_editor(&mut self, pos: Pos, slot: TextSlot, commands: &Outbox, shared: &mut Shared) {
+    pub(in crate::game) fn open_sign_editor(&mut self, pos: Pos, slot: TextSlot, commands: &Outbox, shared: &mut Shared) {
         let level = &mut shared.world.levels[self.level];
         if let Some(sign) = level.sign_mut(pos) {
             sign.editor = Some(self.profile.id);

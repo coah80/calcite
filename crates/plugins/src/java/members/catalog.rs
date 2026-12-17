@@ -9,6 +9,11 @@ pub(super) fn methods(class:&str)->Vec<Signature>{
         add("toBukkit", "(Lnet/minecraft/world/entity/MobCategory;)Lorg/bukkit/entity/SpawnCategory;", 9);
         add("toNMS", "(Lorg/bukkit/entity/SpawnCategory;)Lnet/minecraft/world/entity/MobCategory;", 9);
     }
+    if class == "org/bukkit/inventory/meta/ItemMeta" {
+        add("setItemModel","(Lorg/bukkit/NamespacedKey;)V",1025);
+        add("getItemModel","()Lorg/bukkit/NamespacedKey;",1025);
+        add("hasItemModel","()Z",1025);
+    }
     if class == "org/bukkit/entity/Projectile" {
         add("getShooter", "()Lorg/bukkit/projectiles/ProjectileSource;", 1025);
         add("setShooter", "(Lorg/bukkit/projectiles/ProjectileSource;)V", 1025);
@@ -111,6 +116,9 @@ pub(super) fn methods(class:&str)->Vec<Signature>{
         }
         "org/bukkit/Bukkit"|"org/bukkit/Server"|"org/bukkit/event/server/ServerListPingEvent"=>{
             let flags=match class{"org/bukkit/Bukkit"=>9,"org/bukkit/Server"=>1025,_=>1};
+            if class!="org/bukkit/event/server/ServerListPingEvent" {
+                add("getEntityFactory","()Lorg/bukkit/entity/EntityFactory;",flags);
+            }
             add("motd","()Lnet/kyori/adventure/text/Component;",flags);
             add("getMotd","()Ljava/lang/String;",flags);
         }
@@ -185,8 +193,14 @@ pub(super) fn methods(class:&str)->Vec<Signature>{
         "org/bukkit/craftbukkit/CraftOfflinePlayer"=>add("<init>",
             "(Lorg/bukkit/craftbukkit/CraftServer;Lnet/minecraft/server/players/NameAndId;)V",0),
         "org/bukkit/craftbukkit/block/data/CraftBlockData"=>add("getState","()Lnet/minecraft/world/level/block/state/BlockState;",1),
+        "org/bukkit/craftbukkit/CraftParticle"=>{
+            add("minecraftToBukkit","(Lnet/minecraft/core/particles/ParticleType;)Lorg/bukkit/Particle;",9);
+            add("bukkitToMinecraft","(Lorg/bukkit/Particle;)Lnet/minecraft/core/particles/ParticleType;",9);
+            add("createParticleParam","(Lorg/bukkit/Particle;Ljava/lang/Object;)Lnet/minecraft/core/particles/ParticleOptions;",9);
+        }
         "org/bukkit/craftbukkit/CraftWorld"=>add("getHandle","()Lnet/minecraft/server/level/ServerLevel;",1),
         "org/bukkit/craftbukkit/entity/CraftPlayer"=>{
+            add("refreshPlayer","()V",1);
             add("getHandle","()Lnet/minecraft/server/level/ServerPlayer;",1);
             add("getProfile","()Lcom/mojang/authlib/GameProfile;",1);
             add("addChannel","(Ljava/lang/String;)V",1);
@@ -286,10 +300,22 @@ pub(super) fn methods(class:&str)->Vec<Signature>{
                 add("getChunkAtAsync",&format!("({params})Ljava/util/concurrent/CompletableFuture;"),1);
             }
         }
+        "org/bukkit/entity/EntityFactory"=>add("createEntitySnapshot","(Ljava/lang/String;)Lorg/bukkit/entity/EntitySnapshot;",1025),
+        "org/bukkit/entity/EntitySnapshot"=>{
+            add("getAsString","()Ljava/lang/String;",1025);
+            add("getEntityType","()Lorg/bukkit/entity/EntityType;",1025);
+            add("createEntity","(Lorg/bukkit/Location;)Lorg/bukkit/entity/Entity;",1025);
+        }
         "org/bukkit/entity/Player"|"org/bukkit/entity/Entity"=>{
+            add("createSnapshot","()Lorg/bukkit/entity/EntitySnapshot;",1025);
             add("teleportAsync","(Lorg/bukkit/Location;Lorg/bukkit/event/player/PlayerTeleportEvent$TeleportCause;)Ljava/util/concurrent/CompletableFuture;",1);
             add("teleportAsync","(Lorg/bukkit/Location;)Ljava/util/concurrent/CompletableFuture;",1);
             if class=="org/bukkit/entity/Player"{
+                add("getPlayerProfile","()Lcom/destroystokyo/paper/profile/PlayerProfile;",1025);
+                add("setPlayerProfile","(Lcom/destroystokyo/paper/profile/PlayerProfile;)V",1025);
+                add("sendHealthUpdate","()V",1025);
+                add("playSound","(Lorg/bukkit/Location;Lorg/bukkit/Sound;FF)V",1025);
+                add("playSound","(Lorg/bukkit/Location;Ljava/lang/String;Lorg/bukkit/SoundCategory;FF)V",1025);
                 add("getLocale","()Ljava/lang/String;",1025);
                 add("spigot","()Lorg/bukkit/entity/Player$Spigot;",1025);
                 for op in ["hidePlayer","showPlayer"]{

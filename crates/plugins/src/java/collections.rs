@@ -28,10 +28,14 @@ pub fn assignable(ty: &str, target: &str) -> bool {
         return specialized::assignable(ty,target,base);
     }
     let k = kind(ty);
+    let sequenced_set=matches!(ty,"java/util/SortedSet"|"java/util/NavigableSet"|"java/util/LinkedHashSet"|"java/util/TreeSet"|"java/util/concurrent/ConcurrentSkipListSet");
     match target {
         "java/lang/Iterable" | "java/util/Collection" => matches!(k, "List" | "Set" | "Queue" | "Collection"),
         "java/util/Iterator"|"java/util/PrimitiveIterator"=>ty.starts_with("java/util/PrimitiveIterator$"),
         "java/util/Map" | "java/util/Set" | "java/util/List" | "java/util/Queue" => k == kind(target),
+        "java/util/SequencedCollection"=>k=="List"||ty.ends_with("Deque")||ty=="java/util/SequencedSet"||sequenced_set,
+        "java/util/SequencedSet"=>sequenced_set,
+        "java/util/SequencedMap"=>matches!(ty,"java/util/SortedMap"|"java/util/NavigableMap"|"java/util/LinkedHashMap"|"java/util/TreeMap"),
         "java/util/Deque"=>ty.ends_with("Deque")||ty=="java/util/LinkedList",
         "java/util/concurrent/BlockingQueue"=>matches!(ty,"java/util/concurrent/ArrayBlockingQueue"|"java/util/concurrent/PriorityBlockingQueue"|"java/util/concurrent/LinkedBlockingQueue"|"java/util/concurrent/LinkedBlockingDeque"|"java/util/concurrent/SynchronousQueue"),
         "java/util/concurrent/BlockingDeque"=>ty=="java/util/concurrent/LinkedBlockingDeque",
@@ -266,7 +270,7 @@ impl Execution<'_> {
             let Some(parent)=&info.parent else{break};
             (owner,class)=(info.owner,parent.clone());
         }
-        Ok(kind(&class)=="Set")
+        Ok(kind(&class)=="Set" || super::guava::assignable(class.trim_end_matches("$Builder"), "java/util/Set"))
     }
 
     fn hash_candidates(&mut self,collection:Value,item:Value,size:usize)->Result<Option<Vec<usize>>>{

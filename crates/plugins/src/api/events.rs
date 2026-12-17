@@ -40,6 +40,9 @@ pub(crate) fn has_event_handlers(class:&str)->bool{
     assignable(class,"org/bukkit/event/Event")&&!matches!(class,"org/bukkit/event/Event"|"org/bukkit/event/player/PlayerEvent"|"org/bukkit/event/entity/EntityEvent"|"org/bukkit/event/world/WorldEvent"|"org/bukkit/event/server/ServerEvent"|"org/bukkit/event/block/BlockEvent"|"org/bukkit/event/server/PluginEvent")
 }
 
+pub(super) const INITIAL_SPAWN:&str="io/papermc/paper/event/player/AsyncPlayerSpawnLocationEvent";
+pub(super) const CONFIGURATION:&str="io/papermc/paper/connection/PlayerConfigurationConnection";
+pub(super) const OPEN_SIGN:&str="io/papermc/paper/event/player/PlayerOpenSignEvent";
 const JOIN: &str = "org/bukkit/event/player/PlayerJoinEvent";
 const QUIT: &str = "org/bukkit/event/player/PlayerQuitEvent";
 const CHAT: &str = "org/bukkit/event/player/AsyncPlayerChatEvent";
@@ -146,7 +149,7 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
         chat::BASE=>matches!(name,PAPER_CHAT|chat::SYNC),
         super::ping::BUKKIT=>name==super::ping::PAPER,
         "org/bukkit/event/Event"=>name==respawn::AFTER||name==super::ping::PAPER||name.ends_with("Event") && (name.starts_with("org/bukkit/event/")||name.starts_with("io/papermc/paper/event/")),
-        "org/bukkit/event/player/PlayerEvent" => (name.starts_with("org/bukkit/event/player/") && name!=super::login::PRE) || matches!(name,ATTACK|PAPER_CHAT|chat::SYNC|chat::BASE|respawn::BASE|respawn::AFTER),
+        "org/bukkit/event/player/PlayerEvent" => (name.starts_with("org/bukkit/event/player/") && name!=super::login::PRE) || matches!(name,OPEN_SIGN|ATTACK|PAPER_CHAT|chat::SYNC|chat::BASE|respawn::BASE|respawn::AFTER),
         "org/bukkit/event/entity/EntityEvent" => name.starts_with("org/bukkit/event/entity/"),
         DAMAGE=>matches!(name,BY_ENTITY|BY_BLOCK),
         DEATH=>name==PLAYER_DEATH,
@@ -154,7 +157,7 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
         "org/bukkit/event/block/BlockEvent" => name.starts_with("org/bukkit/event/block/"),
         "org/bukkit/event/world/WorldEvent" =>name.starts_with("org/bukkit/event/world/"),
         "org/bukkit/event/server/ServerEvent" => name==super::ping::PAPER||name.starts_with("org/bukkit/event/server/")||name==super::commands::tab::ASYNC,
-        "org/bukkit/event/Cancellable" => matches!(name, AT|MANIPULATE|INTERACT|ATTACK|BY_ENTITY|BY_BLOCK|DEATH|PLAYER_DEATH|KICK|TELEPORT|SPRINT|FLIGHT|HELD|super::ping::PAPER| super::commands::tab::ASYNC|super::commands::tab::COMPLETE| MOUNT | DISMOUNT | SNEAK | SWIM | FOOD | REGAIN | PLAYER_COMMAND | CHAT | PAPER_CHAT | chat::BASE | chat::SYNC | "org/bukkit/event/player/PlayerChatEvent" | SERVER_COMMAND | REMOTE_COMMAND)
+        "org/bukkit/event/Cancellable" => matches!(name, OPEN_SIGN|AT|MANIPULATE|INTERACT|ATTACK|BY_ENTITY|BY_BLOCK|DEATH|PLAYER_DEATH|KICK|TELEPORT|SPRINT|FLIGHT|HELD|super::ping::PAPER| super::commands::tab::ASYNC|super::commands::tab::COMPLETE| MOUNT | DISMOUNT | SNEAK | SWIM | FOOD | REGAIN | PLAYER_COMMAND | CHAT | PAPER_CHAT | chat::BASE | chat::SYNC | "org/bukkit/event/player/PlayerChatEvent" | SERVER_COMMAND | REMOTE_COMMAND)
             || name.ends_with("GameModeChangeEvent") || name.ends_with("BreakEvent") || name.ends_with("PlaceEvent") || name.ends_with("MoveEvent")
             || name.ends_with("InteractEvent") || name.ends_with("DamageEvent"),
         SERVER_COMMAND => name == REMOTE_COMMAND,
@@ -186,6 +189,38 @@ impl Plugins {
             let event = exec.allocate(class, Data::Empty)?;
             callback(exec, event)
         }).unwrap_or_default()
+    }
+
+    pub fn initial_spawn(&mut self,server:&mut dyn Server,login:&crate::Login<'_>,new_player:bool)->Option<crate::Location>{
+        self.event(server,INITIAL_SPAWN,|exec,event|{
+            let destination=exec.location_object(login.spawn.ok_or_else(crate::vm::Fault::null)?,None)?;
+            let connection=exec.new_object(CONFIGURATION)?;
+            let id=exec.uuid(login.id)?;
+            let name=exec.string(login.name)?;
+            let profile=exec.new_profile(id,name)?;
+            exec.put(connection,"profile",profile)?;
+            exec.put(event,"connection",connection)?;
+            exec.put(event,"spawn",destination)?;
+            exec.put(event,"new",new_player.into())?;
+            exec.put(event,"async",true.into())?;
+            exec.background=true;
+            exec.fire(event)?;
+            exec.event_location(exec.field(event,"spawn")).map(Some)
+        })
+    }
+
+    pub fn cancel_sign_editor(&mut self,server:&mut dyn Server,id:u128,level:usize,pos:[i32;3],front:bool,placed:bool)->bool{
+        self.event(server,OPEN_SIGN,|exec,event|{
+            exec.set_block_event(event,id,level,pos)?;
+            let sign=exec.snapshot(exec.field(event,"block"),super::worlds::SNAPSHOT)?;
+            let side=exec.enum_value("org/bukkit/block/sign/Side",if front{"FRONT"}else{"BACK"})?;
+            let cause=exec.enum_value("io/papermc/paper/event/player/PlayerOpenSignEvent$Cause",if placed{"PLACE"}else{"INTERACT"})?;
+            exec.put(event,"sign",sign)?;
+            exec.put(event,"side",side)?;
+            exec.put(event,"cause",cause)?;
+            exec.fire(event)?;
+            Ok(exec.cancelled(event))
+        })
     }
 
     pub fn cancel_sneak(&mut self,server:&mut dyn Server,id:u128,sneaking:bool)->bool{
@@ -484,6 +519,10 @@ impl Execution<'_> {
     }
 
     pub(super) fn fire_checked(&mut self, event: Value) -> Result<bool> {
+        self.dispatch_listeners(event, false)
+    }
+
+    pub(super) fn dispatch_listeners(&mut self, event: Value, completion: bool) -> Result<bool> {
         let start=self.event_failures;
         let class = Arc::clone(&self.object(event)?.class);
         let group=if has_event_handlers(&class)||self.vm.bindings.events.handlers.contains_key(event_key(&class)){
@@ -496,7 +535,9 @@ impl Execution<'_> {
         };
         for entry in handlers {
             if !self.vm.plugins[entry.owner].enabled{continue;}
-            if let Err(error)=self.run_listener(&entry,event){
+            let run = |exec: &mut Self| exec.run_listener(&entry, event);
+            let result = if completion { self.completion_handler(run) } else { run(self) };
+            if let Err(error)=result{
                 self.event_failures+=1;
                 self.as_plugin(entry.owner,|exec|exec.log(Log::Error,&format!("{class} handler failed: {error}")));
             }
@@ -684,6 +725,21 @@ impl Execution<'_> {
                 "getEntity"=>self.field(this,"entity"),
                 "getEntityType" if self.field(this,"entity")!=Null=>
                     self.virtual_call(self.field(this,"entity"),"getType","()Lorg/bukkit/entity/EntityType;",&[])?,
+                "getConnection" if m.class==INITIAL_SPAWN=>self.field(this,"connection"),
+                "isNewPlayer" if m.class==INITIAL_SPAWN=>self.field(this,"new"),
+                "getSpawnLocation" if m.class==INITIAL_SPAWN=>{
+                    let location=self.event_location(self.field(this,"spawn"))?;
+                    self.location_object(location,None)?
+                }
+                "setSpawnLocation" if m.class==INITIAL_SPAWN=>{
+                    let location=self.event_location(first()?)?;
+                    let value=self.location_object(location,None)?;
+                    self.put(this,"spawn",value)?;
+                    Null
+                }
+                "getSign" if m.class==OPEN_SIGN=>self.field(this,"sign"),
+                "getSide" if m.class==OPEN_SIGN=>self.field(this,"side"),
+                "getCause" if m.class==OPEN_SIGN=>self.field(this,"cause"),
                 "getBlock"=>self.field(this,"block"),
                 "getWorld"=>self.field(this,"world"),
                 "getPlayer" | "getSender" => self.field(this, "player"),

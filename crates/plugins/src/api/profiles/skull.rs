@@ -42,7 +42,7 @@ impl Execution<'_>{
 
     fn profile_tag(&self,profile:Value)->Result<Tag>{
         let mut data=Compound::new();
-        let id=self.field(profile,"uuid");
+        let id=self.field(profile,if self.vm.heap.class(profile)?==super::auth::GAME_PROFILE{"id"}else{"uuid"});
         let name=self.field(profile,"name");
         if id!=Value::Null{data.insert("id".into(),Tag::from_uuid(self.id(id)?));}
         if name!=Value::Null{data.insert("name".into(),Tag::String(self.text(name)?.to_owned()));}

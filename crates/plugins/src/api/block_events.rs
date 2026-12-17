@@ -69,7 +69,7 @@ impl Plugins{
 }
 
 impl Execution<'_>{
-    fn set_block_event(&mut self,event:Value,id:u128,level:usize,pos:[i32;3])->Result<()>{
+    pub(super) fn set_block_event(&mut self,event:Value,id:u128,level:usize,pos:[i32;3])->Result<()>{
         let player=self.sender(Sender::Player(id))?;
         let world=self.world_value(level)?;
         let block=self.block_object(world,pos)?;

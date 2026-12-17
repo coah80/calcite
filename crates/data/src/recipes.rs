@@ -9,6 +9,7 @@ pub type Ingredient = Arc<[u32]>;
 
 pub type StackTest = Arc<dyn Fn(&dyn Any) -> bool + Send + Sync>;
 
+#[derive(Clone)]
 pub struct RecipeDefinition {
     pub name: Arc<str>,
     pub special: bool,
@@ -23,6 +24,7 @@ pub struct CraftedStack {
     pub patch: Box<[u8]>,
 }
 
+#[derive(Clone)]
 pub enum CraftingRule {
     None,
     Repair,
@@ -111,6 +113,7 @@ pub enum CookingKind {
     Campfire,
 }
 
+#[derive(Clone)]
 pub struct CookingRecipe {
     pub recipe: u16,
     pub kind: CookingKind,
@@ -120,11 +123,13 @@ pub struct CookingRecipe {
     pub experience: f32,
 }
 
+#[derive(Clone)]
 pub enum SmithingResult {
     Transform(CraftedStack),
     Trim(calcite_nbt::Tag),
 }
 
+#[derive(Clone)]
 pub struct SmithingRecipe {
     pub recipe: u16,
     pub template: Option<Ingredient>,
@@ -133,12 +138,14 @@ pub struct SmithingRecipe {
     pub result: SmithingResult,
 }
 
+#[derive(Clone)]
 pub struct StonecutterRecipe {
     pub recipe: u16,
     pub input: Ingredient,
     pub result: CraftedStack,
 }
 
+#[derive(Clone)]
 pub struct BrewingRecipe {
     pub recipe: u16,
     pub input: Ingredient,
@@ -148,7 +155,7 @@ pub struct BrewingRecipe {
     pub result: CraftedStack,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct RecipeData {
     pub recipes: Vec<RecipeDefinition>,
     pub rules: Vec<CraftingRule>,
@@ -165,6 +172,44 @@ pub struct RecipeData {
 }
 
 impl RecipeData {
+    pub fn add_shapeless(name: &str, ingredients: Box<[Ingredient]>, result: CraftedStack) -> bool {
+        let mut lock = CURRENT.write().expect("the recipe data lock is never poisoned");
+        let Some(current) = lock.as_mut() else { return false };
+        if current.by_name.contains_key(name) || ingredients.is_empty() || ingredients.len() > 9 {
+            return false;
+        }
+        let data = Arc::make_mut(current);
+        let index = data.recipes.iter().position(|r| r.name.is_empty()).unwrap_or(data.recipes.len());
+        if index >= u16::MAX as usize { return false; }
+        let name = Arc::<str>::from(name);
+        let end = data.recipes.last().map_or(0, |r| r.displays.end);
+        data.by_name.insert(name.clone(), index as u16);
+        let definition = RecipeDefinition { name, special: true, show_notification: false, displays: end..end };
+        let rule = CraftingRule::Shapeless { ingredients, result };
+        if index == data.recipes.len() {
+            data.recipes.push(definition);
+            data.rules.push(rule);
+        } else {
+            data.recipes[index] = definition;
+            data.rules[index] = rule;
+        }
+        true
+    }
+
+    pub fn remove_shapeless(name: &str) -> bool {
+        let mut lock = CURRENT.write().expect("the recipe data lock is never poisoned");
+        let Some(current) = lock.as_mut() else { return false };
+        let Some(id) = current.id_of(name) else { return false };
+        if !current.recipe(id).special || !matches!(current.rule(id), CraftingRule::Shapeless { .. }) {
+            return false;
+        }
+        let data = Arc::make_mut(current);
+        data.by_name.remove(name);
+        data.recipes[id as usize].name = Arc::from("");
+        data.rules[id as usize] = CraftingRule::None;
+        true
+    }
+
     pub fn id_of(&self, name: &str) -> Option<u16> {
         self.by_name.get(name).copied()
     }

@@ -76,7 +76,7 @@ impl Plugins {
             return Some(builder.build());
         };
         let cmd = self.bindings.commands.get(&label.to_ascii_lowercase()).copied()?;
-        let result=self.attempt(Some(server),cmd.owner,"tab completion",|vm| {
+        let result=self.attempt(Some(server),cmd.owner,"tab completion",|vm| vm.completion_handler(|vm| {
             if !vm.command_visible(cmd,from)? { return Ok(Suggestions::empty()); }
             let sender=vm.sender(from)?;
             let root=vm.field(cmd.object,"tree");
@@ -96,7 +96,7 @@ impl Plugins {
                 }
             }
             Ok(builder.build())
-        });
+        }));
         Some(result.unwrap_or_else(Suggestions::empty))
     }
 }

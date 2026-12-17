@@ -90,6 +90,7 @@ pub trait Profiles {
     fn profile_id(&mut self, name: &str, cached_only: bool) -> Option<u128>;
     fn profile_name(&mut self, id: u128) -> Option<String>;
     fn profile_properties(&mut self,id:u128)->Vec<ProfileProperty>;
+    fn set_profile_properties(&mut self,id:u128,properties:Vec<ProfileProperty>)->bool;
     fn signed_property(&self,payload:&[u8],signature:&[u8])->bool;
     fn player_directory(&self)->PathBuf;
     fn saved_players(&self) -> Vec<u128>;
@@ -104,6 +105,7 @@ pub trait Profiles {
     fn chat_completions(&self,id:u128,action:ChatCompletions,entries:&[&str])->bool;
     fn tab_list(&self,id:u128,header:&Message,footer:&Message)->bool;
     fn is_op(&self, id: u128) -> bool;
+    fn set_op(&mut self, id: u128, name: String, enabled: bool);
     fn is_banned(&self, id: u128) -> bool;
     fn is_whitelisted(&self, id: u128) -> bool;
     fn set_whitelisted(&mut self, id: u128, name: String, allowed: bool);

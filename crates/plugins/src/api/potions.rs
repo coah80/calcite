@@ -59,6 +59,7 @@ impl Execution<'_>{
     pub(super) fn potions(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         let class=self.vm.heap.class(this).unwrap_or(m.class);
         let native_player=class==super::inventory::NMS_PLAYER;
+        let class=if !native_player&&matches!(m.name,"hasPotionEffect"|"getPotionEffect"|"getActivePotionEffects")&&self.is_entity_class(class){PLAYER}else{class};
         let first=||arg(args,0);
         let result=match(class,m.name){
             (TYPE,"getName")=>self.string(self.text(this)?.to_owned())?,

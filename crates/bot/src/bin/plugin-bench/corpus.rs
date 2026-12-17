@@ -30,8 +30,8 @@ pub fn manifest() -> BTreeMap<&'static str,Plugin> {
 
 impl Plugin {
     fn path(&self,dir:&Path) -> PathBuf {
-        if self.destination.is_some_and(|path| path.ends_with(".mcpack")) {
-            return dir.join(format!("{}.mcpack", self.name));
+        if let Some(extension @ ("mcpack"|"yml"))=self.destination.and_then(|path|path.rsplit_once('.').map(|(_,ext)|ext)){
+            return dir.join(format!("{}.{extension}",self.name));
         }
         dir.join(artifacts::filename(self.name,self.url))
     }
@@ -58,8 +58,15 @@ impl Plugin {
             return Ok(());
         }
         fs::create_dir_all(dir).map_err(|e|e.to_string())?;
-        let mut response = calcite_http::direct(Duration::from_secs(90))
-            .get(self.url).call().map_err(|e|e.to_string())?;
+        let agent = calcite_http::direct(Duration::from_secs(90));
+        let mut response = agent.get(self.url).call().map_err(|e|e.to_string())?;
+        if response.status().is_redirection()
+            && self.url.starts_with("https://ci.codemc.io/")
+            && let Some(url) = response.headers().get("location").and_then(|v|v.to_str().ok())
+            && url.starts_with("https://ci-resources.codemc.io/static-files/")
+        {
+            response = agent.get(url).call().map_err(|e|e.to_string())?;
+        }
         if !response.status().is_success() {
             return Err(format!("{} returned {}", self.url, response.status()));
         }
@@ -92,6 +99,9 @@ mod tests {
                 if plugin.name.starts_with("lib-"){
                     assert_eq!(artifacts::library_digest(plugin.url),Some(plugin.digest));
                     assert!(plugin.url.starts_with("https://")&&(plugin.url.ends_with(".jar")||plugin.url.ends_with(".pom")));
+                }else if path.ends_with(".yml"){
+                    assert!(plugin.url.starts_with("https://raw.githubusercontent.com/nulli0n/nightcore-spigot/"));
+                    assert!(plugin.url.ends_with("/assets/en.yml"));
                 }else if plugin.name.starts_with("exp-"){
                     assert!(plugin.url.starts_with("https://supa.placeholderapi.com/storage/v1/object/public/expansions/"));
                 }else{
@@ -99,7 +109,7 @@ mod tests {
                     assert!(path.ends_with(".jar") || path.ends_with(".mcpack"));
                 }
                 assert!(Path::new(path).components().all(|c|matches!(c,std::path::Component::Normal(_))));
-            }else{assert!(plugin.url.starts_with("https://cdn.modrinth.com/data/")||plugin.url.starts_with("https://repo.essentialsx.net/snapshots/net/essentialsx/")||plugin.url.starts_with("https://download.geysermc.org/v2/projects/"));}
+            }else{assert!(plugin.url.starts_with("https://maven-central.storage-download.googleapis.com/maven2/")||plugin.url.starts_with("https://ci.codemc.io/job/AuthMe/job/AuthMeReloaded/")||plugin.url.starts_with("https://cdn.modrinth.com/data/")||plugin.url.starts_with("https://repo.essentialsx.net/snapshots/net/essentialsx/")||plugin.url.starts_with("https://download.geysermc.org/v2/projects/"));}
             for required in &plugin.dependencies {
                 assert!(plugins.contains_key(required));
             }

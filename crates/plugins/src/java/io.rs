@@ -292,6 +292,12 @@ impl Execution<'_> {
 
     pub(crate) fn stream_write(&mut self, stream: Value, bytes: &[u8]) -> Result<()> {
         let stream=self.stream_target(stream,Some(bytes))?;
+        let string_buffer=self.field(stream,"stringBuffer");
+        if string_buffer!=Value::Null{
+            let text=self.string(String::from_utf8_lossy(bytes).into_owned())?;
+            self.virtual_call(string_buffer,"append","(Ljava/lang/String;)Ljava/lang/StringBuffer;",&[text])?;
+            return Ok(());
+        }
         if let Data::Compressor(compressor)=&self.object(stream)?.data{
             let output=compressor.write(bytes)?;
             return self.compressed_output(stream,&output);
@@ -631,7 +637,11 @@ impl Execution<'_> {
             (FILES, "list" | "walk") | (FILE, "list" | "listFiles") => {
                 let directory=target()?;
                 let players=self.is_player_directory(directory);
-                let root=if players{
+                let requested=absolute(self.text(directory)?)?;
+                let plugins=m.class==FILE && absolute(&self.vm.plugins[self.principal].data_dir)?.parent()==Some(&requested);
+                let root=if plugins{
+                    checked_path(&requested,&requested)?
+                }else if players{
                     let dir=self.server()?.player_directory();
                     checked_path(&dir,&dir)?
                 }else{self.file_path(directory)?};
@@ -639,7 +649,23 @@ impl Execution<'_> {
                 let depth = if walk { args.get(1).and_then(|v| v.int().ok()).unwrap_or(i32::MAX) } else { 1 };
                 let ty = if m.class == FILES { PATH } else if m.name == "listFiles" { FILE } else { "java/lang/String" };
                 if m.class == FILE && !root.is_dir() { return Ok(Some(Null)); }
-                let mut entries=if players{
+                let mut entries=if plugins{
+                    let mut paths=std::collections::BTreeSet::new();
+                    for path in self.vm.classes.loaders.iter().map(|loader|&loader.jar.path)
+                        .chain(self.vm.plugins.iter().map(|plugin|&plugin.data_dir)){
+                        let path=absolute(path)?;
+                        if path.parent()==Some(&root) && checked_path(&root,&path).is_ok() && path.exists(){
+                            paths.insert(path);
+                        }
+                    }
+                    let mut entries=Vec::with_capacity(paths.len());
+                    for path in paths{
+                        self.charge(128)?;
+                        let path=if ty=="java/lang/String"{Path::new(path.file_name().ok_or_else(denied)?)}else{&path};
+                        entries.push(self.path_object(ty,path)?);
+                    }
+                    entries
+                }else if players{
                     let root=PathBuf::from(self.text(directory)?);
                     let mut entries=Vec::new();
                     if walk{entries.push(self.path_object(ty,&root)?);}
@@ -823,14 +849,23 @@ impl Execution<'_> {
             ("java/io/FilterWriter","flush"|"close"|"write")=>{
                 self.virtual_call(self.field(this,"out"),m.name,m.descriptor,args)?
             }
-            ("java/io/FileOutputStream" | "java/io/FileWriter" | "java/io/PrintWriter" | "java/io/StringWriter" | "java/io/CharArrayWriter"
+            ("java/io/StringWriter","getBuffer")=>self.field(this,"stringBuffer"),
+            ("java/io/StringWriter","<init>")=>{
+                if args.first().is_some_and(|size|matches!(size,Int(n) if *n<0)){
+                    return Err(Fault::new("java/lang/IllegalArgumentException","negative buffer size"));
+                }
+                let buffer=self.allocate("java/lang/StringBuffer",Data::Text(String::new()))?;
+                self.put(this,"stringBuffer",buffer)?;
+                Null
+            }
+            ("java/io/FileOutputStream" | "java/io/FileWriter" | "java/io/PrintWriter" | "java/io/CharArrayWriter"
                 | "java/io/DataOutputStream" | "java/io/BufferedOutputStream" | "java/io/OutputStreamWriter" | "java/io/BufferedWriter", "<init>")
                 | (FILES, "newOutputStream" | "newBufferedWriter") => {
                 let stream = if m.class == FILES {
                     self.new_object(if m.name == "newOutputStream" { "java/io/FileOutputStream" } else { "java/io/BufferedWriter" })?
                 } else { this };
                 let mut data = Vec::new();
-                if !matches!(m.class,"java/io/StringWriter"|"java/io/CharArrayWriter") {
+                if m.class!="java/io/CharArrayWriter" {
                     let dest = first()?;
                     if matches!(self.object(dest)?.data, Data::Bytes(_)|Data::File(_))
                         ||m.descriptor.starts_with("(Ljava/io/OutputStream;")||m.descriptor.starts_with("(Ljava/io/Writer;") {
@@ -1139,4 +1174,21 @@ impl Execution<'_> {
 
 pub(super) fn index_error() -> Fault {
     Fault::new("java/lang/IndexOutOfBoundsException", "invalid buffer range")
+}
+
+#[cfg(test)]
+#[test]
+fn string_writer_shares_its_buffer() -> Result<()> {
+    let mut plugins = crate::vm::test_plugins();
+    let mut vm = Execution::new(&mut plugins, None, 0);
+    let writer = vm.new_object("java/io/StringWriter")?;
+    vm.virtual_call(writer, "<init>", "()V", &[])?;
+    vm.stream_write(writer, b"first")?;
+    let buffer = vm.virtual_call(writer, "getBuffer", "()Ljava/lang/StringBuffer;", &[])?;
+    let suffix = vm.string(" second")?;
+    vm.virtual_call(buffer, "append", "(Ljava/lang/String;)Ljava/lang/StringBuffer;", &[suffix])?;
+    vm.stream_write(writer, b" third")?;
+    assert_eq!(vm.describe(writer, "")?, "first second third");
+    assert_eq!(vm.text(buffer)?, "first second third");
+    Ok(())
 }

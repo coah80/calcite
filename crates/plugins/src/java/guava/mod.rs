@@ -16,10 +16,11 @@ const FACTORY: &str = "com/google/common/util/concurrent/ThreadFactoryBuilder";
 
 pub(crate) fn guava_class(name: &str) -> bool {
     let Some(kind) = name.strip_prefix(PREFIX) else { return false };
+    if suppliers::native(name){return true;}
     match kind {
         "reflect/ClassPath"|"reflect/ClassPath$ResourceInfo"|"reflect/ClassPath$ClassInfo"|
         "collect/Interners"|"collect/Interner"|"base/CaseFormat"|"base/Suppliers"|"base/Supplier"|"base/Function"|"base/Predicate"|
-        "base/CharMatcher"|"collect/Range"|"collect/BoundType"|"reflect/TypeToken"|"reflect/TypeToken$TypeSet"|"primitives/Primitives"|"primitives/Ints"|"primitives/Longs"|"primitives/Doubles"|"primitives/Floats"|"io/Files"|"io/ByteSource"|"hash/Hashing"|"hash/HashFunction"|"hash/Hasher"|"hash/PrimitiveSink"|"hash/HashCode"|"io/CharStreams" | "io/ByteStreams" | "io/ByteArrayDataInput" | "io/ByteArrayDataOutput" | "base/Charsets" | "base/Preconditions" | "base/Verify" | "base/Throwables" | "base/Strings" | "base/Objects" | "base/MoreObjects"
+        "base/CharMatcher"|"collect/Range"|"collect/BoundType"|"reflect/TypeToken"|"reflect/TypeToken$TypeSet"|"primitives/Primitives"|"primitives/Ints"|"primitives/Longs"|"primitives/Doubles"|"primitives/Floats"|"io/Files"|"io/CharSource"|"io/ByteSource"|"hash/Hashing"|"hash/HashFunction"|"hash/Hasher"|"hash/PrimitiveSink"|"hash/HashCode"|"io/CharStreams" | "io/ByteStreams" | "io/ByteArrayDataInput" | "io/ByteArrayDataOutput" | "base/Charsets" | "base/Preconditions" | "base/Verify" | "base/Throwables" | "base/Strings" | "base/Objects" | "base/MoreObjects"
             | "base/Enums" | "base/Optional" | "base/Joiner" | "base/Joiner$MapJoiner" | "base/Splitter" | "base/Splitter$MapSplitter"
             |"util/concurrent/AbstractFuture"|"util/concurrent/SettableFuture"|"util/concurrent/MoreExecutors"|"util/concurrent/ListeningExecutorService"|"util/concurrent/ListeningScheduledExecutorService"|"util/concurrent/ListenableFuture"|"util/concurrent/Futures"
             | "base/Ascii" | "util/concurrent/ThreadFactoryBuilder" | "cache/CacheBuilder"
@@ -428,10 +429,15 @@ impl Execution<'_> {
                     }else{self.string(text)?}
                 }
             }
-            ("io/Files","asByteSource")=>{
-                let source=self.new_object("com/google/common/io/ByteSource")?;
+            ("io/Files","asByteSource"|"asCharSource")=>{
+                let source=self.new_object(if m.name=="asCharSource"{"com/google/common/io/CharSource"}else{"com/google/common/io/ByteSource"})?;
+                if m.name=="asCharSource"{self.put(source,"charset",arg(args,1)?)?;}
                 self.put(source,"file",first()?)?;
                 source
+            }
+            ("io/CharSource","read"|"readLines")=>{
+                let method=if m.name=="read"{"toString"}else{"readLines"};
+                return self.guava(Member::new("com/google/common/io/Files",method,m.descriptor),Null,&[self.field(this,"file"),self.field(this,"charset")]);
             }
             ("io/ByteSource","read"|"openStream"|"hash")=>{
                 let file=self.field(this,"file");

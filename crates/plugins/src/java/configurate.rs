@@ -1,0 +1,169 @@
+use super::{arg, yaml::parse_yaml};
+use crate::vm::{Data, Execution, Fault, Member, Result, Value};
+
+const YAML: &str = "org/spongepowered/configurate/yaml/YamlConfigurationLoader";
+const BUILDER: &str = "org/spongepowered/configurate/yaml/YamlConfigurationLoader$Builder";
+const OPTIONS: &str = "org/spongepowered/configurate/ConfigurationOptions";
+const NODE: &str = "org/spongepowered/configurate/ConfigurationNode";
+const SERIALIZERS: &str =
+    "org/spongepowered/configurate/serialize/TypeSerializerCollection$Builder";
+pub(super) const STYLE: &str = "org/spongepowered/configurate/yaml/NodeStyle";
+
+pub(super) fn native(class: &str) -> bool {
+    matches!(class, YAML | BUILDER | OPTIONS | NODE | SERIALIZERS | STYLE)
+}
+
+impl Execution<'_> {
+    fn config_node(&mut self, parent: Value, data: Value) -> Result<Value> {
+        let node = self.new_object(NODE)?;
+        self.put(node, "data", data)?;
+        self.put(node, "options", self.field(parent, "options"))?;
+        Ok(node)
+    }
+
+    fn node_value(&mut self, node: Value, ty: Value) -> Result<Value> {
+        let data = self.field(node, "data");
+        let options = self.field(node, "options");
+        let serializers = self.field(options, "serializers");
+        let class = self.text(ty)?.to_owned();
+        let serializer = self.field(serializers, &class);
+        if serializer != Value::Null {
+            return self.virtual_call(serializer, "deserialize", "(Ljava/lang/reflect/Type;Lorg/spongepowered/configurate/ConfigurationNode;)Ljava/lang/Object;", &[ty, node]);
+        }
+        if data == Value::Null || self.is_instance(data, &class)? {
+            return Ok(data);
+        }
+        if class == "java/lang/String" {
+            let text = self.describe(data, "")?;
+            return self.string(text);
+        }
+        Err(Fault::new(
+            "org/spongepowered/configurate/serialize/SerializationException",
+            format!("cannot deserialize {class}"),
+        ))
+    }
+
+    pub(super) fn configurate(
+        &mut self,
+        m: Member<'_>,
+        this: Value,
+        args: &[Value],
+    ) -> Result<Option<Value>> {
+        use Value::{Int, Long, Null};
+        let first = || arg(args, 0);
+        let data = self.field(this, "data");
+        let fallback = || {
+            args.first()
+                .copied()
+                .unwrap_or_else(|| Value::zero(m.result()))
+        };
+        let result = match (m.class, m.name) {
+            (YAML, "builder") => self.new_object(BUILDER)?,
+            (BUILDER, "path" | "indent" | "nodeStyle") => {
+                self.put(this, m.name, first()?)?;
+                this
+            }
+            (BUILDER, "defaultOptions") => {
+                let options = self.new_object(OPTIONS)?;
+                let options = self.apply_fn(first()?, options)?;
+                self.put(this, "options", options)?;
+                this
+            }
+            (OPTIONS, "serializers") => {
+                let builder = self.new_object(SERIALIZERS)?;
+                self.virtual_call(first()?, "accept", "(Ljava/lang/Object;)V", &[builder])?;
+                self.put(this, "serializers", builder)?;
+                this
+            }
+            (SERIALIZERS, "register") => {
+                let name = self.text(first()?)?.to_owned();
+                self.put(this, &name, arg(args, 1)?)?;
+                this
+            }
+            (BUILDER, "build") => self.copy_object(this, YAML)?,
+            (YAML, "load") => {
+                let path = self.file_path(self.field(this, "path"))?;
+                let data = if path.try_exists()? {
+                    let bytes = self.read_file(&path)?;
+                    self.charge(bytes.len())?;
+                    let json = parse_yaml(&bytes).map_err(|e| {
+                        Fault::new("org/spongepowered/configurate/loader/ParsingException", e)
+                    })?;
+                    self.decode_data(json, "java/util/LinkedHashMap")?
+                } else {
+                    Null
+                };
+                self.config_node(this, data)?
+            }
+            (NODE, "node") => {
+                let keys = self.vm.heap.values(first()?)?.into_owned();
+                let mut value = data;
+                for key in keys {
+                    value = match self.object(value).map(|obj| &obj.data) {
+                        Ok(Data::Map(pairs)) => pairs
+                            .iter()
+                            .find(|(k, _)| self.equal(*k, key))
+                            .map(|(_, v)| *v),
+                        Ok(Data::Values(items)) => self
+                            .field(key, "value")
+                            .int()
+                            .ok()
+                            .and_then(|index| items.get(index as usize))
+                            .copied(),
+                        _ => None,
+                    }
+                    .unwrap_or_default();
+                    if value == Null {
+                        break;
+                    }
+                }
+                self.config_node(this, value)?
+            }
+            (NODE, "virtual") => (data == Null).into(),
+            (NODE, "get") => self.node_value(this, first()?)?,
+            (NODE, "getList") => {
+                if data == Null {
+                    return Ok(Some(Null));
+                }
+                let mut values = Vec::new();
+                let items = match &self.object(data)?.data {
+                    Data::Values(items) => items.clone(),
+                    _ => vec![data],
+                };
+                for item in items {
+                    let child = self.config_node(this, item)?;
+                    values.push(self.node_value(child, first()?)?);
+                }
+                self.list(values)?
+            }
+            (NODE, "getString" | "getBoolean" | "getLong" | "getInt") if data == Null => fallback(),
+            (NODE, "getString") => {
+                let text = self.describe(data, "")?;
+                self.string(text)?
+            }
+            (NODE, "getBoolean") => match self.field(data, "value") {
+                Int(value) => (value != 0).into(),
+                _ => match self.text(data)?.to_ascii_lowercase().as_str() {
+                    "true" | "yes" | "1" | "on" => true.into(),
+                    "false" | "no" | "0" | "off" => false.into(),
+                    _ => fallback(),
+                },
+            },
+            (NODE, "getLong" | "getInt") => {
+                let number = match self.field(data, "value") {
+                    Int(i) => Some(i64::from(i)),
+                    Long(i) => Some(i),
+                    _ => self.text(data).ok().and_then(|s| s.parse().ok()),
+                };
+                if m.name == "getLong" {
+                    number.map(Long)
+                } else {
+                    number.and_then(|i| i32::try_from(i).ok()).map(Int)
+                }
+                .unwrap_or_else(fallback)
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(result))
+    }
+}

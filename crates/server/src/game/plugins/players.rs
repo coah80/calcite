@@ -35,7 +35,10 @@ impl Players for Game{
     }
 
     fn active_effects(&self,uuid:u128)->Vec<calcite_plugins::PotionEffect>{
-        self.player_by_uuid(uuid).and_then(|id|self.player(id)).map(PlayListener::plugin_effects).unwrap_or_default()
+        if let Some(player)=self.player_by_uuid(uuid).and_then(|id|self.player(id)){return player.plugin_effects();}
+        let Some(super::super::commands::Target::Entity(level,id))=self.target_by_uuid(uuid) else{return Vec::new()};
+        let Some(mob)=self.entities[level].get(id).and_then(super::super::entities::mob::state) else{return Vec::new()};
+        mob.living.effects.iter().map(|e|e.as_plugin_effect()).collect()
     }
 
     fn player_spawn(&mut self,uuid:u128,validate:bool)->Option<calcite_plugins::Location>{

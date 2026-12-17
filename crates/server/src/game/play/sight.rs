@@ -72,6 +72,7 @@ pub enum Signal {
     WakeUp { forceful: bool, risen: bool },
     RidingJump(i32),
     OpenVehicleInventory,
+    OpenSign([i32;3],crate::world::block_entities::sign::TextSlot,bool),
     Announce(Broadcast),
     DeathMessage(crate::game::SystemChat, Hearers),
     Killed(Box<Kill>, tokio::sync::oneshot::Sender<Vec<Vec<u8>>>),

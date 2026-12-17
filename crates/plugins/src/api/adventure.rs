@@ -44,10 +44,17 @@ const HOVER: &str = "net/kyori/adventure/text/event/HoverEvent";
 pub(super) const NAMED_COLOR:&str="net/kyori/adventure/text/format/NamedTextColor";
 pub(super) const INDEX:&str="net/kyori/adventure/util/Index";
 const COLOR: &str = "net/kyori/adventure/text/format/TextColor";
+pub(super) const OBJECT_CONTENTS:&str="net/kyori/adventure/text/object/ObjectContents";
+pub(super) const SPRITE:&str="net/kyori/adventure/text/object/SpriteObjectContents";
+const OBJECT:&str="net/kyori/adventure/text/ObjectComponent";
+const OBJECT_BUILDER:&str="net/kyori/adventure/text/ObjectComponent$Builder";
+const KEYBIND_BUILDER:&str="net/kyori/adventure/text/KeybindComponent$Builder";
+const SHADOW: &str = "net/kyori/adventure/text/format/ShadowColor";
 
 impl Execution<'_> {
     pub(super) fn component(&mut self, message: Message) -> Result<Value> {
         let class=match message.root_content(){
+            Some(Content::Sprite{..}|Content::Head{..})=>OBJECT,
             Some(Content::Language{..})=>TRANSLATION,
             Some(Content::Keybind(_))=>"net/kyori/adventure/text/KeybindComponent",
             Some(Content::Selector{..})=>"net/kyori/adventure/text/SelectorComponent",
@@ -151,7 +158,7 @@ impl Execution<'_> {
 
     fn build_component(&mut self, this: Value, message: Message) -> Result<Value> {
         let class=self.vm.heap.class(this)?;
-        if matches!(class,BUILDER|STYLE_BUILDER|TRANSLATION_BUILDER) {
+        if matches!(class,BUILDER|STYLE_BUILDER|TRANSLATION_BUILDER|OBJECT_BUILDER|KEYBIND_BUILDER) {
             self.vm.heap.reserve(message.size())?;
             self.object_mut(this)?.data = Data::Rich(Box::new(message));
             Ok(this)
@@ -162,6 +169,15 @@ impl Execution<'_> {
 
     fn style_value(&mut self,style:Style,builder:bool)->Result<Value>{
         self.allocate(if builder{STYLE_BUILDER}else{STYLE},Data::Rich(Box::new(Message::style_only(style))))
+    }
+
+    fn shadow_argb(&mut self,color:Value)->Result<i32>{
+        if self.vm.heap.class(color)?==SHADOW{return self.field(color,"value").int();}
+        let mut channels=[Value::Int(0);4];
+        for (value,name) in channels.iter_mut().zip(["alpha","red","green","blue"]){
+            *value=self.virtual_call(color,name,"()I",&[])?;
+        }
+        super::color::decode("fromARGB",&channels)
     }
 
     fn text_rgb(&mut self,color:Value)->Result<u32>{
@@ -258,7 +274,7 @@ impl Execution<'_> {
                 message.style(|s|s.inherit(&style));
                 self.build_component(this,message)?
             }
-            (_,"style") if matches!(m.class,COMPONENT|TEXT|BUILDER|TRANSLATION|TRANSLATION_BUILDER|"net/kyori/adventure/text/ComponentBuilder")=>{
+            (_,"style") if matches!(m.class,COMPONENT|TEXT|BUILDER|TRANSLATION|TRANSLATION_BUILDER|OBJECT_BUILDER|KEYBIND_BUILDER|"net/kyori/adventure/text/ComponentBuilder")=>{
                 let mut message=self.message(this)?;
                 let style=message.appearance();
                 if args.is_empty(){self.style_value(style,false)?}else{
@@ -294,12 +310,28 @@ impl Execution<'_> {
                 let message=self.message(this)?;
                 self.traverse_components(message,m.name,args)?
             }
-            (_,"clickEvent"|"hoverEvent"|"color"|"insertion"|"font") if args.is_empty()&&matches!(m.class,COMPONENT|TEXT|TRANSLATION|BUILDER|TRANSLATION_BUILDER|STYLE|STYLE_BUILDER|GETTER)=>{
+            (SHADOW,"shadowColor")=>{
+                let color=match args{
+                    [Value::Int(packed)]=>*packed,
+                    [r,g,b,a]=>super::color::decode("fromARGB",&[*a,*r,*g,*b])?,
+                    [value]=>self.shadow_argb(*value)?,
+                    _=>return Ok(None),
+                };
+                self.boxed(SHADOW,Value::Int(color))?
+            }
+            (SHADOW|"net/kyori/adventure/util/ARGBLike"|"net/kyori/adventure/util/RGBLike","value"|"alpha"|"red"|"green"|"blue")
+                if self.vm.heap.class(this).ok()==Some(SHADOW)=>{
+                let packed=self.field(this,"value").int()?;
+                let [a,r,g,b]=packed.to_be_bytes();
+                Value::Int(match m.name{"red"=>r.into(),"green"=>g.into(),"blue"=>b.into(),"alpha"=>a.into(),_=>packed})
+            }
+            (_,"clickEvent"|"hoverEvent"|"color"|"shadowColor"|"insertion"|"font") if args.is_empty()&&matches!(m.class,COMPONENT|TEXT|TRANSLATION|BUILDER|TRANSLATION_BUILDER|STYLE|STYLE_BUILDER|GETTER)=>{
                 let message=self.message(this)?;
                 let mut parts=message.parts();
                 let Some((_,style))=parts.next() else{return Ok(Some(Null));};
                 if parts.next().is_some(){return Ok(Some(Null));}
                 match m.name{
+                    "shadowColor"=>if let Some(color)=style.shadow_color{self.boxed(SHADOW,Value::Int(color))?}else{Null},
                     "insertion"=>if let Some(value)=&style.insertion{self.string(value)?}else{Null},
                     "font"=>if let Some(value)=&style.font{self.key(value)?}else{Null},
                     "clickEvent"=>if let Some((action,input))=&style.click{
@@ -597,7 +629,49 @@ impl Execution<'_> {
                 let message = self.message(first()?)?;
                 self.allocate(HOVER, Data::Rich(Box::new(message)))?
             }
-            (COMPONENT,"translatable") if args.is_empty()=>self.translation_builder()?,
+            (OBJECT_CONTENTS,"sprite")=>{
+                let (atlas,sprite)=match args{
+                    [sprite]=>("minecraft:blocks".to_owned(),self.text(*sprite)?.to_owned()),
+                    [atlas,sprite]=>(self.text(*atlas)?.to_owned(),self.text(*sprite)?.to_owned()),
+                    _=>return Ok(None),
+                };
+                let message=Message::content(Content::Sprite{atlas,sprite});
+                self.allocate(SPRITE,Data::Rich(Box::new(message)))?
+            }
+            (SPRITE,"atlas"|"sprite")=>{
+                let message=self.message(this)?;
+                let Some(Content::Sprite{atlas,sprite})=message.root_content() else{return Err(Fault::invalid("expected sprite"));};
+                self.key_class(if m.name=="atlas"{atlas}else{sprite},super::keys::ADVENTURE_KEY)?
+            }
+            (OBJECT_BUILDER|OBJECT,"contents")=>{
+                if args.is_empty(){self.field(this,"contents")}else{
+                    let value=first()?;
+                    let content=self.message(value)?.root_content().cloned().ok_or_else(||Fault::invalid("invalid object contents"))?;
+                    let message=self.message(this)?.with_root(content);
+                    let result=self.build_component(this,message)?;
+                    self.put(result,"contents",value)?;
+                    result
+                }
+            }
+            (KEYBIND_BUILDER,"keybind")=>{
+                let key=Content::Keybind(self.text(first()?)?.to_owned());
+                let message=self.message(this)?.with_root(key);
+                self.build_component(this,message)?
+            }
+            (COMPONENT,"text"|"translatable"|"keybind"|"object") if args.is_empty()||m.descriptor.starts_with("(Ljava/util/function/Consumer;")=>{
+                let builder=match m.name{
+                    "translatable"=>self.translation_builder()?,
+                    name=>{
+                        let ty=match name{"object"=>OBJECT_BUILDER,"keybind"=>KEYBIND_BUILDER,_=>BUILDER};
+                        self.allocate(ty,Data::Rich(Box::new(Message::style_only(Style::default()))))?
+                    }
+                };
+                if args.is_empty(){builder}else{
+                    self.virtual_call(first()?,"accept","(Ljava/lang/Object;)V",&[builder])?;
+                    let message=self.message(builder)?;
+                    self.component(message)?
+                }
+            }
             (ARGUMENT,_)| (TRANSLATION|TRANSLATION_BUILDER,"key"|"fallback"|"arguments"|"args"|"toBuilder")=>return self.translation_api(m,this,args),
             (COMPONENT, "keybind" | "selector" | "score" | "translatable") if !args.is_empty() => {
                 let key = self.text(first()?)?.to_owned();
@@ -634,25 +708,27 @@ impl Execution<'_> {
                 self.component(message)?
             }
             (COMPONENT, "text" | "empty" | "newline" | "space") => {
-                if m.name == "text" && args.is_empty() {
-                    self.allocate(BUILDER, Data::Rich(Box::default()))?
-                } else {
-                    let text = match m.name {
-                        "text" => self.describe(first()?, m.arguments().next().unwrap_or_default())?,
-                        "newline" => "\n".into(),
-                        "space" => " ".into(),
-                        _ => String::new(),
-                    };
-                    let mut message = Message::literal(&text);
-                    for &style in args.iter().skip(1) {
-                        if style != Null { self.styled(&mut message, style)?; }
-                    }
-                    self.component(message)?
+                let text = match m.name {
+                    "text" => self.describe(first()?, m.arguments().next().unwrap_or_default())?,
+                    "newline" => "\n".into(),
+                    "space" => " ".into(),
+                    _ => String::new(),
+                };
+                let mut message = Message::literal(&text);
+                for &style in args.iter().skip(1) {
+                    if style != Null { self.styled(&mut message, style)?; }
                 }
-            }
-            (_, "build") if matches!(self.vm.heap.class(this)?,BUILDER|TRANSLATION_BUILDER) => {
-                let message = self.message(this)?;
                 self.component(message)?
+            }
+            (_, "build") if matches!(self.vm.heap.class(this)?,BUILDER|TRANSLATION_BUILDER|OBJECT_BUILDER|KEYBIND_BUILDER) => {
+                let message = self.message(this)?;
+                let value=self.component(message)?;
+                if self.vm.heap.class(this)?==OBJECT_BUILDER{
+                    let contents=self.field(this,"contents");
+                    if contents==Null{return Err(Fault::new("java/lang/IllegalStateException","missing object contents"));}
+                    self.put(value,"contents",contents)?;
+                }
+                value
             }
             (_, "asComponent") => this,
             (_, "append" | "appendNewline" | "appendSpace") if this != Null => {
@@ -689,13 +765,20 @@ impl Execution<'_> {
                 self.build_component(this,message)?
             }
             (_, "content") if args.is_empty() => self.string(self.text(this)?.to_owned())?,
-            (_, "content") => self.build_component(this, Message::literal(self.text(first()?)?))?,
-            (_, "color" | "colorIfAbsent" | "decorate" | "decoration" | "decorationIfAbsent" | "hasDecoration" | "clickEvent" | "hoverEvent" | "insertion" | "font")
+            (_, "content") => {
+                let message=self.message(this)?.with_text_root(self.text(first()?)?);
+                self.build_component(this,message)?
+            }
+            (_, "color" | "shadowColor" | "colorIfAbsent" | "decorate" | "decoration" | "decorationIfAbsent" | "hasDecoration" | "clickEvent" | "hoverEvent" | "insertion" | "font")
                 if this != Null && !args.is_empty() =>
             {
                 let mut message = self.message(this)?;
                 let item = first()?;
                 match m.name {
+                    "shadowColor"=>{
+                        let color=if item==Null{None}else{Some(self.shadow_argb(item)?)};
+                        message.style(|style|style.shadow_color=color);
+                    }
                     "insertion"|"font"=>{
                         let value=if item==Null{None}else{Some(self.text(item)?.to_owned())};
                         message.style(|style|if m.name=="font"{style.font=value.clone()}else{style.insertion=value.clone()});
@@ -735,4 +818,43 @@ impl Execution<'_> {
         };
         Ok(Some(result))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn shadow_color_survives_component_storage_and_clearing() -> Result<()> {
+    let mut plugins = crate::vm::test_plugins();
+    let mut vm = Execution::new(&mut plugins, None, 0);
+    let shadow = vm.adventure(
+        Member::new(SHADOW, "shadowColor", "(IIII)Lnet/kyori/adventure/text/format/ShadowColor;"),
+        Value::Null, &[1, 2, 3, 128].map(Value::Int),
+    )?.unwrap();
+    let component = vm.component(Message::literal("test"))?;
+    let descriptor = "(Lnet/kyori/adventure/util/ARGBLike;)Lnet/kyori/adventure/text/Component;";
+    let setter = Member::new(COMPONENT, "shadowColor", descriptor);
+    let colored = vm.adventure(setter, component, &[shadow])?.unwrap();
+    let tag = crate::message_tag(&vm.message(colored)?);
+    let message = Message::from_tag(&tag);
+    assert_eq!(message.appearance().shadow_color, Some(i32::from_be_bytes([128, 1, 2, 3])));
+    let plain = vm.adventure(setter, colored, &[Value::Null])?.unwrap();
+    assert_eq!(vm.message(plain)?.appearance().shadow_color, None);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn object_builders_keep_sprites_before_their_children() -> Result<()> {
+    let mut plugins = crate::vm::test_plugins();
+    let mut vm = Execution::new(&mut plugins, None, 0);
+    let builder = vm.adventure(Member::new(COMPONENT,"object","()Lnet/kyori/adventure/text/ObjectComponent$Builder;"),Value::Null,&[])?.unwrap();
+    let sprite = vm.string("minecraft:item/diamond")?;
+    let contents = vm.adventure(Member::new(OBJECT_CONTENTS,"sprite","(Lnet/kyori/adventure/key/Key;)Lnet/kyori/adventure/text/object/SpriteObjectContents;"),Value::Null,&[sprite])?.unwrap();
+    let child = vm.component(Message::literal("Diamond"))?;
+    vm.adventure(Member::new(OBJECT_BUILDER,"append","(Lnet/kyori/adventure/text/Component;)Lnet/kyori/adventure/text/ComponentBuilder;"),builder,&[child])?.unwrap();
+    vm.adventure(Member::new(OBJECT_BUILDER,"contents","(Lnet/kyori/adventure/text/object/ObjectContents;)Lnet/kyori/adventure/text/ObjectComponent$Builder;"),builder,&[contents])?.unwrap();
+    let object = vm.adventure(Member::new(OBJECT_BUILDER,"build","()Lnet/kyori/adventure/text/BuildableComponent;"),builder,&[])?.unwrap();
+    let message = vm.message(object)?;
+    assert!(matches!(message.root_content(),Some(Content::Sprite{atlas,sprite}) if atlas=="minecraft:blocks" && sprite=="minecraft:item/diamond"));
+    assert_eq!(message.parts().last().unwrap().0, "Diamond");
+    Ok(())
 }

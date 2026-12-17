@@ -40,6 +40,7 @@ impl Hover{
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct Style {
     pub color: Option<String>,
+    pub shadow_color: Option<i32>,
     pub click: Option<(String, String)>,
     pub(crate) hover: Option<Hover>,
     content: Option<Arc<Content>>,
@@ -108,6 +109,7 @@ impl Style {
         if self.color.is_none() && self.gradient.is_none() { self.color.clone_from(&parent.color); self.gradient=parent.gradient; }
         if self.click.is_none() { self.click.clone_from(&parent.click); }
         if self.hover.is_none() { self.hover.clone_from(&parent.hover); }
+        if self.shadow_color.is_none(){self.shadow_color=parent.shadow_color;}
         if self.insertion.is_none(){self.insertion.clone_from(&parent.insertion);}
         if self.font.is_none(){self.font.clone_from(&parent.font);}
     }
@@ -173,6 +175,7 @@ impl Message {
                 Tag::List(parts)=>for part in parts {visit(message,part,parent,depth+1);},
                 Tag::Compound(fields)=>{
                     let mut style=parent.clone();
+                    if let Some(v)=fields.int("shadow_color"){style.shadow_color=Some(v);}
                     if let Some(v)=fields.string("insertion"){style.insertion=Some(v.into());}
                     if let Some(v)=fields.string("font"){style.font=Some(v.into());}
                     if let Some(color)=fields.string("color"){style.color=color_name(color).map(str::to_owned);}
@@ -266,7 +269,7 @@ impl Message {
         }
         let start = self.plain.len();
         self.plain.push_str(text);
-        if let Some((range, prev)) = self.parts.last_mut() && style.content.is_none() && prev == style {
+        if let Some((range, prev)) = self.parts.last_mut() && range.start != range.end && style.content.is_none() && prev == style {
             range.end = self.plain.len();
         } else {
             self.parts.push((start..self.plain.len(), style.clone()));
@@ -409,6 +412,7 @@ pub fn message_tag(text: &Message) -> Tag {
                 _ => part,
             };
         }
+        if let Some(value)=style.shadow_color{part=part.with("shadow_color",Tag::Int(value));}
         if let Some(value)=&style.insertion{part=part.with("insertion",Tag::String(value.clone()));}
         if let Some(font)=&style.font{part=part.with("font",Tag::String(font.clone()));}
         match &style.hover{

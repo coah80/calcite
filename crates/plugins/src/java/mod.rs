@@ -23,7 +23,7 @@ pub(crate) mod object_stream;
 mod base64;
 mod uri;
 mod network;
-pub(crate) use network::Network;
+pub(crate) use network::{Network, datagram};
 mod concurrent;
 pub(crate) use concurrent::ENTITY_COUNTER;
 mod scoped;
@@ -64,6 +64,7 @@ mod regex;
 mod system_info;
 mod xml;
 mod yaml;
+mod configurate;
 pub(crate) use yaml::parse_yaml;
 
 pub(crate) use regex::Patterns;
@@ -86,7 +87,7 @@ pub(crate) fn native_class(class: &str) -> bool {
     if class.strip_prefix("java/util/function/").and_then(functions::abstract_method).is_some(){return true;}
     if system_info::native(class)||xml::native(class)||object_stream::native(class)||concurrent::builder(class)||matches!(class,unicode_blocks::CLASS|number_format::COMPACT|"java/text/NumberFormat$Style"|"java/text/NumberFormat"|"java/text/DecimalFormat"|"java/text/DecimalFormatSymbols"){return true;}
     if class==io::matcher::MATCHER||class==loaders::URL_PATH||locks::native(class)||matches!(class,random::SPLIT|random::RANDOM|"java/util/Random"|"java/util/random/RandomGenerator"|"java/util/zip/InflaterInputStream"|io::zlib::INFLATER|io::zlib::DEFLATER|"java/util/zip/GZIPInputStream"|io::compression::GZIP|io::compression::DEFLATE)||netty::native(class)||collections::fastutil(class).is_some()||sql::native(class)||class=="java/lang/annotation/Annotation"||annotations::native(class)||class==strings::TOKENIZER||vectors::native(class)||maven::native(class)||class==maven::version::COMPARABLE||binary::element(class).is_some(){return true;}
-    matches!(class,locale::LOCALE|locale::BUILDER)||bundles::native(class)||geometry::native(class)||yaml::native(class)||matches!(class,image_io::IO|image_io::IMAGE| STRING | "java/lang/Object" | "java/lang/StringBuilder" | "java/lang/CharSequence"
+    matches!(class,locale::LOCALE|locale::BUILDER)||bundles::native(class)||geometry::native(class)||yaml::native(class)||configurate::native(class)||matches!(class,image_io::IO|image_io::IMAGE| STRING | "java/lang/Object" | "java/lang/StringBuilder" | "java/lang/CharSequence"
         | "java/lang/Class" | "java/lang/ClassValue" | "java/lang/ClassLoader" | "java/lang/Thread" | "java/lang/ThreadLocal" | concurrent::FAST_LOCAL | scoped::KEY | scoped::CARRIER
         | "java/lang/System" | "java/lang/Runtime" | "java/lang/Enum" | "java/lang/Throwable"
         | "java/lang/Boolean" | "java/lang/Character" | "java/lang/Void" | "java/lang/Record"
@@ -97,7 +98,7 @@ pub(crate) fn native_class(class: &str) -> bool {
         | "java/util/ArrayList" | "java/util/HashMap" | "java/util/HashSet" | "java/util/Optional"
         | "java/util/concurrent/ConcurrentHashMap" | "java/util/concurrent/CompletableFuture"
         | "java/util/stream/ReferencePipeline" | "java/util/stream/Stream" | "java/util/regex/Pattern" | "java/util/regex/Matcher"
-        | network::socket::SOCKET | network::socket::FACTORY | network::socket::CONTEXT
+        | datagram::SOCKET | datagram::PACKET | network::socket::SOCKET | network::socket::FACTORY | network::socket::CONTEXT
         | network::cookies::MANAGER | network::cookies::STORE | network::cookies::POLICY | "java/net/CookieHandler"
         | "java/time/Instant" | "java/time/Clock" | "java/time/InstantSource" | "java/time/Duration" | "java/net/URI" | "java/net/URL" | "java/net/http/HttpClient"
         | lang3::STRING_UTILS | lang3::OBJECT_UTILS | strings::WORDS_LANG | strings::WORDS_TEXT | strings::WORDS_LEGACY | "com/mojang/logging/LogUtils" | "io/netty/util/internal/logging/InternalLoggerFactory" | "io/netty/util/internal/logging/InternalLogger" | "org/slf4j/LoggerFactory" | "org/slf4j/Logger" | "org/apache/logging/log4j/LogManager"
@@ -224,8 +225,9 @@ impl Execution<'_> {
             Value::Ref(index) => {
                 let object = self.vm.heap.object(value)?;
                 if crate::api::nbt::tag_class(&object.class){return self.tag_text(value);}
+                if let Some(buffer)=object.get("stringBuffer"){return Ok(self.text(buffer)?.to_owned());}
                 if matches!(object.data,Data::Bytes(_)) &&
-                    (self.is_instance(value,"java/io/StringWriter")?||self.is_instance(value,"java/io/CharArrayWriter")?||self.is_instance(value,"java/io/ByteArrayOutputStream")?){
+                    (self.is_instance(value,"java/io/CharArrayWriter")?||self.is_instance(value,"java/io/ByteArrayOutputStream")?){
                     return Ok(String::from_utf8_lossy(self.bytes(value)?).into_owned());
                 }
                 let object=self.vm.heap.object(value)?;
@@ -297,6 +299,8 @@ impl Execution<'_> {
                 (Data::Text(a), Data::Text(b)) if matches!(&*left.class,"java/lang/reflect/Field"|"java/lang/reflect/Method"|"java/lang/reflect/Constructor") => {
                     a==b && left.get("class")==right.get("class") && left.get("name").and_then(|v|self.text(v).ok())==right.get("name").and_then(|v|self.text(v).ok())
                 }
+                (Data::Text(a),Data::Text(b)) if left.class.as_ref()==types::VARIABLE=>
+                    a==b&&left.get("declaration")==right.get("declaration"),
                 (Data::Text(a),Data::Text(b)) if left.class.as_ref()==maven::version::COMPARABLE=>maven::version::compare_versions(a,b).is_eq(),
                 (Data::Text(a), Data::Text(b)) => a == b,
                 (Data::Rich(a), Data::Rich(b)) => a == b,
@@ -335,6 +339,7 @@ impl Execution<'_> {
     }
 
     pub fn library_field(&mut self, field: Member<'_>) -> Result<Option<Value>> {
+        if field.class==configurate::STYLE && matches!(field.name,"BLOCK"|"FLOW"){return self.named(field.class,field.name).map(Some);}
         if field.class==maven::RESOLVER&&field.name=="MAVEN_CENTRAL_DEFAULT_MIRROR"{return self.string(maven::CENTRAL).map(Some);}
         if netty::native(field.class)&&let Some(value)=self.buffer_field(field)?{return Ok(Some(value));}
         let value = match (field.class, field.name) {
@@ -467,6 +472,7 @@ impl Execution<'_> {
         if matches!(m.class,image_io::IO|image_io::IMAGE|"java/awt/Image"|"java/awt/image/RenderedImage"){
             return self.image_io(m,this,args);
         }
+        if configurate::native(m.class){return self.configurate(m,this,args);}
         if yaml::native(m.class){return self.yaml_api(m,this,args);}
         if matches!(m.name,"get"|"apply")&&guava::native_supplier(self.vm.heap.class(this).ok(),m){
             return self.supplier_get(this,args).map(Some);
@@ -686,6 +692,7 @@ impl Execution<'_> {
                 | "java/lang/Package", _) => return self.loaders(m, this, args),
             ("java/security/ProtectionDomain", "getCodeSource") => self.field(this,"code"),
             ("java/security/CodeSource", "getLocation") => self.field(this,"location"),
+            (datagram::SOCKET|datagram::PACKET,_)=>return self.java_datagram(m,this,args),
             (network::socket::SOCKET|network::socket::FACTORY|network::socket::CONTEXT,_)=>return self.socket_api(m,this,args),
             (network::cookies::MANAGER|network::cookies::STORE,_)=>return self.cookies(m,this,args),
             ("java/net/ProxySelector","getDefault"|"<init>")=>Null,

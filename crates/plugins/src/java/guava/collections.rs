@@ -375,6 +375,10 @@ impl Execution<'_> {
                 self.put(inverse,"immutable",self.field(this,"immutable"))?;
                 inverse
             }
+            "newIdentityHashSet"=>{
+                let map=self.allocate("java/util/IdentityHashMap",Data::Map(Vec::new()))?;
+                self.invoke(Member::new("java/util/Collections","newSetFromMap","(Ljava/util/Map;)Ljava/util/Set;"),None,&[map],false)?
+            }
             "newArrayList" | "newLinkedList" | "newCopyOnWriteArrayList" | "newArrayListWithCapacity"
             | "newArrayListWithExpectedSize" | "newHashSet" | "newHashSetWithExpectedSize" | "newLinkedHashSet"
             | "newTreeSet" | "newConcurrentHashSet" | "newHashMap" | "newIdentityHashMap" | "newLinkedHashMap"

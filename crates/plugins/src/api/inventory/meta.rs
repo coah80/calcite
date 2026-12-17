@@ -161,7 +161,7 @@ impl Execution<'_>{
         if legacy{self.string(message.serialize_legacy('§',true,true))}else{self.component(message)}
     }
 
-    pub(super) fn item_meta(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+    pub(in crate::api) fn item_meta(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::{Int,Null};
         let first=||arg(args,0);
         let mut data=self.item_data(this)?.components()?;

@@ -55,6 +55,13 @@ impl Sightlines {
         self.entities.get(&id).map_or(&[], |tracked| &tracked.seen_by)
     }
 
+    pub(super) fn reset_viewers(&mut self, id: i32) -> Vec<ConnectionId> {
+        let Some(tracked) = self.entities.get_mut(&id) else { return Vec::new() };
+        let viewers = std::mem::take(&mut tracked.seen_by);
+        self.unsee(id, &viewers);
+        viewers
+    }
+
     pub fn untrack(&mut self, id: i32) -> Vec<ConnectionId> {
         let viewers = self.entities.remove(&id).map(|tracked| tracked.seen_by).unwrap_or_default();
         self.unsee(id, &viewers);

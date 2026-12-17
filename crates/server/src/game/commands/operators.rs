@@ -24,17 +24,29 @@ fn suggest_operators(game: &Game, _: &Ctx, builder: Builder) -> Suggestions<Mess
     matching(game.shared.players.op_names(), builder)
 }
 
+impl Game {
+    pub(in crate::game) fn change_operator(&mut self, profile: &crate::messages::Profile, enabled: bool) -> bool {
+        if self.shared.players.is_op(profile.id) == enabled {
+            return false;
+        }
+        if enabled {
+            self.shared.players.op(profile, self.shared.properties.op_permission_level);
+        } else if !self.shared.players.deop(profile.id) {
+            return false;
+        }
+        if let Some(id) = self.player_by_uuid(profile.id) {
+            self.send_player_permission_level(id);
+        }
+        true
+    }
+}
+
 fn op(game: &mut Game, context: &Ctx) -> Result<i32, CommandError> {
     let targets = game.resolve_profiles(profiles(context, "targets"), &context.source)?;
-    let level = game.shared.properties.op_permission_level;
     let mut count = 0;
     for target in targets {
-        if game.shared.players.is_op(target.id) {
+        if !game.change_operator(&target, true) {
             continue;
-        }
-        game.shared.players.op(&target, level);
-        if let Some(id) = game.player_by_uuid(target.id) {
-            game.send_player_permission_level(id);
         }
         count += 1;
         game.send_success(
@@ -53,13 +65,8 @@ fn deop(game: &mut Game, context: &Ctx) -> Result<i32, CommandError> {
     let targets = game.resolve_profiles(profiles(context, "targets"), &context.source)?;
     let mut count = 0;
     for target in targets {
-        if !game.shared.players.is_op(target.id) {
+        if !game.change_operator(&target, false) {
             continue;
-        }
-        if game.shared.players.deop(target.id)
-            && let Some(id) = game.player_by_uuid(target.id)
-        {
-            game.send_player_permission_level(id);
         }
         count += 1;
         game.send_success(

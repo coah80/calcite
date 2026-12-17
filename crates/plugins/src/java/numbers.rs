@@ -238,9 +238,10 @@ impl Execution<'_> {
             "floatToIntBits" | "floatToRawIntBits" => Int(first()?.float()?.to_bits() as i32),
             "longBitsToDouble" => Double(f64::from_bits(first()?.long()? as u64)),
             "intBitsToFloat" => Float(f32::from_bits(first()?.int()? as u32)),
-            "isNaN" => first()?.number()?.is_nan().into(),
-            "isFinite" => first()?.number()?.is_finite().into(),
-            "isInfinite" => first()?.number()?.is_infinite().into(),
+            "isNaN"|"isFinite"|"isInfinite"=>{
+                let number=if this==Null{first()?}else{unboxed}.number()?;
+                match m.name{"isNaN"=>number.is_nan(),"isFinite"=>number.is_finite(),_=>number.is_infinite()}.into()
+            }
             "forDigit" => {
                 let radix=second()?.int()? as u32;
                 let n=first()?.int()? as u32;

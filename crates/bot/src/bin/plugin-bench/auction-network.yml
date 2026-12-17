@@ -1,0 +1,3 @@
+NexusCore: ['https://synkdev.cc', 'GET https://raw.githubusercontent.com/Nexus-Development-Studio/NexusTranslations/refs/heads/main/en/NexusCore/lang.json']
+NexusAuctionHouse: ['https://synkdev.cc', 'GET https://raw.githubusercontent.com/Nexus-Development-Studio/NexusTranslations/refs/heads/main/en/NexusAuctionHouse/lang.json']
+

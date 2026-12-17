@@ -77,6 +77,19 @@ impl Execution<'_>{
         let result=match (m.class,m.name){
             (AWT,"<init>")=>{
                 let packed=match args{
+                    [Value::Float(_),..] if matches!(args.len(),3|4)=>{
+                        let mut rgba=[1.0f32;4];
+                        for (channel,arg) in rgba.iter_mut().zip(args){
+                            *channel=arg.float()?;
+                            if !(0.0..=1.0).contains(channel){
+                                return Err(Fault::new("java/lang/IllegalArgumentException","color component out of range"));
+                            }
+                        }
+                        let components=self.allocate("[F",Data::Values(rgba.map(Value::Float).to_vec()))?;
+                        self.put(this,"components",components)?;
+                        let [r,g,b,a]=rgba.map(|n|(n*255.0+0.5) as u8);
+                        i32::from_be_bytes([a,r,g,b])
+                    }
                     [value]=>value.int()?|!0xffffff,
                     [value,alpha]=>value.int()?|if alpha.truth(){0}else{!0xffffff},
                     [r,g,b,a]=>decode("fromARGB",&[*a,*r,*g,*b])?,
@@ -90,6 +103,21 @@ impl Execution<'_>{
                 self.boxed(AWT,Value::Int(value|!0xffffff))?
             }
             (AWT,"getRGB")=>self.field(this,"value"),
+            (AWT,"getRGBColorComponents"|"getRGBComponents"|"getColorComponents"|"getComponents") if args.len()==1=>{
+                let count=if m.name.contains("Color"){3}else{4};
+                let original=self.field(this,"components");
+                let values=if original==Value::Null{
+                    let [a,r,g,b]=self.field(this,"value").int()?.to_be_bytes();
+                    [r,g,b,a].map(|v|Value::Float(f32::from(v)/255.0))[..count].to_vec()
+                }else{self.vm.heap.values(original)?[..count].to_vec()};
+                let out=first()?;
+                if out==Value::Null{self.allocate("[F",Data::Values(values))?}else{
+                    self.vm.heap.values_mut(out)?.get_mut(..count)
+                        .ok_or_else(||Fault::new("java/lang/ArrayIndexOutOfBoundsException","color components"))?
+                        .copy_from_slice(&values);
+                    out
+                }
+            }
             (DYE,"getColor"|"getFireworkColor")=>self.color(self.dye_rgb(this,m.name=="getFireworkColor")?|!0xffffff)?,
             (DYE,"getByColor"|"getByFireworkColor")=>{
                 let rgb=self.field(first()?,"value").int()?&0xffffff;

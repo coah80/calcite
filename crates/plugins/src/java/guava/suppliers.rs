@@ -9,6 +9,10 @@ const SYNC:&str="com/google/common/base/Suppliers$ThreadSafeSupplier";
 const COMPOSE:&str="com/google/common/base/Suppliers$SupplierComposition";
 const FUNCTION:&str="com/google/common/base/Suppliers$SupplierFunctionImpl";
 
+pub(super) fn native(class:&str)->bool{
+    matches!(class,MEMO|EXPIRING|INSTANCE|SYNC|COMPOSE|FUNCTION)
+}
+
 pub(super) fn assignable(class:&str,target:&str)->bool{
     matches!((class,target),
         (MEMO|EXPIRING|INSTANCE|SYNC|COMPOSE,"com/google/common/base/Supplier"|"java/util/function/Supplier")|

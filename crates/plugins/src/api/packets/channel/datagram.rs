@@ -1,6 +1,6 @@
 use std::io::ErrorKind;
 use std::net::{SocketAddr,UdpSocket};
-use socket2::{Domain,Protocol,SockRef,Socket,Type};
+use socket2::SockRef;
 
 use super::{Channel,Data,Execution,Fault,Member,Result,Value,arg,closed,CHANNEL,PIPELINE};
 use crate::{Plugins,Server};
@@ -25,37 +25,8 @@ pub(super) fn assignable(class:&str,target:&str)->bool{
         (ENVELOPE|DEFAULT_ENVELOPE|PACKET|HOLDER,COUNTED))
 }
 
-pub(super) const OPTIONS:&[&str]=&[
-    "SO_BROADCAST","SO_REUSEADDR","SO_RCVBUF","SO_SNDBUF",
-    #[cfg(any(target_os="linux",target_os="macos",target_os="freebsd"))]
-    "SO_REUSEPORT",
-];
-
-pub(super) fn apply_option(socket:&Socket,name:&str,value:Value)->std::io::Result<()>{
-    let size=||match value{
-        Value::Int(n) if n>0=>Ok(n as usize),
-        _=>Err(std::io::Error::new(ErrorKind::InvalidInput,"invalid socket buffer size"))
-    };
-    match name{
-        "SO_BROADCAST"=>socket.set_broadcast(value.truth()),
-        "SO_REUSEADDR"=>socket.set_reuse_address(value.truth()),
-        #[cfg(any(target_os="linux",target_os="macos",target_os="freebsd"))]
-        "SO_REUSEPORT"=>socket.set_reuse_port(value.truth()),
-        "SO_RCVBUF"=>socket.set_recv_buffer_size(size()?),
-        "SO_SNDBUF"=>socket.set_send_buffer_size(size()?),
-        _=>Err(std::io::Error::new(ErrorKind::Unsupported,"unsupported socket option"))
-    }
-}
-
-fn bind_socket<'a>(address:SocketAddr,options:impl Iterator<Item=(&'a str,Value)>)->std::io::Result<UdpSocket>{
-    let socket=Socket::new(Domain::for_address(address),Type::DGRAM,Some(Protocol::UDP))?;
-    for (name,value) in options{
-        if value!=Value::Null{apply_option(&socket,name,value)?;}
-    }
-    socket.set_nonblocking(true)?;
-    socket.bind(&address.into())?;
-    Ok(socket.into())
-}
+pub(super) use crate::java::datagram::{OPTIONS, apply_option};
+use crate::java::datagram::bind_socket;
 
 pub(super) struct Transport{
     pub(super) owner:usize,
@@ -197,7 +168,7 @@ impl Execution<'_>{
         self.put(this,"recipient",recipient)
     }
 
-    pub(super) fn inet_address(&self,address:Value)->Result<SocketAddr>{
+    pub(crate) fn inet_address(&self,address:Value)->Result<SocketAddr>{
         let host=self.field(address,"host");
         if host==Value::Null{return Err(Fault::new("java/nio/channels/UnresolvedAddressException","unresolved socket address"));}
         let ip=self.text(self.field(host,"ip"))?.parse().map_err(|_|Fault::invalid("invalid socket address"))?;

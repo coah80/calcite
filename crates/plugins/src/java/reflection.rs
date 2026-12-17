@@ -194,6 +194,7 @@ impl Execution<'_> {
                     "java/lang/annotation/Annotation"|"java/lang/CharSequence"|"java/lang/Iterable"|"java/lang/Comparable"|"java/lang/AutoCloseable"|"java/lang/Cloneable"|
                     "java/lang/Runnable"|"java/lang/reflect/Type"|"java/lang/reflect/Member"|"java/lang/reflect/GenericDeclaration"|
                     "java/lang/reflect/AnnotatedElement"|"java/io/Serializable"|"java/io/Closeable"|"java/util/List"|"java/util/Map"|
+                    "java/util/SequencedCollection"|"java/util/SequencedSet"|"java/util/SequencedMap"|"java/util/Deque"|"java/util/Queue"|
                     "java/util/Map$Entry"|"java/util/Set"|"java/util/Iterator"|"java/util/Collection"|"java/util/Comparator"|
                     "org/bukkit/event/Listener"|"org/bukkit/entity/Entity"|"org/bukkit/entity/Player"|"org/bukkit/Server"|"org/bukkit/plugin/Plugin"|
                     "org/bukkit/World"|"org/bukkit/command/CommandSender"|"org/bukkit/permissions/Permissible"){0x601}

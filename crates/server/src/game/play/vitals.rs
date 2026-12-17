@@ -190,6 +190,10 @@ impl Vitals {
 
     pub fn resend_after_dimension_change(&mut self) {
         self.last_sent_experience = RESEND;
+        self.resend_health();
+    }
+
+    pub(super) fn resend_health(&mut self) {
         self.last_sent_health = RESEND as f32;
         self.last_sent_food = RESEND;
     }

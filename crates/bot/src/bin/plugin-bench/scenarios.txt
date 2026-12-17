@@ -2654,3 +2654,214 @@ join Sam
 raknet 2259 1
 quit Sam
 raknet 2259 0
+
+[typing worldedit luckperms essentialsx-dev]
+configure Essentials update-check: false
+join Sam
+console op Sam
+expect Sam Made Sam a server operator
+Sam suggest //s
+expect Sam /set
+Sam suggest //se
+expect Sam /setbiome
+Sam suggest //set
+expect Sam suggestions /setbiome
+Sam suggest //set\s
+expect Sam #clipboard
+expect Sam stone
+Sam suggest //set s
+expect Sam suggestions stone
+Sam suggest //set st
+expect Sam suggestions stone
+Sam suggest //set sto
+expect Sam stone_pressure_plate
+Sam suggest //set ston
+expect Sam stone_bricks
+Sam suggest //set stone
+expect Sam suggestions
+Sam suggest /we\s
+expect Sam suggestions version
+Sam suggest /lp\s
+expect Sam suggestions user group
+Sam suggest /lp user Sam permission set\s
+expect Sam worldedit
+Sam suggest /bal\s
+expect Sam suggestions Sam
+quit Sam
+
+[status-paper advancedserverlist]
+setting advancedserverlist.jar AdvancedServerList/config.yml checkUpdates: false
+seed AdvancedServerList/profiles/default.yml profiles: []
+seed AdvancedServerList/profiles/default.yml motd: ["Rust test", "Line 2"]
+seed AdvancedServerList/profiles/default.yml playerCount: {hover: ["Sample user"], maxPlayers: {enabled: true, amount: 42}, onlinePlayers: {enabled: true, amount: 7}, text: "Custom protocol"}
+status
+expect status "description":"Rust test\nLine 2"
+expect status "max":42,"online":7
+expect status "name":"Sample user"
+expect status "name":"Custom protocol","protocol":-1
+join Sam
+status localhost 761
+expect status "max":42,"online":7
+expect status "name":"Sample user"
+expect status "protocol":-1
+quit Sam
+
+[voice simple-voice-chat]
+seed voicechat/voicechat-server.properties port=0
+seed voicechat/voicechat-server.properties bind_address=127.0.0.1
+join Sam
+wait 1000
+Sam voice
+expect Sam voice authenticated and connection checked
+quit Sam
+wait 500
+join Sam
+Sam voice
+expect Sam voice authenticated and connection checked
+quit Sam
+wait 500
+
+[cow-capture clickmobs]
+join Sam
+console op Sam
+expect Sam Made Sam a server operator
+console tp Sam 10 -60 8
+console summon minecraft:cow 10 -60 10 {NoAI:1b,Tags:["snapshot"]}
+expect Sam entity added minecraft:cow
+Sam sneak
+Sam interact minecraft:cow
+expect Sam entity removed minecraft:cow
+expect Sam inventory 36 minecraft:player_head x1
+expect Sam clickmobs:nbt
+Sam stand
+Sam place 10 -61 10
+expect Sam entity added minecraft:cow
+expect Sam inventory 36 empty
+console data get entity @e[type=cow,limit=1] Tags
+expect console Cow has the following entity data: ["snapshot"]
+quit Sam
+
+[villager-capture clickvillagers]
+join Sam
+console op Sam
+expect Sam Made Sam a server operator
+console tp Sam 10 -60 8
+console summon minecraft:villager 10 -60 10 {NoAI:1b,Tags:["snapshot"]}
+expect Sam entity added minecraft:villager
+Sam sneak
+Sam interact minecraft:villager
+expect Sam entity removed minecraft:villager
+expect Sam inventory 36 minecraft:player_head x1
+expect Sam clickvillagers:nbt
+Sam stand
+Sam place 10 -61 10
+expect Sam entity added minecraft:villager
+expect Sam inventory 36 empty
+console data get entity @e[type=villager,limit=1] Tags
+expect console Villager has the following entity data: ["snapshot"]
+quit Sam
+
+[voice-paper plasmo-voice]
+seed PlasmoVoice/config.toml check_for_updates = false
+seed PlasmoVoice/config.toml use_crowdin_translations = false
+join Sam
+wait 400
+Sam plasmo
+expect Sam Plasmo Voice UDP keepalive
+expect Sam Plasmo Voice packet 3
+quit Sam
+wait 500
+join Sam
+wait 400
+Sam plasmo
+expect Sam Plasmo Voice UDP keepalive
+expect Sam Plasmo Voice packet 3
+quit Sam
+wait 500
+
+[skin-profile skinsrestorer]
+seed SkinsRestorer/skins/example.customskin {"skinName":"example","value":"eyJ0ZXh0dXJlcyI6eyJTS0lOIjp7InVybCI6Imh0dHA6Ly90ZXh0dXJlcy5taW5lY3JhZnQubmV0L3RleHR1cmUvYzEwNTkxZTY5MDllNmEyODFiMzcxODM2ZTQ2MmQ2N2EyYzc4ZmEwOTUyZTkxMGYzMmI0MWEyNmM0OGMxNzU3YyJ9fX0=","signature":"","dataVersion":1}
+join Sam
+join Alex
+console op Sam
+expect Sam Made Sam a server operator
+Sam /skin set example
+expect Sam Your skin changed.
+expect Alex entity removed minecraft:player f532bcd77c7f3a67b5404530d9614222
+expect Alex tab removed f532bcd77c7f3a67b5404530d9614222
+expect Sam textures Sam c6c258379a0c72d12193bfc7acfd817b8cdfafa212fb7a3d0a8521edcaf71690
+expect Alex textures Sam c6c258379a0c72d12193bfc7acfd817b8cdfafa212fb7a3d0a8521edcaf71690
+expect Alex tab added Sam f532bcd77c7f3a67b5404530d9614222
+expect Alex entity added minecraft:player f532bcd77c7f3a67b5404530d9614222
+quit Alex
+quit Sam
+
+[authentication authme]
+configure AuthMe settings: {registration: {dialog: {postJoin: {enable: false}, preJoin: {enable: false}}}}
+join Sam
+expect Sam Please, register
+wait 1200
+Sam /help
+expect Sam In order to use this command you must be authenticated!
+Sam /register RainDrop84 RainDrop84
+expect Sam Successfully registered!
+expect Sam Successful login!
+wait 800
+Sam /logout
+expect Sam Logged out successfully!
+Sam /help
+expect Sam In order to use this command you must be authenticated!
+Sam /login RainDrop84
+expect Sam Successful login!
+quit Sam
+restart
+join Sam
+expect Sam Please, login
+wait 1200
+Sam /help
+expect Sam In order to use this command you must be authenticated!
+Sam /login RainDrop84
+expect Sam Successful login!
+quit Sam
+
+[auction nexusauctionhouse]
+requires-network NexusCore NexusAuctionHouse
+configure NexusCore autoupdate: false
+configure Essentials update-check: false
+join Sam
+console op Sam
+expect Sam Made Sam a server operator
+join Alex
+console op Alex
+expect Alex Made Alex a server operator
+console eco give Sam 1000
+console eco give Alex 1000
+console give Sam diamond 3
+expect Sam inventory 36 minecraft:diamond x3
+Sam /ah sell 100
+expect Sam Confirm item sale
+expect Sam slot 13 minecraft:diamond x3
+Sam click 20
+expect Sam Your auction was successfully listed for $100
+Sam /balance
+expect Sam Balance: $995
+quit Alex
+quit Sam
+restart
+join Sam
+join Alex
+Alex /ah
+expect Alex slot 1 minecraft:diamond x3
+Alex click 1
+expect Alex Confirm purchase
+expect Alex slot 13 minecraft:diamond x3
+Alex click 20
+expect Alex You successfully bought an item from Sam for $100!
+expect Sam Alex bought an item from your auctions for $100
+expect Alex inventory 36 minecraft:diamond x3
+Alex /balance
+expect Alex Balance: $895
+Sam /balance
+expect Sam Balance: $1,095
+quit Alex
+quit Sam

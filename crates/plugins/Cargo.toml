@@ -44,6 +44,7 @@ aes.workspace = true
 ctr.workspace = true
 cfb8.workspace = true
 sha2.workspace = true
+subtle = "2.6.1"
 rsa.workspace = true
 hmac.workspace = true
 p256.workspace = true

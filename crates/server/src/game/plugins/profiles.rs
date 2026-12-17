@@ -76,6 +76,27 @@ impl Profiles for Game {
         self.shared.user_cache.by_id(id).map(|profile|profile.properties).unwrap_or_default()
     }
 
+    fn set_profile_properties(&mut self, id:u128, properties:Vec<calcite_plugins::ProfileProperty>) -> bool {
+        let Some(player)=self.player_by_uuid(id).and_then(|id|self.player_mut(id)) else{return false};
+        let mut entry=player.entry();
+        entry.properties=&properties;
+        let Ok(add)=play::player_info_add(&[entry]) else{return false};
+        player.profile.properties=properties;
+        let level=player.level_index();
+        let entity=player.entity_id();
+        let viewers=self.sights[level].reset_viewers(entity);
+        let remove=play::remove_entities(&[entity]);
+        for viewer in &viewers {send(&self.peers[viewer].commands,remove.clone());}
+        let forget=play::player_info_remove(&[id]);
+        for (viewer,player) in self.in_game(){
+            if player.hidden_entities.contains(entity){continue;}
+            send(&self.peers[&viewer].commands,forget.clone());
+            send(&self.peers[&viewer].commands,add.clone());
+        }
+        for viewer in viewers {self.update_player(level,entity,viewer);}
+        true
+    }
+
     fn player_directory(&self)->std::path::PathBuf{player_files::player_directory(&self.shared.world.dir)}
 
     fn saved_players(&self) -> Vec<u128> {
@@ -170,6 +191,13 @@ impl Profiles for Game {
         let Ok(packet) = play::tab_list(&component(header), &component(footer)) else { return false };
         send(&self.peers[&id].commands, packet);
         true
+    }
+
+    fn set_op(&mut self, id: u128, name: String, enabled: bool) {
+        let profile = Profile { id, name, properties: Vec::new() };
+        if self.change_operator(&profile, enabled) && !enabled {
+            self.kick_unlisted_players();
+        }
     }
 
     fn is_op(&self, uuid: u128) -> bool {

@@ -123,6 +123,14 @@ impl Worlds for Game {
         true
     }
 
+    fn level_particles(&self,viewer:Option<u128>,world:usize,particles:&play::Particles<'_>)->i32{
+        if let Some(uuid)=viewer{
+            self.send_level_particles(world,self.player_by_uuid(uuid),particles)
+        }else{
+            self.send_level_particles(world,self.in_game().map(|(id,_)|id),particles)
+        }
+    }
+
     fn particles(&self,viewer:Option<u128>,world:usize,particles:&play::Particles<'_>){
         let packet=play::level_particles(particles);
         if let Some(viewer)=viewer{
@@ -289,6 +297,26 @@ impl Worlds for Game {
             None => return false,
         }
         true
+    }
+
+    fn trading_player(&self, uuid:u128) -> Option<u128> {
+        use super::super::entities::mob;
+        let Target::Entity(level,id)=self.target_by_uuid(uuid)? else{return None};
+        let entity=self.entities[level].get(id)?;
+        let trader=mob::villager_of(entity).and_then(|v|v.trading_player)
+            .or_else(||mob::wandering_trader::trader_of(entity)?.trading_player)?;
+        self.in_game().find_map(|(_,p)|(p.entity_id()==trader).then_some(p.uuid()))
+    }
+
+    fn merchant_offers(&mut self, uuid:u128) -> Option<calcite_nbt::Compound> {
+        let Target::Entity(level,id)=self.target_by_uuid(uuid)? else{return None};
+        self.ensure_villager_offers(level,id);
+        self.entity_snapshot(uuid)?.compound("Offers").cloned()
+    }
+
+    fn entity_snapshot(&self, uuid:u128) -> Option<calcite_nbt::Compound> {
+        let Target::Entity(world, id) = self.target_by_uuid(uuid)? else { return None };
+        self.entities[world].get(id)?.save_alone()
     }
 
     fn spawn_entity(&mut self,mut spawn:calcite_plugins::EntitySpawn)->bool{

@@ -115,7 +115,7 @@ impl Execution<'_> {
         let owner = self.object(value)?.owner;
         if self.field(value,"closed").truth() { return Err(Fault::new("java/lang/IllegalStateException","closed zip file")); }
         let path = std::path::absolute(self.text(value)?)?;
-        self.vm.classes.loaders[owner].archives().find(|archive| {
+        [owner,self.principal].into_iter().flat_map(|id|self.vm.classes.loaders[id].archives()).find(|archive| {
             std::path::absolute(&archive.path).ok().as_ref() == Some(&path)
         }).ok_or_else(|| Fault::new("java/io/FileNotFoundException","archive outside plugin class path"))
     }

@@ -138,10 +138,10 @@ impl Game {
         });
     }
 
-    pub(super) fn plugin_login(&mut self,id:ConnectionId,joining:&super::Joining)->Option<calcite_protocol::Component>{
+    pub(super) fn plugin_login(&mut self,id:ConnectionId,joining:&mut super::Joining)->Option<calcite_protocol::Component>{
         let peer=&self.peers[&id];
         let hostname=peer.hostname.clone();
-        let login=calcite_plugins::Login{
+        let mut login=calcite_plugins::Login{
             id:joining.profile.id,
             name:&joining.profile.name,
             address:peer.address,
@@ -156,6 +156,12 @@ impl Game {
         let channel=peer.link.channel.clone();
         self.with_plugins(|plugins,game|{
             plugins.attach_channel(login.id,channel);
+            if let Some(location)=plugins.initial_spawn(game,&login,joining.spawn.saved.is_none()){
+                joining.spawn.level=location.world;
+                joining.spawn.position=location.position;
+                [joining.spawn.yaw,joining.spawn.pitch]=location.rotation;
+                login.spawn=Some(location);
+            }
             plugins.player_login(game,login)
         })
             .map(|message|calcite_protocol::Component::Tag(component(&message)))

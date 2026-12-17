@@ -201,7 +201,7 @@ impl PlayListener {
             set_placed_by(level, pos, placed_state, &Placer { stack, peaceful, command_feedback, name: &self.profile.name }, &mut effects)?;
             self.apply_effects(commands, std::mem::take(&mut effects));
             if placed_state.block().placed_by_rule() == PlacedByRule::Sign {
-                self.sign_placed(pos, commands, shared);
+                self.sign_placed(pos, shared);
             }
             self.placed_block(pos, stack, commands, shared, board);
         }

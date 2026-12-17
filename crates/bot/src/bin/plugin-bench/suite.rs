@@ -54,13 +54,29 @@ pub fn run(mode:&str,dir:&Path,selected:&[String])->Result<(),String>{
             return Err(format!("unknown {mode} entry {name}"));
         }
     }
+    let policy=std::env::var_os("CALCITE_BENCH_NETWORK");
+    let grants=if mode=="suite" && let Some(path)=&policy{
+        let data=std::fs::read_to_string(path).map_err(|error|error.to_string())?;
+        serde_saphyr::from_str::<BTreeMap<String,Vec<String>>>(&data)
+            .map_err(|_|"expected a network policy mapping plugins to HTTP origins")?
+    }else{BTreeMap::new()};
     let mut pending = Vec::new();
     let mut skipped=0;
-    for (name,case) in cases {
+    for (name,mut case) in cases {
         if !selected.is_empty() && !selected.iter().any(|s|s==name){
             continue;
         }
-        if selected.is_empty() && mode=="suite" && std::env::var_os("CALCITE_BENCH_NETWORK").is_none()
+        if mode=="suite" && let Some(required)=case.steps.first().and_then(|s|s.strip_prefix("requires-network ")){
+            if let Some(plugin)=required.split_ascii_whitespace().find(|&key|grants.get(key).is_none_or(Vec::is_empty)){
+                let reason=format!("no network grant for {plugin}");
+                if !selected.is_empty(){return Err(format!("{name} requires network access, {reason}"));}
+                skipped+=1;
+                println!("Skipping online case {name} with {reason}");
+                continue;
+            }
+            case.steps.remove(0);
+        }
+        if selected.is_empty() && mode=="suite" && policy.is_none()
             && case.plugins.iter().any(|s|manifest[s].name.starts_with("exp-")||manifest[s].name.starts_with("geyser")){
             skipped+=1;
             println!("Skipping online case {name} with no network policy");

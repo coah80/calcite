@@ -477,7 +477,7 @@ impl Game {
         }
     }
 
-    fn join(&mut self, id: ConnectionId, joining: Joining, now: u64) {
+    fn join(&mut self, id: ConnectionId, mut joining: Joining, now: u64) {
         let in_game: Vec<ConnectionId> = self.in_game().map(|(other, _)| other).collect();
         let duplicate = in_game.iter().any(|other| {
             matches!(&self.peers[other].listener, Listener::Play(player) if player.profile.id == joining.profile.id)
@@ -500,7 +500,7 @@ impl Game {
                 return;
             }
         }
-        if self.plugins.is_some() && let Some(reason) = self.plugin_login(id, &joining) {
+        if self.plugins.is_some() && let Some(reason) = self.plugin_login(id, &mut joining) {
             self.disconnect(id, reason);
             return;
         }
