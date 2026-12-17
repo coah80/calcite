@@ -2314,3 +2314,126 @@ quit BedrockUser
 await Sam .BedrockUser left the game
 raknet 2259 1
 quit Sam
+
+[hurricane geyser viabackwards hurricane]
+raknet-config Geyser-Spigot
+game-resource Geyser-Spigot/locales/en_us.json assets/minecraft/lang/en_us.json
+setting floodgate.jar floodgate/config.yml player-link.enabled: false
+configure Geyser-Spigot advanced:
+configure Geyser-Spigot   bedrock:
+configure Geyser-Spigot     validate-bedrock-login: false
+expect console Bamboo collision hack enabled.
+expect console Dripstone collision hack enabled.
+await console Finished mapping loading
+join Sam
+bedrock-join 2259 BedrockUser
+expect Sam .BedrockUser joined the game
+console tp .BedrockUser 3.5 -60 0.5
+console tp Sam 0.8 -60 0.5
+console setblock 0 -60 0 minecraft:bamboo
+console item replace entity Sam weapon.mainhand with minecraft:bamboo 3
+Sam place 0 -60 0
+console execute if block 0 -59 0 minecraft:air run say denied-overlap
+expect Sam denied-overlap
+expect BedrockUser denied-overlap
+console clear Sam bamboo 0
+expect console Found 3
+console tp Sam 0.03 -60 0.5
+Sam place 0 -60 0
+expect Sam block minecraft:bamboo at 0 -59 0
+expect BedrockUser UpdateBlock 0 -59 0 layer 0 runtime 7912
+console execute if block 0 -59 0 minecraft:bamboo run say placed-in-offset
+expect Sam placed-in-offset
+expect BedrockUser placed-in-offset
+console clear Sam bamboo 0
+expect console Found 2
+console tp Sam 1.5 -60 0.5
+console item replace entity Sam weapon.mainhand with minecraft:pointed_dripstone 3
+Sam place 2 -61 0
+expect Sam block minecraft:pointed_dripstone at 2 -60 0
+expect BedrockUser UpdateBlock 2 -60 0 layer 0 runtime 22630
+quit BedrockUser
+await Sam .BedrockUser left the game
+
+[geyser-extensions geyser viabackwards emoteoffhand thirdpartycosmetics geyseroptionalpack geyserintegratedpack]
+raknet-config Geyser-Spigot
+game-resource Geyser-Spigot/locales/en_us.json assets/minecraft/lang/en_us.json
+setting floodgate.jar floodgate/config.yml player-link.enabled: false
+configure Geyser-Spigot debug-mode: true
+configure Geyser-Spigot advanced:
+configure Geyser-Spigot   bedrock:
+configure Geyser-Spigot     validate-bedrock-login: false
+expect console Loaded 2 extension(s)
+expect console Loaded EmoteOffhand!
+expect console Enabled extension EmoteOffhand
+expect console Enabled extension ThirdPartyCosmetics
+file Geyser-Spigot/extensions/thirdpartycosmetics/config.json "customCapes": true
+file Geyser-Spigot/extensions/thirdpartycosmetics/config.json "customEars": true
+file Geyser-Spigot/extensions/thirdpartycosmetics/config.json https://optifine.net/capes/{username}.png
+file Geyser-Spigot/extensions/thirdpartycosmetics/config.json https://api.minecraftcapes.net/profile/{uuid}/ears
+reject console Error enabling extension
+reject console Couldn't load
+expect console Started Geyser on
+await console Finished mapping loading
+join Sam
+bedrock-join 2259 BedrockUser
+expect Sam .BedrockUser joined the game
+expect BedrockUser ResourcePacksInfo e5f5c938-a701-11eb-b2a3-047d7bb283ba 1.0.14 82371 bytes
+expect BedrockUser ResourcePacksInfo 2254393d-8430-45b0-838a-bd397828c765 1.1.6 1151312 bytes
+console item replace entity .BedrockUser weapon.mainhand with minecraft:diamond 3
+expect Sam equipment 0 minecraft:diamond x3
+expect BedrockUser inventory 0 slot 0 item 306 x3
+console item replace entity .BedrockUser weapon.offhand with minecraft:emerald 5
+expect Sam equipment 1 minecraft:emerald x5
+expect BedrockUser inventory 119 slot 0 item 523 x5
+BedrockUser emote 4c8ae710-df2e-47cd-814d-cc7bf21a3d67
+expect Sam swap hands minecraft:player 00000000000000000001000000000001
+expect Sam equipment 0 minecraft:emerald x5
+expect Sam equipment 1 minecraft:diamond x3
+expect BedrockUser inventory 0 slot 0 item 523 x5
+expect BedrockUser inventory 119 slot 0 item 306 x3
+quit BedrockUser
+await Sam .BedrockUser left the game
+
+[floodgate-sqlite geyser viabackwards floodgatedb]
+raknet-config Geyser-Spigot
+game-resource Geyser-Spigot/locales/en_us.json assets/minecraft/lang/en_us.json
+setting floodgate.jar floodgate/config.yml player-link.enable-own-linking: true
+setting floodgate.jar floodgate/config.yml player-link.enable-global-linking: false
+configure Geyser-Spigot debug-mode: true
+configure Geyser-Spigot advanced:
+configure Geyser-Spigot   bedrock:
+configure Geyser-Spigot     validate-bedrock-login: false
+expect console Started Geyser on
+await console Finished mapping loading
+join Sam
+bedrock-join 2259 BedrockUser
+expect Sam .BedrockUser joined the game
+Sam /linkaccount BedrockUser
+expect Sam /linkaccount Sam
+file floodgate/config.yml   enabled: true
+file floodgate/config.yml   enable-own-linking: true
+file floodgate/config.yml   enable-global-linking: false
+file floodgate/config.yml   type: sqlite
+confirm-link Sam
+await Sam .BedrockUser left the game
+restart
+sqlite floodgate/linked-players.db
+await console Finished mapping loading
+join Alex
+bedrock-join 2259 BedrockUser
+expect Alex profile added Sam f532bcd77c7f3a67b5404530d9614222
+BedrockUser /list
+expect BedrockUser Sam
+reject BedrockUser .BedrockUser
+BedrockUser /unlinkaccount
+expect BedrockUser Unlink successful!
+quit BedrockUser
+await Alex Sam left the game
+bedrock-join 2259 BedrockUser
+expect Alex profile added .BedrockUser 00000000000000000001000000000001
+BedrockUser /list
+expect BedrockUser .BedrockUser
+reject BedrockUser Sam
+quit BedrockUser
+await Alex .BedrockUser left the game

@@ -13,6 +13,7 @@ pub struct Player {
     position: Option<Position>,
     messages: Vec<String>,
     entities: std::collections::HashMap<i32, (u128, &'static str)>,
+    hands: std::collections::HashMap<i32, [String; 2]>,
     name: String,
     sequence: i32,
     entity_id:i32,
@@ -28,6 +29,7 @@ impl Player {
             position: None,
             messages: Vec::new(),
             entities: Default::default(),
+            hands: Default::default(),
             name: name.into(),
             sequence: 0,
             entity_id:0,
@@ -65,6 +67,10 @@ impl Player {
 
     pub fn clear(&mut self) {
         self.messages.clear();
+    }
+
+    pub fn token_after(&self, prefix: &str) -> Option<&str> {
+        self.messages.iter().find_map(|line| line.split_once(prefix)?.1.split_whitespace().next())
     }
 
     pub fn has(&self, text: &str) -> bool {
@@ -264,12 +270,27 @@ impl Player {
                     }
                 }
             }
+            clientbound::ENTITY_EVENT => {
+                let id = reader.i32().map_err(|e|format!("{e:?}"))?;
+                let event = reader.u8().map_err(|e|format!("{e:?}"))?;
+                if event == 55 && let Some(&(uuid,kind)) = self.entities.get(&id)
+                    && let Some(hands) = self.hands.get_mut(&id) {
+                    hands.swap(0,1);
+                    let [main,off] = hands.clone();
+                    self.record(format!("swap hands {kind} {uuid:032x}"));
+                    self.record(format!("equipment 0 {main} on {kind} {uuid:032x}"));
+                    self.record(format!("equipment 1 {off} on {kind} {uuid:032x}"));
+                }
+            }
             clientbound::SET_EQUIPMENT=>{
                 let id=reader.varint().map_err(|e|format!("{e:?}"))?;
                 loop{
                     let slot=reader.u8().map_err(|e|format!("{e:?}"))?;
                     let stack=read_slot(&mut reader)?;
                     if let Some(&(uuid,kind))=self.entities.get(&id){
+                        if slot&127 < 2 {
+                            self.hands.entry(id).or_default()[(slot&127) as usize] = stack.clone();
+                        }
                         self.record(format!("equipment {} {stack} on {kind} {uuid:032x}",slot&127));
                     }
                     if slot&128==0{break;}
@@ -299,6 +320,7 @@ impl Player {
                 let count = reader.length(1 << 18).map_err(|e| format!("{e:?}"))?;
                 for _ in 0..count {
                     let id = reader.varint().map_err(|e| format!("{e:?}"))?;
+                    self.hands.remove(&id);
                     if let Some((uuid, name)) = self.entities.remove(&id) {
                         self.record(format!("entity removed {name} {uuid:032x}"));
                     }

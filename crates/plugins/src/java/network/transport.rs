@@ -200,8 +200,9 @@ impl Outbound {
                 continue;
             }
             let (parts,body)=response.into_parts();
-            let bytes=body.into_with_config().limit(LIMIT as u64).read_to_vec()
-                .map_err(|error|format!("cannot read HTTP response ({} MiB limit): {error}",LIMIT>>20))?;
+            let limit=if self.download.is_some(){LIMIT}else{crate::java::io::MAX_TRANSFER};
+            let bytes=body.into_with_config().limit(limit as u64).read_to_vec()
+                .map_err(|error|format!("cannot read HTTP response ({} MiB limit): {error}",limit>>20))?;
             if let Some(download)=&self.download{
                 if !parts.status.is_success(){return Err(format!("{} returned HTTP {}",download.library.name,parts.status));}
                 return download.response(bytes);

@@ -19,7 +19,7 @@ fn scenarios()->BTreeMap<&'static str,Case<'static>>{
     }).collect()
 }
 
-fn dependencies(manifest:&BTreeMap<&'static str,corpus::Plugin>, roots:&[&str])->Result<Vec<&'static str>,String>{
+pub(super) fn dependencies(manifest:&BTreeMap<&'static str,corpus::Plugin>, roots:&[&str])->Result<Vec<&'static str>,String>{
     let mut ordered=Vec::new();
     let mut pending=roots.iter().rev().copied().collect::<Vec<_>>();
     while let Some(slug)=pending.pop(){
@@ -54,9 +54,8 @@ pub fn run(mode:&str,dir:&Path,selected:&[String])->Result<(),String>{
             return Err(format!("unknown {mode} entry {name}"));
         }
     }
-    let mut results = Vec::new();
+    let mut pending = Vec::new();
     let mut skipped=0;
-    let mut fetched = BTreeSet::new();
     for (name,case) in cases {
         if !selected.is_empty() && !selected.iter().any(|s|s==name){
             continue;
@@ -67,30 +66,51 @@ pub fn run(mode:&str,dir:&Path,selected:&[String])->Result<(),String>{
             println!("Skipping online case {name} with no network policy");
             continue;
         }
-        println!("\n=== {mode} {name} ===");
-        let start = Instant::now();
-        let result = (|| {
-            let mut files = Vec::new();
-            let mut extras=Vec::new();
-            for slug in dependencies(&manifest,&case.plugins)? {
-                let plugin = manifest.get(slug).ok_or_else(||format!("unknown jar {slug}"))?;
-                if mode=="fetch" {
-                    if !fetched.contains(slug){
-                        plugin.fetch(dir)?;
-                        fetched.insert(slug);
-                    }
-                }else{
-                    let jar=plugin.verified(dir)?;
-                    match plugin.destination{
-                        None=>files.push(jar),
-                        Some(path)=>extras.push((jar,path)),
+        pending.push((name,case));
+    }
+    let jobs = match std::env::var("CALCITE_BENCH_JOBS") {
+        Ok(count) if mode=="suite" => count.parse::<usize>().ok().filter(|&n|n>0)
+            .ok_or("CALCITE_BENCH_JOBS must be a positive integer")?,
+        _ => 1,
+    };
+    let jobs=jobs.min(pending.len());
+    let queue=std::sync::Mutex::new(pending.into_iter());
+    let run_cases=|| {
+        let mut results=Vec::new();
+        let mut fetched=BTreeSet::new();
+        loop {
+            let next=queue.lock().expect("scenario queue").next();
+            let Some((name,case))=next else {break;};
+            println!("\n=== {mode} {name} ===");
+            let start=Instant::now();
+            let result=(|| {
+                let mut files = Vec::new();
+                let mut extras=Vec::new();
+                for slug in dependencies(&manifest,&case.plugins)? {
+                    let plugin = &manifest[slug];
+                    if mode=="fetch" {
+                        if fetched.insert(slug){plugin.fetch(dir)?;}
+                    } else {
+                        let jar=plugin.verified(dir)?;
+                        match plugin.destination{
+                            None=>files.push(jar),
+                            Some(path)=>extras.push((jar,path)),
+                        }
                     }
                 }
-            }
-            if mode=="fetch" { Ok(()) }else{ play(&files,&extras,&case.steps) }
-        })();
-        results.push((name,start.elapsed(),result));
-    }
+                if mode=="fetch" { Ok(()) }else{ play(&files,&extras,&case.steps) }
+            })();
+            results.push((name,start.elapsed(),result));
+        }
+        results
+    };
+    let mut results=std::thread::scope(|scope| {
+        let workers=(1..jobs).map(|_|scope.spawn(run_cases)).collect::<Vec<_>>();
+        let mut results=run_cases();
+        for worker in workers {results.extend(worker.join().expect("scenario worker"));}
+        results
+    });
+    results.sort_by_key(|row|row.0);
     let mut passed=0;
     println!("\nmode\tname\tresult\tseconds\tdetail");
     for (name,elapsed,result) in &results {

@@ -25,15 +25,7 @@ impl BenchDirectory {
         let world=Self::temporary()?;
         let target = world.0.join("plugins");
         fs::create_dir(&target)?;
-        for plugin in plugins {
-            let name = plugin.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-            fs::copy(plugin,target.join(name))?;
-        }
-        for (source,relative) in extras {
-            let file=target.join(relative);
-            fs::create_dir_all(file.parent().expect("plugin data directory"))?;
-            fs::copy(source,file)?;
-        }
+        world.install(plugins,extras)?;
         match env::var_os("CALCITE_BENCH_NETWORK"){
             Some(policy)=>{fs::copy(policy,target.join("network.yml"))?;}
             None=>fs::write(target.join("network.yml"),"{}")?,
@@ -46,7 +38,26 @@ impl BenchDirectory {
             fs::copy(cached, file)?;
         }
         super::setup::prepare(&target,setup)?;
-        fs::write(world.0.join("eula.txt"), "eula=true\n")?;
+        world.configure(port)?;
+        Ok(world)
+    }
+
+    pub(super) fn install(&self, plugins: &[PathBuf], extras: &[(PathBuf,&str)]) -> io::Result<()> {
+        let target = self.0.join("plugins");
+        for plugin in plugins {
+            let name = plugin.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+            fs::copy(plugin,target.join(name))?;
+        }
+        for (source,relative) in extras {
+            let file=target.join(relative);
+            fs::create_dir_all(file.parent().expect("plugin data directory"))?;
+            fs::copy(source,file)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn configure(&self, port: u16) -> io::Result<()> {
+        fs::write(self.0.join("eula.txt"), "eula=true\n")?;
         let settings = format!("server-ip=127.0.0.1\nserver-port={port}
 online-mode=false
 white-list=false
@@ -61,8 +72,7 @@ simulation-distance=2
 spawn-protection=0
 function-permission-level=3
 ");
-        fs::write(world.0.join("server.properties"), settings)?;
-        Ok(world)
+        fs::write(self.0.join("server.properties"), settings)
     }
 }
 
@@ -96,11 +106,14 @@ fn forward(pipe: impl io::Read + Send + 'static, sender: mpsc::SyncSender<String
 }
 
 impl Server {
+    pub(super) fn local_address() -> Result<SocketAddr, String> {
+        TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).and_then(|s| s.local_addr()).map_err(|e| e.to_string())
+    }
+
     pub fn start(plugins: &[PathBuf],extras:&[(PathBuf,&str)],setup:&[&str]) -> Result<Self, String> {
-        let address = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).and_then(|s| s.local_addr())
-            .map_err(|e| e.to_string())?;
+        let address = Self::local_address()?;
         let world = BenchDirectory::create(plugins,extras,setup, address.port()).map_err(|e| e.to_string())?;
-        Self::boot(Rc::new(world), plugins.len(), address)
+        Self::boot(Rc::new(world), plugins.len(), address, false)
     }
 
     pub fn restart(&mut self, setup:&str) -> Result<(), String> {
@@ -109,7 +122,7 @@ impl Server {
         if !setup.is_empty(){
             super::setup::prepare(&self.world.0.join("plugins"),&[setup]).map_err(|e|e.to_string())?;
         }
-        *self = Self::boot(Rc::clone(&self.world), self.count, self.address)?;
+        *self = Self::boot(Rc::clone(&self.world), self.count, self.address, false)?;
         Ok(())
     }
 
@@ -121,12 +134,27 @@ impl Server {
         Ok(())
     }
 
-    fn boot(world: Rc<BenchDirectory>, count: usize, address: SocketAddr) -> Result<Self, String> {
-        let executable = env::current_exe().map_err(|e| e.to_string())?
-            .with_file_name(format!("calcite-server{}", env::consts::EXE_SUFFIX));
-        let mut child = Command::new(&executable).current_dir(&world.0).arg("nogui")
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
-            .map_err(|e| format!("{} ({e})", executable.display()))?;
+    pub(super) fn executable() -> io::Result<PathBuf> {
+        Ok(env::current_exe()?.with_file_name(format!("calcite-server{}", env::consts::EXE_SUFFIX)))
+    }
+
+    pub(super) fn clean_command(world: &BenchDirectory) -> Command {
+        let mut command = Command::new(world.0.join(format!("calcite-server{}", env::consts::EXE_SUFFIX)));
+        command.current_dir(&world.0).arg("--nogui").env_clear()
+            .env("PATH","/usr/bin:/bin").env("HOME",&world.0);
+        command
+    }
+
+    pub(super) fn boot(world: Rc<BenchDirectory>, count: usize, address: SocketAddr, clean: bool) -> Result<Self, String> {
+        let mut command = if clean {
+            Self::clean_command(&world)
+        } else {
+            let mut command = Command::new(Self::executable().map_err(|e|e.to_string())?);
+            command.current_dir(&world.0).arg("nogui");
+            command
+        };
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .spawn().map_err(|e| format!("starting server ({e})"))?;
         let (sender, output) = mpsc::sync_channel(1024);
         let stdout = forward(child.stdout.take().expect("piped output"),sender.clone());
         let stderr = forward(child.stderr.take().expect("piped errors"),sender);
@@ -151,7 +179,7 @@ impl Server {
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => continue,
-                Err(RecvTimeoutError::Disconnected) => return Err("server stopped before startup completed".into()),
+                Err(RecvTimeoutError::Disconnected) => return Err(format!("server stopped before startup completed: {}",server.messages.last().map_or("no output",String::as_str))),
             }
         }
         Err("server startup timed out".into())

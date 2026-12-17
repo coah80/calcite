@@ -1,7 +1,7 @@
 use std::sync::LazyLock;
 
 use calcite_data::{Block, BlockState, CauldronKind, Direction, FluidType};
-use calcite_physics::{BooleanOp, VoxelShape, block_collision_shape, box_shape, join_is_not_empty};
+use calcite_physics::{BooleanOp, block_collision_shape, join_is_not_empty, shape_fields::DRIP_SPACE};
 use calcite_random::RandomSource;
 
 use super::Level;
@@ -20,7 +20,6 @@ const CAULDRON_DELAY: i32 = 50;
 const LEVEL: &str = "level";
 const FULL_CAULDRON: i32 = 3;
 
-static DRIP_SPACE: LazyLock<VoxelShape> = LazyLock::new(|| box_shape([0.375, 0.0, 0.375], [0.625, 1.0, 0.625]));
 static MUD: LazyLock<Block> = LazyLock::new(|| named("minecraft:mud"));
 static CLAY: LazyLock<Block> = LazyLock::new(|| named("minecraft:clay"));
 static WATER_CAULDRON: LazyLock<Block> = LazyLock::new(|| named("minecraft:water_cauldron"));
@@ -110,7 +109,7 @@ impl Level {
         if state.is_solid_render() || !state.fluid_state().is_empty() {
             return false;
         }
-        !join_is_not_empty(&DRIP_SPACE, &block_collision_shape(state, self, pos), BooleanOp::AND)
+        !join_is_not_empty(&DRIP_SPACE.get(), &block_collision_shape(state, self, pos), BooleanOp::AND)
     }
 
     pub(in crate::world) fn cauldron_drip_tick(&mut self, state: BlockState, pos: Pos) {

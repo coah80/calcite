@@ -9,7 +9,7 @@ use calcite_http::artifacts;
 pub struct Plugin {
     pub name: &'static str,
     digest: &'static str,
-    url: &'static str,
+    pub(super) url: &'static str,
     pub destination:Option<&'static str>,
     pub dependencies: Vec<&'static str>,
     pub checks:Vec<&'static str>,
@@ -30,10 +30,13 @@ pub fn manifest() -> BTreeMap<&'static str,Plugin> {
 
 impl Plugin {
     fn path(&self,dir:&Path) -> PathBuf {
+        if self.destination.is_some_and(|path| path.ends_with(".mcpack")) {
+            return dir.join(format!("{}.mcpack", self.name));
+        }
         dir.join(artifacts::filename(self.name,self.url))
     }
 
-    fn verify(&self,reader: impl io::Read) -> Result<(),String> {
+    pub(super) fn verify(&self,reader: impl io::Read) -> Result<(),String> {
         if artifacts::verify(reader,self.digest).map_err(|e|e.to_string())? {
             Ok(())
         } else {
@@ -89,8 +92,11 @@ mod tests {
                 if plugin.name.starts_with("lib-"){
                     assert_eq!(artifacts::library_digest(plugin.url),Some(plugin.digest));
                     assert!(plugin.url.starts_with("https://")&&(plugin.url.ends_with(".jar")||plugin.url.ends_with(".pom")));
-                }else{
+                }else if plugin.name.starts_with("exp-"){
                     assert!(plugin.url.starts_with("https://supa.placeholderapi.com/storage/v1/object/public/expansions/"));
+                }else{
+                    assert!(plugin.url.starts_with(&format!("https://download.geysermc.org/v2/projects/{}/versions/", plugin.name)));
+                    assert!(path.ends_with(".jar") || path.ends_with(".mcpack"));
                 }
                 assert!(Path::new(path).components().all(|c|matches!(c,std::path::Component::Normal(_))));
             }else{assert!(plugin.url.starts_with("https://cdn.modrinth.com/data/")||plugin.url.starts_with("https://repo.essentialsx.net/snapshots/net/essentialsx/")||plugin.url.starts_with("https://download.geysermc.org/v2/projects/"));}

@@ -6,6 +6,8 @@ use crate::java::arg;
 use crate::vm::{Data,Execution,Member,Result,Value};
 
 pub(super) const BLOCK_DATA:&str="org/bukkit/block/data/BlockData";
+const DRIPSTONE:&str="org/bukkit/block/data/type/PointedDripstone";
+pub(super) const THICKNESS:&str="org/bukkit/block/data/type/PointedDripstone$Thickness";
 const LIGHTABLE:&str="org/bukkit/block/data/Lightable";
 
 const WALL_SIGN:&str="org/bukkit/block/data/type/WallSign";
@@ -20,7 +22,7 @@ const FACE:&str=super::worlds::FACE;
 const ROTATIONS:[&str;16]=["SOUTH","SOUTH_SOUTH_WEST","SOUTH_WEST","WEST_SOUTH_WEST","WEST","WEST_NORTH_WEST","NORTH_WEST","NORTH_NORTH_WEST","NORTH","NORTH_NORTH_EAST","NORTH_EAST","EAST_NORTH_EAST","EAST","EAST_SOUTH_EAST","SOUTH_EAST","SOUTH_SOUTH_EAST"];
 
 pub(super) fn native(name:&str)->bool{
-    matches!(name,BLOCK_DATA|LIGHTABLE|WALL_SIGN|SIGN|WALL_HANGING|HANGING|DIRECTIONAL|ROTATABLE|WATERLOGGED|ATTACHABLE)
+    matches!(name,DRIPSTONE|BLOCK_DATA|LIGHTABLE|WALL_SIGN|SIGN|WALL_HANGING|HANGING|DIRECTIONAL|ROTATABLE|WATERLOGGED|ATTACHABLE)
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
@@ -28,7 +30,7 @@ pub(super) fn assignable(name:&str,target:&str)->bool{
         BLOCK_DATA=>native(name),
         DIRECTIONAL=>matches!(name,WALL_SIGN|WALL_HANGING),
         ROTATABLE=>matches!(name,SIGN|HANGING),
-        WATERLOGGED=>matches!(name,WALL_SIGN|WALL_HANGING|SIGN|HANGING),
+        WATERLOGGED=>matches!(name,DRIPSTONE|WALL_SIGN|WALL_HANGING|SIGN|HANGING),
         ATTACHABLE=>name==HANGING,
         _=>false
     }
@@ -36,6 +38,7 @@ pub(super) fn assignable(name:&str,target:&str)->bool{
 
 fn class(state:&BlockState)->&'static str{
     let kind=state.kind;
+    if kind=="minecraft:pointed_dripstone"{return DRIPSTONE;}
     if kind.ends_with("_wall_hanging_sign"){return WALL_HANGING;}
     if kind.ends_with("_hanging_sign"){return HANGING;}
     if kind.ends_with("_wall_sign"){return WALL_SIGN;}
@@ -127,10 +130,15 @@ impl Execution<'_>{
                     let value=args.first().map(|v|if v.truth(){"true"}else{"false"});
                     self.block_property(this,key,value)?
                 }
-                "getFacing"=>{
+                "getFacing"|"getVerticalDirection"|"getThickness"=>{
+                    let (key,ty)=match m.name{
+                        "getThickness"=>("thickness",THICKNESS),
+                        "getVerticalDirection"=>("vertical_direction",FACE),
+                        _=>("facing",FACE),
+                    };
                     let state=self.resolve_block(self.text(this)?)?;
-                    let (_,name)=state.properties.iter().find(|(key,_)|*key=="facing").ok_or_else(||illegal("block has no facing property"))?;
-                    self.enum_value(FACE,&name.to_ascii_uppercase())?
+                    let (_,name)=state.properties.iter().find(|(k,_)|*k==key).ok_or_else(||illegal("missing block property"))?;
+                    self.enum_value(ty,&name.to_ascii_uppercase())?
                 }
                 "getFaces"=>{
                     let state=self.resolve_block(self.text(this)?)?;
@@ -138,9 +146,14 @@ impl Execution<'_>{
                     let faces=property.values().iter().map(|s|self.enum_value(FACE,&s.to_ascii_uppercase())).collect::<Result<_>>()?;
                     self.set(faces)?
                 }
-                "setFacing"=>{
+                "setFacing"|"setVerticalDirection"|"setThickness"=>{
+                    let key=match m.name{
+                        "setThickness"=>"thickness",
+                        "setVerticalDirection"=>"vertical_direction",
+                        _=>"facing",
+                    };
                     let name=self.text(first()?)?.to_ascii_lowercase();
-                    self.block_property(this,"facing",Some(&name))?
+                    self.block_property(this,key,Some(&name))?
                 }
                 "getRotation"=>{
                     let n=rotation(&self.resolve_block(self.text(this)?)?)?;

@@ -29,6 +29,10 @@ impl Execution<'_>{
         let error=|msg:String|Fault::new(&m.class.replace("/snakeyaml/Yaml","/snakeyaml/error/YAMLException"),msg);
         let result=match m.name{
             "load"|"loadAs"|"loadAll"=>{
+                if m.name=="loadAs" && !matches!(self.text(arg(args,1)?)?,
+                    "java/lang/Object"|"java/util/Map"|"java/util/List"|"java/util/LinkedHashMap"|"java/util/HashMap"|"java/lang/String"){
+                    return Ok(None);
+                }
                 let input=first()?;
                 let bytes=if self.vm.heap.class(input)?=="java/lang/String"{self.bytes(input)?.to_vec()}
                     else{self.remaining_bytes(input)?};
@@ -40,12 +44,6 @@ impl Execution<'_>{
                     self.list(values)?
                 }else{
                     let json=parse_yaml(&bytes).map_err(error)?;
-                    if m.name=="loadAs"&&self.text(arg(args,1)?)?!="java/util/Map"{
-                        let name=self.text(arg(args,1)?)?.to_owned();
-                        if !matches!(name.as_str(),"java/lang/Object"|"java/util/List"|"java/util/LinkedHashMap"|"java/util/HashMap"|"java/lang/String"){
-                            return Ok(None);
-                        }
-                    }
                     self.decode_data(json,"java/util/LinkedHashMap")?
                 }
             }

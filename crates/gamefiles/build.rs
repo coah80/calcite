@@ -13,7 +13,7 @@ fn main() {
     writeln!(out, "pub const VERSION: &str = {:?};", vanilla.version).unwrap();
     writeln!(out, "const SERVER_URL: &str = {:?};", vanilla.server_url).unwrap();
     writeln!(out, "const SERVER_SHA1: &str = {:?};", vanilla.server_sha1).unwrap();
-    writeln!(out, "const GAME_SHA256: &str = {:?};", vanilla.game_sha256).unwrap();
+    writeln!(out, "pub const GAME_SHA256: &str = {:?};", vanilla.game_sha256).unwrap();
     let game_jar = vanilla.game_jar();
     let game = fs::read(&game_jar).unwrap_or_else(|error| panic!("cannot read {}: {error}", game_jar.display()));
     let sha256: String = Sha256::digest(&game).iter().map(|byte| format!("{byte:02x}")).collect();

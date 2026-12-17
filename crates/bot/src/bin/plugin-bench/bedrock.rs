@@ -1,4 +1,5 @@
 mod crypto;
+mod inventory;
 
 use super::raknet::connected::Connection;
 use calcite_protocol::{DecodeError, Reader, write_varint, write_varlong};
@@ -73,20 +74,26 @@ fn text(input: &mut Reader<'_>) -> Result<String> {
     input.utf(32767).map_err(malformed)
 }
 
-fn resource_packs(input: &mut Reader<'_>) -> Result<()> {
+fn resource_packs(input: &mut Reader<'_>) -> Result<Vec<String>> {
+    let mut packs = Vec::new();
     input.bytes(4 + 16).map_err(malformed)?;
     text(input)?;
     for _ in 0..input.length(1024).map_err(malformed)? {
-        input.bytes(16).map_err(malformed)?;
-        text(input)?;
-        input.bytes(8).map_err(malformed)?;
+        let high = input.i64().map_err(malformed)?.swap_bytes() as u64;
+        let low = input.i64().map_err(malformed)?.swap_bytes() as u64;
+        let uuid = calcite_java_core::uuid::uuid_to_string((u128::from(high) << 64) | u128::from(low));
+        let version = text(input)?;
+        let size = input.i64().map_err(malformed)?.swap_bytes();
+        if size <= 0 { return Err(Error::other("invalid resource pack size")); }
+        packs.push(format!("ResourcePacksInfo {uuid} {version} {size} bytes"));
         for _ in 0..3 {
             text(input)?;
         }
         input.bytes(3).map_err(malformed)?;
         text(input)?;
     }
-    complete(input)
+    complete(input)?;
+    Ok(packs)
 }
 
 fn pack_stack(input: &mut Reader<'_>, protocol: Protocol) -> Result<()> {
@@ -312,7 +319,10 @@ impl Client {
                         stage = "ResourcePacksInfo";
                     }
                     6 if stage == "ResourcePacksInfo" => {
-                        resource_packs(&mut input)?;
+                        for pack in resource_packs(&mut input)? {
+                            println!("{name} {pack}");
+                            client.messages.push(pack);
+                        }
                         client.packs(2, "downloadingfinished")?;
                         stage = "ResourcePackStack";
                     }
@@ -404,6 +414,27 @@ impl Client {
                 println!("{} Chat {line}", self.name);
                 self.messages.push(line);
             }
+            21 if self.protocol == Protocol::V2259 => {
+                let mut position = [0; 3];
+                for coordinate in &mut position {
+                    let raw = input.varint().map_err(malformed)? as u32;
+                    *coordinate = (raw >> 1) as i32 ^ -((raw & 1) as i32);
+                }
+                let [x, y, z] = position;
+                let runtime = input.varint().map_err(malformed)?;
+                let _flags = input.varint().map_err(malformed)?;
+                let layer = input.varint().map_err(malformed)?;
+                complete(input)?;
+                let update = format!("UpdateBlock {x} {y} {z} layer {layer} runtime {runtime}");
+                println!("{} {update}", self.name);
+                self.messages.push(update);
+            }
+            49 | 50 if self.protocol == Protocol::V2259 => {
+                for update in inventory::updates(id,input)? {
+                    if !update.ends_with(" x0") { println!("{} {update}", self.name); }
+                    self.messages.push(update);
+                }
+            }
             58 if self.entity.is_some() => {
                 for _ in 0..4 {
                     input.varint().map_err(malformed)?;
@@ -450,7 +481,19 @@ impl Client {
     }
 
     pub fn send(&mut self, line: &str) -> Result<()> {
-        if line.starts_with('/') {
+        if let Some(emote) = line.strip_prefix("emote ") {
+            if self.protocol != Protocol::V2259 || !self.initialized {
+                return Err(Error::other("expected Bedrock 2259 Play state"));
+            }
+            let mut body = Vec::new();
+            write_varlong(&mut body,self.entity.ok_or_else(||Error::other("missing runtime ID"))?);
+            string(&mut body,emote);
+            write_varint(&mut body,40);
+            string(&mut body,XUID);
+            string(&mut body,"");
+            body.push(0);
+            self.packet(0x8a,&body)
+        } else if line.starts_with('/') {
             let mut body = Vec::new();
             string(&mut body, line);
             string(&mut body, "player");

@@ -36,6 +36,7 @@ pub(super) fn variants(ty: &str) -> Option<&'static [&'static str]> {
 fn listed_variants(ty: &str) -> Option<&'static [&'static str]> {
     const SPELLS:&[&str]=&["NONE","SUMMON_VEX","FANGS","WOLOLO","DISAPPEAR","BLINDNESS"];
     Some(match ty {
+        super::block_data::THICKNESS=>&["TIP_MERGE","TIP","FRUSTUM","MIDDLE","BASE"],
         "java/lang/invoke/MethodHandles$Lookup$ClassOption"=>&["NESTMATE","STRONG"],
         "io/papermc/paper/datacomponent/item/consumable/ItemUseAnimation"=>&["NONE","EAT","DRINK","BLOCK","BOW","TRIDENT","CROSSBOW","SPYGLASS","TOOT_HORN","BRUSH","BUNDLE","SPEAR"],
         "net/md_5/bungee/api/ChatMessageType"=>&["CHAT","SYSTEM","ACTION_BAR"],

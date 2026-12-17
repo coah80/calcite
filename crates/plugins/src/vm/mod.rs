@@ -26,7 +26,7 @@ const MAX_DEPTH: u16 = 768;
 const MAX_STACK:usize=10<<20;
 const MAX_INSTRUCTIONS: usize = 4_000_000;
 const LIFECYCLE_INSTRUCTIONS: usize = 1_536_000_000;
-const MAX_WRITTEN: usize = 32 << 20;
+const MAX_WRITTEN: usize = crate::java::io::MAX_TRANSFER;
 
 pub(crate) struct Execution<'a> {
     pub vm: &'a mut Plugins,
@@ -272,6 +272,8 @@ impl<'a> Execution<'a> {
             if let Some(value)=write{fields.insert(member.name.into(),value);}
             return Ok(fields.get(member.name).copied().unwrap_or_else(|| Value::zero(member.descriptor)));
         }
+        if member.descriptor=="Lnet/minecraft/world/phys/shapes/VoxelShape;"
+            && let Some(shape)=self.shape_field(member,write)? {return Ok(shape);}
         if write.is_none() {
             if let Some(value) = self.library_field(member)? {
                 return Ok(value);

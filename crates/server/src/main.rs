@@ -98,7 +98,7 @@ Caused by: {cause}"));
         log::warn_from(MAIN_THREAD, "Java Flight Recorder profiling is not available in Calcite");
     }
     let init_settings = options.has("initSettings");
-    let config = match bootstrap() {
+    let config = match load_config() {
         Ok(config) => config,
         Err(code) => return code,
     };
@@ -139,6 +139,9 @@ Caused by: {cause}"));
         log::info_from(MAIN_THREAD, "You need to agree to the EULA in order to run the server. Go to eula.txt for more info.");
         return ExitCode::SUCCESS;
     }
+    if let Err(code) = initialize_game(&config) {
+        return code;
+    }
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(config.network.io_threads.min(cores))
@@ -154,14 +157,20 @@ Caused by: {cause}"));
     runtime.block_on(server::run(properties, &config, &options))
 }
 
+fn load_config() -> Result<Config, ExitCode> {
+    Config::load().map_err(|error| {
+        log::error(&format!("Invalid built-in server.toml: {error}"));
+        ExitCode::FAILURE
+    })
+}
+
 fn bootstrap() -> Result<Config, ExitCode> {
-    let config = match Config::load() {
-        Ok(config) => config,
-        Err(error) => {
-            log::error(&format!("Invalid built-in server.toml: {error}"));
-            return Err(ExitCode::FAILURE);
-        }
-    };
+    let config = load_config()?;
+    initialize_game(&config)?;
+    Ok(config)
+}
+
+fn initialize_game(config: &Config) -> Result<(), ExitCode> {
     if let Err(error) = game_files::load(&config.files) {
         log::error_from(MAIN_THREAD, &format!("{}\n{error}", config.files.game_files_failed));
         return Err(ExitCode::FAILURE);
@@ -196,5 +205,5 @@ fn bootstrap() -> Result<Config, ExitCode> {
         log::error(&format!("Invalid built-in spawning tuning: {problem}"));
         return Err(ExitCode::FAILURE);
     }
-    Ok(config)
+    Ok(())
 }

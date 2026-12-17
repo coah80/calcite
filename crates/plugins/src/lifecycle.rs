@@ -156,6 +156,8 @@ impl Plugins {
                 self.release(id);
             }
         }
+        calcite_physics::shape_fields::BAMBOO_COLLISION.set(None);
+        calcite_physics::shape_fields::DRIP_SPACE.set(None);
     }
 
     fn release(&mut self, owner: usize) {

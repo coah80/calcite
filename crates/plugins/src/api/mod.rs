@@ -52,6 +52,7 @@ pub use block_events::{BlockDrops,BlockHooks,Placement};
 mod tags;
 mod location;
 mod bounds;
+mod shapes;
 mod attributes;
 mod services;
 pub(crate) mod settings;
@@ -340,6 +341,7 @@ impl Execution<'_> {
         let ty = self.vm.heap.class(this).unwrap_or_default().to_owned();
         if ty==effects::SOUND_BUILDER&&m.name=="build"{return self.effects(m,this,args);}
         if (attributes::native(m.class)||matches!(m.name,"getAttribute"|"getAttributes"|"getAttributeBaseValue"|"getAttributeValue"))&&let Some(value)=self.attribute_api(m,this,args)?{return Ok(Some(value));}
+        if matches!(m.class,shapes::SHAPES|shapes::VOXEL){return self.shape_api(m,this,args);}
         if matches!(m.class,bounds::BOX|bounds::SHAPE){return self.bounds_api(m,this,args);}
         if matches!(m.class,commands::tab::ASYNC|commands::tab::COMPLETE|commands::tab::ENTRY)&&let Some(value)=self.tab_api(m,this,args)?{return Ok(Some(value));}
         if matches!(m.class,CRAFT_SERVER|MINECRAFT_SERVER|profiles::storage::LIST|profiles::storage::DEDICATED|profiles::storage::STORAGE)

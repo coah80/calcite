@@ -123,6 +123,7 @@ impl ServerProperties {
                 };
                 java_properties::parse(&text).map_err(|_| MALFORMED_ESCAPE.to_owned())?
             }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
             Err(error) => {
                 log::error_from(
                     MAIN_THREAD,

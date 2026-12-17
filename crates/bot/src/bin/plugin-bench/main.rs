@@ -8,6 +8,7 @@ mod suite;
 mod server;
 mod setup;
 mod status;
+mod standalone;
 
 use std::collections::BTreeMap;
 use std::env;
@@ -81,6 +82,27 @@ impl Bench {
                 }
                 return Ok(());
             }
+            "confirm-link" => {
+                let prefix = format!("/linkaccount {input} ");
+                let code = self.players.get(input).and_then(|p| p.token_after(&prefix))
+                    .filter(|code|code.len()==4 && code.bytes().all(|b|b.is_ascii_digit()))
+                    .ok_or("missing account confirmation code")?;
+                let mut client = self.client.take().ok_or("no Bedrock client")?;
+                client.send(&format!("{prefix}{code}")).map_err(|e|e.to_string())?;
+                let deadline = Instant::now()+Duration::from_secs(20);
+                while Instant::now()<deadline {
+                    if let Err(error) = client.poll(Duration::from_millis(25)) {
+                        let reason=error.to_string();
+                        if reason.starts_with("Bedrock disconnected (") && reason.contains(&format!("successfully linked to {input}!")) {
+                            println!("Bedrock confirmed link to {input}");
+                            return Ok(());
+                        }
+                        return Err(reason);
+                    }
+                    self.drive(Duration::from_millis(10),None)?;
+                }
+                return Err("no link confirmation disconnect".into());
+            }
             "wait" => {
                 let millis = input.parse().map_err(|_| "expected milliseconds")?;
                 return self.drive(Duration::from_millis(millis), None);
@@ -91,6 +113,12 @@ impl Bench {
                 return self.server.restart(input);
             }
             "file" => return self.server.assert_file(input),
+            "sqlite" => {
+                if !self.server.plugin_file(input)?.starts_with(b"SQLite format 3\0") {
+                    return Err(format!("{input} has no SQLite 3 header"));
+                }
+                return Ok(());
+            }
             "memory" => {
                 self.server.memory();
                 return Ok(());
@@ -200,6 +228,10 @@ fn play(plugins: &[PathBuf], extras:&[(PathBuf,&str)], steps: &[&str]) -> Result
     }
     let setup=prelude.iter().map(String::as_str).collect::<Vec<_>>();
     let server=Server::start(plugins,extras,&setup)?;
+    exercise(server,raknet_port,steps)
+}
+
+fn exercise(server: Server, raknet_port: Option<u16>, steps: &[&str]) -> Result<(), String> {
     let mut bench=Bench{server,raknet_port,client:None,players:BTreeMap::new(),status:String::new()};
     let result = steps.iter().filter(|s| !s.starts_with("chunks ")).try_for_each(|step| bench.step(step));
     let disconnected=bench.disconnect_players();
@@ -216,11 +248,16 @@ fn play(plugins: &[PathBuf], extras:&[(PathBuf,&str)], steps: &[&str]) -> Result
     bench.server.validate()
 }
 
-const USAGE: &str = "usage: plugin-bench <plugin-directory> [steps...] | fixtures [cloudburst-jar] | play <directory> <plugin,...> <steps...> | fetch <directory> [plugins...] | corpus <directory> [plugins...] | suite <directory> [cases...]";
+const USAGE: &str = "usage: plugin-bench <plugin-directory> [steps...] | fixtures [cloudburst-jar] | play <directory> <plugin,...> <steps...> | fetch <directory> [plugins...] | corpus <directory> [plugins...] | suite <directory> [cases...] | standalone <verified-directory>";
 
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
     let mode = args.next().ok_or(USAGE)?;
+    if mode=="standalone" {
+        let dir=args.next().ok_or(USAGE)?;
+        if args.next().is_some(){return Err(USAGE.into());}
+        return standalone::run(Path::new(&dir));
+    }
     if mode=="fixtures"{return fixtures::run(args.next().as_deref().map(Path::new));}
     if matches!(mode.as_str(), "fetch" | "play" | "corpus" | "suite") {
         let dir = args.next().ok_or(USAGE)?;

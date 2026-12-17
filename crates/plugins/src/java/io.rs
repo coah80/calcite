@@ -15,7 +15,8 @@ use std::path::{Component, Path, PathBuf};
 use super::arg;
 use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 
-const MAX_FILE: usize = 16 << 20;
+const MAX_FILE: usize = crate::archive::MAX_ENTRY;
+pub(crate) const MAX_TRANSFER: usize = 64 << 20;
 const FILE: &str = "java/io/File";
 const PATH: &str = "java/nio/file/Path";
 const FILES: &str = "java/nio/file/Files";
@@ -198,17 +199,17 @@ impl Execution<'_> {
 
     pub(crate) fn read_file(&mut self, path: &Path) -> Result<Vec<u8>> {
         let mut input = Vec::new();
-        File::open(path)?.take(MAX_FILE as u64 + 1).read_to_end(&mut input)?;
-        if input.len() > MAX_FILE {
-            return Err(Fault::new("java/io/IOException", "plugin file exceeds 16 MiB"));
+        File::open(path)?.take(MAX_TRANSFER as u64 + 1).read_to_end(&mut input)?;
+        if input.len() > MAX_TRANSFER {
+            return Err(Fault::new("java/io/IOException", "plugin file exceeds 64 MiB"));
         }
         self.charge(64 + input.len() / 32)?;
         Ok(input)
     }
 
     pub(crate) fn write_file(&mut self, path: &Path, bytes: &[u8]) -> Result<()> {
-        if bytes.len() > MAX_FILE {
-            return Err(Fault::new("java/io/IOException", "plugin file exceeds 16 MiB"));
+        if bytes.len() > MAX_TRANSFER {
+            return Err(Fault::new("java/io/IOException", "plugin file exceeds 64 MiB"));
         }
         self.charge_write(bytes.len())?;
         let parent = path.parent().ok_or_else(denied)?;

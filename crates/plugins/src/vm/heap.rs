@@ -5,8 +5,10 @@ use std::sync::Arc;
 use super::{Data, Fault, Object, Result, Value};
 
 const MAX_OBJECTS: usize = 2_097_152;
-const MAX_STORAGE: usize = 192 << 20;
+const MAX_STORAGE: usize = (192 << 20) + crate::java::io::MAX_TRANSFER;
 const MAX_STRING: usize = 4 << 20;
+const OBJECT_INTERVAL: usize = 49_152;
+const STORAGE_INTERVAL: usize = 12 << 20;
 
 #[derive(Default)]
 pub(crate) struct Heap {
@@ -110,8 +112,9 @@ impl Heap {
     pub fn leave(&mut self,scope:usize){self.handles.truncate(scope);}
 
     pub fn pressure(&self)->bool{
-        self.allocations>=49_152 || self.since_gc>=12<<20 || self.requested ||
-        self.allocations>=4096 && (self.objects.len()-self.free.len()>MAX_OBJECTS*7/8 || self.used>MAX_STORAGE*7/8)
+        self.requested || self.allocations >= OBJECT_INTERVAL || self.since_gc >= STORAGE_INTERVAL ||
+            self.allocations >= 4096 && (self.objects.len() - self.free.len() > MAX_OBJECTS - OBJECT_INTERVAL ||
+                self.used > MAX_STORAGE - STORAGE_INTERVAL)
     }
 
     pub fn allocate(&mut self, owner: usize, class: &str, data: Data) -> Result<Value> {
@@ -162,7 +165,9 @@ impl Heap {
     pub fn class_object(&mut self, owner: usize, name: &str) -> Result<Value> {
         let leaf=name.trim_start_matches('[');
         let base=if leaf!=name{leaf.strip_prefix('L').and_then(|x|x.strip_suffix(';')).unwrap_or(leaf)}else{leaf};
-        let owner=if super::class::Classes::platform(base)||base.len()==1&&leaf!=name{0}else{owner};
+        let primitive = leaf.len() <= 7 && crate::java::PRIMITIVES.iter()
+            .any(|&(ty,code,_)| name == ty || leaf != name && leaf == code);
+        let owner=if primitive||super::class::Classes::platform(base){0}else{owner};
         if let Some(&value) = self.types_by_name.get(&owner).and_then(|types|types.get(name)) {
             return Ok(value);
         }
@@ -278,5 +283,23 @@ impl Heap {
         if self.field_names.len()>2048{self.field_names.retain(|_,name|Arc::strong_count(name)>1);}
         if self.types.len()>2048{self.types.retain(|_,name|Arc::strong_count(name)>1);}
         for reference in queued {let _=self.enqueue_reference(reference);}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Heap;
+
+    #[test]
+    fn primitive_mirrors_are_shared_between_class_loaders() {
+        let mut heap = Heap::default();
+        for &(name, code, _) in crate::java::PRIMITIVES {
+            assert_eq!(heap.class_object(0, name).unwrap(), heap.class_object(2, name).unwrap());
+            if code != "V" {
+                let array = format!("[[{code}");
+                assert_eq!(heap.class_object(0, &array).unwrap(), heap.class_object(2, &array).unwrap());
+            }
+        }
+        assert_ne!(heap.class_object(0, "[LA;").unwrap(), heap.class_object(2, "[LA;").unwrap());
     }
 }

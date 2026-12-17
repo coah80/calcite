@@ -137,7 +137,7 @@ impl Execution<'_>{
                         coords.clear();
                     }
                     coords.extend_from_slice(&args[2..]);
-                    return self.variable_access(Member::new(VARIABLE,op,m.descriptor),handle,&coords);
+                    return self.variable_access(Member::new(MEMORY,op,m.descriptor),handle,&coords);
                 }
             }
         }))
@@ -200,7 +200,7 @@ impl Execution<'_>{
             let old=access(self,None)?;
             let Some((result,write))=exchange(m.name,old,&args[usize::from(target.is_some())..])?else{return Ok(None);};
             if let Some(value)=write{
-                if flags&16!=0{return Err(Fault::new("java/lang/UnsupportedOperationException","cannot set final field"));}
+                if flags&16!=0 && m.class!=MEMORY{return Err(Fault::new("java/lang/UnsupportedOperationException","cannot set final field"));}
                 let value=self.adapt(value,&desc)?;
                 access(self,Some(value))?;
             }

@@ -19,7 +19,7 @@ const PREPARED:&str="org/sqlite/jdbc4/JDBC4PreparedStatement";
 const ROWS:&str="org/sqlite/jdbc4/JDBC4ResultSet";
 const META:&str="org/sqlite/jdbc4/JDBC4DatabaseMetaData";
 
-pub(super) fn native(class:&str)->bool{
+pub(crate) fn native(class:&str)->bool{
     matches!(class,config::CONFIG|MANAGER|DRIVER|CONNECTION|STATEMENT|PREPARED|ROWS|META|
         "org/sqlite/SQLiteConnection"|"java/sql/Connection"|"java/sql/Statement"|
         "java/sql/PreparedStatement"|"java/sql/ResultSet"|"java/sql/SQLException"|

@@ -1,3 +1,4 @@
+pub mod fields;
 mod rules;
 
 use calcite_data::{BlockState, Direction};
@@ -77,6 +78,9 @@ pub(crate) fn visual_always_empty(state: BlockState) -> bool {
 
 pub fn collision_shape(state: BlockState, getter: &impl BlockGetter, pos: [i32; 3], context: &CollisionContext) -> VoxelShape {
     let entry = entry(state);
+    if entry.flags & COLLISION_MOVES != 0 && state.block() == *fields::BAMBOO {
+        return fields::BAMBOO_COLLISION.get().moved(offset(state, pos));
+    }
     match rule(state).rule {
         RULE_SCAFFOLDING => rules::scaffolding(entry.detail, pos, context),
         RULE_POWDER_SNOW => rules::powder_snow(table(entry.outline), pos, context),
