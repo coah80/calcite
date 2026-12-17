@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use super::{Data, Fault, Object, Result, Value};
 
-const MAX_OBJECTS: usize = 2_097_152;
-const MAX_STORAGE: usize = (192 << 20) + crate::java::io::MAX_TRANSFER;
+const MAX_OBJECTS: usize = 8_388_608;
+const MAX_STORAGE: usize = (512 << 20) + crate::java::io::MAX_TRANSFER;
 const MAX_STRING: usize = 4 << 20;
 const OBJECT_INTERVAL: usize = 49_152;
 const STORAGE_INTERVAL: usize = 12 << 20;

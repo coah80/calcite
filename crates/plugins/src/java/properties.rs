@@ -1,5 +1,15 @@
+use std::sync::LazyLock;
+
 use super::{arg,maven};
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
+
+static OS_VERSION: LazyLock<String> = LazyLock::new(|| {
+    std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .ok()
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| "0.0".to_owned())
+});
 
 const DEFAULTS:&[(&str,&str)]=&[
     ("org.bukkit.plugin.java.LibraryLoader.centralURL",maven::CENTRAL),
@@ -9,11 +19,19 @@ const DEFAULTS:&[(&str,&str)]=&[
     ("user.timezone","UTC"),
     ("line.separator","\n"),
     ("file.separator",std::path::MAIN_SEPARATOR_STR),
+    ("path.separator",if cfg!(windows){";"}else{":"}),
     ("file.encoding","UTF-8"),
     ("native.encoding","UTF-8"),
     ("java.version","25"),
+    ("java.runtime.name","Calcite Runtime Environment"),
+    ("java.runtime.version","25"),
     ("java.vendor","Calcite"),
     ("java.vm.vendor","Calcite"),
+    ("java.vm.version","25"),
+    ("java.vm.specification.name","Java Virtual Machine Specification"),
+    ("java.vm.specification.vendor","Oracle Corporation"),
+    ("java.vm.specification.version","25"),
+    ("java.specification.name","Java Platform API Specification"),
     ("java.specification.vendor","Oracle Corporation"),
     ("java.specification.version","25"),
     ("java.class.version","69.0"),
@@ -25,6 +43,7 @@ const DEFAULTS:&[(&str,&str)]=&[
 impl Execution<'_>{
     fn defaults(&self)->impl Iterator<Item=(&str,&str)>{
         DEFAULTS.iter().copied()
+            .chain(std::iter::once(("os.version",OS_VERSION.as_str())))
             .chain(self.vm.plugins[self.principal].data_dir.to_str().map(|v|("user.home",v)))
             .chain(self.vm.working_directory.as_deref().map(|v|("user.dir",v)))
     }
@@ -76,5 +95,18 @@ impl Execution<'_>{
             return Err(Fault::invalid("property limit exceeded"));
         }
         self.map_put(map,key,value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_jvm_and_os_properties_are_populated() {
+        assert!(!OS_VERSION.is_empty());
+        for key in ["os.name", "os.arch", "path.separator", "java.version", "java.vm.version", "java.runtime.version"] {
+            assert!(DEFAULTS.iter().any(|&(name, value)| name == key && !value.is_empty()), "missing {key}");
+        }
     }
 }
