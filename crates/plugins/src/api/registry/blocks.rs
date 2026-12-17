@@ -73,7 +73,7 @@ impl Execution<'_>{
         self.native_state(state)
     }
 
-    fn native_state(&mut self,state:BlockState)->Result<Value>{
+    pub(in crate::api) fn native_state(&mut self,state:BlockState)->Result<Value>{
         let object=self.named(STATE,&state.id().to_string())?;
         self.put(object,"state",Value::Int(i32::from(state.id())))?;
         Ok(object)

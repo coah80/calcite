@@ -5,6 +5,7 @@ use crate::BlockState;
 use crate::java::arg;
 use crate::vm::{Data,Execution,Member,Result,Value};
 
+const CRAFT: &str = "org/bukkit/craftbukkit/block/data/CraftBlockData";
 pub(super) const BLOCK_DATA:&str="org/bukkit/block/data/BlockData";
 const DRIPSTONE:&str="org/bukkit/block/data/type/PointedDripstone";
 pub(super) const THICKNESS:&str="org/bukkit/block/data/type/PointedDripstone$Thickness";
@@ -22,12 +23,12 @@ const FACE:&str=super::worlds::FACE;
 const ROTATIONS:[&str;16]=["SOUTH","SOUTH_SOUTH_WEST","SOUTH_WEST","WEST_SOUTH_WEST","WEST","WEST_NORTH_WEST","NORTH_WEST","NORTH_NORTH_WEST","NORTH","NORTH_NORTH_EAST","NORTH_EAST","EAST_NORTH_EAST","EAST","EAST_SOUTH_EAST","SOUTH_EAST","SOUTH_SOUTH_EAST"];
 
 pub(super) fn native(name:&str)->bool{
-    matches!(name,DRIPSTONE|BLOCK_DATA|LIGHTABLE|WALL_SIGN|SIGN|WALL_HANGING|HANGING|DIRECTIONAL|ROTATABLE|WATERLOGGED|ATTACHABLE)
+    matches!(name,CRAFT|DRIPSTONE|BLOCK_DATA|LIGHTABLE|WALL_SIGN|SIGN|WALL_HANGING|HANGING|DIRECTIONAL|ROTATABLE|WATERLOGGED|ATTACHABLE)
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
     match target{
-        BLOCK_DATA=>native(name),
+        BLOCK_DATA|CRAFT=>native(name),
         DIRECTIONAL=>matches!(name,WALL_SIGN|WALL_HANGING),
         ROTATABLE=>matches!(name,SIGN|HANGING),
         WATERLOGGED=>matches!(name,DRIPSTONE|WALL_SIGN|WALL_HANGING|SIGN|HANGING),
@@ -46,7 +47,7 @@ fn class(state:&BlockState)->&'static str{
     for (key,interface) in [("lit",LIGHTABLE),("facing",DIRECTIONAL),("rotation",ROTATABLE),("waterlogged",WATERLOGGED),("attached",ATTACHABLE)]{
         if state.properties.iter().any(|(k,_)|*k==key){return interface;}
     }
-    BLOCK_DATA
+    CRAFT
 }
 
 pub(super) fn rotation(state:&BlockState)->Result<usize>{
@@ -118,6 +119,10 @@ impl Execution<'_>{
         let class=self.vm.heap.class(this).unwrap_or(m.class);
         if native(class){
             let result=match m.name{
+                "getState"=>{
+                    let id=self.state_id(this)?;
+                    self.native_state(calcite_data::BlockState::from_id(id).ok_or_else(||illegal("invalid block state"))?)?
+                }
                 "getMaterial"=>{let state=self.resolve_block(self.text(this)?)?;self.material(state.kind)?}
                 "getAsString"=>self.string(self.text(this)?.to_owned())?,
                 "getLightEmission"=>self.field(this,"light"),

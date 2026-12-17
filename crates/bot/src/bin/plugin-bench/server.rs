@@ -67,6 +67,7 @@ generator-settings={{\"layers\":[{{\"block\":\"minecraft:bedrock\",\"height\":1}
 generate-structures=false
 level-seed=1
 pause-when-empty-seconds=0
+sync-chunk-writes=false
 view-distance=2
 simulation-distance=2
 spawn-protection=0

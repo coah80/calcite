@@ -98,7 +98,7 @@ impl Game{
 
 impl Combat for Game{
     fn health(&self,target:u128)->Option<calcite_plugins::Health>{
-        match self.view(self.target_by_uuid(target)?)?{
+        match self.view(self.plugin_target(target)?)?{
             View::Player(player)=>Some(player.plugin_health()),
             View::Entity(_,entity)=>{
                 let living=&mob::state(entity)?.living;

@@ -161,6 +161,24 @@ impl Execution<'_>{
     pub(in crate::java) fn netty_buffer(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::{Int,Null};
         if m.name=="alloc"&&m.class.starts_with("io/netty/channel/"){return self.named(POOL,"DEFAULT").map(Some);}
+        if self.vm.heap.class(this).ok()==Some(super::PREFERRED){
+            match m.name{
+                "<init>"|"updateAllocator"=>{
+                    let allocator=if m.name=="<init>"{Null}else{arg(args,0)?};
+                    self.put(this,"allocator",allocator)?;
+                    return Ok(Some(Null));
+                }
+                _=>{
+                    let name=match m.name{
+                        "buffer"|"ioBuffer"=>"directBuffer",
+                        "compositeBuffer"=>"compositeDirectBuffer",
+                        name=>name,
+                    };
+                    let allocator=self.field(this,"allocator");
+                    return self.virtual_call(allocator,name,m.descriptor,args).map(Some);
+                }
+            }
+        }
         if matches!(m.class,UNPOOLED|ALLOC|POOL|UNPOOLED_ALLOC){return self.make_buffer(m,args);}
         if m.class==REGISTRY&&m.name=="decorator"{
             let function=self.new_object("java/util/function/Function")?;
@@ -259,7 +277,7 @@ impl Execution<'_>{
                         self.buffer_region(other,other.reader,other.readable())?).into()
                 }else{false.into()}
             }
-            "isDirect"=>false.into(),
+            "isDirect"=>buffer.direct.into(),
             "isContiguous"=>true.into(),
             "order" if args.is_empty()=>{
                 let name=if self.field(this,"littleEndian").truth(){"LITTLE_ENDIAN"}else{"BIG_ENDIAN"};
@@ -298,7 +316,8 @@ impl Execution<'_>{
                 if m.name=="nioBuffers"{self.allocate("[Ljava/nio/ByteBuffer;",Data::Values(vec![view]))?}else{view}
             }
             "isReadOnly"=>buffer.read_only.into(),
-            "hasArray"=>(!buffer.read_only).into(),
+            "hasArray"=>(!buffer.direct&&!buffer.read_only).into(),
+            "array"|"arrayOffset" if buffer.direct=>return Err(Fault::new("java/lang/UnsupportedOperationException","direct buffer has no backing array")),
             "array"|"arrayOffset" if buffer.read_only=>return Err(Fault::new("java/nio/ReadOnlyBufferException","read-only buffer")),
             "arrayOffset"=>Int(buffer.offset as i32),
             "array"=>self.buffer_array(buffer)?,

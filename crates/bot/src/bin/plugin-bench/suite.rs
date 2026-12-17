@@ -69,7 +69,7 @@ pub fn run(mode:&str,dir:&Path,selected:&[String])->Result<(),String>{
         pending.push((name,case));
     }
     let jobs = match std::env::var("CALCITE_BENCH_JOBS") {
-        Ok(count) if mode=="suite" => count.parse::<usize>().ok().filter(|&n|n>0)
+        Ok(count) if matches!(mode,"suite"|"corpus") => count.parse::<usize>().ok().filter(|&n|n>0)
             .ok_or("CALCITE_BENCH_JOBS must be a positive integer")?,
         _ => 1,
     };

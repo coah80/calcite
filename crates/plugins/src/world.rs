@@ -80,6 +80,20 @@ pub struct Entity {
     pub eye_height: f64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Projectile {
+    pub owner: Option<u128>,
+    pub left_owner: bool,
+    pub shot: bool,
+}
+
+#[derive(Clone, Copy)]
+pub enum ProjectileChange {
+    Shooter(Option<u128>),
+    LeftOwner(bool),
+    Shot(bool),
+}
+
 pub struct EntitySpawn {
     pub id:i32,
     pub uuid:u128,
@@ -207,6 +221,8 @@ pub trait Worlds {
     fn remove_entity(&mut self,uuid:u128)->bool;
     fn set_entity_flag(&mut self,uuid:u128,flag:EntityFlag,on:bool)->bool;
     fn change_tag(&mut self,uuid:u128,name:&str,adding:bool)->bool;
+    fn projectile(&self, uuid: u128) -> Option<Projectile>;
+    fn change_projectile(&mut self, uuid: u128, change: ProjectileChange) -> bool;
     fn entity(&self, uuid: u128) -> Option<Entity>;
     fn entities(&self, world: usize) -> Vec<u128>;
     fn set_velocity(&mut self, uuid: u128, delta: [f64; 3]) -> bool;

@@ -3,6 +3,9 @@ use crate::java::arg;
 use crate::message::{Hover,Message,Style};
 use crate::vm::{Data,Execution,Member,Result,Value};
 
+const FONT: &str = "net/minecraft/network/chat/FontDescription";
+const RESOURCE: &str = "net/minecraft/network/chat/FontDescription$Resource";
+const COLOR: &str = "net/minecraft/network/chat/TextColor";
 const MUTABLE:&str="net/minecraft/network/chat/MutableComponent";
 pub(super) const PLAIN:&str="net/minecraft/network/chat/contents/PlainTextContents";
 pub(super) const STYLE:&str="net/minecraft/network/chat/Style";
@@ -15,11 +18,11 @@ const OPEN:&str="net/minecraft/network/chat/ClickEvent$OpenUrl";
 const COPY:&str="net/minecraft/network/chat/ClickEvent$CopyToClipboard";
 
 pub(super) fn native(name:&str)->bool{
-    matches!(name,COMPONENT|MUTABLE|PLAIN|STYLE|CLICK|HOVER|SHOW_TEXT|SUGGEST|RUN|OPEN|COPY)
+    matches!(name,FONT|RESOURCE|COLOR|COMPONENT|MUTABLE|PLAIN|STYLE|CLICK|HOVER|SHOW_TEXT|SUGGEST|RUN|OPEN|COPY)
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
-    matches!((name,target),(MUTABLE,COMPONENT)|(SUGGEST|RUN|OPEN|COPY,CLICK)|(SHOW_TEXT,HOVER))
+    matches!((name,target),(RESOURCE,FONT)|(MUTABLE,COMPONENT)|(SUGGEST|RUN|OPEN|COPY,CLICK)|(SHOW_TEXT,HOVER))
 }
 
 impl Execution<'_>{
@@ -31,6 +34,11 @@ impl Execution<'_>{
         use Value::Null;
         let first=||arg(args,0);
         Ok(Some(match (m.class,m.name){
+            (RESOURCE,"<init>") => { self.put(this,"id",first()?)?; Null }
+            (RESOURCE,"id") => self.field(this,"id"),
+            (COLOR,"fromRgb") => self.named(COLOR, &format!("#{:06x}", first()?.int()? & 0xffffff))?,
+            (COLOR,"getValue") => Value::Int(i32::from_str_radix(self.text(this)?.trim_start_matches('#'), 16)
+                .map_err(|_| crate::vm::Fault::invalid("invalid text color"))?),
             (PLAIN,"create"|"of")=>self.allocate(PLAIN,Data::Text(self.text(first()?)?.to_owned()))?,
             (PLAIN,"text")=>self.string(self.text(this)?.to_owned())?,
             (MUTABLE,"create") if self.vm.heap.class(first()?)?==PLAIN=>{
@@ -73,12 +81,15 @@ impl Execution<'_>{
             }
             (SUGGEST|RUN|OPEN|COPY|SHOW_TEXT,"<init>")=>{self.put(this,"value",first()?)?;Null}
             (SUGGEST|RUN|OPEN|COPY|SHOW_TEXT,"value"|"uri"|"command"|"text")=>self.field(this,"value"),
-            (STYLE,"withBold"|"withItalic"|"withUnderlined"|"withStrikethrough"|"withObfuscated"|"withInsertion"|"withClickEvent"|"withHoverEvent"|"withColor")=>{
+            (STYLE,"withFont"|"withBold"|"withItalic"|"withUnderlined"|"withStrikethrough"|"withObfuscated"|"withInsertion"|"withClickEvent"|"withHoverEvent"|"withColor")=>{
                 let mut style=self.message(this)?.appearance();
                 let value=first()?;
                 match m.name{
+                    "withFont"=>style.font=if value==Null{None}else{Some(self.text(self.field(value,"id"))?.to_owned())},
                     "withInsertion"=>style.insertion=if value==Null{None}else{Some(self.text(value)?.to_owned())},
                     "withColor" if m.descriptor.starts_with("(I")=>style.color=Some(format!("#{:06x}",value.int()?&0xffffff)),
+                    "withColor" if value==Null=>style.color=None,
+                    "withColor" if self.vm.heap.class(value)?==COLOR=>style.color=Some(self.text(value)?.to_owned()),
                     "withColor"=>return Ok(None),
                     "withHoverEvent"=>{
                         style.hover=if value==Null{None}else if self.vm.heap.class(value)?==SHOW_TEXT{

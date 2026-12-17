@@ -139,7 +139,7 @@ pub fn run(dir:&Path)->Build<()>{
         "console kill Sam",
         "expect Sam health 0",
         "Sam respawn",
-        "expect console DEATH",
+        "await console DEATH",
         "expect console finished respawning",
         "expect Sam position 13.00 -60.00 14.00",
         "console kick Sam hold",

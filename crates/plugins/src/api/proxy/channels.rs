@@ -1,6 +1,7 @@
 use crate::java::arg;
 use crate::vm::{Execution,Member,Result,Value};
 
+const TRANSPORT: &str = "com/velocitypowered/proxy/network/TransportType";
 const CM:&str="com/velocitypowered/proxy/network/ConnectionManager";
 const FRONT:&str="com/velocitypowered/proxy/network/ServerChannelInitializerHolder";
 const BACK:&str="com/velocitypowered/proxy/network/BackendChannelInitializerHolder";
@@ -18,10 +19,19 @@ const V_HANDSHAKE:&str="com/velocitypowered/proxy/protocol/packet/HandshakePacke
 const V_HELLO:&str="com/velocitypowered/proxy/protocol/packet/ServerLoginPacket";
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,CM|FRONT|BACK|B_ACCESS|B_INIT|B_ACCEPT|B_BOSS|B_PENDING|B_WRAPPER|B_PACKET|B_HANDSHAKE|B_HELLO|V_CONNECTION|V_INITIAL|V_LOGIN|V_HANDSHAKE|V_HELLO)
+    matches!(class,TRANSPORT|"net/md_5/bungee/netty/PipelineUtils"|CM|FRONT|BACK|B_ACCESS|B_INIT|B_ACCEPT|B_BOSS|B_PENDING|B_WRAPPER|B_PACKET|B_HANDSHAKE|B_HELLO|V_CONNECTION|V_INITIAL|V_LOGIN|V_HANDSHAKE|V_HELLO)
 }
 
 impl Execution<'_>{
+    pub(in crate::api) fn server_write_mark(&mut self) -> Result<Value> {
+        let class = "io/netty/channel/WriteBufferWaterMark";
+        let mark = self.named(class, CM)?;
+        if self.field(mark, "low") == Value::Null {
+            self.invoke(Member::new(class, "<init>", "(II)V"), Some(mark), &[Value::Int(1 << 20), Value::Int(1 << 21)], true)?;
+        }
+        Ok(mark)
+    }
+
     pub(in crate::api) fn velocity_connections(&mut self)->Result<Value>{
         let manager=self.named(CM,"Calcite")?;
         for (name,ty) in [("serverChannelInitializer",FRONT),("backendChannelInitializer",BACK)]{
@@ -37,11 +47,16 @@ impl Execution<'_>{
         Ok(manager)
     }
 
+    pub(in crate::api) fn accept_proxy_socket(&mut self, acceptor: Value, socket: Value) -> Result<Value> {
+        if !self.virtual_call(acceptor, "accept", "(Lio/netty/channel/Channel;)Z", &[socket])?.truth() {
+            self.virtual_call(socket, "close", "()Lio/netty/channel/ChannelFuture;", &[])?;
+        }
+        Ok(Value::Null)
+    }
+
     pub(in crate::api) fn initialize_proxy_socket(&mut self,handler:Value,socket:Value)->Result<Value>{
         if self.vm.heap.class(handler)?==B_INIT{
-            let accepted=self.virtual_call(self.field(handler,"acceptor"),"accept","(Lio/netty/channel/Channel;)Z",&[socket])?;
-            if !accepted.truth(){self.virtual_call(socket,"close","()Lio/netty/channel/ChannelFuture;",&[])?;}
-            Ok(Value::Null)
+            self.accept_proxy_socket(self.field(handler,"acceptor"),socket)
         }else{
             self.virtual_call(handler,"initChannel","(Lio/netty/channel/Channel;)V",&[socket])
         }
@@ -71,6 +86,11 @@ impl Execution<'_>{
         use Value::Null;
         let first=||arg(args,0);
         Ok(Some(match (m.class,m.name){
+            (TRANSPORT,"bestType")=>self.enum_value(TRANSPORT,"NIO")?,
+            (CM,"getServerChannelInitializer"|"getBackendChannelInitializer")=>{
+                let field=if m.name=="getServerChannelInitializer"{"serverChannelInitializer"}else{"backendChannelInitializer"};
+                self.field(this,&format!("{CM}.{field}"))
+            }
             (FRONT|BACK,"get")=>self.field(this,"value"),
             (FRONT|BACK,"set")=>{
                 self.put(this,"value",first()?)?;
@@ -102,6 +122,11 @@ impl Execution<'_>{
             (B_INIT,"create")=>{
                 let init=self.new_object(B_INIT)?;
                 self.put(init,"acceptor",first()?)?;
+                init
+            }
+            (B_INIT,"getChannelInitializer")=>{
+                let init=self.new_object(INIT)?;
+                self.put(init,"acceptor",self.field(this,"acceptor"))?;
                 init
             }
             (B_INIT,"getChannelAcceptor")=>self.field(this,"acceptor"),

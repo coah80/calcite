@@ -40,6 +40,7 @@ fn listed_variants(ty: &str) -> Option<&'static [&'static str]> {
         super::block_data::THICKNESS=>&["TIP_MERGE","TIP","FRUSTUM","MIDDLE","BASE"],
         "java/lang/invoke/MethodHandles$Lookup$ClassOption"=>&["NESTMATE","STRONG"],
         "io/papermc/paper/datacomponent/item/consumable/ItemUseAnimation"=>&["NONE","EAT","DRINK","BLOCK","BOW","TRIDENT","CROSSBOW","SPYGLASS","TOOT_HORN","BRUSH","BUNDLE","SPEAR"],
+        "com/velocitypowered/proxy/network/TransportType"=>&["NIO","EPOLL","KQUEUE","IO_URING"],
         "com/velocitypowered/api/network/ListenerType"=>&["MINECRAFT","QUERY"],
         "net/md_5/bungee/api/ChatMessageType"=>&["CHAT","SYSTEM","ACTION_BAR"],
         "net/md_5/bungee/api/chat/ClickEvent$Action"|CLICK_ACTION=>&["OPEN_URL","OPEN_FILE","RUN_COMMAND","SUGGEST_COMMAND","CHANGE_PAGE","COPY_TO_CLIPBOARD","SHOW_DIALOG","CUSTOM"],

@@ -86,6 +86,22 @@ pub(super) fn encode(packet: EntityPacket) -> Option<Vec<u8>> {
             }else{play::change_team(&name,&data)}
         }
         EntityPacket::RemoveTeam(name) => play::remove_team(&name),
+        EntityPacket::TeamMembers(name, players, join) => {
+            let names = players.iter().map(String::as_str).collect::<Vec<_>>();
+            play::team_members(&name, &names, join)
+        }
+        EntityPacket::TabList(header, footer) => play::tab_list(&message_tag(&header), &message_tag(&footer)).ok()?,
+        EntityPacket::Objective(name, action, display) => match action {
+            0 => play::add_objective(&name, &display),
+            1 => play::remove_objective(&name),
+            2 => play::change_objective(&name, &display),
+            _ => return None,
+        },
+        EntityPacket::DisplayObjective(slot, name) => play::set_display_objective(slot, &name),
+        EntityPacket::Score(owner, name, value, display, format) => {
+            play::set_score(&owner, &name, value, display.as_ref().map(message_tag).as_ref(), format.as_ref())
+        }
+        EntityPacket::ResetScore(owner, name) => play::reset_score(&owner, name.as_deref()),
         EntityPacket::Passengers(id, passengers) => play::set_passengers(id, &passengers),
         EntityPacket::PlayerInfo(actions, profiles) => {
             let names = profiles.iter().map(|p| p.display_name.as_ref().map(message_tag)).collect::<Vec<_>>();

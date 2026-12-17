@@ -9,6 +9,7 @@ use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 
 const COMPOSITE:&str="io/netty/buffer/CompositeByteBuf";
 const BUF:&str="io/netty/buffer/ByteBuf";
+const PREFERRED:&str="io/netty/channel/unix/PreferredDirectByteBufAllocator";
 const ALLOC:&str="io/netty/buffer/ByteBufAllocator";
 const POOL:&str="io/netty/buffer/PooledByteBufAllocator";
 const UNPOOLED_ALLOC:&str="io/netty/buffer/UnpooledByteBufAllocator";
@@ -22,13 +23,13 @@ pub(super) const REGISTRY:&str="net/minecraft/network/RegistryFriendlyByteBuf";
 const LIMIT:usize=16<<20;
 
 pub(super) fn native(class:&str)->bool{
-    class==matcher::MATCHER||pool::native(class)||is_stream(class)||matches!(class,COMPOSITE|BUF|ALLOC|POOL|UNPOOLED_ALLOC|UNPOOLED|UTIL|ABSTRACT|COUNTED|COUNTS|FRIENDLY|REGISTRY)
+    class==matcher::MATCHER||pool::native(class)||is_stream(class)||matches!(class,COMPOSITE|BUF|ALLOC|PREFERRED|POOL|UNPOOLED_ALLOC|UNPOOLED|UTIL|ABSTRACT|COUNTED|COUNTS|FRIENDLY|REGISTRY)
 }
 
 pub(super) fn assignable(class:&str,target:&str)->bool{
     matches!((class,target),(streams::INPUT,"java/io/InputStream"|"java/io/DataInput"|"java/io/Closeable"|"java/lang/AutoCloseable")|
         (streams::OUTPUT,"java/io/OutputStream"|"java/io/DataOutput"|"java/io/Closeable"|"java/lang/AutoCloseable"|"java/io/Flushable")|
-        (POOL|UNPOOLED_ALLOC,ALLOC)|(REGISTRY,FRIENDLY)|(FRIENDLY|REGISTRY,BUF)|
+        (POOL|UNPOOLED_ALLOC|PREFERRED,ALLOC)|(REGISTRY,FRIENDLY)|(FRIENDLY|REGISTRY,BUF)|
         (ABSTRACT,COUNTED)|(COMPOSITE,BUF)|(COMPOSITE|BUF|FRIENDLY|REGISTRY,COUNTED|"java/lang/Comparable"))
 }
 
@@ -47,6 +48,7 @@ pub(crate) struct Buffer{
     writer:usize,
     reader_mark:usize,
     writer_mark:usize,
+    direct:bool,
     read_only:bool,
     immortal:bool,
 }
@@ -218,7 +220,7 @@ impl Execution<'_>{
                 self.put(storage,"array",array)?;
                 self.put(storage,"refCnt",Value::Int(1))?;
                 self.put(storage,"maxComponents",Value::Int(max as i32))?;
-                let buffer=Buffer{storage,maximum:i32::MAX as usize,..Default::default()};
+                let buffer=Buffer{storage,direct:m.name=="compositeDirectBuffer",maximum:i32::MAX as usize,..Default::default()};
                 self.allocate(COMPOSITE,Data::Buffer(Box::new(buffer)))?
             }
             "buffer"|"heapBuffer"|"ioBuffer"|"directBuffer"=>{
@@ -226,7 +228,9 @@ impl Execution<'_>{
                 let max=args.get(1).map_or(Ok(i32::MAX as usize),|&v|index(v))?;
                 if initial>max||initial>LIMIT{return Err(bounds());}
                 let array=self.allocate("[B",Data::Bytes(vec![0;initial]))?;
-                self.wrap_array(array,0,max)?
+                let value=self.wrap_array(array,0,max)?;
+                if let Data::Buffer(buffer)=&mut self.object_mut(value)?.data{buffer.direct=m.name=="directBuffer";}
+                value
             }
             "wrappedBuffer"|"copiedBuffer"|"unreleasableBuffer"|"unmodifiableBuffer"=>{
                 let first=arg(args,0)?;

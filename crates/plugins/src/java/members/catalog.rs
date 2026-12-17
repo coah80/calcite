@@ -5,6 +5,21 @@ pub(super) type Signature=(&'static str,String,u16);
 pub(super) fn methods(class:&str)->Vec<Signature>{
     let mut entries=Vec::new();
     let mut add=|name,desc:&str,flags|entries.push((name,desc.to_owned(),flags));
+    if class == crate::api::registry::game::CRAFT_SPAWN_CATEGORY {
+        add("toBukkit", "(Lnet/minecraft/world/entity/MobCategory;)Lorg/bukkit/entity/SpawnCategory;", 9);
+        add("toNMS", "(Lorg/bukkit/entity/SpawnCategory;)Lnet/minecraft/world/entity/MobCategory;", 9);
+    }
+    if class == "org/bukkit/entity/Projectile" {
+        add("getShooter", "()Lorg/bukkit/projectiles/ProjectileSource;", 1025);
+        add("setShooter", "(Lorg/bukkit/projectiles/ProjectileSource;)V", 1025);
+        add("getOwnerUniqueId", "()Ljava/util/UUID;", 1025);
+        for name in ["doesBounce", "hasLeftShooter", "hasBeenShot"] {
+            add(name, "()Z", 1025);
+        }
+        for name in ["setBounce", "setHasLeftShooter", "setHasBeenShot"] {
+            add(name, "(Z)V", 1025);
+        }
+    }
     if crate::api::has_event_handlers(class){
         add("getHandlerList","()Lorg/bukkit/event/HandlerList;",9);
         add("getHandlers","()Lorg/bukkit/event/HandlerList;",1);
@@ -169,6 +184,7 @@ pub(super) fn methods(class:&str)->Vec<Signature>{
         "org/bukkit/command/CommandMap" | "org/bukkit/command/SimpleCommandMap"=>add("getKnownCommands","()Ljava/util/Map;",1),
         "org/bukkit/craftbukkit/CraftOfflinePlayer"=>add("<init>",
             "(Lorg/bukkit/craftbukkit/CraftServer;Lnet/minecraft/server/players/NameAndId;)V",0),
+        "org/bukkit/craftbukkit/block/data/CraftBlockData"=>add("getState","()Lnet/minecraft/world/level/block/state/BlockState;",1),
         "org/bukkit/craftbukkit/CraftWorld"=>add("getHandle","()Lnet/minecraft/server/level/ServerLevel;",1),
         "org/bukkit/craftbukkit/entity/CraftPlayer"=>{
             add("getHandle","()Lnet/minecraft/server/level/ServerPlayer;",1);

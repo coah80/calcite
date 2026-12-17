@@ -1,4 +1,4 @@
-pub(super) mod game;
+pub(crate) mod game;
 pub(super) mod blocks;
 use super::inventory::{material_id,MATERIAL};
 use crate::java::arg;

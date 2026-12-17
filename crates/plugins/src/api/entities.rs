@@ -1,5 +1,6 @@
 mod types;
 mod spawn;
+mod projectile;
 pub(crate) use types::EntityTypes;
 
 use super::{PLAYER, worlds::WORLD};
@@ -82,6 +83,9 @@ impl Execution<'_> {
         use Value::{Int, Null};
         let first = || arg(args, 0);
         let class = self.vm.heap.class(this).unwrap_or_default();
+        if projectile::method(m.name) && self.vm.classes.entities.assignable(class, "org/bukkit/entity/Projectile") {
+            return self.projectile_api(m, this, args).map(Some);
+        }
         if class==WORLD&&matches!(m.name,"spawn"|"spawnEntity"|"dropItem"|"dropItemNaturally"){
             return self.spawn_bukkit_entity(this,m,args).map(Some);
         }

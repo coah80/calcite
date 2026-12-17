@@ -142,8 +142,9 @@ impl Execution<'_>{
             (V_BACKEND|B_BACKEND,"getName")=>self.string(LOCAL)?,
             (V_PROTOCOL,"isSupported")=>self.proxy_protocols()?.contains(&first()?.int()?).into(),
             (BOUND,"getListenerType")=>self.enum_value("com/velocitypowered/api/network/ListenerType","MINECRAFT")?,
-            (B_PROXY,"getInstance")=>{
+            (super::PROXY_PLUGIN,"getProxy")|(B_SERVER|B_PROXY,"getInstance")=>{
                 let proxy=self.named(B_PROXY,LOCAL)?;
+                if self.field(proxy,&format!("{B_PROXY}.listeners"))!=Null{return Ok(Some(proxy));}
                 let listener=self.server_listener()?;
                 let mut sockets=Vec::new();
                 for future in self.iterable_items(self.field(listener,"channels"))?{
@@ -162,7 +163,22 @@ impl Execution<'_>{
                 self.list(vec![listener])?
             }
             (V_SERVER,"getConfiguration")=>self.named(V_CONFIG,LOCAL)?,
-            (V_CONFIG,"getShowMaxPlayers")|(B_LISTENER,"getMaxPlayers")=>Value::Int(self.server()?.max_players()),
+            (B_LISTENER,"<init>")=>{
+                for (i,name) in ["getSocketAddress","getMotd","getMaxPlayers","getTabListSize","getServerPriority","isForceDefault",
+                    "getForcedHosts","getTabListType","isSetLocalAddress","isPingPassthrough","getQueryPort","isQueryEnabled","isProxyProtocol"].iter().enumerate(){
+                    self.put(this,name,arg(args,i)?)?;
+                }
+                Null
+            }
+            (B_LISTENER,name) if self.object(this)?.get(name).is_some()=>self.field(this,name),
+            (B_LISTENER,"getServerPriority")=>{
+                let local=self.string(LOCAL)?;
+                self.list(vec![local])?
+            }
+            (B_LISTENER,"getForcedHosts")=>self.allocate("java/util/HashMap",Data::Map(Vec::new()))?,
+            (B_LISTENER,"getTabListType")=>self.string("SERVER")?,
+            (B_LISTENER,"isForceDefault"|"isSetLocalAddress"|"isPingPassthrough"|"isProxyProtocol")=>false.into(),
+            (V_CONFIG,"getShowMaxPlayers")|(B_LISTENER,"getMaxPlayers"|"getTabListSize")=>Value::Int(self.server()?.max_players()),
             (B_LISTENER,"getMotd")=>self.string(self.server()?.settings().motd.to_owned())?,
             (V_CONFIG,"getMotd")=>self.component(crate::Message::legacy(self.server()?.settings().motd,'§'))?,
             (B_LISTENER,"isQueryEnabled")=>self.server()?.settings().query_enabled.into(),

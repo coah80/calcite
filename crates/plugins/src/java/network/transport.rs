@@ -25,6 +25,7 @@ fn origin(uri:&Uri)->Option<String>{
 }
 
 struct Rule{
+    host:String,
     origin:String,
     get_only:bool,
     resource:Option<String>,
@@ -41,7 +42,7 @@ impl Rule{
             if get.is_none(){return Err(invalid());}
             Some(uri.path_and_query().ok_or_else(invalid)?.as_str().to_owned())
         }else{None};
-        Ok(Self{origin,get_only:get.is_some(),resource})
+        Ok(Self{host:uri.host().ok_or_else(invalid)?.to_owned(),origin,get_only:get.is_some(),resource})
     }
 
     fn permits(&self,destination:&str,req:&Request<Vec<u8>>)->bool{
@@ -77,6 +78,12 @@ impl Policy {
             origins.insert(name,list.into_iter().map(Rule::parse).collect::<io::Result<Vec<_>>>()?);
         }
         Ok(Self{origins,..Self::default()})
+    }
+
+    pub(super) fn permits_lookup(&self, plugin: &str, name: &str) -> bool {
+        self.open || self.origins.get(plugin).is_some_and(|rules| {
+            rules.iter().any(|rule| rule.host.eq_ignore_ascii_case(name))
+        })
     }
 
     pub(super) fn request(&self,plugin:&str,mut req:Request<Vec<u8>>,timeout:Duration,follow:bool)->Result<Outbound,String>{
@@ -227,6 +234,15 @@ mod tests{
 
     fn outbound(policy:&Policy,plugin:&str,url:&str)->Result<Outbound,String>{
         policy.request(plugin,request("GET",url,HeaderMap::new(),Vec::new())?,Duration::from_secs(30),true)
+    }
+
+    #[test]
+    fn lookup_permission_is_scoped_to_the_plugin_and_exact_host() {
+        let policy = Policy::parse("Example: ['GET https://example.org:9443/status']").unwrap();
+        assert!(policy.permits_lookup("Example", "EXAMPLE.ORG"));
+        assert!(!policy.permits_lookup("Other", "example.org"));
+        assert!(!policy.permits_lookup("Example", "example.org.invalid"));
+        assert!(!policy.permits_lookup("Example", "sub.example.org"));
     }
 
     #[test]

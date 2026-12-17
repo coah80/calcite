@@ -407,6 +407,16 @@ impl Execution<'_> {
                 self.named(m.class, m.name)?,
             (MINI,"builder")=>self.new_object(MINI_BUILDER)?,
             (MINI,"toBuilder")=>self.copy_object(this,MINI_BUILDER)?,
+            (MINI_BUILDER,"editTags")=>{
+                let builder=self.allocate(RESOLVER_BUILDER, Data::Map(Vec::new()))?;
+                let previous=self.field(this,"tags");
+                if previous==Null {self.put(builder,"groups",Value::Int(-1))?;}
+                else {self.merge_resolvers(builder,&[previous])?;}
+                self.virtual_call(first()?,"accept","(Ljava/lang/Object;)V",&[builder])?;
+                let tags=self.copy_object(builder,RESOLVER)?;
+                self.put(this,"tags",tags)?;
+                this
+            }
             (MINI_BUILDER,"tags"|"preProcessor"|"postProcessor"|"strict")=>{
                 self.put(this,m.name,first()?)?;
                 this

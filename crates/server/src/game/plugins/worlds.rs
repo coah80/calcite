@@ -38,7 +38,26 @@ fn valid_chunk(x: i32, z: i32) -> bool {
     (-1_875_000..1_875_000).contains(&x) && (-1_875_000..1_875_000).contains(&z)
 }
 
+fn plugin_target(uuid: u128, player: Option<super::ConnectionId>, levels: &[crate::game::entities::Entities]) -> Option<Target> {
+    player.map(Target::Player).or_else(|| {
+        levels.iter().enumerate().find_map(|(world, store)| {
+            store.entity_with_uuid(uuid).map(|id| Target::Entity(world, id))
+        })
+    })
+}
+
+#[test]
+fn connected_player_remains_addressable_between_removal_and_respawn() {
+    let levels = [crate::game::entities::Entities::default()];
+    assert_eq!(plugin_target(42, Some(7), &levels), Some(Target::Player(7)));
+    assert_eq!(plugin_target(42, None, &levels), None);
+}
+
 impl Game{
+    pub(super) fn plugin_target(&self, uuid: u128) -> Option<Target> {
+        plugin_target(uuid, self.player_by_uuid(uuid), &self.entities)
+    }
+
     fn plugin_level_at(&mut self,index:usize,pos:[i32;3])->Option<&mut crate::world::Level>{
         let level=self.shared.world.levels.get_mut(index)?;
         if !level.is_in_world_bounds(pos){return None;}
@@ -348,8 +367,23 @@ impl Worlds for Game {
         true
     }
 
+    fn projectile(&self, uuid: u128) -> Option<calcite_plugins::Projectile> {
+        let Target::Entity(world, id) = self.target_by_uuid(uuid)? else { return None };
+        super::projectile::read(self.entities[world].get(id)?)
+    }
+
+    fn change_projectile(&mut self, uuid: u128, change: calcite_plugins::ProjectileChange) -> bool {
+        let Some(Target::Entity(world, id)) = self.target_by_uuid(uuid) else { return false };
+        let owner = if let calcite_plugins::ProjectileChange::Shooter(Some(owner)) = change {
+            let Some(view) = self.plugin_target(owner).and_then(|target| self.view(target)) else { return false };
+            if !view.is_living() { return false; }
+            Some(view.entity_id())
+        } else { None };
+        self.entities[world].get_mut(id).is_some_and(|entity| super::projectile::update(entity, change, owner))
+    }
+
     fn entity(&self, uuid: u128) -> Option<Entity> {
-        let target = self.target_by_uuid(uuid)?;
+        let target = self.plugin_target(uuid)?;
         let view = self.view(target)?;
         let (passengers, velocity,scale,(glowing,invisible)) = match view {
             View::Player(player) => (Vec::new(), player.velocity(),player.attributes().scale(),player.plugin_appearance()),
@@ -416,7 +450,7 @@ impl Worlds for Game {
     }
 
     fn location(&self, id: u128) -> Option<Location> {
-        let view = self.view(self.target_by_uuid(id)?)?;
+        let view = self.view(self.plugin_target(id)?)?;
         Some(Location { world: view.level(), position: view.position(), rotation: view.rotation() })
     }
 

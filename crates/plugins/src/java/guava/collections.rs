@@ -215,7 +215,7 @@ impl Execution<'_> {
         if base=="Maps"&&matches!(m.name,"transformValues"|"transformEntries"){
             let function=arg(args,1)?;
             let mut out=Vec::new();
-            for (key,value) in self.pairs(arg(args,0)?)?.to_vec(){
+            for (key,value) in self.map_items(arg(args,0)?)?{
                 let value=if m.name=="transformValues"{
                     self.virtual_call(function,"apply","(Ljava/lang/Object;)Ljava/lang/Object;",&[value])?
                 }else{

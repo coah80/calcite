@@ -39,14 +39,16 @@ pub fn remove_team(name: &str) -> Vec<u8> {
 }
 
 pub fn join_team(name: &str, player: &str) -> Vec<u8> {
-    let mut packet = team(name, JOIN);
-    player_list(&mut packet, &[player]);
-    packet.finish()
+    team_members(name, &[player], true)
 }
 
 pub fn leave_team(name: &str, player: &str) -> Vec<u8> {
-    let mut packet = team(name, LEAVE);
-    player_list(&mut packet, &[player]);
+    team_members(name, &[player], false)
+}
+
+pub fn team_members(name: &str, players: &[&str], join: bool) -> Vec<u8> {
+    let mut packet = team(name, if join { JOIN } else { LEAVE });
+    player_list(&mut packet, players);
     packet.finish()
 }
 

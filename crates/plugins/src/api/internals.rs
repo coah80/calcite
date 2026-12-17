@@ -30,6 +30,7 @@ pub(crate) fn interfaces(class: &str) -> Option<&'static [&'static str]> {
             "org/bukkit/plugin/messaging/PluginMessageRecipient", "net/kyori/adventure/identity/Identified",
             "net/kyori/adventure/bossbar/BossBarViewer", "com/destroystokyo/paper/network/NetworkClient"],
         HUMAN_API => &[LIVING_API, "org/bukkit/entity/AnimalTamer", "org/bukkit/inventory/InventoryHolder"],
+        "org/bukkit/projectiles/ProjectileSource" => &[],
         LIVING_API => &["org/bukkit/attribute/Attributable", DAMAGEABLE, "org/bukkit/projectiles/ProjectileSource",
             "io/papermc/paper/entity/Frictional"],
         DAMAGEABLE => &[ENTITY_API],
@@ -120,14 +121,17 @@ const SYNCHRONIZED_REFERENCES:&str="it/unimi/dsi/fastutil/objects/ReferenceColle
 pub(crate) fn fields(class:&str)->&'static [(&'static str,&'static str,u16)]{
     match class{
         "com/velocitypowered/api/proxy/ProxyServer"=>&[("cm","Lcom/velocitypowered/proxy/network/ConnectionManager;",18)],
-        "com/velocitypowered/proxy/network/ConnectionManager"=>&[("serverChannelInitializer","Lcom/velocitypowered/proxy/network/ServerChannelInitializerHolder;",18),("backendChannelInitializer","Lcom/velocitypowered/proxy/network/BackendChannelInitializerHolder;",18)],
+        "com/velocitypowered/proxy/network/ConnectionManager"=>&[
+            ("SERVER_WRITE_MARK","Lio/netty/channel/WriteBufferWaterMark;",26),
+            ("workerGroup","Lio/netty/channel/IoEventLoopGroup;",18),
+            ("serverChannelInitializer","Lcom/velocitypowered/proxy/network/ServerChannelInitializerHolder;",18),("backendChannelInitializer","Lcom/velocitypowered/proxy/network/BackendChannelInitializerHolder;",18)],
         "com/velocitypowered/proxy/connection/client/InitialInboundConnection"=>&[("connection","Lcom/velocitypowered/proxy/connection/MinecraftConnection;",18),("handshake","Lcom/velocitypowered/proxy/protocol/packet/HandshakePacket;",18)],
         "com/velocitypowered/proxy/connection/MinecraftConnection"=>&[("channel","Lio/netty/channel/Channel;",18),("remoteAddress","Ljava/net/SocketAddress;",2)],
         "com/velocitypowered/proxy/connection/client/InitialLoginSessionHandler"=>&[("forceKeyAuthentication","Z",2)],
         "com/velocitypowered/proxy/protocol/packet/HandshakePacket"=>&[("serverAddress","Ljava/lang/String;",2)],
         "net/md_5/bungee/netty/HandlerBoss"=>&[("handler","Lnet/md_5/bungee/netty/PacketHandler;",2)],
         "net/md_5/bungee/connection/InitialHandler"=>&[("ch","Lnet/md_5/bungee/netty/ChannelWrapper;",2),("loginProfile","Lnet/md_5/bungee/connection/LoginResult;",2),("name","Ljava/lang/String;",2)],
-        "net/md_5/bungee/BungeeCord"=>&[("listeners","Ljava/util/Collection;",18)],
+        "net/md_5/bungee/BungeeCord"=>&[("eventLoops","Lio/netty/channel/MultiThreadIoEventLoopGroup;",17),("listeners","Ljava/util/Collection;",18)],
         "io/netty/channel/DefaultChannelConfig"=>&[("channel","Lio/netty/channel/Channel;",20)],
         super::packets::channel::SERVER_ACCEPTOR=>&[("childHandler","Lio/netty/channel/ChannelHandler;",18)],
         REFERENCE_SET=>&[("key","[Ljava/lang/Object;",128)],
@@ -269,6 +273,7 @@ impl Execution<'_>{
         let readonly=||Fault::new("java/lang/IllegalAccessException","final field");
         Ok(Some(match (m.class,m.name){
             ("com/velocitypowered/proxy/connection/MinecraftConnection","remoteAddress")=>self.connection_address(self.field(this,"network"),write)?,
+            ("net/md_5/bungee/BungeeCord","eventLoops")|("com/velocitypowered/proxy/network/ConnectionManager","workerGroup")=>self.proxy_workers(this)?,
             ("com/velocitypowered/api/proxy/ProxyServer","cm")=>self.velocity_connections()?,
             (REFERENCE_SET,"key")|(SYNCHRONIZED_REFERENCES,"collection")=>{
                 if write.is_some(){return Err(readonly());}

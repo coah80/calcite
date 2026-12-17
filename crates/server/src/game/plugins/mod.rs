@@ -9,6 +9,7 @@ mod visibility;
 pub(in crate::game) use visibility::HiddenEntities;
 mod players;
 mod combat;
+mod projectile;
 mod mob_death;
 pub(super) use combat::PendingDeath;
 mod movement;

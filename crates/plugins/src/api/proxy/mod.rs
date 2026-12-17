@@ -38,7 +38,8 @@ pub(super) fn native(class:&str)->bool{
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
     matches!((name,target),
-        ("net/md_5/bungee/connection/InitialHandler",players::PENDING|players::CONNECTION)
+        ("com/velocitypowered/proxy/network/ServerChannelInitializerHolder"|"com/velocitypowered/proxy/network/BackendChannelInitializerHolder","java/util/function/Supplier")
+        |("net/md_5/bungee/connection/InitialHandler",players::PENDING|players::CONNECTION)
         |("com/velocitypowered/proxy/connection/client/InitialInboundConnection",players::INBOUND))
         ||(name=="net/md_5/bungee/api/chat/TextComponent"&&target=="net/md_5/bungee/api/chat/BaseComponent")||players::assignable(name,target)||commands::assignable(name,target)||network::assignable(name,target)||messages::assignable(name,target)
         ||target==audience::AUDIENCE&&name==V_SERVER
@@ -159,7 +160,6 @@ impl Execution<'_>{
             (V_VERSION|B_SERVER,"getVersion")=>self.string(self.vm.environment.version)?,
             (V_VERSION,"getVendor")=>self.string("Calcite")?,
             (V_SERVER|B_SERVER,"broadcast"|"sendMessage")=>return self.audience_api(m,this,args,true),
-            (PROXY_PLUGIN,"getProxy")|(B_SERVER,"getInstance")=>self.named(B_SERVER,"Calcite")?,
             (PROXY_PLUGIN,"getResourceAsStream")=>self.resource(self.module(this),&self.text(first()?)?.to_owned())?,
             (B_SERVER,"getPluginManager")=>self.named(B_MANAGER,"Calcite")?,
             (EVENTS,"register") if args.len()>=3=>{

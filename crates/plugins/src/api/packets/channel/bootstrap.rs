@@ -11,6 +11,9 @@ const GROUP:&str="io/netty/channel/EventLoopGroup";
 const DEFAULT:&str="io/netty/channel/DefaultEventLoopGroup";
 const MULTI:&str="io/netty/channel/MultiThreadIoEventLoopGroup";
 const NIO_GROUP:&str="io/netty/channel/nio/NioEventLoopGroup";
+const LOCAL_HANDLER: &str = "io/netty/channel/local/LocalIoHandler";
+const IO_GROUP: &str = "io/netty/channel/IoEventLoopGroup";
+const WATER_MARK: &str = "io/netty/channel/WriteBufferWaterMark";
 const NIO_HANDLER:&str="io/netty/channel/nio/NioIoHandler";
 const FACTORY:&str="io/netty/channel/ChannelFactory";
 const REFLECT:&str="io/netty/channel/ReflectiveChannelFactory";
@@ -29,7 +32,7 @@ const EVENT_GROUP:&str="io/netty/util/concurrent/EventExecutorGroup";
 
 pub(super) fn native(class:&str)->bool{
     matches!(class,super::local::CHANNEL|BOOTSTRAP|CLIENT|SERVER|SERVER_ACCEPTOR|LOCAL_SERVER|LOCAL|GROUP|DEFAULT|MULTI|NIO_GROUP|
-        NIO_HANDLER|FACTORY|REFLECT|OPTION|NIO_OPTION|OPTIONS|CONFIG|DEFAULT_CONFIG|UDP_CONFIG|EPOLL|
+        LOCAL_HANDLER|IO_GROUP|WATER_MARK|NIO_HANDLER|FACTORY|REFLECT|OPTION|NIO_OPTION|OPTIONS|CONFIG|DEFAULT_CONFIG|UDP_CONFIG|EPOLL|
         KQUEUE|URING|IO_FACTORY|EVENT_GROUP|tcp::NIO|tcp::SOCKET|tcp::CONFIG|tcp::INPUT_SHUTDOWN|"io/netty/channel/socket/DuplexChannel"|
         "io/netty/channel/ChannelFutureListener"|"io/netty/util/concurrent/GenericFutureListener")
 }
@@ -39,7 +42,7 @@ pub(super) fn assignable(class:&str,target:&str)->bool{
         (DEFAULT_CONFIG|UDP_CONFIG|tcp::CONFIG,CONFIG)|(tcp::NIO,tcp::SOCKET)|(tcp::SOCKET|tcp::NIO,CHANNEL|"io/netty/channel/socket/DuplexChannel")|(LOCAL,"java/net/SocketAddress")|
         (super::local::CHANNEL,CHANNEL)|(LOCAL_SERVER,"io/netty/channel/ServerChannel"|CHANNEL)|(SERVER_ACCEPTOR,INBOUND|super::HANDLER)|
         (DEFAULT|MULTI|NIO_GROUP|EVENT_LOOP,GROUP)|(DEFAULT|MULTI|NIO_GROUP|EVENT_LOOP|GROUP,EVENT_GROUP)|
-        (NIO_GROUP,MULTI)|("io/netty/channel/ChannelFutureListener","io/netty/util/concurrent/GenericFutureListener"))
+        (MULTI|NIO_GROUP,IO_GROUP)|(IO_GROUP,GROUP|EVENT_GROUP)|(NIO_GROUP,MULTI)|("io/netty/channel/ChannelFutureListener","io/netty/util/concurrent/GenericFutureListener"))
 }
 
 impl Execution<'_>{
@@ -54,6 +57,21 @@ impl Execution<'_>{
                 self.named(OPTION,m.name).map(Some),
             _=>Ok(None)
         }
+    }
+
+    pub(in crate::api) fn proxy_workers(&mut self, manager: Value) -> Result<Value> {
+        let existing = self.field(manager, "workers");
+        if existing != Value::Null { return Ok(existing); }
+        let group = self.new_object(MULTI)?;
+        self.initialize_group(group)?;
+        self.put(manager, "workers", group)?;
+        Ok(group)
+    }
+
+    fn initialize_group(&mut self, group: Value) -> Result<()> {
+        let event_loop = self.new_object(EVENT_LOOP)?;
+        self.put(group, "loop", event_loop)?;
+        self.put(event_loop, "group", group)
     }
 
     fn channel_options(&mut self,this:Value,name:&str)->Result<Value>{
@@ -103,6 +121,13 @@ impl Execution<'_>{
         let id=self.id(pipeline)?;
         self.put(pipeline,"bootstrap",bootstrap)?;
         self.put(socket,"group",group)?;
+        let attrs = self.field(bootstrap, if child { "childAttr" } else { "attr" });
+        if attrs != Value::Null {
+            for (key, value) in self.pairs(attrs)?.to_vec() {
+                let attr = self.invoke(Member::new(CHANNEL, "attr", "(Lio/netty/util/AttributeKey;)Lio/netty/util/Attribute;"), Some(socket), &[key], false)?;
+                self.virtual_call(attr, "set", "(Ljava/lang/Object;)V", &[value])?;
+            }
+        }
         let handler=self.field(bootstrap,if child{"childHandler"}else{"handler"});
         if handler!=Value::Null{
             if self.is_instance(handler,INITIALIZER)?{
@@ -180,12 +205,19 @@ impl Execution<'_>{
         let result=match (m.class,m.name){
             (EPOLL|KQUEUE|URING,"isAvailable")=>false.into(),
             (EPOLL|KQUEUE|URING,"unavailabilityCause")=>self.exception_object(Fault::new("java/lang/UnsatisfiedLinkError","native event loop unavailable"))?,
-            (NIO_HANDLER,"newFactory")=>self.new_object(IO_FACTORY)?,
+            (NIO_HANDLER|LOCAL_HANDLER,"newFactory")=>self.named(IO_FACTORY,m.class)?,
+            (WATER_MARK,"<init>")=>{
+                let low=first()?.int()?;
+                let high=arg(args,1)?.int()?;
+                if low<0||high<low{return Err(Fault::new("java/lang/IllegalArgumentException","invalid water marks"));}
+                self.put(this,"low",Value::Int(low))?;
+                self.put(this,"high",Value::Int(high))?;
+                Null
+            }
+            (WATER_MARK,"low"|"high")=>self.field(this,m.name),
             (DEFAULT|MULTI|NIO_GROUP,"<init>")=>{
                 if let Some(Value::Int(n))=args.first()&&*n<0{return Err(Fault::new("java/lang/IllegalArgumentException","negative thread count"));}
-                let event_loop=self.new_object(EVENT_LOOP)?;
-                self.put(this,"loop",event_loop)?;
-                self.put(event_loop,"group",this)?;
+                self.initialize_group(this)?;
                 Null
             }
             (EVENT_LOOP,"parent")=>self.field(this,"group"),
@@ -228,7 +260,7 @@ impl Execution<'_>{
                 if m.name=="group"{self.put(this,"childGroup",args.last().copied().unwrap_or(Null))?;}
                 this
             }
-            (CLIENT|SERVER|BOOTSTRAP,"option"|"childOption")=>{
+            (CLIENT|SERVER|BOOTSTRAP,"option"|"childOption"|"attr"|"childAttr")=>{
                 let options=self.channel_options(this,m.name)?;
                 self.map_put(options,first()?,arg(args,1)?)?;
                 this
@@ -283,13 +315,13 @@ impl Execution<'_>{
                 let option=first()?;
                 let name=self.text(option)?.to_owned();
                 let tcp=self.vm.heap.class(this)?==tcp::CONFIG&&tcp::OPTIONS.contains(&name.as_str());
-                let supported=tcp||matches!(name.as_str(),"AUTO_READ"|"ALLOCATOR")||
+                let supported=tcp||matches!(name.as_str(),"AUTO_READ"|"ALLOCATOR"|"WRITE_BUFFER_WATER_MARK")||
                     datagram::OPTIONS.contains(&name.as_str())&&self.vm.heap.class(this)?==UDP_CONFIG;
                 if m.name=="setOption"{
                     if supported{
                         let value=arg(args,1)?;
                         if value==Null{return Err(Fault::null());}
-                        let setting=if name=="ALLOCATOR"{value}else{self.field(value,"value")};
+                        let setting=if matches!(name.as_str(),"ALLOCATOR"|"WRITE_BUFFER_WATER_MARK"){value}else{self.field(value,"value")};
                         if tcp{self.tcp_option(this,&name,setting)?;}
                         else if name=="AUTO_READ"{self.auto_read(this,setting)?;}
                         else{

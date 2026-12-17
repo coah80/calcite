@@ -94,7 +94,7 @@ impl Execution<'_>{
         if !self.fire_checked(event)?{return Ok(None);}
         let player=self.field(event,"player");
         if player!=Value::Null{
-            for key in ["sessionName","sessionAddress","sessionLocation"]{self.put(player,key,Value::Null)?;}
+            for key in ["sessionName","sessionAddress"]{self.put(player,key,Value::Null)?;}
         }
         if self.text(self.field(event,"result"))?=="ALLOWED"{return Ok(Some(None));}
         let kick=self.field(event,"kick");

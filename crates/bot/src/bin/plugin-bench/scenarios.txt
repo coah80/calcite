@@ -569,6 +569,87 @@ expect Sam block minecraft:air at 12 -60 10
 quit Alex
 quit Sam
 
+[death-context luckperms]
+join Sam
+console tp Sam 5.5 -60 5.5
+expect Sam position 5.50 -60.00 5.50
+console kill Sam
+expect Sam death screen
+wait 4200
+console lp user Sam info
+expect console Status: Online
+expect console world=world
+reject console BukkitPlayerCalculator
+reject console entity unavailable
+Sam respawn
+await Sam respawn
+quit Sam
+
+[projectile essentialsx-dev]
+configure Essentials update-check: false
+configure Essentials login-attack-delay: 120
+join Sam
+join Alex
+console minecraft:tp Alex 6.5 -60 1.5
+console minecraft:tp Sam 0.5 -60 0.5
+expect Sam position 0.50 -60.00 0.50
+wait 3500
+console summon arrow 2 -59 0.5 {Motion:[-2.0d,0.0d,0.0d],Owner:[I;911420254,-1002291781,-1572026395,1561302938]}
+expect Sam sound minecraft:entity.arrow.hit
+console data get entity Sam Health
+expect console Sam has the following entity data: 20.0f
+console kill @e[type=minecraft:arrow]
+console summon skeleton 5 -60 0.5 {NoAI:1b,UUID:[I;1,2,3,4]}
+expect Sam entity added minecraft:skeleton 00000001000000020000000300000004
+console summon arrow 2 -59 0.5 {Motion:[-2.0d,0.0d,0.0d],Owner:[I;1,2,3,4]}
+expect Sam sound minecraft:entity.arrow.hit
+expect Sam health 17
+quit Alex
+quit Sam
+
+[tablist tab-was-taken luckperms]
+seed TAB/groups.yml _DEFAULT_:
+seed TAB/groups.yml   tagprefix: "Team "
+seed TAB/groups.yml   customtabname: "%player%"
+join Sam
+expect Sam tab header
+expect Sam Server name
+expect Sam footer {extra:
+expect Sam Visit our webpage
+expect Sam team joined Sam
+expect Sam text:"Team "
+expect Sam objective added TAB-PlayerList
+join Alex
+expect Sam team joined Alex
+expect Sam score TAB-PlayerList
+expect Sam Online players: 2
+console op Sam
+Sam /tab reload
+expect Sam [TAB] Successfully reloaded
+expect Sam team joined Alex
+quit Alex
+expect Sam tab removed 36532b5ec4423dbba24cc7e55d0f979a
+quit Sam
+
+[structures betterstructures]
+await console BetterStructures fully initialized!
+reject console Could not resend the command tree
+join Sam
+reject console Failed to inject packet handler
+console op Sam
+Sam /bs version
+expect Sam [BetterStructures] Version 2.7.17
+Sam /bs silent
+expect Sam Toggled build warnings to false
+Sam /bs silent
+expect Sam Toggled build warnings to true
+Sam /bs setup
+expect Sam Setup menu
+expect Sam slot 2 minecraft:grass_block
+expect Sam Structure Packs
+expect Sam Module Packs
+quit Sam
+
 [permissions luckperms simplehats]
 join Sam
 join Alex
@@ -1685,6 +1766,7 @@ Sam /grim profile @p
 expect Sam Profile for Sam
 Sam /grim alerts
 expect Sam Alerts enabled
+wait 3500
 Sam /grim history Alex
 expect Sam Showing session history for Alex
 expect Sam Session 1 duration current with 0 violations

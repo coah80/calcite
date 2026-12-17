@@ -145,6 +145,10 @@ impl Channels{
         }
     }
 
+    fn handlers(&self, id: u128) -> &[Handler] {
+        self.active.get(&id).map_or(&[], |channel| channel.entries.as_slice())
+    }
+
     fn channel(&self,uuid:u128)->Result<&Channel>{
         self.active.get(&uuid).ok_or_else(closed)
     }
@@ -268,8 +272,25 @@ impl Execution<'_>{
         Ok(entries)
     }
 
+    fn initialize_connection(&mut self, socket: Value) -> Result<()> {
+        let id=self.id(socket)?;
+        if self.vm.bindings.channels.channel(id)?.entries.iter().any(|e|e.name==TERMINAL){
+            return Err(Fault::new("java/lang/IllegalArgumentException","connection pipeline already initialized"));
+        }
+        let network=self.allocate(NETWORK,Data::Id(id))?;
+        self.put(network,"channel",socket)?;
+        let entries=self.connection_handlers(id,network)?;
+        let channel=self.vm.bindings.channels.active.get_mut(&id).ok_or_else(closed)?;
+        channel.network=network;
+        channel.entries.extend(entries);
+        self.accept_local_child(id,socket,network)
+    }
+
     pub(in crate::api) fn attach_proxy_pipeline(&mut self,socket:Value,velocity:bool)->Result<()>{
         let id=self.id(socket)?;
+        if self.vm.bindings.channels.channel(id)?.network==Value::Null{
+            self.initialize_connection(socket)?;
+        }
         let network=self.vm.bindings.channels.channel(id)?.network;
         let (name,object)=self.proxy_pipeline_handler(socket,network,velocity)?;
         let context=self.handler_context(id,object,name)?;
@@ -290,7 +311,7 @@ impl Execution<'_>{
     }
 
     fn handler_at(&mut self,id:u128,key:Value)->Result<Option<usize>>{
-        let entries=&self.vm.bindings.channels.channel(id)?.entries;
+        let entries=self.vm.bindings.channels.handlers(id);
         if self.vm.heap.class(key)?=="java/lang/Class"{
             let class=self.text(key)?.to_owned();
             let objects=entries.iter().map(|entry|entry.object).collect::<Vec<_>>();
@@ -341,10 +362,9 @@ impl Execution<'_>{
         use Value::Null;
         let id=self.id(this)?;
         let first=||arg(args,0);
-        let channel=self.vm.bindings.channels.channel(id)?;
         let result=match m.name{
             "names"=>{
-                let entries=channel.entries.iter().map(|e|self.field(e.context,"name")).collect();
+                let entries=self.vm.bindings.channels.handlers(id).iter().map(|e|self.field(e.context,"name")).collect();
                 self.list(entries)?
             }
             "addFirst"|"addLast" if m.arguments().last()==Some("[Lio/netty/channel/ChannelHandler;")=>{
@@ -358,6 +378,7 @@ impl Execution<'_>{
                 this
             }
             "addFirst"|"addLast"|"addBefore"|"addAfter"|"replace"=>{
+                let channel=self.vm.bindings.channels.channel(id)?;
                 let relative=matches!(m.name,"addBefore"|"addAfter"|"replace");
                 let start=args.len().checked_sub(if relative{3}else{2}).ok_or_else(||Fault::missing(&m))?;
                 let name=arg(args,start+usize::from(relative))?;
@@ -401,9 +422,10 @@ impl Execution<'_>{
                 }else{this}
             }
             "first"|"last"|"firstContext"|"lastContext"|"get"|"context"|"remove"|"removeFirst"|"removeLast"=>{
+                let count=self.vm.bindings.channels.handlers(id).len();
                 let index=match m.name{
-                    "first"|"firstContext"|"removeFirst"=>Some(0),
-                    "last"|"lastContext"|"removeLast"=>channel.entries.len().checked_sub(1),
+                    "first"|"firstContext"|"removeFirst"=>(count>0).then_some(0),
+                    "last"|"lastContext"|"removeLast"=>count.checked_sub(1),
                     _=>self.handler_at(id,first()?)?,
                 };
                 let remove=m.name.starts_with("remove");
@@ -507,18 +529,12 @@ impl Execution<'_>{
             }
             (INITIALIZER,"initChannel")=>{
                 let socket=first()?;
-                let id=self.id(socket)?;
-                let channel=self.vm.bindings.channels.channel(id)?;
-                if channel.entries.iter().any(|e|e.name==TERMINAL){
-                    return Err(Fault::new("java/lang/IllegalArgumentException","connection pipeline already initialized"));
+                let acceptor=self.field(this,"acceptor");
+                if acceptor==Null{
+                    self.initialize_connection(socket)?;
+                }else{
+                    self.accept_proxy_socket(acceptor,socket)?;
                 }
-                let network=self.allocate(NETWORK,Data::Id(id))?;
-                self.put(network,"channel",socket)?;
-                let entries=self.connection_handlers(id,network)?;
-                let channel=self.vm.bindings.channels.active.get_mut(&id).ok_or_else(closed)?;
-                channel.network=network;
-                channel.entries.extend(entries);
-                self.accept_local_child(id,socket,network)?;
                 Null
             }
             (INITIALIZER|DUPLEX|IN_ADAPTER|OUT_ADAPTER|ADAPTER,"<init>"|"handlerAdded"|"handlerRemoved")=>Null,

@@ -30,6 +30,8 @@ fn api_method(class: &str, name: &str) -> Option<(&'static str, u16)> {
     use crate::api::{MINECRAFT_SERVER,CRAFT_SERVER};
     let server=matches!(class,CRAFT_SERVER|"org/bukkit/Server"|"org/bukkit/Bukkit");
     let desc = match (class, name) {
+        ("com/velocitypowered/proxy/network/ConnectionManager","getServerChannelInitializer")=>return Some(("()Lcom/velocitypowered/proxy/network/ServerChannelInitializerHolder;",1)),
+        ("com/velocitypowered/proxy/network/ConnectionManager","getBackendChannelInitializer")=>return Some(("()Lcom/velocitypowered/proxy/network/BackendChannelInitializerHolder;",1)),
         ("io/netty/channel/ChannelInitializer","initChannel")=>return Some(("(Lio/netty/channel/Channel;)V",1028)),
         ("com/velocitypowered/proxy/network/ServerChannelInitializerHolder"|"com/velocitypowered/proxy/network/BackendChannelInitializerHolder","get")=>"()Lio/netty/channel/ChannelInitializer;",
         ("com/velocitypowered/proxy/network/ServerChannelInitializerHolder"|"com/velocitypowered/proxy/network/BackendChannelInitializerHolder","set")=>"(Lio/netty/channel/ChannelInitializer;)V",
@@ -44,6 +46,7 @@ fn api_method(class: &str, name: &str) -> Option<(&'static str, u16)> {
         (crate::api::brigadier::selectors::ENTITY,"parse")=>return Some(("(Lcom/mojang/brigadier/StringReader;ZZ)Lnet/minecraft/commands/arguments/selector/EntitySelector;",1)),
         ("net/minecraft/world/entity/Entity","getEncodeId")=>return Some(("()Ljava/lang/String;",1)),
         (MINECRAFT_SERVER | CRAFT_SERVER, "getServer") => "()Lnet/minecraft/server/MinecraftServer;",
+        (CRAFT_SERVER,"syncCommands")=>return Some(("()V",1)),
         ("org/bukkit/entity/Player","updateCommands")=>return Some(("()V",1)),
         ("org/bukkit/Bukkit","getServer")=>"()Lorg/bukkit/Server;",
         (_,"isStopping") if server=>"()Z",

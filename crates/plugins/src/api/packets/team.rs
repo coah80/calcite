@@ -2,6 +2,8 @@ use crate::java::arg;
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 use crate::{EntityPacket,Message};
 
+const ACTION:&str="net/minecraft/network/protocol/game/ClientboundSetPlayerTeamPacket$Action";
+const PARAMETERS:&str="net/minecraft/network/protocol/game/ClientboundSetPlayerTeamPacket$Parameters";
 const BOARD:&str="net/minecraft/world/scores/Scoreboard";
 const TEAM:&str="net/minecraft/world/scores/Team";
 const PLAYER_TEAM:&str="net/minecraft/world/scores/PlayerTeam";
@@ -11,7 +13,7 @@ pub(super) const COLOR:&str="net/minecraft/world/scores/TeamColor";
 pub(super) const PACKET:&str="ClientboundSetPlayerTeamPacket";
 
 pub(super) fn native(name:&str)->bool{
-    matches!(name,BOARD|TEAM|PLAYER_TEAM|COLOR)
+    matches!(name,BOARD|TEAM|PLAYER_TEAM|COLOR|PARAMETERS)
 }
 
 impl Execution<'_> {
@@ -74,13 +76,24 @@ impl Execution<'_> {
                 Value::Null
             }
             (class,"createAddOrModifyPacket"|"createRemovePacket") if super::kind(class)==Some(PACKET)=>{
-                let team=self.copy_object(first()?,PLAYER_TEAM)?;
-                let members=self.iterable_items(self.field(team,"Players"))?;
-                let players=self.set(members)?;
-                self.put(team,"Players",players)?;
-                let mut fields=vec![team];
-                if m.name=="createAddOrModifyPacket"{fields.push(arg(args,1)?);}
-                self.allocate(class,Data::Values(fields))?
+                let team=first()?;
+                let mode=if m.name=="createRemovePacket"{1}else if arg(args,1)?.truth(){0}else{2};
+                let params=if mode==1{Value::Null}else{self.copy_object(team,PARAMETERS)?};
+                let params=self.boxed("java/util/Optional",params)?;
+                let members=if mode==0{self.iterable_items(self.field(team,"Players"))?}else{Vec::new()};
+                let players=self.list(members)?;
+                self.allocate(class,Data::Values(vec![self.field(team,"Name"),Value::Int(mode),params,players]))?
+            }
+            (class,"getTeamAction"|"getPlayerAction"|"getPlayers"|"getName"|"getParameters") if super::kind(class)==Some(PACKET)=>{
+                let fields=self.vm.heap.values(this)?;
+                match (m.name,arg(&fields,1)?.int()?){
+                    ("getName",_)=>arg(&fields,0)?,
+                    ("getParameters",_)=>arg(&fields,2)?,
+                    ("getPlayers",_)=>arg(&fields,3)?,
+                    (_,0)|("getPlayerAction",3)=>self.enum_value(ACTION,"ADD")?,
+                    ("getTeamAction",1)|("getPlayerAction",4)=>self.enum_value(ACTION,"REMOVE")?,
+                    _=>Value::Null,
+                }
             }
             _=>return Ok(None)
         };
@@ -88,14 +101,17 @@ impl Execution<'_> {
     }
 
     pub(super) fn team_packet(&mut self,values:&[Value])->Result<EntityPacket>{
-        let team=arg(values,0)?;
-        let name=self.packet_text(self.field(team,"Name"))?.to_owned();
-        if values.len()==1{return Ok(EntityPacket::RemoveTeam(name));}
-        let players=if arg(values,1)?.truth(){
-            let players=self.iterable_items(self.field(team,"Players"))?;
+        let name=self.packet_text(arg(values,0)?)?.to_owned();
+        let mode=arg(values,1)?.int()?;
+        if mode==1{return Ok(EntityPacket::RemoveTeam(name));}
+        let players=if matches!(mode,0|3|4){
+            let players=self.iterable_items(arg(values,3)?)?;
             if players.len()>4096{return Err(Fault::invalid("too many team entries"));}
-            Some(players.into_iter().map(|player|self.packet_text(player).map(str::to_owned)).collect::<Result<_>>()?)
-        }else{None};
+            let members=players.into_iter().map(|player|self.packet_text(player).map(str::to_owned)).collect::<Result<_>>()?;
+            if mode!=0{return Ok(EntityPacket::TeamMembers(name,members,mode==3));}
+            Some(members)
+        }else if mode==2{None}else{return Err(Fault::invalid("invalid team method"));};
+        let team=self.field(arg(values,2)?,"value");
         let options=u8::from(self.field(team,"AllowFriendlyFire").truth())|(u8::from(self.field(team,"SeeFriendlyInvisibles").truth())<<1);
         let color=self.field(self.field(team,"Color"),"value");
         let color=if color==Value::Null{None}else{

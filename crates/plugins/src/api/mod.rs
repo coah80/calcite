@@ -218,6 +218,11 @@ impl Execution<'_> {
         if inventory::vanilla::native(field.class)&&let Some(value)=self.vanilla_field(field)?{return Ok(Some(value));}
         if let Some(value) = self.packet_field(field)? { return Ok(Some(value)); }
         let value = match field.class {
+            "com/velocitypowered/proxy/network/ConnectionManager" if field.name=="SERVER_WRITE_MARK"=>self.server_write_mark()?,
+            "net/md_5/bungee/netty/PipelineUtils" if field.name=="LISTENER"=>{
+                let name=self.string("ListerInfo")?;
+                self.invoke(Member::new("io/netty/util/AttributeKey","valueOf","(Ljava/lang/String;)Lio/netty/util/AttributeKey;"),None,&[name],true)?
+            }
             "net/md_5/bungee/protocol/ProtocolConstants" if field.name=="SUPPORTED_VERSIONS"=>{
                 let current=self.string(self.vm.environment.version)?;
                 self.list(vec![current])?
@@ -382,7 +387,7 @@ impl Execution<'_> {
             if let Some(value)=self.color_api(m,this,args)?{return Ok(Some(value));}
         }
         if audience::applies(m)&&let Some(value)=self.audience_api(m,this,args,server)?{return Ok(Some(value));}
-        if matches!(m.name,"createBlockData"|"sendBlockChange"|"sendMultiBlockChange")||ty.starts_with("org/bukkit/block/data/")||ty==inventory::MATERIAL{
+        if matches!(m.name,"createBlockData"|"sendBlockChange"|"sendMultiBlockChange")||block_data::native(&ty)||ty==inventory::MATERIAL{
             if let Some(value)=self.block_data_api(m,this,args,server)?{return Ok(Some(value));}
         }
         if (m.class==enchantments::ENCHANTMENT||ty==enchantments::ENCHANTMENT)&&let Some(value)=self.enchantment_api(m,this,args)?{return Ok(Some(value));}
@@ -426,6 +431,8 @@ impl Execution<'_> {
                 self.select_entities(sender,arg(args,1)?,false,false,false)?
             }
             (_, "getRegistry") if server => return self.registry_api(m, this, args),
+            (registry::game::ENTITY_TYPE,"getCategory")=>self.entity_category(this)?,
+            (registry::game::CRAFT_SPAWN_CATEGORY,"toBukkit"|"toNMS")=>self.convert_spawn_category(arg(args,0)?,m.name=="toBukkit")?,
             (registry::game::CRAFT_REGISTRY,"getMinecraftRegistry")|(MINECRAFT_SERVER,"registryAccess")=>self.named(registry::game::FROZEN,"server")?,
             (registry::game::FROZEN|registry::game::ACCESS|registry::game::PROVIDER,_)=>return self.registry_lookup(m,args),
             (registry::game::RESOURCE_KEY,_)=>return self.resource_key_api(m,this,args),
@@ -487,7 +494,7 @@ impl Execution<'_> {
             (_, "getVersion" | "getBukkitVersion" | "getMinecraftVersion") if server => {
                 let version = self.vm.environment.version;
                 self.string(match m.name {
-                    "getVersion" => format!("Calcite (MC: {version})"),
+                    "getVersion" => format!("{version}-Calcite-{} (MC: {version})", env!("CARGO_PKG_VERSION")),
                     "getBukkitVersion" => format!("{version}-R0.1-SNAPSHOT"),
                     _ => version.to_owned(),
                 })?

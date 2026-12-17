@@ -160,7 +160,7 @@ impl EntityTypes{
             }
             if target.strip_prefix(PREFIX)==Some(name){return true;}
         }
-        if target=="org/bukkit/attribute/Attributable"&&self.ancestors.get(name).is_some_and(|v|v.contains(&"LivingEntity")){return true;}
+        if matches!(target,"org/bukkit/attribute/Attributable"|"org/bukkit/projectiles/ProjectileSource")&&self.ancestors.get(name).is_some_and(|v|v.contains(&"LivingEntity")){return true;}
         if let Some(parent)=target.strip_prefix(PREFIX){
             if self.ancestors.get(name).is_some_and(|parents|parents.contains(&parent)){return true;}
             if self.interfaces.contains(name){

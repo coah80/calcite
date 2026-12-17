@@ -168,6 +168,10 @@ impl Execution<'_> {
         let first = || arg(args, 0);
         if let Some(value)=self.command_map(m,this,args,server)?{return Ok(Some(value));}
         let result = match m.name {
+            "syncCommands" if server => {
+                self.refresh_commands();
+                Null
+            }
             "getCommand" | "getPluginCommand" if plugin || server => {
                 let mut name = self.text(first()?)?.to_ascii_lowercase();
                 if plugin { name = format!("{}:{name}", self.vm.plugins[self.module(this)].info.name.to_ascii_lowercase()); }

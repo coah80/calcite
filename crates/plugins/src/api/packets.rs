@@ -10,6 +10,8 @@ pub(super) use synced::SYNC;
 mod data;
 mod component;
 mod team;
+mod scores;
+const TAB_LIST: &str = "ClientboundTabListPacket";
 mod delta;
 pub(super) mod entity;
 
@@ -44,17 +46,17 @@ const PREFIX: &str = "net/minecraft/network/protocol/game/";
 
 fn kind(name: &str) -> Option<&str> {
     match name.strip_prefix(PREFIX)? {
-        packet @ (POS_ROT | PASSENGERS | BLOCK_UPDATE | SWING | HEAD | EQUIPMENT | ATTRIBUTES | team::PACKET | BUNDLE | ADD | REMOVE | METADATA | ROTATE | INFO | REMOVE_INFO | TELEPORT | MOTION) => Some(packet),
+        packet @ (TAB_LIST | scores::SET | scores::DISPLAY | scores::SCORE | scores::RESET | POS_ROT | PASSENGERS | BLOCK_UPDATE | SWING | HEAD | EQUIPMENT | ATTRIBUTES | team::PACKET | BUNDLE | ADD | REMOVE | METADATA | ROTATE | INFO | REMOVE_INFO | TELEPORT | MOTION) => Some(packet),
         _ => None,
     }
 }
 
 pub(super) fn native(class: &str) -> bool {
-    protocol::native(class)||component::native(class)||position::native(class)||spawn::native(class)||channel::native(class)||class==CHAT||equipment::native(class)||synced::native(class)||team::native(class)||entity::native(class)||delta::native(class)||matches!(class,DELTA|ANIMATION|VEC|PACKET|POSITION|INFO_ENTRY) || kind(class).is_some() || data::native(class)
+    protocol::native(class)||component::native(class)||position::native(class)||spawn::native(class)||channel::native(class)||class==CHAT||equipment::native(class)||synced::native(class)||scores::native(class)||team::native(class)||entity::native(class)||delta::native(class)||matches!(class,DELTA|ANIMATION|VEC|PACKET|POSITION|INFO_ENTRY) || kind(class).is_some() || data::native(class)
 }
 
 pub(super) fn assignable(name:&str, target:&str) -> bool {
-    protocol::assignable(name,target)||component::assignable(name,target)||position::assignable(name,target)||channel::assignable(name,target)||delta::assignable(name,target)||target == PACKET && (name==CHAT||kind(name).is_some()) || data::assignable(name,target)
+    scores::assignable(name,target)||protocol::assignable(name,target)||component::assignable(name,target)||position::assignable(name,target)||channel::assignable(name,target)||delta::assignable(name,target)||target == PACKET && (name==CHAT||kind(name).is_some()) || data::assignable(name,target)
 }
 
 impl Execution<'_> {
@@ -67,6 +69,7 @@ impl Execution<'_> {
     pub(super) fn packet_field(&mut self, m:Member<'_>)->Result<Option<Value>> {
         if let Some(value)=self.transport_field(m)?{return Ok(Some(value));}
         if let Some(value)=self.protocol_field(m)?{return Ok(Some(value));}
+        if m.class==scores::CRITERIA && m.name=="DUMMY" {return self.named(m.class,"dummy").map(Some);}
         if m.class==DELTA&&m.name=="ZERO"{return self.named(DELTA,"ZERO").map(Some);}
         if m.class==position::BLOCK&&m.name=="ZERO"{
             let zero=self.named(position::BLOCK,"ZERO")?;
@@ -103,6 +106,7 @@ impl Execution<'_> {
         if channel::native(m.class)&&let Some(value)=self.channel_api(m,this,args)?{return Ok(Some(value));}
         if equipment::native(m.class) && let Some(value)=self.equipment_method(m,this,args)?{return Ok(Some(value));}
         if synced::native(m.class) && let Some(value)=self.synced_method(m,this,args)? {return Ok(Some(value));}
+        if let Some(value)=self.score_method(m,this,args)? {return Ok(Some(value));}
         if (team::native(m.class)||kind(m.class)==Some(team::PACKET)) && let Some(value)=self.team_method(m,this,args)?{return Ok(Some(value));}
         if entity::native(m.class) && let Some(value)=self.entity_method(m,this,args)? {return Ok(Some(value));}
         let result = match (m.class,m.name) {
@@ -150,6 +154,7 @@ impl Execution<'_> {
                 Null
             }
             (VEC,"x"|"y"|"z"|"getX"|"getY"|"getZ") => self.field(this,&m.name.trim_start_matches("get").to_ascii_lowercase()),
+            (ty,"header"|"footer") if kind(ty)==Some(TAB_LIST)=>arg(&self.vm.heap.values(this)?,usize::from(m.name=="footer"))?,
             (CHAT,"content"|"overlay")=>arg(&self.vm.heap.values(this)?,usize::from(m.name=="overlay"))?,
             (ty,"id"|"packedItems") if kind(ty)==Some(METADATA)=>arg(&self.vm.heap.values(this)?,usize::from(m.name=="packedItems"))?,
             (ty,"subPackets") if kind(ty)==Some(BUNDLE)=>arg(&self.vm.heap.values(this)?,0)?,
@@ -241,6 +246,8 @@ impl Execution<'_> {
             }
             Some(EQUIPMENT)=>self.equipment_packet(at(0)?.int()?,at(1)?)?,
             Some(ATTRIBUTES)=>self.attribute_packet(at(0)?.int()?,at(1)?)?,
+            Some(TAB_LIST)=>EntityPacket::TabList(self.message(at(0)?)?,self.message(at(1)?)?),
+            Some(kind @ (scores::SET|scores::DISPLAY|scores::SCORE|scores::RESET))=>self.score_packet(kind,&values)?,
             Some(team::PACKET)=>self.team_packet(&values)?,
             Some(ADD) => {
                 let position=[at(2)?.double()?,at(3)?.double()?,at(4)?.double()?];

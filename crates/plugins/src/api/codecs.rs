@@ -202,6 +202,15 @@ impl Execution<'_>{
         use Value::Null;
         let first=||arg(args,0);
         let answer=match (m.class,m.name){
+            (STREAM,"of")=>{
+                let codec=self.new_object(STREAM)?;
+                self.put(codec,"encode",first()?)?;
+                self.put(codec,"decode",arg(args,1)?)?;
+                codec
+            }
+            (STREAM|DECODER|ENCODER,"decode"|"encode") if self.field(this,m.name)!=Null=>{
+                self.virtual_call(self.field(this,m.name),m.name,m.descriptor,args)?
+            }
             (HASH_LOADER,"load")=>self.typed_hash(first()?)?,
             (TYPED,"<init>"|"createUnchecked")=>{
                 let value=if this==Null{self.new_object(TYPED)?}else{this};

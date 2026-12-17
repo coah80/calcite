@@ -2,6 +2,16 @@ use crate::java::arg;
 use crate::vm::{Execution,Fault,Member,Result,Value,reference_type};
 use super::super::keys::IDENTIFIER;
 
+pub(crate) const CRAFT_SPAWN_CATEGORY: &str = "org/bukkit/craftbukkit/util/CraftSpawnCategory";
+const MOB_CATEGORY: &str = "net/minecraft/world/entity/MobCategory";
+const SPAWN_CATEGORY: &str = "org/bukkit/entity/SpawnCategory";
+const CATEGORY_NAMES: [(&str, &str); 4] = [
+    ("CREATURE", "ANIMAL"),
+    ("WATER_CREATURE", "WATER_ANIMAL"),
+    ("UNDERGROUND_WATER_CREATURE", "WATER_UNDERGROUND_CREATURE"),
+    ("AXOLOTLS", "AXOLOTL"),
+];
+
 pub(crate) const CRAFT_REGISTRY:&str="org/bukkit/craftbukkit/CraftRegistry";
 pub(in crate::api) const BUILTIN:&str="net/minecraft/core/registries/BuiltInRegistries";
 pub(in crate::api) const REGISTRY:&str="net/minecraft/core/Registry";
@@ -22,7 +32,7 @@ pub(in crate::api) const REFERENCE:&str="net/minecraft/core/Holder$Reference";
 pub(in crate::api) const ITEM:&str="net/minecraft/world/item/Item";
 
 pub(in crate::api) fn native(class:&str)->bool{
-    matches!(class,CRAFT_REGISTRY|BUILTIN|REGISTRY|DEFAULTED|ITEM|ENTITY_TYPE|ENTITY_TYPES|ATTRIBUTES|GAME_EVENT|HOLDER|REFERENCE|IDENTIFIER|REGISTRIES|ACCESS|FROZEN|PROVIDER|LOOKUP|HOLDER_LOOKUP|RESOURCE_KEY)
+    matches!(class,CRAFT_SPAWN_CATEGORY|CRAFT_REGISTRY|BUILTIN|REGISTRY|DEFAULTED|ITEM|ENTITY_TYPE|ENTITY_TYPES|ATTRIBUTES|GAME_EVENT|HOLDER|REFERENCE|IDENTIFIER|REGISTRIES|ACCESS|FROZEN|PROVIDER|LOOKUP|HOLDER_LOOKUP|RESOURCE_KEY)
 }
 
 fn entry_class(registry:&str)->Option<&'static str>{
@@ -43,6 +53,20 @@ fn entry_class(registry:&str)->Option<&'static str>{
 }
 
 impl Execution<'_>{
+    pub(in crate::api) fn entity_category(&mut self, entity_type: Value) -> Result<Value> {
+        let kind = calcite_data::entity_type_id(self.text(entity_type)?).ok_or_else(|| Fault::invalid("unknown entity type"))?;
+        self.enum_value(MOB_CATEGORY, &calcite_data::entity_types()[kind].category.to_ascii_uppercase())
+    }
+
+    pub(in crate::api) fn convert_spawn_category(&mut self, value: Value, bukkit: bool) -> Result<Value> {
+        let name = self.text(value)?;
+        let converted = CATEGORY_NAMES.iter().find_map(|&(mob, spawn)| {
+            let (from, to) = if bukkit { (mob, spawn) } else { (spawn, mob) };
+            (name == from).then_some(to)
+        }).unwrap_or(name).to_owned();
+        self.enum_value(if bukkit { SPAWN_CATEGORY } else { MOB_CATEGORY }, &converted)
+    }
+
     fn resource_key(&mut self,registry:&str,id:&str)->Result<Value>{
         let key=self.named(RESOURCE_KEY,&format!("ResourceKey[{registry} / {id}]"))?;
         if self.field(key,"id")==Value::Null{

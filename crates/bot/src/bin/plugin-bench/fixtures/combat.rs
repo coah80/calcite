@@ -21,6 +21,76 @@ fn source_name(body:&mut Code<'_>,event:&str)->Build<()>{
     })
 }
 
+fn projectile(body: &mut Code<'_>) -> Build<()> {
+    let projectile = "org/bukkit/entity/Projectile";
+    let source = "org/bukkit/projectiles/ProjectileSource";
+    body.op(Aload_1);
+    body.invoke(DAMAGE, "getCause", "()Lorg/bukkit/event/entity/EntityDamageEvent$DamageCause;")?;
+    body.invoke("java/lang/Enum", "name", "()Ljava/lang/String;")?;
+    body.text("PROJECTILE")?;
+    body.invoke("java/lang/String", "equals", "(Ljava/lang/Object;)Z")?;
+    body.op(Iconst_1);
+    body.if_equal(|body| {
+        body.op(Aload_1);
+        body.invoke(ATTACK, "getDamager", "()Lorg/bukkit/entity/Entity;")?;
+        body.cast(projectile)?;
+        body.op(Astore_2);
+        body.console(|body| {
+            body.op(Aload_2);
+            body.interface(projectile, "getShooter", &format!("()L{source};"), 1)?;
+            body.cast(PLAYER)?;
+            body.interface(PLAYER, "getName", "()Ljava/lang/String;", 1)
+        })?;
+        body.op(Aload_2);
+        body.op(Aload_1);
+        body.invoke(DAMAGE, "getEntity", "()Lorg/bukkit/entity/Entity;")?;
+        body.cast(source)?;
+        body.interface(projectile, "setShooter", &format!("(L{source};)V"), 2)?;
+        body.console(|body| {
+            body.op(Aload_2);
+            body.interface(projectile, "getOwnerUniqueId", "()Ljava/util/UUID;", 1)?;
+            body.invoke("java/util/UUID", "toString", "()Ljava/lang/String;")
+        })?;
+        body.op(Aload_2);
+        body.op(Aconst_null);
+        body.interface(projectile, "setShooter", &format!("(L{source};)V"), 2)?;
+        body.console(|body| {
+            body.op(Aload_2);
+            body.interface(projectile, "getShooter", &format!("()L{source};"), 1)?;
+            body.static_call("java/lang/String", "valueOf", "(Ljava/lang/Object;)Ljava/lang/String;")
+        })
+    })
+}
+
+fn player_status(class: &mut Class) -> Build<()> {
+    class.handler("org/bukkit/event/player/PlayerCommandPreprocessEvent", |body| {
+        body.text("Sam")?;
+        body.static_call("org/bukkit/Bukkit", "getPlayerExact", &format!("(Ljava/lang/String;)L{PLAYER};"))?;
+        body.op(Astore_2);
+        body.console(|body| {
+            body.op(Aload_2);
+            body.interface(PLAYER, "getWorld", "()Lorg/bukkit/World;", 1)?;
+            body.interface("org/bukkit/World", "getName", "()Ljava/lang/String;", 1)
+        })?;
+        body.console(|body| {
+            body.op(Aload_2);
+            body.interface(PLAYER, "getLocation", "()Lorg/bukkit/Location;", 1)?;
+            body.invoke("org/bukkit/Location", "getX", "()D")?;
+            body.static_call("java/lang/Double", "toString", "(D)Ljava/lang/String;")
+        })?;
+        body.console(|body| {
+            body.op(Aload_2);
+            body.interface(PLAYER, "isDead", "()Z", 1)?;
+            body.static_call("java/lang/Boolean", "toString", "(Z)Ljava/lang/String;")
+        })?;
+        body.console(|body| {
+            body.op(Aload_2);
+            body.interface(PLAYER, "getHealth", "()D", 1)?;
+            body.static_call("java/lang/Double", "toString", "(D)Ljava/lang/String;")
+        })
+    })
+}
+
 fn hits(class:&mut Class)->Build<()>{
     class.handler(DAMAGE,|body|{
         source_name(body,DAMAGE)?;
@@ -36,6 +106,7 @@ fn hits(class:&mut Class)->Build<()>{
         body.if_equal(|body|body.cancel())
     })?;
     class.handler(ATTACK,|body|{
+        projectile(body)?;
         body.console(|body|{
             body.op(Aload_1);
             body.invoke(ATTACK,"getDamager","()Lorg/bukkit/entity/Entity;")?;
@@ -101,6 +172,7 @@ pub fn run(dir:&Path)->Build<()>{
     let mut class=Class::listener("example/Combat")?;
     hits(&mut class)?;
     deaths(&mut class)?;
+    player_status(&mut class)?;
     let jar=class.jar(dir,"plugin.yml","name: Combat\nmain: example.Combat\nversion: '1'\napi-version: '1.21'\n")?;
     super::super::play(&[jar],&[],&[
         "join Sam",
@@ -114,7 +186,9 @@ pub fn run(dir:&Path)->Build<()>{
         "wait 3200",
         "console damage Sam 4",
         "expect console minecraft:generic",
-        "reject Sam health 16",
+        "expect console Target is invulnerable to the given damage type",
+        "console data get entity Sam Health",
+        "expect console Sam has the following entity data: 20.0f",
         "console damage Sam 5 minecraft:player_attack by Alex",
         "expect console minecraft:player_attack",
         "expect console ENTITY_ATTACK",
@@ -126,6 +200,13 @@ pub fn run(dir:&Path)->Build<()>{
         "expect console revived Alex",
         "expect Alex health 11",
         "reject Alex death screen",
+        "console tp Sam 0.5 -60 0.5",
+        "console tp Alex 6.5 -60 1.5",
+        "wait 1200",
+        "console summon arrow 2 -59 0.5 {Motion:[-2.0d,0.0d,0.0d],Owner:[I;911420254,-1002291781,-1572026395,1561302938]}",
+        "expect console [Combat] Alex",
+        "expect console [Combat] f532bcd7-7c7f-3a67-b540-4530d9614222",
+        "expect console [Combat] null",
         "console kill Sam",
         "expect console [Combat] KILL",
         "expect console [Combat] minecraft:generic_kill",
@@ -133,10 +214,20 @@ pub fn run(dir:&Path)->Build<()>{
         "expect Sam death screen Try again",
         "expect Alex Sam lost a round",
         "expect Sam health 0",
+        "wait 1800",
+        "Alex /list",
+        "expect console [Combat] world",
+        "expect console [Combat] 0.5",
+        "expect console [Combat] true",
+        "expect console [Combat] 0.0",
         "Sam respawn",
-        "expect Sam experience level 7",
+        "await Sam experience level 7",
         "expect Sam inventory 36 minecraft:diamond x3",
         "reject Sam inventory 37 minecraft:emerald",
+        "Alex /list",
+        "expect console [Combat] world",
+        "expect console [Combat] false",
+        "expect console [Combat] 20.0",
         "quit Sam",
         "quit Alex",
     ])?;
