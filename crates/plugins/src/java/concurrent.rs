@@ -702,6 +702,14 @@ impl Execution<'_> {
             (POOL | SCHEDULED, "allowsCoreThreadTimeOut") => self.field(this, "timeout").truth().into(),
             (EXEC | SERVICE | DELAYED | FORK | POOL | SCHEDULED, "execute" | "schedule" | "scheduleAtFixedRate"
               | "scheduleWithFixedDelay" | "submit") if m.descriptor.starts_with("(Ljava/lang/Runnable;")||m.descriptor.starts_with("(Ljava/util/concurrent/Callable;") => {
+                if matches!(m.class, EXEC | SERVICE | DELAYED)
+                    && this != Null
+                    && let Ok(ty) = self.vm.heap.class(this).map(str::to_owned)
+                    && ty.starts_with("io/netty/")
+                    && let Some(value) = self.api(Member::new(&ty, m.name, m.descriptor), this, args)?
+                {
+                    return Ok(Some(value));
+                }
                 let nested=self.vm.heap.class(this).ok()==Some(FORK)
                     &&self.active_worker().is_some_and(|task|self.field(task,"pool")==this)
                     &&!self.field(this,"stopped").truth();
@@ -731,7 +739,14 @@ impl Execution<'_> {
                     task
                 };
                 self.put(task, "pool", this)?;
-                if matches!(m.name,"execute"|"submit")&&delay<=1&&!self.field(this,"shutdown").truth(){
+                if self.channel_loop != Null
+                    || self
+                        .active_worker()
+                        .is_some_and(|worker| self.field(worker, "channelTask").truth())
+                {
+                    self.put(task, "channelTask", true.into())?;
+                }
+                if matches!(m.name,"execute"|"submit")&&delay<=1&&!self.field(this,"shutdown").truth() {
                     self.run_after_call(task)?;
                 }
                 if m.result()=="V"{Null}else if action!=first()?{
