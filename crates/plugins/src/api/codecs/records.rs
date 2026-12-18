@@ -1,0 +1,391 @@
+use super::super::keys::IDENTIFIER;
+use super::{CODEC, DYNAMIC, JSON_OPS, NBT_OPS};
+use crate::java::arg;
+use crate::vm::{Data, Execution, Fault, Member, Result, Value};
+use calcite_nbt::{Compound, Tag, json_to_tag};
+
+const BUILDER: &str = "com/mojang/serialization/codecs/RecordCodecBuilder";
+const INSTANCE: &str = "com/mojang/serialization/codecs/RecordCodecBuilder$Instance";
+const PRODUCT: &str = "com/mojang/datafixers/Products$P";
+const MAP: &str = "com/mojang/serialization/MapCodec";
+const UNBOUNDED: &str = "com/mojang/serialization/codecs/UnboundedMapCodec";
+const PRIMITIVE: &str = "com/mojang/serialization/codecs/PrimitiveCodec";
+pub(in crate::api) fn assignable(class: &str, target: &str) -> bool {
+    match class {
+        INSTANCE => target == "com/mojang/datafixers/kinds/Applicative",
+        BUILDER => target == "com/mojang/datafixers/kinds/App",
+        PRIMITIVE | UNBOUNDED | CODEC => {
+            matches!(target, CODEC | super::VALUE_DECODER | super::VALUE_ENCODER)
+        }
+        _ => false,
+    }
+}
+
+const PRIMITIVES: [&str; 8] = [
+    "BOOL", "BYTE", "SHORT", "INT", "LONG", "FLOAT", "DOUBLE", "STRING",
+];
+
+pub(super) fn native(class: &str) -> bool {
+    matches!(
+        class,
+        BUILDER
+            | INSTANCE
+            | MAP
+            | UNBOUNDED
+            | PRIMITIVE
+            | "com/mojang/datafixers/kinds/App"
+            | "com/mojang/datafixers/kinds/Applicative"
+    ) || class
+        .strip_prefix(PRODUCT)
+        .is_some_and(|n| n.parse::<u8>().is_ok_and(|i| (1..=16).contains(&i)))
+}
+
+fn invalid() -> Fault {
+    Fault::new(
+        "java/lang/IllegalArgumentException",
+        "value does not match codec",
+    )
+}
+
+impl Execution<'_> {
+    pub(super) fn primitive_codec(&mut self, name: &str) -> Result<Option<Value>> {
+        if !PRIMITIVES.contains(&name) {
+            return Ok(None);
+        }
+        self.named(PRIMITIVE, name).map(Some)
+    }
+
+    pub(super) fn record_api(
+        &mut self,
+        m: Member<'_>,
+        this: Value,
+        args: &[Value],
+    ) -> Result<Option<Value>> {
+        let first = || arg(args, 0);
+        let value = match (m.class, m.name) {
+            (BUILDER, "create" | "mapCodec") => {
+                let instance = self.new_object(INSTANCE)?;
+                let group = self.apply_fn(first()?, instance)?;
+                let class = if m.name == "create" { CODEC } else { MAP };
+                let codec = self.new_object(class)?;
+                self.put(codec, "group", group)?;
+                codec
+            }
+            (INSTANCE, "group") if (1..=16).contains(&args.len()) => self.allocate(
+                &format!("{PRODUCT}{}", args.len()),
+                Data::Values(args.to_vec()),
+            )?,
+            (class, "apply") if class.starts_with(PRODUCT) => {
+                let builder = self.new_object(BUILDER)?;
+                self.put(builder, "fields", this)?;
+                self.put(builder, "constructor", arg(args, 1)?)?;
+                builder
+            }
+            (MAP, "<init>") if args.is_empty() => Value::Null,
+            (MAP, "codec") => {
+                let codec = self.new_object(CODEC)?;
+                self.put(codec, "delegate", this)?;
+                codec
+            }
+            (MAP, "forGetter") => {
+                let builder = self.new_object(BUILDER)?;
+                self.put(builder, "map", this)?;
+                self.put(builder, "getter", first()?)?;
+                builder
+            }
+            (CODEC | PRIMITIVE | UNBOUNDED | MAP, "fieldOf" | "optionalFieldOf") => {
+                let field = self.new_object(MAP)?;
+                self.put(field, "name", first()?)?;
+                self.put(field, "element", this)?;
+                self.put(field, "optional", (m.name == "optionalFieldOf").into())?;
+                if let Some(&default) = args.get(1) {
+                    self.put(field, "default", default)?;
+                }
+                field
+            }
+            (CODEC | PRIMITIVE, "listOf") | (CODEC, "list")
+                if args.len() == usize::from(this == Value::Null) =>
+            {
+                let codec = self.new_object(CODEC)?;
+                self.put(
+                    codec,
+                    "list",
+                    if this == Value::Null { first()? } else { this },
+                )?;
+                codec
+            }
+            (CODEC, "unboundedMap") => {
+                let codec = self.new_object(UNBOUNDED)?;
+                self.put(codec, "keys", first()?)?;
+                self.put(codec, "values", arg(args, 1)?)?;
+                codec
+            }
+            (
+                CODEC | PRIMITIVE | UNBOUNDED | MAP,
+                "xmap" | "flatXmap" | "flatComapMap" | "comapFlatMap",
+            ) => {
+                let codec = self.new_object(if m.class == MAP { MAP } else { CODEC })?;
+                self.put(
+                    codec,
+                    "flatDecode",
+                    matches!(m.name, "flatXmap" | "comapFlatMap").into(),
+                )?;
+                self.put(
+                    codec,
+                    "flatEncode",
+                    matches!(m.name, "flatXmap" | "flatComapMap").into(),
+                )?;
+                self.put(codec, "delegate", this)?;
+                self.put(codec, "decode", first()?)?;
+                self.put(codec, "encode", arg(args, 1)?)?;
+                codec
+            }
+            (CODEC, "intRange") => {
+                let codec = self.allocate(PRIMITIVE, Data::Text("INT".into()))?;
+                self.put(codec, "min", first()?)?;
+                self.put(codec, "max", arg(args, 1)?)?;
+                codec
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(value))
+    }
+
+    pub(super) fn built_codec(&self, codec: Value) -> bool {
+        matches!(self.vm.heap.class(codec), Ok(PRIMITIVE | UNBOUNDED | MAP))
+            || matches!(self.text(codec), Ok(IDENTIFIER | "PASSTHROUGH"))
+            || ["delegate", "list", "group"]
+                .iter()
+                .any(|k| self.field(codec, k) != Value::Null)
+    }
+
+    fn convert_codec(&mut self, codec: Value, input: Value, encode: bool) -> Result<Value> {
+        let f = self.field(codec, if encode { "encode" } else { "decode" });
+        if f == Value::Null {
+            return Ok(input);
+        }
+        let value = self.apply_fn(f, input)?;
+        if !self
+            .field(codec, if encode { "flatEncode" } else { "flatDecode" })
+            .truth()
+        {
+            return Ok(value);
+        }
+        let error = self.field(value, "error");
+        if error != Value::Null {
+            return Err(Fault::new(
+                "java/lang/IllegalArgumentException",
+                self.text(error)?,
+            ));
+        }
+        Ok(self.field(value, "value"))
+    }
+
+    fn check_range(&self, codec: Value, value: i32) -> Result<()> {
+        if let Value::Int(min) = self.field(codec, "min")
+            && !(min..=self.field(codec, "max").int()?).contains(&value)
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    fn record_fields(&self, group: Value) -> Result<Vec<Value>> {
+        Ok(self.vm.heap.values(self.field(group, "fields"))?.to_vec())
+    }
+
+    pub(super) fn read_codec(&mut self, codec: Value, input: &Tag, depth: usize) -> Result<Value> {
+        if depth > 64 {
+            return Err(invalid());
+        }
+        self.charge(3)?;
+        let next = depth + 1;
+        let delegate = self.field(codec, "delegate");
+        if delegate != Value::Null {
+            let value = self.read_codec(delegate, input, next)?;
+            return self.convert_codec(codec, value, false);
+        }
+        let element = self.field(codec, "list");
+        if element != Value::Null {
+            let Tag::List(items) = input else {
+                return Err(invalid());
+            };
+            let values = items
+                .iter()
+                .map(|v| self.read_codec(element, v, next))
+                .collect::<Result<_>>()?;
+            return self.list(values);
+        }
+        let keys = self.field(codec, "keys");
+        if keys != Value::Null {
+            let Tag::Compound(data) = input else {
+                return Err(invalid());
+            };
+            let mut entries = Vec::new();
+            for (k, v) in data.iter() {
+                let key = self.read_codec(keys, &Tag::String(k.to_owned()), next)?;
+                entries.push((key, self.read_codec(self.field(codec, "values"), v, next)?));
+            }
+            return self.allocate("java/util/LinkedHashMap", Data::Map(entries));
+        }
+        let group = self.field(codec, "group");
+        if group != Value::Null {
+            let mut values = Vec::new();
+            for field in self.record_fields(group)? {
+                values.push(self.read_codec(self.field(field, "map"), input, next)?);
+            }
+            let desc = format!(
+                "({})Ljava/lang/Object;",
+                "Ljava/lang/Object;".repeat(values.len())
+            );
+            return self.virtual_call(self.field(group, "constructor"), "apply", &desc, &values);
+        }
+        let element = self.field(codec, "element");
+        if element != Value::Null {
+            let Tag::Compound(data) = input else {
+                return Err(invalid());
+            };
+            let name = self.text(self.field(codec, "name"))?;
+            let default = self.field(codec, "default");
+            let optional = self.field(codec, "optional").truth();
+            let value = match data.get(name) {
+                Some(v) => self.read_codec(element, v, next)?,
+                None if optional => default,
+                None => {
+                    return Err(Fault::new(
+                        "java/lang/IllegalArgumentException",
+                        format!("missing field {name}"),
+                    ));
+                }
+            };
+            return if optional && default == Value::Null {
+                self.boxed("java/util/Optional", value)
+            } else {
+                Ok(value)
+            };
+        }
+        let tag = match self.text(codec)? {
+            IDENTIFIER if let Tag::String(id) = input => return self.key_class(id, IDENTIFIER),
+            "PASSTHROUGH" => {
+                let dynamic = self.new_object(DYNAMIC)?;
+                let ops = self.named(NBT_OPS, "INSTANCE")?;
+                let value = self.native_tag(input)?;
+                self.put(dynamic, "ops", ops)?;
+                self.put(dynamic, "value", value)?;
+                return Ok(dynamic);
+            }
+            "BOOL" => {
+                return self.boxed(
+                    "java/lang/Boolean",
+                    (input.byte_value().ok_or_else(invalid)? != 0).into(),
+                );
+            }
+            "BYTE" => Tag::Byte(input.byte_value().ok_or_else(invalid)?),
+            "SHORT" => Tag::Short(input.int_value().ok_or_else(invalid)? as i16),
+            "INT" => {
+                let i = input.int_value().ok_or_else(invalid)?;
+                self.check_range(codec, i)?;
+                Tag::Int(i)
+            }
+            "LONG" => Tag::Long(input.long_value().ok_or_else(invalid)?),
+            "FLOAT" => Tag::Float(input.float_value().ok_or_else(invalid)?),
+            "DOUBLE" => Tag::Double(input.double_value().ok_or_else(invalid)?),
+            "STRING" if let Tag::String(text) = input => return self.string(text.clone()),
+            _ => return Err(invalid()),
+        };
+        self.tag_object(&tag, true)
+    }
+
+    pub(super) fn write_codec(&mut self, codec: Value, value: Value, depth: usize) -> Result<Tag> {
+        if depth > 64 {
+            return Err(invalid());
+        }
+        self.charge(3)?;
+        let next = depth + 1;
+        let delegate = self.field(codec, "delegate");
+        if delegate != Value::Null {
+            let inner = self.convert_codec(codec, value, true)?;
+            return self.write_codec(delegate, inner, next);
+        }
+        let element = self.field(codec, "list");
+        if element != Value::Null {
+            return self
+                .iterable_items(value)?
+                .into_iter()
+                .map(|v| self.write_codec(element, v, next))
+                .collect::<Result<_>>()
+                .map(Tag::List);
+        }
+        let mut data = Compound::new();
+        let keys = self.field(codec, "keys");
+        let group = self.field(codec, "group");
+        let element = self.field(codec, "element");
+        if keys != Value::Null {
+            for (k, v) in self.map_items(value)? {
+                let Tag::String(key) = self.write_codec(keys, k, next)? else {
+                    return Err(invalid());
+                };
+                data.insert(key, self.write_codec(self.field(codec, "values"), v, next)?);
+            }
+        } else if group != Value::Null {
+            for field in self.record_fields(group)? {
+                let v = self.apply_fn(self.field(field, "getter"), value)?;
+                let Tag::Compound(part) = self.write_codec(self.field(field, "map"), v, next)?
+                else {
+                    return Err(invalid());
+                };
+                for (k, v) in part {
+                    data.insert(k, v);
+                }
+            }
+        } else if element != Value::Null {
+            let default = self.field(codec, "default");
+            let optional = self.field(codec, "optional").truth();
+            let v = if optional && default == Value::Null {
+                self.field(value, "value")
+            } else {
+                value
+            };
+            if !optional || !self.equal(v, default) {
+                let name = self.text(self.field(codec, "name"))?.to_owned();
+                data.insert(name, self.write_codec(element, v, next)?);
+            }
+        } else {
+            let id = match self.text(codec)? {
+                "PASSTHROUGH" => {
+                    let input = self.field(value, "value");
+                    return if self.vm.heap.class(self.field(value, "ops"))? == JSON_OPS {
+                        Ok(json_to_tag(&self.encode_data(input)?))
+                    } else {
+                        self.stored_tag(input, 0, &mut (16 << 20))
+                    };
+                }
+                IDENTIFIER => return Ok(Tag::String(self.text(value)?.to_owned())),
+                "BOOL" => return Ok(Tag::Byte(i8::from(self.adapt(value, "Z")?.truth()))),
+                "BYTE" => 1,
+                "SHORT" => 2,
+                "INT" => 3,
+                "LONG" => 4,
+                "FLOAT" => 5,
+                "DOUBLE" => 6,
+                "STRING" => 8,
+                _ => return Err(invalid()),
+            };
+            let tag = self.primitive_tag(id, value)?;
+            if let Tag::Int(i) = tag {
+                self.check_range(codec, i)?;
+            }
+            return Ok(tag);
+        }
+        Ok(Tag::Compound(data))
+    }
+
+    pub(super) fn parse_record(&mut self, codec: Value, ops: Value, input: Value) -> Result<Value> {
+        let tag = if self.vm.heap.class(ops)? == JSON_OPS {
+            json_to_tag(&self.encode_data(input)?)
+        } else {
+            self.stored_tag(input, 0, &mut (16 << 20))?
+        };
+        self.read_codec(codec, &tag, 0)
+    }
+}

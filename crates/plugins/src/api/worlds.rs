@@ -451,6 +451,10 @@ impl Execution<'_> {
                 }
                 self.allocate(m.result(),Data::Values(entries))?
             }
+            "getLoadLevel" => {
+                let level = self.server()?.chunk_load_level(index, x, z);
+                self.enum_value("org/bukkit/Chunk$LoadLevel", level)?
+            }
             "isLoaded" => self.server()?.has_chunk(index, x, z).into(),
             "load" => {
                 self.charge(32_768)?;

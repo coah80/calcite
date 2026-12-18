@@ -143,6 +143,18 @@ impl Execution<'_>{
         }else{(None,path)};
         let uri=body.parse::<Uri>().ok();
         let value=match m.name{
+            "parseServerAuthority" if m.class==URI=>{
+                if let Some(raw)=authority.filter(|s|!s.is_empty()){
+                    let host=raw.rsplit_once('@').map_or(raw,|pair|pair.1);
+                    let parsed=host.parse::<ureq::http::uri::Authority>()
+                        .map_err(|_|Fault::new("java/net/URISyntaxException","invalid server authority"))?;
+                    if parsed.host().is_empty()||parsed.host().contains(['_','@'])||
+                        host.strip_prefix(parsed.host()).is_some_and(|port|!port.trim_start_matches(':').bytes().all(|c|c.is_ascii_digit())){
+                        return Err(Fault::new("java/net/URISyntaxException","invalid host or port"));
+                    }
+                }
+                return Ok(Some(this));
+            }
             "getHost"=>uri.as_ref().and_then(Uri::host),
             "getAuthority"|"getRawAuthority"=>authority.filter(|s|!s.is_empty()),
             "getScheme"|"getProtocol"=>protocol.as_deref(),

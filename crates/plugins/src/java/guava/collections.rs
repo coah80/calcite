@@ -8,7 +8,7 @@ const IMMUTABLE: &str = "com/google/common/collect/ImmutableCollection";
 
 fn delegate(kind: &str) -> Option<&'static str> {
     Some(match kind {
-        "EvictingQueue"|"MinMaxPriorityQueue"=>"java/util/Queue",
+        "Queues"|"EvictingQueue"|"MinMaxPriorityQueue"=>"java/util/Queue",
         "ForwardingCollection"|"ImmutableCollection" => "java/util/Collection",
         "ForwardingList"|"ImmutableList" | "Lists" => LIST,
         "ForwardingSet"|"ImmutableSet" | "ImmutableSortedSet" | "Sets" | "Sets$SetView" => SET,
@@ -614,7 +614,7 @@ impl Execution<'_> {
                 let map=self.allocate("java/util/IdentityHashMap",Data::Map(Vec::new()))?;
                 self.invoke(Member::new("java/util/Collections","newSetFromMap","(Ljava/util/Map;)Ljava/util/Set;"),None,&[map],false)?
             }
-            "newArrayList" | "newLinkedList" | "newCopyOnWriteArrayList" | "newArrayListWithCapacity"
+            "newConcurrentLinkedQueue" | "newArrayDeque" | "newArrayList" | "newLinkedList" | "newCopyOnWriteArrayList" | "newArrayListWithCapacity"
             | "newArrayListWithExpectedSize" | "newHashSet" | "newHashSetWithExpectedSize" | "newLinkedHashSet"
             | "newTreeSet" | "newConcurrentHashSet" | "newHashMap" | "newIdentityHashMap" | "newLinkedHashMap"
             | "newHashMapWithExpectedSize" | "newLinkedHashMapWithExpectedSize" | "newTreeMap" | "newConcurrentMap" => {

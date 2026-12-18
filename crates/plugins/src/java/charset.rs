@@ -104,12 +104,9 @@ impl Execution<'_> {
                     if replacement.len()>1&&replacement!="�"{return Err(Fault::new("java/lang/IllegalArgumentException","invalid decoder replacement"));}
                     text=text.replace('�',replacement);
                 }
-                let bytes=encode(&text,"UTF-16BE")?;
-                let n=(bytes.len()/2) as i32;
-                self.charge(n as usize)?;
-                let data=self.allocate("[B",Data::Bytes(bytes))?;
+                let buffer=self.utf16_buffer(&text,0,None)?;
                 self.put(src,"position",self.field(src,"limit"))?;
-                self.new_buffer("java/nio/CharBuffer",data,0,n,n)?
+                buffer
             }
             (ENCODER|CHARSET,"encode") if args.len()==1=>{
                 let src=first()?;

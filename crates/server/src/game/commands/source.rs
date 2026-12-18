@@ -70,7 +70,7 @@ pub struct CommandSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Validation {
     Immediate,
-    Deferred,
+    Deferred { namespaced: bool },
 }
 
 pub type Source = Rc<CommandSource>;
@@ -104,7 +104,7 @@ impl CommandSource {
         }
     }
 
-    pub fn compilation(permission: u8) -> CommandSource {
+    pub fn compilation(permission: u8, namespaced: bool) -> CommandSource {
         CommandSource {
             origin: Origin::Console,
             entity: None,
@@ -118,7 +118,7 @@ impl CommandSource {
             anchor: Anchor::Feet,
             callback: Callback::empty(),
             signed_arguments: Vec::new(),
-            validation: Validation::Deferred,
+            validation: Validation::Deferred { namespaced },
         }
     }
 

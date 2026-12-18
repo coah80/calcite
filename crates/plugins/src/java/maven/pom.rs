@@ -126,6 +126,11 @@ impl Project{
     pub fn effective(self,spec:&Artifact,mut model:Model,mut import:impl FnMut(&Artifact)->Result<Model>)->Result<Model>{
         let props=&mut model.properties;
         props.extend(self.properties);
+        let os=match std::env::consts::OS{"macos"=>"osx",other=>other};
+        let arch=match std::env::consts::ARCH{"x86"=>"x86_32","aarch64"=>"aarch_64","arm"=>"arm_32",other=>other};
+        props.entry("os.detected.name".into()).or_insert_with(||os.into());
+        props.entry("os.detected.arch".into()).or_insert_with(||arch.into());
+        props.entry("os.detected.classifier".into()).or_insert_with(||format!("{os}-{arch}"));
         for (key,value) in [("groupId",&spec.group),("artifactId",&spec.name),("version",&spec.version)]{
             for prefix in ["project","pom"]{props.insert(format!("{prefix}.{key}"),value.clone());}
         }

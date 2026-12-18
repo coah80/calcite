@@ -448,8 +448,15 @@ pub fn trim_slash(command: &str) -> &str {
     command.strip_prefix('/').unwrap_or(command)
 }
 
-pub fn parse_command(source: Source, command: &str) -> Parse<'_> {
-    calcite_brigadier::parse::<Vanilla>(&COMMANDS.tree, StringReader::new(command), source)
+fn command_reader(command: &str, start: usize, namespaced: bool) -> StringReader<'_> {
+    let mut reader = StringReader::new(command);
+    let prefix = namespaced && command[start..].starts_with("minecraft:");
+    reader.set_cursor(if prefix { start + "minecraft:".len() } else { start });
+    reader
+}
+
+fn parse_command<'a>(source: Source, command: &'a str, namespaced: bool) -> Parse<'a> {
+    calcite_brigadier::parse::<Vanilla>(&COMMANDS.tree, command_reader(command, 0, namespaced), source)
 }
 
 pub fn finish_parsing(parse: &Parse, command: &str) -> Result<Chain, CommandError> {
@@ -462,20 +469,14 @@ pub fn finish_parsing(parse: &Parse, command: &str) -> Result<Chain, CommandErro
 }
 
 pub fn parse_line(command: &str, compilation: &Source) -> Result<Chain, CommandError> {
-    let parse = parse_command(Rc::clone(compilation), command);
+    let namespaced = matches!(compilation.validation, source::Validation::Deferred { namespaced: true });
+    let parse = parse_command(Rc::clone(compilation), command, namespaced);
     finish_parsing(&parse, command)
 }
 
 impl Game {
-    fn command_reader<'a>(&self, command: &'a str, start: usize) -> StringReader<'a> {
-        let mut reader = StringReader::new(command);
-        let namespaced = self.plugins.is_some() && command[start..].starts_with("minecraft:");
-        reader.set_cursor(if namespaced { start + "minecraft:".len() } else { start });
-        reader
-    }
-
     fn parse_live_command<'a>(&self, source: Source, command: &'a str) -> Parse<'a> {
-        calcite_brigadier::parse::<Vanilla>(&COMMANDS.tree, self.command_reader(command, 0), source)
+        parse_command(source, command, self.plugins.is_some())
     }
 
     pub(in crate::game) fn perform_prefixed_command(&mut self, source: Source, command: &str) {

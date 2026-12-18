@@ -10,6 +10,12 @@ AxGraves 1.33.0 and AxTrade 1.29.0 bundled an AxAPI version table ending at prot
 
 PacketEvents 2.15.1 and the copy bundled with GrimAC 2.3.75-23fdef7 warn that their version tables end at 26.4. Grim reports `Version: 26.4` for a 779 client. The `grim` scenario checks this separately from the server status, which reports 26.4.1.
 
+## JourneyMap 26.4.1-6.0.12
+
+The Paper companion builds the world ID and player codecs during server load. The plugin list alone missed a failure in that handler. The `journeymap` scenario checks the version payload on both logins, grants operator status to trigger waypoint permission updates and checks the plugin list after reconnecting. The benchmark also checks the server log for handler and shutdown errors.
+
+Calcite stores the world ID in the overworld's persistent plugin data. The plugin file sandbox still applies to migration from older standalone data files.
+
 ## InventoryRollbackPlus 1.8.6
 
 The [Modrinth versions](https://modrinth.com/plugin/inventoryrollbackplus/versions) and [upstream commits](https://github.com/TechnicallyCoded/Inventory-Rollback-Plus/commits) checked on 2026-12-18 end at 1.8.6. It looks up `v26_4_1` in its `MCVersion` enum, which ends at `v26_4`. The lookup returns null and `onEnable` calls `toBukkitVersion` on that result. The `rollback` scenario cannot run until an upstream release adds 26.4.1.

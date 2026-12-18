@@ -178,7 +178,8 @@ impl Game {
 
     fn standard_suggestions(&mut self, source:Source, command:&str)->Suggestions<Message>{
         let offset = usize::from(command.starts_with('/'));
-        let reader = self.command_reader(command, offset);
+        let namespaced = self.plugins.is_some();
+        let reader = super::command_reader(command, offset, namespaced);
         let line = &command[offset..];
         let plugin = self.with_plugins(|plugins,game|{
             let from = game.plugin_sender(source.origin)?;
@@ -189,7 +190,7 @@ impl Game {
             suggestions.truncate(MAX_SUGGESTIONS);
             return suggestions;
         }
-        let source = Rc::new(CommandSource { validation: Validation::Deferred, ..(*source).clone() });
+        let source = Rc::new(CommandSource { validation: Validation::Deferred { namespaced }, ..(*source).clone() });
         let parse = calcite_brigadier::parse::<Vanilla>(&COMMANDS.tree, reader, source);
         let cursor = command.len();
         let found = parse.context.find_suggestion_context(cursor);

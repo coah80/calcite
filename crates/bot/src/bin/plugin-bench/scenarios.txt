@@ -2910,6 +2910,23 @@ expect status "name":"Sample user"
 expect status "protocol":-1
 quit Sam
 
+[journeymap journeymap]
+join Sam
+expect Sam payload journeymap:version
+console op Sam
+expect Sam Made Sam a server operator
+Sam /plugins
+expect Sam Plugins (1): journeymap
+wait 1000
+quit Sam
+wait 500
+join Sam
+expect Sam payload journeymap:version
+Sam /plugins
+expect Sam Plugins (1): journeymap
+wait 500
+quit Sam
+
 [voice simple-voice-chat]
 seed voicechat/voicechat-server.properties port=0
 seed voicechat/voicechat-server.properties bind_address=127.0.0.1

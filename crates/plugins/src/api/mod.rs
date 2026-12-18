@@ -20,7 +20,7 @@ mod metadata;
 pub(crate) mod nbt;
 mod tiles;
 mod moonrise;
-pub(crate) use moonrise::OPAQUE_PREDICATE;
+pub(crate) use moonrise::{CHUNK_POS,OPAQUE_PREDICATE};
 pub(crate) mod codecs;
 mod performance;
 mod serialization;
@@ -126,7 +126,7 @@ impl Bindings {
     pub fn remove(&mut self, owner: usize) {
         self.recipes.retain(|name,id|{
             if *id!=owner{return true;}
-            calcite_data::RecipeData::remove_shapeless(name);
+            calcite_data::RecipeData::remove_crafting(name);
             false
         });
         self.serializers.retain(|_,(id,_)|*id!=owner);
@@ -167,7 +167,7 @@ pub(crate) fn enum_class(class:&str)->bool{matches!(class,inventory::MATERIAL|en
 pub(crate) fn assignable(name: &str, target: &str) -> bool {
     if target==enums::CLICK_ACTION&&name.strip_prefix(target).is_some_and(|suffix|suffix.starts_with('$')){return true;}
     if target==codecs::RESULT&&matches!(name,codecs::SUCCESS|codecs::ERROR){return true;}
-    if name==codecs::CODEC&&matches!(target,codecs::VALUE_ENCODER|codecs::VALUE_DECODER){return true;}
+    if codecs::records::assignable(name,target){return true;}
     if name==rays::ITERATOR&&target=="java/util/Iterator"{return true;}
     if proxy::assignable(name,target){return true;}
     if target=="java/util/Comparator"&&matches!(name,help::COMPARATOR|help::NAME_COMPARATOR){return true;}
@@ -398,7 +398,7 @@ impl Execution<'_> {
             return Ok(Some(value));
         }
         if inventory::vanilla::native(m.class)&&let Some(value)=self.vanilla_value_api(m,this,args)?{return Ok(Some(value));}
-        if (codecs::native(m.class)||ty==inventory::NMS_STACK||m.name=="createSerializationContext")
+        if (codecs::native(m.class)||m.class==MINECRAFT_SERVER&&m.name=="getDataStorage"||ty==inventory::NMS_STACK||m.name=="createSerializationContext")
             &&let Some(value)=self.codec_api(m,this,args)?{return Ok(Some(value));}
         if tiles::applies(m.class)&&let Some(value)=self.tile_api(m,this,args)?{return Ok(Some(value));}
         if nbt::native(m.class)||nbt::native(&ty){return self.nbt_api(m,this,args);}
@@ -488,6 +488,7 @@ impl Execution<'_> {
                 let class = reference_type(m.result()).ok_or_else(|| Fault::missing(&m))?;
                 self.vm.heap.allocate(id, class, Data::Empty)?
             }
+            (_, "namespace") if plugin => self.string(self.vm.plugins[id].info.name.to_ascii_lowercase())?,
             (_, "getName") if plugin => self.string(self.vm.plugins[id].info.name.clone())?,
             (_, "isEnabled") if plugin => self.vm.plugins[id].enabled.into(),
             (_, "getFile" | "getDataFolder" | "getDataPath") if plugin => {

@@ -131,6 +131,11 @@ pub(super) fn methods(class:&str)->Vec<Signature>{
             add("getAsString","()Ljava/lang/String;",1025);
             add("getAsString","(Z)Ljava/lang/String;",1025);
         }
+        "io/netty/buffer/Unpooled"=>{
+            for descriptor in ["()Lio/netty/buffer/ByteBuf;","(I)Lio/netty/buffer/ByteBuf;","(II)Lio/netty/buffer/ByteBuf;"]{
+                add("buffer",descriptor,9);
+            }
+        }
         "io/netty/buffer/ByteBuf"=>{
             for name in ["writeByte","writeShort","writeShortLE","writeMedium","writeMediumLE","writeInt","writeIntLE","writeChar"]{
                 add(name,"(I)Lio/netty/buffer/ByteBuf;",1025);

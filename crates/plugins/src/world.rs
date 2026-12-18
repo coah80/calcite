@@ -253,6 +253,7 @@ pub trait Worlds {
     fn world(&self, index: usize) -> Option<World>;
     fn location(&self, player: u128) -> Option<Location>;
     fn teleport(&mut self, player: u128, location: Location,relative_flags:i32) -> bool;
+    fn chunk_load_level(&self, index: usize, x: i32, z: i32) -> &'static str;
     fn loaded_chunks(&self, index: usize) -> Vec<(i32, i32)>;
     fn generated_chunk(&self, index: usize, x: i32, z: i32) -> bool;
     fn has_chunk(&self, index: usize, x: i32, z: i32) -> bool;

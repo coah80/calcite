@@ -172,10 +172,17 @@ pub struct RecipeData {
 }
 
 impl RecipeData {
-    pub fn add_shapeless(name: &str, ingredients: Box<[Ingredient]>, result: CraftedStack) -> bool {
+    pub fn add_crafting(name: &str, rule: CraftingRule) -> bool {
+        match &rule {
+            CraftingRule::Shapeless { ingredients, .. } if (1..=9).contains(&ingredients.len()) => {}
+            CraftingRule::Shaped { width, height, slots, .. }
+                if (1..=3).contains(width) && (1..=3).contains(height)
+                    && slots.len() == width * height && slots.iter().any(Option::is_some) => {}
+            _ => return false,
+        }
         let mut lock = CURRENT.write().expect("the recipe data lock is never poisoned");
         let Some(current) = lock.as_mut() else { return false };
-        if current.by_name.contains_key(name) || ingredients.is_empty() || ingredients.len() > 9 {
+        if current.by_name.contains_key(name) {
             return false;
         }
         let data = Arc::make_mut(current);
@@ -185,7 +192,6 @@ impl RecipeData {
         let end = data.recipes.last().map_or(0, |r| r.displays.end);
         data.by_name.insert(name.clone(), index as u16);
         let definition = RecipeDefinition { name, special: true, show_notification: false, displays: end..end };
-        let rule = CraftingRule::Shapeless { ingredients, result };
         if index == data.recipes.len() {
             data.recipes.push(definition);
             data.rules.push(rule);
@@ -196,11 +202,11 @@ impl RecipeData {
         true
     }
 
-    pub fn remove_shapeless(name: &str) -> bool {
+    pub fn remove_crafting(name: &str) -> bool {
         let mut lock = CURRENT.write().expect("the recipe data lock is never poisoned");
         let Some(current) = lock.as_mut() else { return false };
         let Some(id) = current.id_of(name) else { return false };
-        if !current.recipe(id).special || !matches!(current.rule(id), CraftingRule::Shapeless { .. }) {
+        if !current.recipe(id).special || !matches!(current.rule(id), CraftingRule::Shapeless { .. } | CraftingRule::Shaped { .. }) {
             return false;
         }
         let data = Arc::make_mut(current);

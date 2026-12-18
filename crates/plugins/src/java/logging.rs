@@ -316,6 +316,7 @@ impl Execution<'_>{
         use Value::Null;
         let first=||arg(args,0);
         let value=match (m.class,m.name) {
+            ("org/apache/logging/log4j/LogManager","getRootLogger")=>self.named("org/apache/logging/log4j/core/Logger","")?,
             ("org/apache/logging/log4j/LogManager","getContext")=>self.named(LOG_CONTEXT,&self.principal.to_string())?,
             (LOG_CONTEXT,"getConfiguration")=>self.named(CONFIGURATION,&self.principal.to_string())?,
             (CONFIGURATION,"getLoggerConfig"|"getRootLogger")=>self.named(LOGGER_CONFIG,&self.principal.to_string())?,

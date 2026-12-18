@@ -15,7 +15,10 @@ pub(super) fn native(class:&str)->bool{
 pub(crate) fn parse_yaml(bytes:&[u8])->std::result::Result<Json,String>{
     let text=std::str::from_utf8(bytes).map_err(|e|e.to_string())?.trim_start_matches('\u{feff}');
     if text.trim().is_empty(){Ok(Json::Null)}
-    else{serde_saphyr::from_str(text).map_err(|e|e.to_string())}
+    else{
+        let options=serde_saphyr::options!{duplicate_keys:serde_saphyr::DuplicateKeyPolicy::LastWins};
+        serde_saphyr::from_str_with_options(text,options).map_err(|e|e.to_string())
+    }
 }
 
 impl Execution<'_>{

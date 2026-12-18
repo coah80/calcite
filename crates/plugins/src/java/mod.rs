@@ -623,6 +623,9 @@ impl Execution<'_> {
                 self.monitor_notify(this,name=="notifyAll")?;
                 Null
             }
+            (_,"equals"|"hashCode"|"toString") if this!=Null&&self.vm.heap.class(this)?==crate::api::CHUNK_POS=>{
+                return self.api(Member::new(crate::api::CHUNK_POS,m.name,m.descriptor),this,args);
+            }
             (_,"equals"|"hashCode"|"toString") if this!=Null&&crate::api::nbt::tag_class(self.vm.heap.class(this)?)=>return self.nbt_api(m,this,args),
             (_,"equals"|"hashCode"|"toString") if this!=Null&&network::tls::value_identity(self.vm.heap.class(this)?)=>return self.tls_configuration(m,this,args),
             (_, "equals") if this != Null && args.len() == 1 => self.value_equals(this, first()?)?.into(),
@@ -768,7 +771,7 @@ impl Execution<'_> {
                 self.virtual_call(first()?,"run","()Ljava/lang/Object;",&[])?
             }
             ("java/lang/System","getLogger")=>self.named("java/lang/System$Logger",&self.text(first()?)?.to_owned())?,
-            ("java/lang/System", "getSecurityManager") => Null,
+            ("java/lang/System", "getSecurityManager" | "console") => Null,
             ("java/lang/System", "getenv") if args.is_empty() => self.empty_collection("Ljava/util/Map;")?,
             ("java/lang/System", "getenv") => Null,
             ("java/lang/System", "lineSeparator") => self.string("\n")?,

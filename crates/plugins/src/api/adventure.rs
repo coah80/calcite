@@ -452,10 +452,13 @@ impl Execution<'_> {
             }
             (LEGACY, "builder") => self.allocate(LEGACY_BUILDER, Data::Text("§".into()))?,
             (LEGACY_BUILDER,"hexCharacter")=>{self.put(this,"hexCharacter",first()?)?;this}
-            (LEGACY_BUILDER, "character") => {
+            (LEGACY_BUILDER, "character") | (LEGACY, "legacy") => {
                 let ch = char::from_u32(first()?.int()? as u32).ok_or_else(|| Fault::missing(&m))?;
-                self.object_mut(this)?.data = Data::Text(ch.to_string());
-                this
+                if m.class==LEGACY{self.named(LEGACY,&ch.to_string())?}
+                else{
+                    self.object_mut(this)?.data = Data::Text(ch.to_string());
+                    this
+                }
             }
             (LEGACY_BUILDER, "hexColors" | "useUnusualXRepeatedCharacterHexFormat") => {
                 self.put(this,m.name,true.into())?;

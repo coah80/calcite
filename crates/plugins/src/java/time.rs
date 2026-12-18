@@ -412,6 +412,10 @@ impl Execution<'_> {
                 };
                 self.allocate(FORMAT,Data::Text(pattern(&spec)?))?
             }
+            ("java/text/DateFormat","<init>")=>{
+                self.put(this,"lenient",true.into())?;
+                Null
+            }
             ("java/text/DateFormat"|"java/text/SimpleDateFormat","getDateInstance"|"getTimeInstance"|"getDateTimeInstance"|"getInstance")=>{
                 let style=date_style(args.first())?;
                 let spec=match m.name{
@@ -725,6 +729,11 @@ impl Execution<'_> {
                 Null
             }
             (DATE|SQL_TIMESTAMP|SQL_TIME|SQL_DATE, "setTime") => { self.put(this, "millis", first()?)?; self.put(this,"submillis",Value::Int(0))?; Null }
+            (INSTANT, "parse") => {
+                let timestamp = self.text(first()?)?.parse::<Timestamp>()
+                    .map_err(|_| Fault::new("java/time/format/DateTimeParseException", "invalid ISO instant"))?;
+                self.instant_nanos(Null, timestamp.as_nanosecond())?
+            }
             (INSTANT, "ofEpochMilli") => self.date_value(INSTANT, first()?.long()?)?,
             (INSTANT, "ofEpochSecond") => {
                 let nanos=args.get(1).copied().unwrap_or(Long(0)).long()?;

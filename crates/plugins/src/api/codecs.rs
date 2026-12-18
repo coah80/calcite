@@ -1,3 +1,6 @@
+pub(super) mod records;
+pub(super) mod saved;
+
 use calcite_nbt::{Compound,Tag,json_to_tag};
 use super::inventory::{NMS_STACK,set_tag};
 use crate::java::arg;
@@ -34,7 +37,7 @@ const CUSTOM:&str="minecraft:custom_data";
 const PAIR:&str="com/mojang/datafixers/util/Pair";
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,PATCHED|"net/minecraft/core/component/DataComponentMap"|TYPED|HASH_LOADER|SUCCESS|ERROR|VALUE_DECODER|VALUE_ENCODER|PAYLOAD_TYPE|STREAM|DECODER|ENCODER|FIXERS|FIXER|DYNAMIC|REFERENCE|CODEC|OPS|RESULT|JSON_OPS|NBT_OPS|CUSTOM_DATA|TYPE|REPORTER|PAIR)
+    records::native(class)||saved::native(class)||matches!(class,PATCHED|"net/minecraft/core/component/DataComponentMap"|TYPED|HASH_LOADER|SUCCESS|ERROR|VALUE_DECODER|VALUE_ENCODER|PAYLOAD_TYPE|STREAM|DECODER|ENCODER|FIXERS|FIXER|DYNAMIC|REFERENCE|CODEC|OPS|RESULT|JSON_OPS|NBT_OPS|CUSTOM_DATA|TYPE|REPORTER|PAIR)
 }
 
 impl Execution<'_>{
@@ -64,6 +67,11 @@ impl Execution<'_>{
 
     pub(super) fn codec_field(&mut self,m:Member<'_>)->Result<Option<Value>>{
         Ok(Some(match (m.class,m.name){
+            (super::keys::IDENTIFIER,"CODEC")=>self.named(CODEC,m.class)?,
+            (CODEC,"PASSTHROUGH")=>self.named(CODEC,m.name)?,
+            (CODEC,name)=>return self.primitive_codec(name),
+            (saved::RESOURCE,"DATA")=>self.named(saved::RESOURCE,"data")?,
+            (saved::FIX_TYPES,"OPTIONS")=>self.named(saved::FIX_TYPES,m.name)?,
             (super::registry::blocks::STATE,"CODEC")=>self.named(CODEC,m.class)?,
             (NMS_STACK,"CODEC"|"OPTIONAL_CODEC"|"SINGLE_ITEM_CODEC"|"STRICT_CODEC")=>self.named(CODEC,m.name)?,
             (NMS_STACK,"STREAM_CODEC"|"OPTIONAL_STREAM_CODEC")=>self.named(STREAM,m.name)?,
@@ -131,7 +139,10 @@ impl Execution<'_>{
         let data=if item.is_empty()&&optional{Compound::new()}
             else if item.is_empty()||item.amount>99{return Err(Fault::new("java/lang/IllegalArgumentException","invalid item stack"));}
             else{item.to_nbt()?};
-        let tag=Tag::Compound(data);
+        self.codec_output(ops,Tag::Compound(data))
+    }
+
+    fn codec_output(&mut self,ops:Value,tag:Tag)->Result<Value>{
         if self.vm.heap.class(ops)?==JSON_OPS{
             let object=self.tag_object(&tag,true)?;
             let json=self.encode_data(object)?;
@@ -264,6 +275,8 @@ impl Execution<'_>{
     pub(super) fn codec_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::Null;
         let first=||arg(args,0);
+        if saved::native(m.class)||m.class==super::MINECRAFT_SERVER{return self.saved_api(m,this,args);}
+        if let Some(value)=self.record_api(m,this,args)?{return Ok(Some(value));}
         let answer=match (m.class,m.name){
             (PAYLOAD_TYPE,"<init>")=>{
                 let id=self.text(first()?)?.to_owned();
@@ -377,7 +390,9 @@ impl Execution<'_>{
             (NBT_OPS,"emptyMap")=>self.native_tag(&Tag::Compound(Compound::new()))?,
             (CODEC|VALUE_ENCODER,"encodeStart"|"encode")=>{
                 let (ops,stack)=if m.name=="encodeStart"{(first()?,arg(args,1)?)}else{(arg(args,1)?,first()?)};
-                let result=self.encode_stack(this,ops,stack);
+                let result=if self.built_codec(this){
+                    self.write_codec(this,stack,0).and_then(|tag|self.codec_output(ops,tag))
+                }else{self.encode_stack(this,ops,stack)};
                 self.codec_result(result)?
             }
             (CODEC|VALUE_DECODER,"parse"|"decode") if self.text(this).ok()==Some(super::inventory::NATIVE_COMPONENT)=>{
@@ -391,7 +406,8 @@ impl Execution<'_>{
             }
             (CODEC|VALUE_DECODER,"parse"|"decode")=>{
                 let input=arg(args,1)?;
-                let result=if self.field(this,"holderClass")!=Null||self.text(this).ok()==Some(super::registry::blocks::STATE){
+                let result=if self.built_codec(this){self.parse_record(this,first()?,input)}
+                else if self.field(this,"holderClass")!=Null||self.text(this).ok()==Some(super::registry::blocks::STATE){
                     self.decode_palette_item(this,first()?,input)
                 }else{self.decode_stack(this,first()?,input)};
                 let result=match result{
@@ -410,6 +426,13 @@ impl Execution<'_>{
             (PAIR,"swap")=>{
                 let (a,b)=(self.field(this,"first"),self.field(this,"second"));
                 self.pair(b,a)?
+            }
+            (RESULT,"success")=>self.codec_result(Ok(first()?))?,
+            (RESULT,"error") if this==Null=>{
+                let message=self.virtual_call(first()?,"get","()Ljava/lang/Object;",&[])?;
+                let result=self.new_object(ERROR)?;
+                self.put(result,"error",message)?;
+                result
             }
             (SUCCESS,"value")=>self.field(this,"value"),
             (ERROR,"message")=>self.field(this,"error"),

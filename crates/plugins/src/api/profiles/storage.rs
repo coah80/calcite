@@ -25,6 +25,7 @@ impl Execution<'_>{
             (LIST|DEDICATED,"getPlayerCount")=>Value::Int(self.server()?.online().len() as i32),
             (LIST|DEDICATED,"getMaxPlayers")=>Value::Int(self.server()?.max_players()),
             (LIST|DEDICATED,"getPlayers")=>self.native_users()?,
+            (LIST|DEDICATED,"isOp")=>self.server()?.is_op(self.id(self.field(arg(args,0)?,"id"))?).into(),
             (LIST|DEDICATED,"getPlayer")=>self.native_user(self.id(arg(args,0)?)?)?,
             (LIST|DEDICATED,"getPlayerByName")=>{
                 let name=self.text(arg(args,0)?)?.to_owned();

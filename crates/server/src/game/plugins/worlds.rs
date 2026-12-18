@@ -490,6 +490,18 @@ impl Worlds for Game {
         perform_teleport(self, (target, location.world), location.position, flags, location.rotation).is_ok()
     }
 
+    fn chunk_load_level(&self, index: usize, x: i32, z: i32) -> &'static str {
+        use crate::world::chunk_map::FullStatus;
+        let Some(level) = self.shared.world.levels.get(index) else { return "UNLOADED" };
+        if level.loaded_chunk(x, z).is_none() { return "UNLOADED"; }
+        match level.chunk_map.full_status((x, z)) {
+            FullStatus::Inaccessible => "INACCESSIBLE",
+            FullStatus::Full => "BORDER",
+            FullStatus::BlockTicking => "TICKING",
+            FullStatus::EntityTicking => "ENTITY_TICKING",
+        }
+    }
+
     fn loaded_chunks(&self, index: usize) -> Vec<(i32, i32)> {
         self.shared.world.levels.get(index).map_or_else(Vec::new, |level| level.chunk_map.full_level_chunks())
     }

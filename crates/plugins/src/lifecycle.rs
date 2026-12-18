@@ -323,7 +323,7 @@ impl Execution<'_> {
             _ if enabled=>{
             exec.register_permissions().and_then(|_|exec.register_commands()).and_then(|_|exec.lifecycle("onEnable")).and_then(|_|exec.fire_lifecycle("COMMANDS"))
             }
-            _=>exec.lifecycle("onDisable")
+            _=>exec.lifecycle("onDisable").and_then(|_|exec.flush_saved_data())
         });
         if !enabled||result.is_err(){
             self.vm.activation_order.retain(|&index|index!=id);

@@ -13,6 +13,7 @@ use crate::java::arg;
 use crate::vm::{Data, Execution, Fault, Member, Result, Value, reference_type};
 
 pub(super) const COMMANDS: &str = "io/papermc/paper/command/brigadier/Commands";
+const MESSAGE_SERIALIZER:&str="io/papermc/paper/command/brigadier/MessageComponentSerializer";
 const BASIC: &str = "io/papermc/paper/command/brigadier/BasicCommand";
 pub(crate) const VANILLA_WRAPPER:&str="org/bukkit/craftbukkit/command/VanillaCommandWrapper";
 pub(crate) const NATIVE_SOURCE:&str="net/minecraft/commands/CommandSourceStack";
@@ -41,7 +42,7 @@ const CUSTOM_ARGUMENT:&str="io/papermc/paper/command/brigadier/argument/CustomAr
 const CONVERTED_ARGUMENT:&str="io/papermc/paper/command/brigadier/argument/CustomArgumentType$Converted";
 
 pub(super) fn native(class: &str) -> bool {
-    class==registry::INFOS||exceptions::native(class)||coordinates::native(class)||selectors::native(class)||matches!(class, CUSTOM_ARGUMENT | CONVERTED_ARGUMENT | NAMESPACED_KEY | ITEM_STACK | VANILLA_WRAPPER|NATIVE_SOURCE| COMMANDS | BASIC | SOURCE | LITERAL | REQUIRED | BUILDER | COMMAND | LITERAL_NODE
+    class==registry::INFOS||exceptions::native(class)||coordinates::native(class)||selectors::native(class)||matches!(class, MESSAGE_SERIALIZER | CUSTOM_ARGUMENT | CONVERTED_ARGUMENT | NAMESPACED_KEY | ITEM_STACK | VANILLA_WRAPPER|NATIVE_SOURCE| COMMANDS | BASIC | SOURCE | LITERAL | REQUIRED | BUILDER | COMMAND | LITERAL_NODE
         | ARGUMENT_NODE | CONTEXT | RANGE | PARSED | SYNTAX | EXCEPTIONS | SIMPLE_EXCEPTION
         | dispatcher::DISPATCHER | dispatcher::ROOT_NODE | dispatcher::RESULTS | reader::READER
         | suggestions::BUILDER | suggestions::RESULT | suggestions::ENTRY
@@ -55,6 +56,8 @@ pub(super) fn native(class: &str) -> bool {
 pub(super) fn assignable(name: &str, target: &str) -> bool {
     if exceptions::assignable(name,target)||coordinates::assignable(name,target)||selectors::assignable(name,target){return true;}
     match target {
+        "com/mojang/brigadier/Message"=>name==super::inventory::NATIVE_COMPONENT,
+        "net/kyori/adventure/text/serializer/ComponentSerializer"=>name==MESSAGE_SERIALIZER,
         BUILDER => matches!(name, LITERAL | REQUIRED),
         SOURCE=>name==NATIVE_SOURCE,
         COMMAND => matches!(name, LITERAL_NODE | ARGUMENT_NODE | dispatcher::ROOT_NODE),
@@ -221,6 +224,20 @@ impl Execution<'_> {
         let result = match (m.class,m.name) {
             (class,_) if exceptions::native(class)||matches!(class,SYNTAX|SIMPLE_EXCEPTION)=>return self.brigadier_exception(m,this,args),
             ("net/minecraft/commands/arguments/SerializableArgument","toBrigadier") if self.is_instance(this,"com/mojang/brigadier/arguments/ArgumentType")?=>this,
+            (MESSAGE_SERIALIZER,"message")=>self.named(MESSAGE_SERIALIZER,"message")?,
+            (MESSAGE_SERIALIZER,"serialize")=>{
+                let message=self.message(first()?)?;
+                self.allocate(super::inventory::NATIVE_COMPONENT,Data::Rich(Box::new(message)))?
+            }
+            (MESSAGE_SERIALIZER,"deserialize")=>{
+                let raw=first()?;
+                let message=if self.vm.heap.class(raw)?==super::inventory::NATIVE_COMPONENT{self.message(raw)?}
+                    else{
+                        let text=self.virtual_call(raw,"getString","()Ljava/lang/String;",&[])?;
+                        crate::Message::literal(self.text(text)?)
+                    };
+                self.component(message)?
+            }
             (selectors::FACTORY,"itemStack")=>self.new_object(ITEM_STACK)?,
             (selectors::FACTORY,"namespacedKey")=>self.new_object(NAMESPACED_KEY)?,
             ("net/minecraft/commands/Commands","literal"|"argument")=>return self.command_builder(m,this,args),

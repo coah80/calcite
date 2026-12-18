@@ -32,6 +32,9 @@ pub fn assignable(ty: &str, target: &str) -> bool {
     match target {
         "java/lang/Iterable" | "java/util/Collection" => matches!(k, "List" | "Set" | "Queue" | "Collection"),
         "java/util/Iterator"|"java/util/PrimitiveIterator"=>ty.starts_with("java/util/PrimitiveIterator$"),
+        "java/util/HashMap" => ty == "java/util/LinkedHashMap",
+        "java/util/HashSet" => ty == "java/util/LinkedHashSet",
+        "java/util/Queue" if ty == "java/util/LinkedList" => true,
         "java/util/Map" | "java/util/Set" | "java/util/List" | "java/util/Queue" => k == kind(target),
         "java/util/SequencedCollection"=>k=="List"||ty.ends_with("Deque")||ty=="java/util/SequencedSet"||sequenced_set,
         "java/util/SequencedSet"=>sequenced_set,
@@ -198,7 +201,7 @@ impl Execution<'_> {
         let Some(object)=self.object(value).ok() else{return Ok(false)};
         let class=object.class.clone();
         if object.get("annotationType").is_some()||&*class==super::proxy::PROXY{return Ok(true);}
-        if crate::api::nbt::tag_class(&class){return Ok(true);}
+        if class.as_ref()==crate::api::CHUNK_POS||crate::api::nbt::tag_class(&class){return Ok(true);}
         if class.starts_with("java/")||class.starts_with('['){return Ok(class.starts_with("java/util/")&&matches!(kind(&class),"Map"|"List"|"Set"));}
         Ok(self.vm.classes.resolve(object.owner,&class,Member::new(&class,"equals","(Ljava/lang/Object;)Z"))?.is_some())
     }

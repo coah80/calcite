@@ -53,7 +53,7 @@ pub fn character_name(code:u32)->Option<String>{
 
 pub fn code_point_of(name:&str)->Option<u32>{
     let name=name.trim_matches(|c:char|c<=' ');
-    if name.len()>384{return None;}
+    if name.len()>384||name.starts_with('-'){return None;}
     let name=name.to_uppercase();
     if let Some(index)=C0.iter().position(|&s|s==name){return Some(index as u32);}
     if let Some(index)=C1.iter().position(|&s|s==name){return Some(index as u32+0x7f);}

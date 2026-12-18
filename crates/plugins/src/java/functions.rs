@@ -55,7 +55,7 @@ fn bounds(args:&[Value],length:usize,range_arity:usize)->Result<(usize,usize,usi
 }
 
 impl Execution<'_> {
-    pub(super) fn apply_fn(&mut self, func: Value, value: Value) -> Result<Value> {
+    pub(crate) fn apply_fn(&mut self, func: Value, value: Value) -> Result<Value> {
         self.virtual_call(func, "apply", APPLY, &[value])
     }
 

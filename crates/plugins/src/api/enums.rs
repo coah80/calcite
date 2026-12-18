@@ -37,6 +37,7 @@ pub(super) fn variants(ty: &str) -> Option<&'static [&'static str]> {
 fn listed_variants(ty: &str) -> Option<&'static [&'static str]> {
     const SPELLS:&[&str]=&["NONE","SUMMON_VEX","FANGS","WOLOLO","DISAPPEAR","BLINDNESS"];
     Some(match ty {
+        "org/bukkit/Chunk$LoadLevel"=>&["INACCESSIBLE","BORDER","TICKING","ENTITY_TICKING","UNLOADED"],
         super::block_data::THICKNESS=>&["TIP_MERGE","TIP","FRUSTUM","MIDDLE","BASE"],
         "java/lang/invoke/MethodHandles$Lookup$ClassOption"=>&["NESTMATE","STRONG"],
         "java/lang/management/MemoryType"=>&["HEAP","NON_HEAP"],

@@ -236,6 +236,14 @@ impl Execution<'_> {
         Ok(buffer)
     }
 
+    pub(super) fn utf16_buffer(&mut self,text:&str,start:i32,end:Option<i32>)->Result<Value>{
+        let bytes=super::charset::encode(text,"UTF-16BE")?;
+        let n=(bytes.len()/2) as i32;
+        self.charge(n as usize)?;
+        let data=self.allocate("[B",Data::Bytes(bytes))?;
+        self.new_buffer("java/nio/CharBuffer",data,start,end.unwrap_or(n),n)
+    }
+
     pub(super) fn character_buffer(&self,buffer:Value)->Result<String>{
         let little=self.field(buffer,"little").truth();
         let bytes=self.buffer_segment(buffer)?;
@@ -249,6 +257,15 @@ impl Execution<'_> {
         if m.class == ORDER {
             if m.name != "nativeOrder" { return Ok(None); }
             return self.named(ORDER, if cfg!(target_endian = "little") { "LITTLE_ENDIAN" } else { "BIG_ENDIAN" }).map(Some);
+        }
+        if m.class=="java/nio/CharBuffer"&&m.name=="wrap"&&m.descriptor.starts_with("(Ljava/lang/CharSequence;"){
+            if first()?==Null{return Err(Fault::null());}
+            let text=self.describe(first()?,"")?;
+            let start=args.get(1).map_or(Ok(0),|v|v.int())?;
+            let end=args.get(2).map(|v|v.int()).transpose()?;
+            let view=self.utf16_buffer(&text,start,end)?;
+            self.put(view,"readonly",true.into())?;
+            return Ok(Some(view));
         }
         if m.class!=BUFFER&&m.name=="allocate"&&let Some(element)=element(m.class){
             let unit=width(element).ok_or_else(bounds)?;

@@ -1,4 +1,4 @@
-use calcite_data::packets::play::{clientbound,serverbound};
+use calcite_data::packets::{configuration,handshake,login,status,play::{clientbound,serverbound}};
 use calcite_protocol::Reader;
 
 use super::{CHAT,PACKET,kind};
@@ -7,6 +7,10 @@ use crate::java::arg;
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 
 const PROTOCOLS:&str="net/minecraft/network/protocol/game/GameProtocols";
+const CONFIGURATION:&str="net/minecraft/network/protocol/configuration/ConfigurationProtocols";
+const LOGIN:&str="net/minecraft/network/protocol/login/LoginProtocols";
+const STATUS:&str="net/minecraft/network/protocol/status/StatusProtocols";
+const HANDSHAKE:&str="net/minecraft/network/protocol/handshake/HandshakeProtocols";
 const TEMPLATE:&str="net/minecraft/network/protocol/SimpleUnboundProtocol";
 const INFO:&str="net/minecraft/network/ProtocolInfo";
 const TYPE:&str="net/minecraft/network/protocol/PacketType";
@@ -18,7 +22,7 @@ const HEALTH:&str="net/minecraft/network/protocol/game/ClientboundSetHealthPacke
 const REMOVE:&str="net/minecraft/network/protocol/game/ClientboundRemoveEntitiesPacket";
 
 pub(super) fn native(name:&str)->bool{
-    matches!(name,PROTOCOLS|TEMPLATE|INFO|TYPE|ENTRY|CODEC|HEALTH)
+    matches!(name,PROTOCOLS|CONFIGURATION|LOGIN|STATUS|HANDSHAKE|TEMPLATE|INFO|TYPE|ENTRY|CODEC|HEALTH)
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
@@ -27,23 +31,26 @@ pub(super) fn assignable(name:&str,target:&str)->bool{
 
 fn invalid()->Fault{Fault::new("io/netty/handler/codec/DecoderException","invalid or unsupported game packet")}
 
-fn packet_name(client:bool,index:usize)->Option<&'static str>{
-    if client{clientbound::NAMES.get(index).copied()}
-    else{let (key,_)=serverbound::BY_ID.get(index)?;Some(key.strip_prefix("minecraft:").unwrap_or(key))}
+fn packets(state:&str)->(&'static [&'static str],&'static [(&'static str,&'static str)]){
+    match state{
+        "CONFIGURATION"=>(&configuration::clientbound::NAMES,&configuration::serverbound::BY_ID),
+        "LOGIN"=>(&login::clientbound::NAMES,&login::serverbound::BY_ID),
+        "STATUS"=>(&status::clientbound::NAMES,&status::serverbound::BY_ID),
+        "HANDSHAKING"=>(&[],&handshake::serverbound::BY_ID),
+        _=>(&clientbound::NAMES,&serverbound::BY_ID),
+    }
 }
 
-const SERVERBOUND_PACKAGES:[&str;4]=["game","common","ping","cookie"];
-
-fn camel(name:&str)->String{
-    name.split('_').map(|word|{
-        let mut chars=word.chars();
-        chars.next().map(|c|c.to_ascii_uppercase().to_string()+chars.as_str()).unwrap_or_default()
-    }).collect()
+fn packet_name(state:&str,client:bool,index:usize)->Option<&'static str>{
+    let (outgoing,incoming)=packets(state);
+    if client{outgoing.get(index).copied()}
+    else{let (key,_)=incoming.get(index)?;Some(key.strip_prefix("minecraft:").unwrap_or(key))}
 }
 
-fn serverbound_class(index:usize)->Option<String>{
-    let name=camel(packet_name(false,index)?);
-    SERVERBOUND_PACKAGES.iter().map(|package|format!("net/minecraft/network/protocol/{package}/Serverbound{name}Packet"))
+fn serverbound_class(state:&str,index:usize)->Option<String>{
+    let (_,name)=packets(state).1.get(index)?;
+    ["game","common","ping","cookie","configuration","login","status","handshake"].iter()
+        .map(|package|format!("net/minecraft/network/protocol/{package}/{name}"))
         .find(|class|calcite_data::vanilla_class(class).is_some())
 }
 
@@ -77,8 +84,20 @@ impl Execution<'_>{
     }
 
     pub(super) fn protocol_field(&mut self,m:Member<'_>)->Result<Option<Value>>{
-        if m.class==PROTOCOLS&&matches!(m.name,"CLIENTBOUND_TEMPLATE"|"SERVERBOUND_TEMPLATE"){
-            return self.named(TEMPLATE,flow(m.name.starts_with("CLIENT"))).map(Some);
+        let state=match m.class{
+            PROTOCOLS=>"PLAY",CONFIGURATION=>"CONFIGURATION",LOGIN=>"LOGIN",STATUS=>"STATUS",HANDSHAKE=>"HANDSHAKING",_=>"",
+        };
+        if !state.is_empty(){
+            let direction=m.name.trim_end_matches("_TEMPLATE");
+            if matches!(direction,"SERVERBOUND"|"CLIENTBOUND")&&!(state=="HANDSHAKING"&&direction=="CLIENTBOUND"){
+                let kind=if m.name==direction{INFO}else{TEMPLATE};
+                let value=self.named(kind,&format!("{state}:{direction}"))?;
+                let phase=self.enum_value(STATE,state)?;
+                let flow=self.enum_value(FLOW,direction)?;
+                self.put(value,"state",phase)?;
+                self.put(value,"flow",flow)?;
+                return Ok(Some(value));
+            }
         }
         if m.class=="net/minecraft/network/protocol/handshake/HandshakePacketTypes"&&m.name=="CLIENT_INTENTION"{
             return self.game_packet_type(false,"intention").map(Some);
@@ -97,19 +116,26 @@ impl Execution<'_>{
         Ok(None)
     }
 
-    fn game_codec(&mut self,client:bool)->Result<Value>{
-        let codec=self.named(CODEC,flow(client))?;
+    fn protocol_codec(&mut self,info:Value)->Result<Value>{
+        let codec=self.named(CODEC,&self.text(info)?.to_owned())?;
+        let state=self.field(info,"state");
+        let phase=self.text(state)?.to_owned();
+        let client=self.text(self.field(info,"flow"))?=="CLIENTBOUND";
         if self.field(codec,"toId")!=Value::Null{return Ok(codec);}
-        let count=if client{clientbound::NAMES.len()}else{serverbound::BY_ID.len()};
+        self.put(codec,"state",state)?;
+        self.put(codec,"outgoing",client.into())?;
+        let (outgoing,incoming)=packets(&phase);
+        let count=if client{outgoing.len()}else{incoming.len()};
         let mut entries=Vec::with_capacity(count);
         let mut ids=Vec::with_capacity(count);
         for index in 0..count{
-            let name=packet_name(client,index).ok_or_else(invalid)?;
+            let name=packet_name(&phase,client,index).ok_or_else(invalid)?;
             let ty=self.game_packet_type(client,name)?;
             let ordinal=Value::Int(index as i32);
             ids.push((ty,self.boxed("java/lang/Integer",ordinal)?));
             let serializer=self.allocate(STREAM,Data::Empty)?;
             self.put(serializer,"packetIndex",ordinal)?;
+            self.put(serializer,"state",state)?;
             self.put(serializer,"outgoing",client.into())?;
             let entry=self.new_object(ENTRY)?;
             self.put(entry,"type",ty)?;
@@ -140,9 +166,16 @@ impl Execution<'_>{
     }
 
     pub(in crate::api) fn serverbound_packet(&mut self,bytes:Vec<u8>)->Result<Value>{
+        self.incoming_packet("PLAY",bytes)
+    }
+
+    fn incoming_packet(&mut self,phase:&str,bytes:Vec<u8>)->Result<Value>{
         let index=Reader::new(&bytes).varint().map_err(|_|invalid())?;
-        let class=usize::try_from(index).ok().and_then(serverbound_class).ok_or_else(invalid)?;
-        self.allocate(&class,Data::Bytes(bytes))
+        let class=usize::try_from(index).ok().and_then(|i|serverbound_class(phase,i)).ok_or_else(invalid)?;
+        let packet=self.allocate(&class,Data::Bytes(bytes))?;
+        let state=self.enum_value(STATE,phase)?;
+        self.put(packet,"state",state)?;
+        Ok(packet)
     }
 
     pub(in crate::api) fn serverbound_bytes(&self,packet:Value)->Result<Option<Vec<u8>>>{
@@ -202,12 +235,14 @@ impl Execution<'_>{
         let result=match (m.class,m.name){
             (TEMPLATE,"bind")=>{
                 let info=self.allocate(INFO,Data::Text(self.text(this)?.to_owned()))?;
+                self.put(info,"state",self.field(this,"state"))?;
+                self.put(info,"flow",self.field(this,"flow"))?;
                 self.put(info,"decorator",first()?)?;
                 info
             }
-            (INFO,"id")=>self.enum_value(STATE,"PLAY")?,
-            (INFO,"flow")=>self.enum_value(FLOW,&self.text(this)?.to_owned())?,
-            (INFO,"codec")=>self.game_codec(self.text(this)?=="CLIENTBOUND")?,
+            (INFO,"id")=>self.field(this,"state"),
+            (INFO,"flow")=>self.field(this,"flow"),
+            (INFO,"codec")=>self.protocol_codec(this)?,
             (TYPE,"id"|"flow")|(ENTRY,"serializer"|"type")=>self.field(this,m.name),
             (TYPE,"toString")=>self.string(self.text(this)?.to_owned())?,
             (HEALTH,"<init>")=>{self.object_mut(this)?.data=Data::Values(args.to_vec());Value::Null}
@@ -217,7 +252,8 @@ impl Execution<'_>{
             }
             (CODEC|STREAM|ENCODER|DECODER,"encode"|"decode")=>{
                 let index=self.field(this,"packetIndex").int().ok();
-                let outgoing=if index.is_some(){self.field(this,"outgoing").truth()}else{self.text(this)?=="CLIENTBOUND"};
+                let outgoing=self.field(this,"outgoing").truth();
+                let phase=self.text(self.field(this,"state")).unwrap_or("PLAY").to_owned();
                 if !outgoing{
                     if m.name=="decode"{
                         let mut bytes=Vec::new();
@@ -227,14 +263,17 @@ impl Execution<'_>{
                             r.bytes(rest.len()).map_err(|_|invalid())?;
                             Ok(rest)
                         })?);
-                        return self.serverbound_packet(bytes).map(Some);
+                        return self.incoming_packet(&phase,bytes).map(Some);
                     }
-                    let bytes=self.serverbound_bytes(arg(args,1)?)?.ok_or_else(invalid)?;
+                    let packet=arg(args,1)?;
+                    if self.text(self.field(packet,"state")).unwrap_or("PLAY")!=phase{return Err(invalid());}
+                    let bytes=self.serverbound_bytes(packet)?.ok_or_else(invalid)?;
                     let mut input=Reader::new(&bytes);
                     if let Some(expected)=index&&input.varint().map_err(|_|invalid())?!=expected{return Err(invalid());}
                     self.write_packet_bytes(first()?,input.upcoming())?;
                     return Ok(Some(Value::Null));
                 }
+                if phase!="PLAY"{return Err(invalid());}
                 if m.name=="decode"{self.decode_game_packet(first()?,index)?}else{
                     let bytes=self.encode_game_packet(arg(args,1)?)?;
                     let mut input=Reader::new(&bytes);
@@ -245,12 +284,12 @@ impl Execution<'_>{
             }
             (_,"type") if self.serverbound_bytes(this).is_ok_and(|bytes|bytes.is_some())=>{
                 let index=self.serverbound_index(this)?;
-                self.game_packet_type(false,packet_name(false,index as usize).ok_or_else(invalid)?)?
+                self.game_packet_type(false,packet_name(self.text(self.field(this,"state")).unwrap_or("PLAY"),false,index as usize).ok_or_else(invalid)?)?
             }
             (_,"type") if self.vm.heap.class(this).is_ok_and(|c|matches!(c,HEALTH|CHAT)||kind(c).is_some())=>{
                 let bytes=self.encode_game_packet(this)?;
                 let index=Reader::new(&bytes).varint().map_err(|_|invalid())?;
-                self.game_packet_type(true,packet_name(true,index as usize).ok_or_else(invalid)?)?
+                self.game_packet_type(true,packet_name("PLAY",true,index as usize).ok_or_else(invalid)?)?
             }
             _=>return Ok(None)
         };

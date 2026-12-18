@@ -16,7 +16,7 @@ impl Game {
     }
 
     pub(in crate::game) fn compilation_source(&self) -> Source {
-        Rc::new(CommandSource::compilation(self.shared.properties.function_permission_level))
+        Rc::new(CommandSource::compilation(self.shared.properties.function_permission_level, self.plugins.is_some()))
     }
 
     pub(in crate::game) fn tick_functions(&mut self) {

@@ -70,6 +70,38 @@ impl Execution<'_> {
         Ok(recipe)
     }
 
+    fn single_material(&mut self, material: Value) -> Result<Value> {
+        let id = calcite_data::entry_id("minecraft:item", &self.material_key(material)?)
+            .filter(|id| *id != 0)
+            .ok_or_else(|| illegal("invalid ingredient"))?;
+        self.material_choice(&[id])
+    }
+
+    fn recipe_ingredient(&self, choice: Value) -> Result<Ingredient> {
+        let ids = self.vm.heap.values(choice)?.iter()
+            .map(|value| value.int().map(|id| id as u32)).collect::<Result<Vec<_>>>()?;
+        Ok(Ingredient::from(ids))
+    }
+
+    fn shaped_rule(&self, recipe: Value, ingredients: Value, result: CraftedStack) -> Result<CraftingRule> {
+        let shape = self.vm.heap.values(self.field(recipe, "shape"))?;
+        let mut slots = Vec::new();
+        for &row in shape.iter() {
+            for symbol in self.text(row)?.encode_utf16() {
+                let choice = self.pairs(ingredients)?.iter().find(|(key,_)| {
+                    self.field(*key, "value") == Value::Int(symbol.into())
+                });
+                slots.push(match choice {
+                    Some(&(_, value)) if value != Value::Null => Some(self.recipe_ingredient(value)?),
+                    _ => None,
+                });
+            }
+        }
+        let height = shape.len();
+        let width = slots.len().checked_div(height).ok_or_else(|| illegal("missing recipe shape"))?;
+        Ok(CraftingRule::Shaped { width, height, slots: slots.into(), result })
+    }
+
     pub(super) fn recipe_api(
         &mut self,
         m: Member<'_>,
@@ -78,13 +110,64 @@ impl Execution<'_> {
     ) -> Result<Option<Value>> {
         let first = || arg(args, 0);
         let result = match m.name {
-            "<init>" if m.class == SHAPELESS => {
+            "<init>" if matches!(m.class, SHAPED | SHAPELESS) => {
                 let result = self.item_value(self.item_data(arg(args, 1)?)?.clone())?;
-                let ingredients = self.list(Vec::new())?;
+                let ingredients = if m.class == SHAPED {
+                    self.allocate("java/util/LinkedHashMap", Data::Map(Vec::new()))?
+                } else { self.list(Vec::new())? };
                 self.put(this, "key", first()?)?;
                 self.put(this, "result", result)?;
                 self.put(this, "ingredients", ingredients)?;
                 Value::Null
+            }
+            "<init>" if m.class == MATERIAL_CHOICE && m.descriptor == "(Lorg/bukkit/Material;)V" => {
+                let choice = self.single_material(first()?)?;
+                self.object_mut(this)?.data = std::mem::take(&mut self.object_mut(choice)?.data);
+                Value::Null
+            }
+            "shape" if m.class == SHAPED => {
+                let rows = self.vm.heap.values(first()?)?.to_vec();
+                if !(1..=3).contains(&rows.len()) { return Err(illegal("invalid recipe height")); }
+                let width = self.text(rows[0])?.encode_utf16().count();
+                let mut symbols = Vec::new();
+                for &row in &rows {
+                    let chars = self.text(row)?.encode_utf16();
+                    if !(1..=3).contains(&width) || chars.clone().count() != width {
+                        return Err(illegal("invalid recipe width"));
+                    }
+                    symbols.extend(chars.filter(|&ch| ch != 32));
+                }
+                let old = self.field(this, "ingredients");
+                let choices = self.allocate("java/util/LinkedHashMap",Data::Map(Vec::new()))?;
+                for symbol in symbols {
+                    let key = self.boxed("java/lang/Character",Value::Int(symbol.into()))?;
+                    let value = self.pairs(old)?.iter().find(|(k,_)| self.equal(*k,key))
+                        .map_or(Value::Null, |&(_,v)| v);
+                    self.map_put(choices,key,value)?;
+                }
+                let shape = self.allocate("[Ljava/lang/String;", Data::Values(rows))?;
+                self.put(this,"shape",shape)?;
+                self.put(this,"ingredients",choices)?;
+                this
+            }
+            "setIngredient" if m.class == SHAPED => {
+                let key = self.boxed("java/lang/Character",first()?)?;
+                let choices = self.field(this,"ingredients");
+                if !self.pairs(choices)?.iter().any(|(k,_)| self.equal(*k,key)) {
+                    return Err(illegal("symbol is absent from recipe shape"));
+                }
+                let material = arg(args,1)?;
+                let choice = match self.vm.heap.class(material)? {
+                    MATERIAL_CHOICE => material,
+                    super::inventory::MATERIAL => self.single_material(material)?,
+                    super::inventory::STACK | super::inventory::CRAFT_STACK => {
+                        let stack = self.item_data(material)?.stack().ok_or_else(|| illegal("invalid ingredient"))?;
+                        self.material_choice(&[stack.item])?
+                    }
+                    _ => return Ok(None),
+                };
+                self.map_put(choices,key,choice)?;
+                this
             }
             "getRecipe" => {
                 let data = calcite_data::recipes();
@@ -135,44 +218,31 @@ impl Execution<'_> {
                 {
                     return Err(illegal("invalid shapeless recipe size"));
                 }
-                let id = calcite_data::entry_id("minecraft:item", &self.material_key(material)?)
-                    .filter(|id| *id != 0)
-                    .ok_or_else(|| illegal("invalid ingredient"))?;
                 for _ in 0..count {
-                    let choice = self.material_choice(&[id])?;
+                    let choice = self.single_material(material)?;
                     self.add_element(list, choice, false)?;
                 }
                 this
             }
-            "addRecipe" if self.vm.heap.class(first()?)? == SHAPELESS => {
+            "addRecipe" if matches!(self.vm.heap.class(first()?)?, SHAPELESS | SHAPED) => {
                 let recipe = first()?;
                 let key = self.text(self.field(recipe, "key"))?.to_owned();
                 let stack = self
                     .item_data(self.field(recipe, "result"))?
                     .stack()
                     .ok_or_else(|| illegal("invalid recipe result"))?;
-                let ingredients = self
-                    .vm
-                    .heap
-                    .values(self.field(recipe, "ingredients"))?
-                    .iter()
-                    .map(|&choice| {
-                        let ids = self.vm.heap.values(choice)?.iter()
-                            .map(|value| value.int().map(|id| id as u32)).collect::<Result<Vec<_>>>()?;
-                        Ok(Ingredient::from(ids))
-                    })
-                    .collect::<Result<Box<[_]>>>()?;
                 let patch = calcite_items::wire_patch_bytes(&stack.patch).into_boxed_slice();
-                self.charge(patch.len() + ingredients.len())?;
-                let added = RecipeData::add_shapeless(
-                    &key,
-                    ingredients,
-                    CraftedStack {
-                        item: stack.item,
-                        count: stack.count,
-                        patch,
-                    },
-                );
+                self.charge(patch.len() + 9)?;
+                let result = CraftedStack { item: stack.item, count: stack.count, patch };
+                let choices = self.field(recipe, "ingredients");
+                let rule = if self.vm.heap.class(recipe)? == SHAPED {
+                    self.shaped_rule(recipe, choices, result)?
+                } else {
+                    let ingredients = self.vm.heap.values(choices)?.iter()
+                        .map(|&choice| self.recipe_ingredient(choice)).collect::<Result<_>>()?;
+                    CraftingRule::Shapeless { ingredients, result }
+                };
+                let added = RecipeData::add_crafting(&key, rule);
                 if added {
                     self.vm.bindings.recipes.insert(key, self.principal);
                 }
@@ -181,7 +251,7 @@ impl Execution<'_> {
             "removeRecipe" => {
                 let key = self.text(first()?)?.to_owned();
                 (self.vm.bindings.recipes.remove(&key).is_some()
-                    && RecipeData::remove_shapeless(&key))
+                    && RecipeData::remove_crafting(&key))
                 .into()
             }
             _ => return Ok(None),

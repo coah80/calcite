@@ -479,6 +479,10 @@ impl Execution<'_>{
                 if write.is_some(){return Err(readonly());}
                 self.named(MINECRAFT_SERVER,"Calcite")?
             }
+            (MINECRAFT_SERVER,"storageSource")=>{
+                if write.is_some(){return Err(readonly());}
+                self.named(super::codecs::saved::ACCESS,"server")?
+            }
             (MINECRAFT_SERVER,"connection")=>{
                 if write.is_some(){return Err(readonly());}
                 self.server_listener()?

@@ -55,7 +55,7 @@ pub fn load_startup_resources(packs: &Packs, world: &[LoadedRegistry], function_
     calcite_worldgen::tables::install(world);
     commands::set_features(packs.features.names());
     LazyLock::force(&commands::COMMANDS);
-    let compilation: Source = Rc::new(CommandSource::compilation(function_permission_level));
+    let compilation: Source = Rc::new(CommandSource::compilation(function_permission_level, !packs.repository.plugin_packs.is_empty()));
     let (loaded, recipe_warnings) = load_reloadable_resources(&resources, previous, &compilation, (true, MAIN_THREAD))?;
     Game::log_recipe_warnings(&recipe_warnings, false);
     crate::game::enchanted_conditions::decode_enchantment_conditions();

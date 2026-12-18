@@ -450,21 +450,33 @@ impl Execution<'_> {
                 if m.name == "getKeys" { self.set(entries.into_iter().map(|(k, _)| k).collect())? }
                 else { self.allocate("java/util/LinkedHashMap", Data::Map(entries))? }
             }
-            "set" | "addDefault" | "createSection" => {
+            "addDefault" | "addDefaults" => {
+                let mut defaults = self.field(this, "defaults");
+                if defaults == Null {
+                    defaults = self.allocate(CONFIG, Data::Map(Vec::new()))?;
+                    self.put(this, "defaults", defaults)?;
+                }
+                let entries = if m.name == "addDefault" {
+                    vec![(first()?,arg(args,1)?)]
+                } else if m.descriptor.starts_with("(Ljava/util/Map;") {
+                    self.map_items(first()?)?
+                } else {
+                    self.config_entries(first()?,true)?.into_iter()
+                        .filter(|(_,v)| self.pairs(*v).is_err()).collect()
+                };
+                for (key,value) in entries {
+                    self.config_set(defaults,&self.text(key)?.to_owned(),value)?;
+                }
+                if self.field(this,"copyDefaults").truth() { self.copy_defaults(this)?; }
+                Null
+            }
+            "set" | "createSection" => {
                 let path = self.text(first()?)?.to_owned();
-                let target = if m.name == "addDefault" {
-                    let mut defaults = self.field(this, "defaults");
-                    if defaults == Null {
-                        defaults = self.allocate(CONFIG, Data::Map(Vec::new()))?;
-                        self.put(this, "defaults", defaults)?;
-                    }
-                    defaults
-                } else { this };
                 let value = if m.name == "createSection" {
                     match args.get(1) { Some(&map) => self.section_from_map(map, 0)?, None => self.allocate(SECTION, Data::Map(Vec::new()))? }
                 } else { arg(args, 1)? };
-                self.config_set(target, &path, value)?;
-                if self.field(target, "copyDefaults").truth() { self.copy_defaults(target)?; }
+                self.config_set(this, &path, value)?;
+                if self.field(this, "copyDefaults").truth() { self.copy_defaults(this)?; }
                 if m.name == "createSection" { value } else { Null }
             }
             "setDefaults" => {
