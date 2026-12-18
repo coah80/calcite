@@ -54,6 +54,7 @@ rsa.workspace = true
 hmac.workspace = true
 p256.workspace = true
 p384.workspace = true
+x509-cert = { version = "0.3", default-features = false }
 tokio.workspace = true
 socket2 = { workspace = true, features = ["all"] }
 crc32fast.workspace = true

@@ -90,6 +90,44 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
         ) && matches!(name, PRIVATE_SPEC | PUBLIC_SPEC)
 }
 
+pub(in crate::java) fn verify_signature(
+    der: &[u8],
+    digest: &str,
+    input: &[u8],
+    signature: &[u8],
+    rsa_mode: bool,
+    p1363: bool,
+) -> Result<bool> {
+    let hash = super::digest::bytes(digest, input)?;
+    if rsa_mode {
+        let key = rsa::PublicKey::from_public_key_der(der).map_err(invalid_key)?;
+        let valid = match digest {
+            "SHA-1" | "SHA1" => key.pkcs1v15_verify_prehash::<sha1::Sha1>(&hash, signature),
+            "SHA-384" | "SHA384" => key.pkcs1v15_verify_prehash::<sha2::Sha384>(&hash, signature),
+            "SHA-512" | "SHA512" => key.pkcs1v15_verify_prehash::<sha2::Sha512>(&hash, signature),
+            _ => key.pkcs1v15_verify_prehash::<sha2::Sha256>(&hash, signature),
+        };
+        return Ok(valid.is_ok());
+    }
+    macro_rules! verify_ec {
+        ($curve:ident) => {{
+            use $curve::ecdsa::{Signature, VerifyingKey};
+            let key = VerifyingKey::from_public_key_der(der).map_err(invalid_key)?;
+            let parsed = if p1363 {
+                Signature::from_slice(signature)
+            } else {
+                Signature::from_der(signature)
+            };
+            Ok(parsed.is_ok_and(|sig| key.verify_prehash(&hash, &sig).is_ok()))
+        }};
+    }
+    if p384::PublicKey::from_public_key_der(der).is_ok() {
+        verify_ec!(p384)
+    } else {
+        verify_ec!(p256)
+    }
+}
+
 fn invalid_key<E>(_: E) -> Fault {
     Fault::new("java/security/InvalidKeyException", "invalid EC key")
 }
@@ -296,58 +334,34 @@ impl Execution<'_> {
                 let (digest, scheme) = algorithm
                     .split_once("WITH")
                     .ok_or_else(|| invalid_key(()))?;
-                let hash = super::digest::bytes(digest, &input)?;
-                if scheme == "RSA" {
-                    if m.name != "verify" {
-                        return Err(invalid_key(()));
-                    }
-                    let key = rsa::PublicKey::from_public_key_der(self.key_bytes(key, RSA_PUBLIC)?)
-                        .map_err(invalid_key)?;
-                    let bytes = self.digest_slice(args)?;
-                    let valid = if digest == "SHA1" {
-                        key.pkcs1v15_verify_prehash::<sha1::Sha1>(&hash, bytes)
-                    } else {
-                        key.pkcs1v15_verify_prehash::<sha2::Sha256>(&hash, bytes)
-                    };
-                    return Ok(Some(valid.is_ok().into()));
-                }
                 let signing = m.name == "sign";
-                let der = self.key_bytes(key, if signing { PRIVATE } else { PUBLIC })?;
+                if !signing {
+                    let der = self.key_bytes(key, if scheme == "RSA" { RSA_PUBLIC } else { PUBLIC })?;
+                    let bytes = self.digest_slice(args)?;
+                    let valid = verify_signature(der, digest, &input, bytes, scheme == "RSA", p1363)?;
+                    return Ok(Some(valid.into()));
+                }
+                if scheme == "RSA" {
+                    return Err(invalid_key(()));
+                }
+                let hash = super::digest::bytes(digest, &input)?;
+                let der = self.key_bytes(key, PRIVATE)?;
                 macro_rules! operate {
                     ($curve:ident) => {{
-                        use $curve::ecdsa::{Signature, SigningKey, VerifyingKey};
-                        if signing {
-                            let key = SigningKey::from_pkcs8_der(der).map_err(invalid_key)?;
-                            let signature: Signature = key
-                                .sign_prehash(&hash)
-                                .map_err(|_| Fault::new(SIGN_ERROR, "signing failed"))?;
-                            let bytes = if p1363 {
-                                signature.to_bytes().to_vec()
-                            } else {
-                                signature.to_der().as_bytes().to_vec()
-                            };
-                            self.allocate("[B", Data::Bytes(bytes))
+                        use $curve::ecdsa::{Signature, SigningKey};
+                        let key = SigningKey::from_pkcs8_der(der).map_err(invalid_key)?;
+                        let signature: Signature = key
+                            .sign_prehash(&hash)
+                            .map_err(|_| Fault::new(SIGN_ERROR, "signing failed"))?;
+                        let bytes = if p1363 {
+                            signature.to_bytes().to_vec()
                         } else {
-                            let key =
-                                VerifyingKey::from_public_key_der(der).map_err(invalid_key)?;
-                            let bytes = self.digest_slice(args)?;
-                            let signature = if p1363 {
-                                Signature::from_slice(bytes)
-                            } else {
-                                Signature::from_der(bytes)
-                            };
-                            Ok(signature
-                                .is_ok_and(|sig| key.verify_prehash(&hash, &sig).is_ok())
-                                .into())
-                        }
+                            signature.to_der().as_bytes().to_vec()
+                        };
+                        self.allocate("[B", Data::Bytes(bytes))
                     }};
                 }
-                let large = if signing {
-                    p384::SecretKey::from_pkcs8_der(der).is_ok()
-                } else {
-                    p384::PublicKey::from_public_key_der(der).is_ok()
-                };
-                if large {
+                if p384::SecretKey::from_pkcs8_der(der).is_ok() {
                     operate!(p384)
                 } else {
                     operate!(p256)

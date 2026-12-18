@@ -142,7 +142,7 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
         "java/nio/file/FileSystemException"=>matches!(name,
             "java/nio/file/NoSuchFileException"|"java/nio/file/FileAlreadyExistsException"|"java/nio/file/AccessDeniedException"|
             "java/nio/file/DirectoryNotEmptyException"|"java/nio/file/NotDirectoryException"|"java/nio/file/FileSystemLoopException"),
-        "javax/net/ssl/SSLException"=>matches!(name,"javax/net/ssl/SSLHandshakeException"|"javax/net/ssl/SSLProtocolException"),
+        "javax/net/ssl/SSLException"=>matches!(name,"javax/net/ssl/SSLHandshakeException"|"javax/net/ssl/SSLProtocolException"|"javax/net/ssl/SSLPeerUnverifiedException"),
         "java/io/IOException"=>assignable(name,"javax/net/ssl/SSLException") || name=="javax/net/ssl/SSLException" || assignable(name,"java/nio/file/FileSystemException") || assignable(name,"java/net/SocketException")
             || assignable(name,"java/nio/charset/CharacterCodingException") || matches!(name,"java/io/FileNotFoundException"|
             "java/net/ProtocolException"|"java/io/InterruptedIOException"|"java/nio/charset/CharacterCodingException"|
@@ -609,6 +609,7 @@ impl Execution<'_> {
                 Null
             }
             (_,"equals"|"hashCode"|"toString") if this!=Null&&crate::api::nbt::tag_class(self.vm.heap.class(this)?)=>return self.nbt_api(m,this,args),
+            (_,"equals"|"hashCode"|"toString") if this!=Null&&network::tls::value_identity(self.vm.heap.class(this)?)=>return self.tls_configuration(m,this,args),
             (_, "equals") if this != Null && args.len() == 1 => self.value_equals(this, first()?)?.into(),
             (_, "hashCode") if this != Null && args.is_empty() => {
                 let object = self.object(this)?;

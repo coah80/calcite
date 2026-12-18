@@ -66,7 +66,12 @@ use std::time::Instant;
 pub(super) struct Client {
     pub(super) owner: usize,
     socket: Arc<Socket>,
-    tls: Option<rustls::ClientConnection>,
+    pub(super) tls: Option<rustls::ClientConnection>,
+    pub(super) tls_host: Option<String>,
+    pub(super) tls_protocols: Vec<String>,
+    pub(super) tls_ciphers: Vec<String>,
+    pub(super) tls_alpn: Vec<Vec<u8>>,
+    pub(super) tls_roots: Option<rustls::RootCertStore>,
     deadline: Option<Instant>,
     written: usize,
     pending_input: std::collections::VecDeque<u8>,
@@ -82,10 +87,30 @@ impl Client {
             owner,
             socket,
             tls: None,
+            tls_host: None,
+            tls_protocols: Vec::new(),
+            tls_ciphers: Vec::new(),
+            tls_alpn: Vec::new(),
+            tls_roots: None,
             deadline: None,
             written: 0,
             pending_input: Default::default(),
         }
+    }
+
+    pub(super) fn ensure_tls(&mut self) -> Result<()> {
+        if self.tls.is_none()
+            && let Some(host) = &self.tls_host
+        {
+            self.tls = Some(tls::session(
+                &self.tls_protocols,
+                &self.tls_ciphers,
+                &self.tls_alpn,
+                host,
+                self.tls_roots.clone(),
+            )?);
+        }
+        Ok(())
     }
 
     fn handshake(&mut self) -> io::Result<()> {
@@ -130,7 +155,7 @@ impl Client {
 }
 
 impl Execution<'_> {
-    fn client(&mut self, this: Value) -> Result<&mut Client> {
+    pub(super) fn client(&mut self, this: Value) -> Result<&mut Client> {
         self.vm
             .network
             .clients
@@ -221,10 +246,23 @@ impl Execution<'_> {
         Ok(())
     }
 
+    fn init_tls_defaults(&mut self, this: Value) -> Result<()> {
+        let protocol = self.field(this, "protocol");
+        if protocol == Value::Null {
+            return Ok(());
+        }
+        let protocols = tls::default_protocols(self.text(protocol)?);
+        let ciphers = tls::supported_ciphers();
+        let client = self.client(this)?;
+        client.tls_protocols = protocols;
+        client.tls_ciphers = ciphers;
+        Ok(())
+    }
+
     fn init_tls(&mut self, this: Value, name: &str) -> Result<()> {
-        let protocol = self.text(self.field(this, "protocol"))?;
-        let session = tls::session(protocol, name, None)?;
-        self.client(this)?.tls = Some(session);
+        self.init_tls_defaults(this)?;
+        tls::validate_server_name(name)?;
+        self.client(this)?.tls_host = Some(name.to_owned());
         Ok(())
     }
 
@@ -259,7 +297,10 @@ impl Execution<'_> {
                     }
                     self.init_tls(this, &name)?;
                 }
-                [] => self.init_client(this)?,
+                [] => {
+                    self.init_client(this)?;
+                    self.init_tls_defaults(this)?;
+                }
                 [host, port] | [host, port, _, _] => {
                     let target = self.new_object("java/net/InetSocketAddress")?;
                     let address = if self.vm.heap.class(*host)? == "java/lang/String" {
@@ -271,6 +312,7 @@ impl Execution<'_> {
                         .map_err(|_| Fault::new(super::ILLEGAL, "invalid port"))?;
                     self.resolved_socket(target, address, port)?;
                     self.init_client(this)?;
+                    self.init_tls_defaults(this)?;
                     if let [_, _, local, port] = args {
                         let port = u16::try_from(port.int()?)
                             .map_err(|_| Fault::new(super::ILLEGAL, "invalid local port"))?;
@@ -377,6 +419,7 @@ impl Execution<'_> {
             return Err(Fault::new(ERROR, "socket not connected"));
         }
         let client = self.client(this)?;
+        client.ensure_tls()?;
         if client
             .tls
             .as_ref()
@@ -606,7 +649,10 @@ impl Execution<'_> {
                 if self.field(this, "remote") == Null {
                     return Err(Fault::new(ERROR, "socket not connected"));
                 }
-                if self.field(this, "tlsOnly").truth() && self.client(this)?.tls.is_none() {
+                if self.field(this, "tlsOnly").truth()
+                    && self.client(this)?.tls_host.is_none()
+                    && self.client(this)?.tls.is_none()
+                {
                     return Err(Fault::new(ERROR, "TLS required by plugins/network.yml"));
                 }
                 let stream = self.new_object(if m.name == "getInputStream" {
@@ -697,16 +743,27 @@ mod tests {
         let (cert, key) = calcite_http::certificate::generate("localhost").unwrap();
         let mut roots = RootCertStore::empty();
         roots.add(cert.der().clone()).unwrap();
-        let config = ServerConfig::builder_with_provider(calcite_http::provider())
+        let mut server_config = ServerConfig::builder_with_provider(calcite_http::provider())
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()
             .with_single_cert(vec![cert.der().clone()], key.into())
             .unwrap();
-        let config = Arc::new(config);
-        for (version, expected) in [
-            ("TLSv1.2", ProtocolVersion::TLSv1_2),
-            ("TLSv1.3", ProtocolVersion::TLSv1_3),
+        server_config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let config = Arc::new(server_config);
+        for (version, expected, expected_proto, expected_cipher) in [
+            (
+                "TLSv1.2",
+                ProtocolVersion::TLSv1_2,
+                "TLSv1.2",
+                "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+            ),
+            (
+                "TLSv1.3",
+                ProtocolVersion::TLSv1_3,
+                "TLSv1.3",
+                "TLS_AES_128_GCM_SHA256",
+            ),
         ] {
             let listener = TcpListener::bind(("localhost", 0))?;
             let port = listener.local_addr()?.port();
@@ -731,8 +788,80 @@ mod tests {
                     &[base, host, port, Int(1)],
                 )?
                 .unwrap();
+            let enabled = vm
+                .tls_configuration(
+                    Member::new(TLS_SOCKET, "getEnabledProtocols", "()[Ljava/lang/String;"),
+                    socket,
+                    &[],
+                )?
+                .unwrap();
+            let proto_strs: Vec<String> = vm
+                .vm
+                .heap
+                .values(enabled)?
+                .iter()
+                .map(|&v| vm.text(v).unwrap().to_owned())
+                .collect();
+            assert_eq!(proto_strs, vec![expected_proto.to_owned()]);
+            let supported_ciphers = vm
+                .tls_configuration(
+                    Member::new(
+                        TLS_SOCKET,
+                        "getSupportedCipherSuites",
+                        "()[Ljava/lang/String;",
+                    ),
+                    socket,
+                    &[],
+                )?
+                .unwrap();
+            assert!(
+                vm.vm
+                    .heap
+                    .values(supported_ciphers)?
+                    .iter()
+                    .any(|&v| vm.text(v).unwrap() == expected_cipher)
+            );
+            let cipher_arg = vm.string(expected_cipher)?;
+            let cipher_arr = vm.allocate("[Ljava/lang/String;", Data::Values(vec![cipher_arg]))?;
+            vm.tls_configuration(
+                Member::new(TLS_SOCKET, "setEnabledCipherSuites", "([Ljava/lang/String;)V"),
+                socket,
+                &[cipher_arr],
+            )?;
+            let params = vm
+                .tls_configuration(
+                    Member::new(
+                        TLS_SOCKET,
+                        "getSSLParameters",
+                        "()Ljavax/net/ssl/SSLParameters;",
+                    ),
+                    socket,
+                    &[],
+                )?
+                .unwrap();
+            let alpn_item = vm.string("http/1.1")?;
+            let alpn_arr = vm.allocate("[Ljava/lang/String;", Data::Values(vec![alpn_item]))?;
+            vm.tls_configuration(
+                Member::new(
+                    "javax/net/ssl/SSLParameters",
+                    "setApplicationProtocols",
+                    "([Ljava/lang/String;)V",
+                ),
+                params,
+                &[alpn_arr],
+            )?;
+            vm.tls_configuration(
+                Member::new(
+                    TLS_SOCKET,
+                    "setSSLParameters",
+                    "(Ljavax/net/ssl/SSLParameters;)V",
+                ),
+                socket,
+                &[params],
+            )?;
             let client = vm.client(socket)?;
-            client.tls = Some(tls::session(version, "localhost", Some(roots.clone()))?);
+            client.tls = None;
+            client.tls_roots = Some(roots.clone());
             let server = ServerConnection::new(config.clone()).unwrap();
             let worker = std::thread::spawn(move || {
                 let (tcp, _) = listener.accept().unwrap();
@@ -756,11 +885,129 @@ mod tests {
                 .unwrap();
             let input = vm.socket_api(input, socket, &[])?.unwrap();
             let start = Instant::now();
+            vm.client(socket)?.ensure_tls()?;
             while let Err(error) = vm.client(socket)?.handshake() {
                 assert_eq!(error.kind(), ErrorKind::WouldBlock);
                 assert!(start.elapsed() < Duration::from_secs(3));
                 std::thread::sleep(Duration::from_millis(1));
             }
+            let alpn_selected = vm
+                .tls_configuration(
+                    Member::new(TLS_SOCKET, "getApplicationProtocol", "()Ljava/lang/String;"),
+                    socket,
+                    &[],
+                )?
+                .unwrap();
+            assert_eq!(vm.text(alpn_selected)?, "http/1.1");
+            let ssl_session = vm
+                .tls_configuration(
+                    Member::new(TLS_SOCKET, "getSession", "()Ljavax/net/ssl/SSLSession;"),
+                    socket,
+                    &[],
+                )?
+                .unwrap();
+            let sess_proto = vm
+                .tls_configuration(
+                    Member::new(
+                        "javax/net/ssl/SSLSession",
+                        "getProtocol",
+                        "()Ljava/lang/String;",
+                    ),
+                    ssl_session,
+                    &[],
+                )?
+                .unwrap();
+            assert_eq!(vm.text(sess_proto)?, expected_proto);
+            let sess_cipher = vm
+                .tls_configuration(
+                    Member::new(
+                        "javax/net/ssl/SSLSession",
+                        "getCipherSuite",
+                        "()Ljava/lang/String;",
+                    ),
+                    ssl_session,
+                    &[],
+                )?
+                .unwrap();
+            assert_eq!(vm.text(sess_cipher)?, expected_cipher);
+            let certs = vm
+                .tls_configuration(
+                    Member::new(
+                        "javax/net/ssl/SSLSession",
+                        "getPeerCertificates",
+                        "()[Ljava/security/cert/Certificate;",
+                    ),
+                    ssl_session,
+                    &[],
+                )?
+                .unwrap();
+            let peer_cert = vm.vm.heap.values(certs)?[0];
+            let sans = vm
+                .tls_configuration(
+                    Member::new(
+                        "java/security/cert/X509Certificate",
+                        "getSubjectAlternativeNames",
+                        "()Ljava/util/Collection;",
+                    ),
+                    peer_cert,
+                    &[],
+                )?
+                .unwrap();
+            let san_rows = vm.vm.heap.values(sans)?.to_vec();
+            let first_row = vm.vm.heap.values(san_rows[0])?.to_vec();
+            assert_eq!(vm.field(first_row[0], "value").int()?, 2);
+            assert_eq!(vm.text(first_row[1])?, "localhost");
+            let principal = vm
+                .tls_configuration(
+                    Member::new(
+                        "java/security/cert/X509Certificate",
+                        "getSubjectX500Principal",
+                        "()Ljavax/security/auth/x500/X500Principal;",
+                    ),
+                    peer_cert,
+                    &[],
+                )?
+                .unwrap();
+            let dn = vm
+                .tls_configuration(
+                    Member::new(
+                        "javax/security/auth/x500/X500Principal",
+                        "getName",
+                        "()Ljava/lang/String;",
+                    ),
+                    principal,
+                    &[],
+                )?
+                .unwrap();
+            assert!(!vm.text(dn)?.is_empty());
+            let pub_key = vm
+                .tls_configuration(
+                    Member::new(
+                        "java/security/cert/X509Certificate",
+                        "getPublicKey",
+                        "()Ljava/security/PublicKey;",
+                    ),
+                    peer_cert,
+                    &[],
+                )?
+                .unwrap();
+            let encoded = vm
+                .signature(
+                    Member::new("java/security/PublicKey", "getEncoded", "()[B"),
+                    pub_key,
+                    &[],
+                )?
+                .unwrap();
+            assert!(!vm.bytes(encoded)?.is_empty());
+            vm.tls_configuration(
+                Member::new(
+                    "java/security/cert/X509Certificate",
+                    "verify",
+                    "(Ljava/security/PublicKey;)V",
+                ),
+                peer_cert,
+                &[pub_key],
+            )?;
             vm.stream_write(output, b"ping")?;
             let mut encrypted = std::net::TcpStream::from(vm.client(socket)?.socket.try_clone()?);
             let session = vm.client(socket)?.tls.as_mut().unwrap();

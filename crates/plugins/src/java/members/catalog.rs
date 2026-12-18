@@ -306,6 +306,7 @@ pub(super) fn methods(class:&str)->Vec<Signature>{
         }
         "javax/net/ssl/SSLContext"=>{
             add("getInstance","(Ljava/lang/String;)Ljavax/net/ssl/SSLContext;",9);
+            add("getInstance","(Ljava/lang/String;Ljava/security/Provider;)Ljavax/net/ssl/SSLContext;",9);
             add("getDefault","()Ljavax/net/ssl/SSLContext;",9);
             add("init","([Ljavax/net/ssl/KeyManager;[Ljavax/net/ssl/TrustManager;Ljava/security/SecureRandom;)V",17);
             add("getSocketFactory","()Ljavax/net/ssl/SSLSocketFactory;",17);
@@ -322,11 +323,59 @@ pub(super) fn methods(class:&str)->Vec<Signature>{
         "javax/net/ssl/SSLSocket"=>{
             add("getSSLParameters","()Ljavax/net/ssl/SSLParameters;",1);
             add("setSSLParameters","(Ljavax/net/ssl/SSLParameters;)V",1);
+            add("getSupportedProtocols","()[Ljava/lang/String;",1025);
+            add("getEnabledProtocols","()[Ljava/lang/String;",1025);
+            add("setEnabledProtocols","([Ljava/lang/String;)V",1025);
+            add("getSupportedCipherSuites","()[Ljava/lang/String;",1025);
+            add("getEnabledCipherSuites","()[Ljava/lang/String;",1025);
+            add("setEnabledCipherSuites","([Ljava/lang/String;)V",1025);
+            add("getApplicationProtocol","()Ljava/lang/String;",1);
+            add("getSession","()Ljavax/net/ssl/SSLSession;",1025);
             add("startHandshake","()V",1025);
         }
         "javax/net/ssl/SSLParameters"=>{
+            add("<init>","()V",1);
             add("setEndpointIdentificationAlgorithm","(Ljava/lang/String;)V",1);
             add("getEndpointIdentificationAlgorithm","()Ljava/lang/String;",1);
+            add("getApplicationProtocols","()[Ljava/lang/String;",1);
+            add("setApplicationProtocols","([Ljava/lang/String;)V",1);
+            add("getProtocols","()[Ljava/lang/String;",1);
+            add("setProtocols","([Ljava/lang/String;)V",1);
+            add("getCipherSuites","()[Ljava/lang/String;",1);
+            add("setCipherSuites","([Ljava/lang/String;)V",1);
+        }
+        "javax/net/ssl/SSLSession"=>{
+            add("getProtocol","()Ljava/lang/String;",1025);
+            add("getCipherSuite","()Ljava/lang/String;",1025);
+            add("getPeerCertificates","()[Ljava/security/cert/Certificate;",1025);
+            add("getLocalCertificates","()[Ljava/security/cert/Certificate;",1025);
+            add("getPeerHost","()Ljava/lang/String;",1025);
+            add("getPeerPort","()I",1025);
+            add("isValid","()Z",1025);
+            add("getId","()[B",1025);
+        }
+        "java/security/cert/Certificate"|"java/security/cert/X509Certificate"=>{
+            add("getType","()Ljava/lang/String;",17);
+            add("getEncoded","()[B",1025);
+            add("getPublicKey","()Ljava/security/PublicKey;",1025);
+            add("verify","(Ljava/security/PublicKey;)V",1025);
+            add("equals","(Ljava/lang/Object;)Z",1);
+            add("hashCode","()I",1);
+            if class=="java/security/cert/X509Certificate"{
+                add("getSubjectAlternativeNames","()Ljava/util/Collection;",1);
+                add("getSubjectX500Principal","()Ljavax/security/auth/x500/X500Principal;",1);
+                add("getSubjectDN","()Ljava/security/Principal;",1025);
+                add("getIssuerX500Principal","()Ljavax/security/auth/x500/X500Principal;",1);
+                add("getIssuerDN","()Ljava/security/Principal;",1025);
+            }
+        }
+        "javax/security/auth/x500/X500Principal"=>{
+            add("<init>","(Ljava/lang/String;)V",1);
+            add("getName","()Ljava/lang/String;",1);
+            add("getName","(Ljava/lang/String;)Ljava/lang/String;",1);
+            add("toString","()Ljava/lang/String;",1);
+            add("equals","(Ljava/lang/Object;)Z",1);
+            add("hashCode","()I",1);
         }
         "org/bukkit/World"=>{
             for params in ["Lorg/bukkit/Location;","Lorg/bukkit/Location;Z","II","IIZ"]{
