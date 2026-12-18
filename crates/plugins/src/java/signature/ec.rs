@@ -140,14 +140,10 @@ impl Execution<'_> {
         Ok(value)
     }
 
-    fn ec_number(&mut self, n: BigUint) -> Result<Value> {
-        self.allocate("java/math/BigInteger", Data::Text(n.to_string()))
-    }
-
     fn ec_point(&mut self, encoded: &[u8]) -> Result<Value> {
         let (x, y) = encoded[1..].split_at(encoded.len() / 2);
-        let x = self.ec_number(BigUint::from_bytes_be(x))?;
-        let y = self.ec_number(BigUint::from_bytes_be(y))?;
+        let x = self.key_number(BigUint::from_bytes_be(x))?;
+        let y = self.key_number(BigUint::from_bytes_be(y))?;
         self.ec_value(POINT, &["x", "y"], &[x, y], Value::Null)
     }
 
@@ -175,10 +171,10 @@ impl Execution<'_> {
         };
         let parse = |s: &str| BigUint::parse_bytes(s.as_bytes(), 16).ok_or_else(invalid_params);
         let prime = parse(prime)?;
-        let a = self.ec_number(&prime - 3u32)?;
-        let p = self.ec_number(prime)?;
-        let b = self.ec_number(parse(b)?)?;
-        let order = self.ec_number(parse(order)?)?;
+        let a = self.key_number(&prime - 3u32)?;
+        let p = self.key_number(prime)?;
+        let b = self.key_number(parse(b)?)?;
+        let order = self.key_number(parse(order)?)?;
         let field = self.ec_value(PRIME, &["p"], &[p], Value::Null)?;
         let curve = self.ec_value(CURVE, &["field", "a", "b"], &[field, a, b], Value::Null)?;
         let generator = self.ec_point(&base)?;
@@ -294,7 +290,7 @@ impl Execution<'_> {
             }
             (PUBLIC | EC_PUBLIC, "getW") => self.ec_point(&coordinates(self.bytes(this)?)?)?,
             (PRIVATE | EC_PRIVATE, "getS") => {
-                self.ec_number(BigUint::from_bytes_be(&scalar(self.bytes(this)?)?))?
+                self.key_number(BigUint::from_bytes_be(&scalar(self.bytes(this)?)?))?
             }
             (POINT, "getAffineX") => self.field(this, "x"),
             (POINT, "getAffineY") => self.field(this, "y"),

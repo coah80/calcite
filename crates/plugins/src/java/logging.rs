@@ -233,6 +233,8 @@ impl Execution<'_>{
             }
             "getName" => return self.string(self.text(this)?.to_owned()).map(Some),
             "getResourceBundleName" | "getResourceBundle" => return Ok(Some(Value::Null)),
+            "debug" if matches!(m.class,"org/slf4j/Logger"|"io/netty/util/internal/logging/InternalLogger")=>return Ok(Some(Null)),
+            "trace" if m.class=="org/slf4j/Logger"=>return Ok(Some(Null)),
             "isDebugEnabled" | "isTraceEnabled" => return Ok(Some(false.into())),
             "isInfoEnabled" | "isWarnEnabled" | "isErrorEnabled" | "isLoggable" => return Ok(Some(true.into())),
             "warning" | "warn" => Log::Warn,

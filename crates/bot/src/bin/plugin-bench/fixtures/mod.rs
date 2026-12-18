@@ -1,3 +1,4 @@
+mod nethernet;
 mod tcp;
 mod local;
 mod primitives;
@@ -15,7 +16,9 @@ mod wire;
 use super::server::BenchDirectory;
 
 pub fn run(cloudburst:Option<&std::path::Path>)->Result<(),String>{
+    super::nethernet::fixture().map_err(|e|e.to_string())?;
     let directory=BenchDirectory::temporary().map_err(|e|e.to_string())?;
+    if let Some(jar)=cloudburst{nethernet::run(&directory.0,jar).map_err(|e|e.to_string())?;}
     if let Some(jar)=cloudburst{datagram::run(&directory.0,Some(jar)).map_err(|e|e.to_string())?;}
     tcp::run(&directory.0).map_err(|e|e.to_string())?;
     profiles::run(&directory.0).map_err(|e|e.to_string())?;

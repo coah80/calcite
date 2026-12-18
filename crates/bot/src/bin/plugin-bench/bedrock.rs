@@ -1,7 +1,7 @@
-mod crypto;
+pub(super) mod crypto;
 mod inventory;
 
-use super::raknet::connected::Connection;
+use super::{raknet, nethernet};
 use calcite_protocol::{DecodeError, Reader, write_varint, write_varlong};
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use std::io::{Error, Read, Result, Write};
@@ -205,14 +205,10 @@ impl Batch {
         if let Some(cipher) = &mut self.outbound {
             cipher.encrypt(&mut batch);
         }
-        batch.insert(0, 254);
         Ok(batch)
     }
 
-    fn decode(&mut self, data: &mut [u8]) -> Result<Vec<u8>> {
-        let Some((254, body)) = data.split_first_mut() else {
-            return Err(Error::other("missing Bedrock batch marker"));
-        };
+    fn decode(&mut self, body: &mut [u8]) -> Result<Vec<u8>> {
         let body = if let Some(cipher) = &mut self.inbound {
             cipher.decrypt(body)?
         } else {
@@ -238,6 +234,27 @@ impl Batch {
     }
 }
 
+enum Connection {
+    RakNet(raknet::connected::Connection),
+    NetherNet(Box<nethernet::Connection>),
+}
+
+impl Connection {
+    fn receive(&mut self, deadline: Instant) -> Result<Option<Vec<u8>>> {
+        match self {
+            Self::NetherNet(link) => link.receive(deadline),
+            Self::RakNet(link) => {
+                let Some(mut packet) = link.receive(deadline)? else { return Ok(None) };
+                if packet.first() != Some(&254) {
+                    return Err(Error::other("missing Bedrock batch marker"));
+                }
+                packet.remove(0);
+                Ok(Some(packet))
+            }
+        }
+    }
+}
+
 pub struct Client {
     protocol: Protocol,
     connection: Connection,
@@ -251,7 +268,14 @@ pub struct Client {
 
 impl Client {
     fn packet(&mut self, id: i32, body: &[u8]) -> Result<()> {
-        self.connection.send(&self.batch.encode(id, body)?)
+        let mut batch = self.batch.encode(id, body)?;
+        match &mut self.connection {
+            Connection::NetherNet(link) => link.send(&batch),
+            Connection::RakNet(link) => {
+                batch.insert(0, 254);
+                link.send(&batch)
+            }
+        }
     }
 
     pub fn connect(
@@ -259,10 +283,17 @@ impl Client {
         protocol: Protocol,
         name: &str,
         rejection: Option<&str>,
+        webrtc: Option<u16>,
     ) -> Result<Self> {
+        let key = crypto::generate()?;
+        let connection = if let Some(udp) = webrtc {
+            Connection::NetherNet(Box::new(nethernet::Connection::connect(port,name,&key,udp)?))
+        } else {
+            Connection::RakNet(raknet::connected::Connection::connect(port)?)
+        };
         let mut client = Self {
             protocol,
-            connection: Connection::connect(port)?,
+            connection,
             batch: Batch::default(),
             name: name.to_string(),
             messages: Vec::new(),
@@ -270,7 +301,6 @@ impl Client {
             chunks: 0,
             initialized: false,
         };
-        let key = crypto::generate()?;
         client.packet(193, &(protocol as i32).to_be_bytes())?;
         let deadline = Instant::now() + Duration::from_secs(90);
         let mut stage = "NetworkSettings";
@@ -313,12 +343,14 @@ impl Client {
                     }
                     3 if stage == "ServerToClientHandshake" => {
                         let secret = crypto::handshake(&key, &text(&mut input)?)?;
-                        client.batch.inbound = Some(crypto::Stream::new(secret));
-                        client.batch.outbound = Some(crypto::Stream::new(secret));
+                        if webrtc.is_none() {
+                            client.batch.inbound = Some(crypto::Stream::new(secret));
+                            client.batch.outbound = Some(crypto::Stream::new(secret));
+                        }
                         client.packet(4, &[])?;
                         stage = "ResourcePacksInfo";
                     }
-                    6 if stage == "ResourcePacksInfo" => {
+                    6 if stage == "ResourcePacksInfo" || webrtc.is_some() && stage == "ServerToClientHandshake" => {
                         for pack in resource_packs(&mut input)? {
                             println!("{name} {pack}");
                             client.messages.push(pack);
@@ -515,7 +547,10 @@ impl Client {
     }
 
     pub fn quit(mut self) -> Result<()> {
-        self.connection.send(&[21])
+        match &mut self.connection {
+            Connection::RakNet(link) => link.send(&[21]),
+            Connection::NetherNet(link) => link.close(),
+        }
     }
 }
 

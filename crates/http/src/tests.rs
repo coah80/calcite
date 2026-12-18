@@ -10,7 +10,7 @@ use super::{direct, provider};
 
 #[test]
 fn rejects_unknown_issuer_and_accepts_explicit_trust() {
-    let (cert, private) = super::test_certificate::generate("127.0.0.1");
+    let (cert, private) = super::certificate::generate("127.0.0.1").unwrap();
     let config = ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions().unwrap()
         .with_no_client_auth()

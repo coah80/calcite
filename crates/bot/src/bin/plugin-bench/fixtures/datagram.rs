@@ -16,7 +16,7 @@ const DATAGRAM:&str="io/netty/channel/socket/DatagramPacket";
 const CTX:&str="io/netty/channel/ChannelHandlerContext";
 const ADDRESS:&str="java/net/InetSocketAddress";
 
-fn receiver(connected:bool)->Build<Class>{
+pub(super) fn receiver(connected:bool)->Build<Class>{
     let mut class=Class::new(HANDLER,ADAPTER,&[])?;
     class.constructor(ADAPTER)?;
     class.method("channelRead",&format!("(L{CTX};Ljava/lang/Object;)V"),None,|b|{
@@ -41,14 +41,14 @@ fn receiver(connected:bool)->Build<Class>{
     Ok(class)
 }
 
-fn include_transport(jar:&Path,source:&Path)->Build<()>{
+pub(super) fn include_transport(jar:&Path,source:&Path,nethernet:bool)->Build<()>{
     let file=std::fs::OpenOptions::new().read(true).write(true).open(jar)?;
     let mut archive=zip::ZipWriter::new_append(file)?;
     let mut library=zip::ZipArchive::new(std::fs::File::open(source)?)?;
     for i in 0..library.len(){
         let entry=library.by_index(i)?;
         let name=entry.name()?;
-        if name.starts_with("org/cloudburstmc/netty/")&&name.ends_with(".class"){
+        if (name.starts_with("org/cloudburstmc/netty/")||nethernet&&["tel/schich/libdatachannel/","org/jose4j/","com/google/gson/","io/netty/handler/codec/http/"].iter().any(|p|name.starts_with(p)))&&name.ends_with(".class"){
             archive.raw_copy_file(entry)?;
         }
     }
@@ -125,7 +125,7 @@ pub fn run(dir:&Path,transport:Option<&Path>)->Build<()>{
         Ok(())
     })?;
     let jar=class.jar_with(dir,"paper-plugin.yml","name: Datagrams\nmain: example.Datagrams\nversion: '1'\napi-version: '1.21'\n",vec![receiver(transport.is_some())?])?;
-    if let Some(source)=transport{include_transport(&jar,source)?;}
+    if let Some(source)=transport{include_transport(&jar,source,false)?;}
     let mut server=Server::start(&[jar],&[],&[])?;
     server.validate()?;
     if transport.is_none()&&!server.has("java.nio.channels.ClosedChannelException"){return Err("missing closed write failure".into());}

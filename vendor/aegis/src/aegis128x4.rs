@@ -1,0 +1,483 @@
+use core::fmt;
+
+use super::{AesBlock, AesBlock4};
+pub use crate::Error;
+
+pub type Key = [u8; 16];
+
+pub type Nonce = [u8; 16];
+
+pub type Tag<const TAG_BYTES: usize> = [u8; TAG_BYTES];
+
+#[derive(Clone, Copy)]
+struct State {
+    s0: AesBlock4,
+    s1: AesBlock4,
+    s2: AesBlock4,
+    s3: AesBlock4,
+    s4: AesBlock4,
+    s5: AesBlock4,
+    s6: AesBlock4,
+    s7: AesBlock4,
+}
+
+impl State {
+    #[inline(always)]
+    fn update(&mut self, m0: AesBlock4, m1: AesBlock4) {
+        let tmp = self.s7;
+        self.s7 = self.s6.round(self.s7);
+        self.s6 = self.s5.round(self.s6);
+        self.s5 = self.s4.round(self.s5);
+        self.s4 = self.s3.round(self.s4).xor(m1);
+        self.s3 = self.s2.round(self.s3);
+        self.s2 = self.s1.round(self.s2);
+        self.s1 = self.s0.round(self.s1);
+        self.s0 = tmp.round(self.s0).xor(m0);
+    }
+
+    #[inline(always)]
+    fn new(key: &Key, nonce: &Nonce) -> Self {
+        let c0 = AesBlock::from_bytes(&[
+            0x00, 0x01, 0x01, 0x02, 0x03, 0x05, 0x08, 0x0d, 0x15, 0x22, 0x37, 0x59, 0x90, 0xe9,
+            0x79, 0x62,
+        ]);
+        let c1 = AesBlock::from_bytes(&[
+            0xdb, 0x3d, 0x18, 0x55, 0x6d, 0xc2, 0x2f, 0xf1, 0x20, 0x11, 0x31, 0x42, 0x73, 0xb5,
+            0x28, 0xdd,
+        ]);
+
+        let key_block = AesBlock::from_bytes(key);
+        let nonce_block = AesBlock::from_bytes(nonce);
+        let kn = key_block.xor(nonce_block);
+        let kc0 = key_block.xor(c0);
+        let kc1 = key_block.xor(c1);
+
+        let ctx0 = AesBlock::from_bytes(&[0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let ctx1 = AesBlock::from_bytes(&[1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let ctx2 = AesBlock::from_bytes(&[2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let ctx3 = AesBlock::from_bytes(&[3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+
+        let kn4 = AesBlock4::from_blocks(kn, kn, kn, kn);
+        let c0_4 = AesBlock4::from_blocks(c0, c0, c0, c0);
+        let c1_4 = AesBlock4::from_blocks(c1, c1, c1, c1);
+        let kc0_4 = AesBlock4::from_blocks(kc0, kc0, kc0, kc0);
+        let kc1_4 = AesBlock4::from_blocks(kc1, kc1, kc1, kc1);
+        let ctx = AesBlock4::from_blocks(ctx0, ctx1, ctx2, ctx3);
+        let nonce4 = AesBlock4::from_blocks(nonce_block, nonce_block, nonce_block, nonce_block);
+        let key4 = AesBlock4::from_blocks(key_block, key_block, key_block, key_block);
+
+        let mut state = State {
+            s0: kn4,
+            s1: c1_4,
+            s2: c0_4,
+            s3: c1_4,
+            s4: kn4,
+            s5: kc0_4,
+            s6: kc1_4,
+            s7: kc0_4,
+        };
+
+        for _ in 0..10 {
+            state.s3 = state.s3.xor(ctx);
+            state.s7 = state.s7.xor(ctx);
+            state.update(nonce4, key4);
+        }
+
+        state
+    }
+
+    #[inline(always)]
+    fn absorb(&mut self, src: &[u8; 128]) {
+        let m0 = AesBlock4::from_blocks(
+            AesBlock::from_bytes(&src[0..16]),
+            AesBlock::from_bytes(&src[16..32]),
+            AesBlock::from_bytes(&src[32..48]),
+            AesBlock::from_bytes(&src[48..64]),
+        );
+        let m1 = AesBlock4::from_blocks(
+            AesBlock::from_bytes(&src[64..80]),
+            AesBlock::from_bytes(&src[80..96]),
+            AesBlock::from_bytes(&src[96..112]),
+            AesBlock::from_bytes(&src[112..128]),
+        );
+        self.update(m0, m1);
+    }
+
+    #[inline(always)]
+    fn xor_keystream(&mut self, mc: &mut [u8]) {
+        let mut z = [0u8; 128];
+        self.enc(&mut z, &[0u8; 128]);
+        for (byte, z) in mc.iter_mut().zip(z) {
+            *byte ^= z;
+        }
+    }
+
+    fn stream(&mut self, out: &mut [u8]) {
+        let (blocks, last) = out.as_chunks_mut::<128>();
+        for block in blocks {
+            self.enc(block, &[0u8; 128]);
+        }
+        last.fill(0);
+        self.xor_keystream(last);
+    }
+
+    fn stream_xor(&mut self, mc: &mut [u8]) {
+        let (blocks, last) = mc.as_chunks_mut::<128>();
+        for block in blocks {
+            self.xor_keystream(block);
+        }
+        self.xor_keystream(last);
+    }
+
+    fn absorb_ad(&mut self, ad: &[u8]) {
+        let mut src = [0u8; 128];
+        let mut i = 0;
+        while i + 128 <= ad.len() {
+            src.copy_from_slice(&ad[i..][..128]);
+            self.absorb(&src);
+            i += 128;
+        }
+        if !ad.len().is_multiple_of(128) {
+            src.fill(0);
+            src[..ad.len() % 128].copy_from_slice(&ad[i..]);
+            self.absorb(&src);
+        }
+    }
+
+    #[inline(always)]
+    fn keystream(&self) -> (AesBlock4, AesBlock4) {
+        (
+            self.s6.xor(self.s1).xor(self.s2.and(self.s3)),
+            self.s2.xor(self.s5).xor(self.s6.and(self.s7)),
+        )
+    }
+
+    #[inline(always)]
+    fn enc(&mut self, dst: &mut [u8; 128], src: &[u8; 128]) {
+        let (z0, z1) = self.keystream();
+
+        let m0 = AesBlock4::from_blocks(
+            AesBlock::from_bytes(&src[0..16]),
+            AesBlock::from_bytes(&src[16..32]),
+            AesBlock::from_bytes(&src[32..48]),
+            AesBlock::from_bytes(&src[48..64]),
+        );
+        let m1 = AesBlock4::from_blocks(
+            AesBlock::from_bytes(&src[64..80]),
+            AesBlock::from_bytes(&src[80..96]),
+            AesBlock::from_bytes(&src[96..112]),
+            AesBlock::from_bytes(&src[112..128]),
+        );
+
+        let c0 = m0.xor(z0);
+        let c1 = m1.xor(z1);
+
+        let (c00, c01, c02, c03) = c0.as_blocks();
+        let (c10, c11, c12, c13) = c1.as_blocks();
+        dst[0..16].copy_from_slice(&c00.to_bytes());
+        dst[16..32].copy_from_slice(&c01.to_bytes());
+        dst[32..48].copy_from_slice(&c02.to_bytes());
+        dst[48..64].copy_from_slice(&c03.to_bytes());
+        dst[64..80].copy_from_slice(&c10.to_bytes());
+        dst[80..96].copy_from_slice(&c11.to_bytes());
+        dst[96..112].copy_from_slice(&c12.to_bytes());
+        dst[112..128].copy_from_slice(&c13.to_bytes());
+
+        self.update(m0, m1);
+    }
+
+    #[inline(always)]
+    fn dec(&mut self, dst: &mut [u8; 128], src: &[u8; 128]) {
+        let (z0, z1) = self.keystream();
+
+        let c0 = AesBlock4::from_blocks(
+            AesBlock::from_bytes(&src[0..16]),
+            AesBlock::from_bytes(&src[16..32]),
+            AesBlock::from_bytes(&src[32..48]),
+            AesBlock::from_bytes(&src[48..64]),
+        );
+        let c1 = AesBlock4::from_blocks(
+            AesBlock::from_bytes(&src[64..80]),
+            AesBlock::from_bytes(&src[80..96]),
+            AesBlock::from_bytes(&src[96..112]),
+            AesBlock::from_bytes(&src[112..128]),
+        );
+
+        let m0 = c0.xor(z0);
+        let m1 = c1.xor(z1);
+
+        let (m00, m01, m02, m03) = m0.as_blocks();
+        let (m10, m11, m12, m13) = m1.as_blocks();
+        dst[0..16].copy_from_slice(&m00.to_bytes());
+        dst[16..32].copy_from_slice(&m01.to_bytes());
+        dst[32..48].copy_from_slice(&m02.to_bytes());
+        dst[48..64].copy_from_slice(&m03.to_bytes());
+        dst[64..80].copy_from_slice(&m10.to_bytes());
+        dst[80..96].copy_from_slice(&m11.to_bytes());
+        dst[96..112].copy_from_slice(&m12.to_bytes());
+        dst[112..128].copy_from_slice(&m13.to_bytes());
+
+        self.update(m0, m1);
+    }
+
+    #[inline(always)]
+    fn dec_partial(&mut self, dst: &mut [u8], src: &[u8]) {
+        let len = src.len();
+        debug_assert!(len < 128);
+
+        let (z0, z1) = self.keystream();
+
+        let (z00, z01, z02, z03) = z0.as_blocks();
+        let (z10, z11, z12, z13) = z1.as_blocks();
+
+        let mut pad = [0u8; 128];
+        pad[..len].copy_from_slice(src);
+
+        let mut out = [0u8; 128];
+        let p0 = AesBlock::from_bytes(&pad[0..16]).xor(z00);
+        let p1 = AesBlock::from_bytes(&pad[16..32]).xor(z01);
+        let p2 = AesBlock::from_bytes(&pad[32..48]).xor(z02);
+        let p3 = AesBlock::from_bytes(&pad[48..64]).xor(z03);
+        let p4 = AesBlock::from_bytes(&pad[64..80]).xor(z10);
+        let p5 = AesBlock::from_bytes(&pad[80..96]).xor(z11);
+        let p6 = AesBlock::from_bytes(&pad[96..112]).xor(z12);
+        let p7 = AesBlock::from_bytes(&pad[112..128]).xor(z13);
+        out[0..16].copy_from_slice(&p0.to_bytes());
+        out[16..32].copy_from_slice(&p1.to_bytes());
+        out[32..48].copy_from_slice(&p2.to_bytes());
+        out[48..64].copy_from_slice(&p3.to_bytes());
+        out[64..80].copy_from_slice(&p4.to_bytes());
+        out[80..96].copy_from_slice(&p5.to_bytes());
+        out[96..112].copy_from_slice(&p6.to_bytes());
+        out[112..128].copy_from_slice(&p7.to_bytes());
+
+        dst[..len].copy_from_slice(&out[..len]);
+
+        let mut msg_pad = [0u8; 128];
+        msg_pad[..len].copy_from_slice(&out[..len]);
+        let m0 = AesBlock4::from_blocks(
+            AesBlock::from_bytes(&msg_pad[0..16]),
+            AesBlock::from_bytes(&msg_pad[16..32]),
+            AesBlock::from_bytes(&msg_pad[32..48]),
+            AesBlock::from_bytes(&msg_pad[48..64]),
+        );
+        let m1 = AesBlock4::from_blocks(
+            AesBlock::from_bytes(&msg_pad[64..80]),
+            AesBlock::from_bytes(&msg_pad[80..96]),
+            AesBlock::from_bytes(&msg_pad[96..112]),
+            AesBlock::from_bytes(&msg_pad[112..128]),
+        );
+        self.update(m0, m1);
+    }
+
+    #[inline(always)]
+    fn mac<const TAG_BYTES: usize>(&mut self, adlen: u64, mlen: u64) -> Tag<TAG_BYTES> {
+        let mut sizes = [0u8; 16];
+        sizes[..8].copy_from_slice(&(adlen * 8).to_le_bytes());
+        sizes[8..16].copy_from_slice(&(mlen * 8).to_le_bytes());
+        let u = AesBlock::from_bytes(&sizes);
+
+        let (s20, s21, s22, s23) = self.s2.as_blocks();
+        let t0 = s20.xor(u);
+        let t1 = s21.xor(u);
+        let t2 = s22.xor(u);
+        let t3 = s23.xor(u);
+        let t = AesBlock4::from_blocks(t0, t1, t2, t3);
+
+        for _ in 0..7 {
+            self.update(t, t);
+        }
+
+        let (s00, s01, s02, s03) = self.s0.as_blocks();
+        let (s10, s11, s12, s13) = self.s1.as_blocks();
+        let (s20, s21, s22, s23) = self.s2.as_blocks();
+        let (s30, s31, s32, s33) = self.s3.as_blocks();
+        let (s40, s41, s42, s43) = self.s4.as_blocks();
+        let (s50, s51, s52, s53) = self.s5.as_blocks();
+        let (s60, s61, s62, s63) = self.s6.as_blocks();
+        let (s70, s71, s72, s73) = self.s7.as_blocks();
+
+        let mut tag = [0u8; TAG_BYTES];
+        if TAG_BYTES == 16 {
+            let t0 = s00.xor(s10).xor(s20).xor(s30).xor(s40).xor(s50).xor(s60);
+            let t1 = s01.xor(s11).xor(s21).xor(s31).xor(s41).xor(s51).xor(s61);
+            let t2 = s02.xor(s12).xor(s22).xor(s32).xor(s42).xor(s52).xor(s62);
+            let t3 = s03.xor(s13).xor(s23).xor(s33).xor(s43).xor(s53).xor(s63);
+            tag.copy_from_slice(&t0.xor(t1).xor(t2).xor(t3).to_bytes()[..TAG_BYTES]);
+        } else {
+            let t0_lo = s00.xor(s10).xor(s20).xor(s30);
+            let t1_lo = s01.xor(s11).xor(s21).xor(s31);
+            let t2_lo = s02.xor(s12).xor(s22).xor(s32);
+            let t3_lo = s03.xor(s13).xor(s23).xor(s33);
+            let t0_hi = s40.xor(s50).xor(s60).xor(s70);
+            let t1_hi = s41.xor(s51).xor(s61).xor(s71);
+            let t2_hi = s42.xor(s52).xor(s62).xor(s72);
+            let t3_hi = s43.xor(s53).xor(s63).xor(s73);
+            tag[..16].copy_from_slice(&t0_lo.xor(t1_lo).xor(t2_lo).xor(t3_lo).to_bytes());
+            tag[16..].copy_from_slice(&t0_hi.xor(t1_hi).xor(t2_hi).xor(t3_hi).to_bytes());
+        }
+        tag
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Aegis128X4<const TAG_BYTES: usize> {
+    state: State,
+}
+
+impl<const TAG_BYTES: usize> Aegis128X4<TAG_BYTES> {
+    pub fn new(key: &Key, nonce: &Nonce) -> Self {
+        debug_assert!(TAG_BYTES == 16 || TAG_BYTES == 32);
+        Aegis128X4 {
+            state: State::new(key, nonce),
+        }
+    }
+
+    #[cfg(feature = "std")]
+    pub fn encrypt(mut self, m: &[u8], ad: &[u8]) -> (Vec<u8>, Tag<TAG_BYTES>) {
+        let state = &mut self.state;
+        let mlen = m.len();
+        let adlen = ad.len();
+        let mut c = vec![0u8; mlen];
+
+        state.absorb_ad(ad);
+        let mut i = 0;
+        while i + 128 <= mlen {
+            let mut src = [0u8; 128];
+            let mut dst = [0u8; 128];
+            src.copy_from_slice(&m[i..i + 128]);
+            state.enc(&mut dst, &src);
+            c[i..i + 128].copy_from_slice(&dst);
+            i += 128;
+        }
+        if !mlen.is_multiple_of(128) {
+            let mut src = [0u8; 128];
+            let mut dst = [0u8; 128];
+            src[..mlen - i].copy_from_slice(&m[i..]);
+            state.enc(&mut dst, &src);
+            c[i..].copy_from_slice(&dst[..mlen - i]);
+        }
+
+        let tag = state.mac::<TAG_BYTES>(adlen as u64, mlen as u64);
+        (c, tag)
+    }
+
+    pub fn encrypt_in_place(mut self, mc: &mut [u8], ad: &[u8]) -> Tag<TAG_BYTES> {
+        let state = &mut self.state;
+        let mclen = mc.len();
+        let adlen = ad.len();
+
+        state.absorb_ad(ad);
+        let mut i = 0;
+        while i + 128 <= mclen {
+            let mut src = [0u8; 128];
+            let mut dst = [0u8; 128];
+            src.copy_from_slice(&mc[i..i + 128]);
+            state.enc(&mut dst, &src);
+            mc[i..i + 128].copy_from_slice(&dst);
+            i += 128;
+        }
+        if !mclen.is_multiple_of(128) {
+            let mut src = [0u8; 128];
+            let mut dst = [0u8; 128];
+            src[..mclen - i].copy_from_slice(&mc[i..]);
+            state.enc(&mut dst, &src);
+            mc[i..].copy_from_slice(&dst[..mclen - i]);
+        }
+
+        state.mac::<TAG_BYTES>(adlen as u64, mclen as u64)
+    }
+
+    #[cfg(feature = "std")]
+    pub fn decrypt(mut self, c: &[u8], tag: &Tag<TAG_BYTES>, ad: &[u8]) -> Result<Vec<u8>, Error> {
+        let state = &mut self.state;
+        let clen = c.len();
+        let adlen = ad.len();
+        let mut m = vec![0u8; clen];
+
+        state.absorb_ad(ad);
+        let mut i = 0;
+        while i + 128 <= clen {
+            let mut src = [0u8; 128];
+            let mut dst = [0u8; 128];
+            src.copy_from_slice(&c[i..i + 128]);
+            state.dec(&mut dst, &src);
+            m[i..i + 128].copy_from_slice(&dst);
+            i += 128;
+        }
+        if !clen.is_multiple_of(128) {
+            state.dec_partial(&mut m[i..], &c[i..]);
+        }
+
+        let tag2 = state.mac::<TAG_BYTES>(adlen as u64, clen as u64);
+        let mut acc = 0u8;
+        for (a, b) in tag.iter().zip(tag2.iter()) {
+            acc |= a ^ b;
+        }
+        if acc != 0 {
+            m.fill(0xaa);
+            return Err(Error::InvalidTag);
+        }
+        Ok(m)
+    }
+
+    pub fn decrypt_in_place(
+        mut self,
+        mc: &mut [u8],
+        tag: &Tag<TAG_BYTES>,
+        ad: &[u8],
+    ) -> Result<(), Error> {
+        let state = &mut self.state;
+        let mclen = mc.len();
+        let adlen = ad.len();
+
+        state.absorb_ad(ad);
+        let mut i = 0;
+        while i + 128 <= mclen {
+            let mut src = [0u8; 128];
+            let mut dst = [0u8; 128];
+            src.copy_from_slice(&mc[i..i + 128]);
+            state.dec(&mut dst, &src);
+            mc[i..i + 128].copy_from_slice(&dst);
+            i += 128;
+        }
+        if !mclen.is_multiple_of(128) {
+            let remaining = mclen - i;
+            let mut tmp = [0u8; 128];
+            state.dec_partial(&mut tmp[..remaining], &mc[i..]);
+            mc[i..].copy_from_slice(&tmp[..remaining]);
+        }
+
+        let tag2 = state.mac::<TAG_BYTES>(adlen as u64, mclen as u64);
+        let mut acc = 0u8;
+        for (a, b) in tag.iter().zip(tag2.iter()) {
+            acc |= a ^ b;
+        }
+        if acc != 0 {
+            mc.fill(0xaa);
+            return Err(Error::InvalidTag);
+        }
+        Ok(())
+    }
+
+    pub fn stream(mut self, out: &mut [u8]) {
+        self.state.stream(out);
+    }
+
+    #[cfg(feature = "std")]
+    pub fn stream_xor(self, m: &[u8]) -> Vec<u8> {
+        let mut out = m.to_vec();
+        self.stream_xor_in_place(&mut out);
+        out
+    }
+
+    pub fn stream_xor_in_place(mut self, mc: &mut [u8]) {
+        self.state.stream_xor(mc);
+    }
+}
+
+impl<const TAG_BYTES: usize> fmt::Debug for Aegis128X4<TAG_BYTES> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Aegis128X4").finish_non_exhaustive()
+    }
+}

@@ -1,11 +1,14 @@
 use super::{CHANNEL, Data, Execution, Fault, Member, Result, Value, arg, datagram};
 
 pub(super) const ABSTRACT: &str = "io/netty/channel/AbstractChannel";
+pub(super) const SERVER:&str="io/netty/channel/AbstractServerChannel";
 const METADATA: &str = "io/netty/channel/ChannelMetadata";
+const ACCESS:&str="io/netty/channel/Channel$Unsafe";
+const ABSTRACT_ACCESS:&str="io/netty/channel/AbstractChannel$AbstractUnsafe";
 const BUFFER: &str = "io/netty/channel/ChannelOutboundBuffer";
 
 pub(super) fn native(name: &str) -> bool {
-    matches!(name, ABSTRACT | METADATA | BUFFER)
+    matches!(name, ABSTRACT | SERVER | METADATA | BUFFER | ACCESS | ABSTRACT_ACCESS)
 }
 
 impl Execution<'_> {
@@ -31,21 +34,22 @@ impl Execution<'_> {
                 Null
             }
             (METADATA, "hasDisconnect" | "defaultMaxMessagesPerRead") => self.field(this, m.name),
-            (ABSTRACT, "<init>") => {
-                let parent = first()?;
+            (ABSTRACT | SERVER, "<init>") => {
+                let parent = args.first().copied().unwrap_or(Null);
                 self.put(this, "parent", parent)?;
                 self.create_transport_pipeline(this)?;
                 let buffer = self.allocate(BUFFER, Data::Values(Vec::new()))?;
                 self.put(this, "outboundBuffer", buffer)?;
+                self.put(buffer,"channel",this)?;
                 Null
             }
-            (ABSTRACT, "localAddress" | "remoteAddress") => self.virtual_call(
+            (ABSTRACT | SERVER, "localAddress" | "remoteAddress") => self.virtual_call(
                 this,
                 &format!("{}0", m.name),
                 "()Ljava/net/SocketAddress;",
                 &[],
             )?,
-            (ABSTRACT, "parent" | "isRegistered") => self.field(
+            (ABSTRACT | SERVER, "parent" | "isRegistered") => self.field(
                 this,
                 if m.name == "parent" {
                     "parent"
@@ -53,6 +57,37 @@ impl Execution<'_> {
                     "registered"
                 },
             ),
+            (ABSTRACT|SERVER,"unsafe")=>{
+                let current=self.field(this,"access");
+                if current!=Null{current}else{
+                    let access=match self.override_call(this,"newUnsafe","()Lio/netty/channel/AbstractChannel$AbstractUnsafe;",&[])?{
+                        Some(access)=>access,
+                        None=>{
+                            let access=self.new_object(ABSTRACT_ACCESS)?;
+                            self.put(access,"channel",this)?;
+                            access
+                        }
+                    };
+                    self.put(this,"access",access)?;
+                    access
+                }
+            }
+            (ABSTRACT_ACCESS,"<init>")=>{self.put(this,"channel",first()?)?;Null}
+            (ACCESS|ABSTRACT_ACCESS,"outboundBuffer")=>self.field(self.field(this,"channel"),"outboundBuffer"),
+            (BUFFER,"setUserDefinedWritability"|"getUserDefinedWritability")=>{
+                let index=first()?.int()?;
+                if !(1..=31).contains(&index){return Err(Fault::invalid("writability index out of range"));}
+                let flag=1i32<<index;
+                let previous=self.field(this,"unwritable").int().unwrap_or_default();
+                if m.name=="getUserDefinedWritability"{(previous&flag==0).into()}else{
+                    let updated=if arg(args,1)?.truth(){previous&!flag}else{previous|flag};
+                    self.put(this,"unwritable",Value::Int(updated))?;
+                    if (previous==0)!=(updated==0){
+                        self.transport_event(self.id(self.field(this,"channel"))?,"channelWritabilityChanged")?;
+                    }
+                    Null
+                }
+            }
             (BUFFER, "current") => self.vm.heap.values(this)?.first().copied().unwrap_or(Null),
             (BUFFER, "size") => Value::Int(self.vm.heap.values(this)?.len() as i32),
             (BUFFER, "isEmpty") => self.vm.heap.values(this)?.is_empty().into(),

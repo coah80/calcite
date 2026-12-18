@@ -35,7 +35,7 @@ pub(super) const GLOBAL:&str="io/netty/util/concurrent/GlobalEventExecutor";
 const EVENT_GROUP:&str="io/netty/util/concurrent/EventExecutorGroup";
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,super::local::CHANNEL|BOOTSTRAP|CLIENT|SERVER|SERVER_ACCEPTOR|LOCAL_SERVER|LOCAL|GROUP|DEFAULT|MULTI|NIO_GROUP|
+    matches!(class,"io/netty/util/AsciiString"|super::local::CHANNEL|BOOTSTRAP|CLIENT|SERVER|SERVER_ACCEPTOR|LOCAL_SERVER|LOCAL|GROUP|DEFAULT|MULTI|NIO_GROUP|
         LOCAL_HANDLER|IO_GROUP|WATER_MARK|NIO_HANDLER|FACTORY|REFLECT|OPTION|NIO_OPTION|OPTIONS|CONFIG|DEFAULT_CONFIG|UDP_CONFIG|EPOLL|
         KQUEUE|URING|IO_FACTORY|GLOBAL|CHANNEL_GROUP|CHANNELS|GROUP_FUTURE|EVENT_GROUP|tcp::NIO|tcp::SOCKET|tcp::CONFIG|tcp::INPUT_SHUTDOWN|"io/netty/channel/socket/DuplexChannel"|
         "io/netty/channel/ChannelFutureListener"|"io/netty/util/concurrent/GenericFutureListener")
@@ -201,6 +201,12 @@ impl Execution<'_>{
             self.complete_future(promise,Value::Null)?;
             return Ok(promise);
         }
+        if self.is_instance(socket,super::child::SERVER)?{
+            self.virtual_call(socket,"doBind","(Ljava/net/SocketAddress;)V",&[address])?;
+            self.transport_event(id,"channelActive")?;
+            self.complete_future(promise,Value::Null)?;
+            return Ok(promise);
+        }
         self.bind_datagram(id,address,promise)
     }
 
@@ -237,6 +243,7 @@ impl Execution<'_>{
         use Value::Null;
         let first=||arg(args,0);
         let result=match (m.class,m.name){
+            ("io/netty/util/AsciiString","cached"|"of")=>arg(args,0)?,
             (EPOLL|KQUEUE|URING,"isAvailable")=>false.into(),
             (EPOLL|KQUEUE|URING,"unavailabilityCause")=>self.exception_object(Fault::new("java/lang/UnsatisfiedLinkError","native event loop unavailable"))?,
             (NIO_HANDLER|LOCAL_HANDLER,"newFactory")=>self.named(IO_FACTORY,m.class)?,

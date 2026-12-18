@@ -79,6 +79,13 @@ impl Execution<'_>{
         self.put(object,"port",port)
     }
 
+    fn ip_bytes(&mut self,ip:IpAddr)->Result<Value>{
+        self.allocate("[B",Data::Bytes(match ip{
+            IpAddr::V4(ip)=>ip.octets().to_vec(),
+            IpAddr::V6(ip)=>ip.octets().to_vec(),
+        }))
+    }
+
     fn ip_address(&mut self,ip:IpAddr,hostname:Value)->Result<Value>{
         let name = self.text(hostname).unwrap_or_default();
         let address=self.allocate(if ip.is_ipv4(){"java/net/Inet4Address"}else{"java/net/Inet6Address"},Data::Text(format!("{name}/{ip}")))?;
@@ -91,6 +98,28 @@ impl Execution<'_>{
     pub(crate) fn address_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::Null;
         let invalid=||Fault::new("java/net/UnknownHostException","invalid address");
+        if m.class=="io/netty/util/NetUtil"{
+            let input=arg(args,0)?;
+            return Ok(Some(match m.name{
+                "createByteArrayFromIpAddressString"|"createInetAddressFromIpAddressString"=>{
+                    let text=self.text(input)?;
+                    let literal=text.strip_prefix('[').and_then(|v|v.strip_suffix(']')).unwrap_or(text);
+                    let Ok(ip)=literal.parse::<IpAddr>() else{return Ok(Some(Null))};
+                    if m.name.starts_with("createInet"){self.ip_address(ip,Null)?}else{self.ip_bytes(ip)?}
+                }
+                "toAddressString"=>self.field(input,"ip"),
+                "toSocketAddressString"=>{
+                    let address=self.field(input,"host");
+                    let port=self.field(input,"port").int()?;
+                    if address==Null{self.string(format!("{}:{port}",self.text(self.field(input,"hostname"))?))?}
+                    else{
+                        let ip=self.text(self.field(address,"ip"))?.parse().map_err(|_|invalid())?;
+                        self.string(SocketAddr::new(ip,port as u16).to_string())?
+                    }
+                }
+                _=>return Ok(None)
+            }));
+        }
         if m.class==SOCKET{
             return Ok(Some(match m.name{
                 "<init>"=>{
@@ -150,10 +179,7 @@ impl Execution<'_>{
                     "isLoopbackAddress"=>ip.is_loopback().into(),
                     "isAnyLocalAddress"=>ip.is_unspecified().into(),
                     "isMulticastAddress"=>ip.is_multicast().into(),
-                    _=>self.allocate("[B",Data::Bytes(match ip{
-                        IpAddr::V4(ip)=>ip.octets().to_vec(),
-                        IpAddr::V6(ip)=>ip.octets().to_vec(),
-                    }))?,
+                    _=>self.ip_bytes(ip)?,
                 }
             }
             _=>return Ok(None),

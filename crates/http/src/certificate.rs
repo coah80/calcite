@@ -25,12 +25,15 @@ impl rcgen::SigningKey for LocalKey {
     }
 }
 
-pub fn generate(host: &str) -> (rcgen::Certificate, PrivatePkcs8KeyDer<'static>) {
-    let key = SigningKey::try_generate().unwrap();
-    let private = key.to_pkcs8_der().unwrap();
+pub fn generate(host: &str) -> std::io::Result<(rcgen::Certificate, PrivatePkcs8KeyDer<'static>)> {
+    let key = SigningKey::try_generate().map_err(std::io::Error::other)?;
+    let private = key.to_pkcs8_der().map_err(std::io::Error::other)?;
     let point = key.verifying_key().to_sec1_point(false);
-    let mut params = CertificateParams::new(vec![host.to_owned()]).unwrap();
+    let mut params =
+        CertificateParams::new(vec![host.to_owned()]).map_err(std::io::Error::other)?;
     params.serial_number = Some(1u64.into());
-    let cert = params.self_signed(&LocalKey { key, point }).unwrap();
-    (cert, PrivatePkcs8KeyDer::from(private.as_bytes().to_vec()))
+    let cert = params
+        .self_signed(&LocalKey { key, point })
+        .map_err(std::io::Error::other)?;
+    Ok((cert, PrivatePkcs8KeyDer::from(private.as_bytes().to_vec())))
 }

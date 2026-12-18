@@ -15,6 +15,20 @@ impl Execution<'_> {
         use Value::{Long,Null};
         let first = || arg(args, 0);
         let result = match (m.class, m.name) {
+            ("java/nio/file/attribute/PosixFilePermissions","fromString")=>{
+                let mode=self.text(first()?)?.as_bytes().to_vec();
+                let bad=||Fault::new("java/lang/IllegalArgumentException","invalid POSIX permissions");
+                if mode.len()!=9{return Err(bad());}
+                let mut permissions=Vec::new();
+                for (i,c) in mode.into_iter().enumerate(){
+                    if c==b'-'{continue;}
+                    if c!=b"rwx"[i%3]{return Err(bad());}
+                    let who=["OWNER","GROUP","OTHERS"][i/3];
+                    let op=["READ","WRITE","EXECUTE"][i%3];
+                    permissions.push(self.named("java/nio/file/attribute/PosixFilePermission",&format!("{who}_{op}"))?);
+                }
+                self.set(permissions)?
+            }
             (FILES, "setLastModifiedTime") => {
                 let path = self.file_path(first()?)?;
                 let time = self.field(arg(args,1)?, "millis").long()?;

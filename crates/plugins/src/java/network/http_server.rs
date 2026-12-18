@@ -22,7 +22,7 @@ pub(in crate::java) fn native(class: &str) -> bool {
 
 #[derive(Default)]
 pub(super) struct Servers {
-    running: HashMap<usize, usize>,
+    pub(super) running: HashMap<usize, usize>,
     clients: Vec<Client>,
 }
 
@@ -185,7 +185,23 @@ impl Plugins {
                     }
                 }
             }
-            if client.exchange != Null && self.heap.field(client.exchange, "finished").truth() {
+            if client.exchange != Null && self.heap.field(client.exchange,"signal").truth(){
+                if self.heap.field(client.exchange,"done").truth(){
+                    client.reply=self.attempt_once(Some(server),client.owner,"signaling response",|exec|{
+                        let future=client.exchange;
+                        let error=exec.field(future,"error");
+                        let result=exec.field(future,"result");
+                        let (code,content)=if error!=Null{
+                            (403,String::new())
+                        }else{
+                            (exec.field(future,"status").int()? as u16,exec.text(result)?.to_owned())
+                        };
+                        let headers=exec.text(exec.field(future,"httpHeaders"))?;
+                        Ok(response(code,headers,content.as_bytes()))
+                    }).unwrap_or_else(||response(500,"",&[]));
+                    client.exchange=Null;
+                }
+            }else if client.exchange != Null && self.heap.field(client.exchange, "finished").truth() {
                 client.reply = self
                     .attempt_once(Some(server), client.owner, "HTTP response", |exec| {
                         exec.encode_response(client.exchange)
@@ -214,6 +230,11 @@ impl Execution<'_> {
     fn dispatch_http(&mut self, client: &Client, request: Request) -> Result<Value> {
         let server = client.server;
         let path = request.path.split('?').next().unwrap_or_default();
+        if self.vm.heap.class(server)?==super::signaling::SIGNALING {
+            let remote=self.socket_address(client.stream.peer_addr()?)?;
+            let host=request.headers.get("host").and_then(|s|s.to_str().ok()).unwrap_or_default();
+            return self.signal_request(server,remote,host,&request.method,&request.path,&request.body);
+        }
         let contexts = self.field(server, "contexts");
         let mut selected = None;
         for &context in self.vm.heap.values(contexts)?.iter() {

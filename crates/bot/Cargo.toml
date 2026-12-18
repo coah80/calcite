@@ -25,6 +25,7 @@ calcite-nbt.workspace = true
 calcite-items.workspace = true
 calcite-world.workspace = true
 calcite-http.workspace = true
+calcite-webrtc.workspace = true
 serde_json.workspace = true
 serde-saphyr.workspace = true
 

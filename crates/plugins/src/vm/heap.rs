@@ -21,6 +21,7 @@ pub(crate) struct Heap {
     types_by_name: HashMap<usize, HashMap<String, Value>>,
     pub entities: HashMap<u128, Value>,
     pub boxed:HashMap<(u8,i8),Value>,
+    pub cleanables:HashMap<usize,usize>,
     pub weak_numbers:HashMap<(usize,u8,u32),Value>,
     pub archive_systems:HashMap<(usize,std::path::PathBuf),Value>,
     pub constants: HashMap<(String, String), Value>,
@@ -229,6 +230,7 @@ impl Heap {
         let pressure=self.used>MAX_STORAGE/2 || self.objects.len()-self.free.len()>MAX_OBJECTS/2;
         let mut queued=Vec::new();
         let mut live = vec![false; self.objects.len()];
+        roots.extend(self.cleanables.keys().copied().map(Value::Ref));
         roots.extend(self.handles.iter().copied());
         roots.extend(self.interned.values().copied());
         roots.extend(self.boxed.values().copied());

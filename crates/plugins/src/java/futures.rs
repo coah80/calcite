@@ -277,6 +277,11 @@ impl Execution<'_> {
                 }
                 self.field(this,"result")
             }
+            "minimalCompletionStage"|"copy"=>{
+                let target=self.future()?;
+                self.chain_future(this,target,"forward",Null,Null)?;
+                target
+            }
             "toCompletableFuture" => this,
             "getNumberOfDependents" => Value::Int(self.vm.heap.values(this)?.len() as i32),
             "delayedExecutor" => {

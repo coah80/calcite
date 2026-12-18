@@ -11,7 +11,6 @@ rustls.workspace = true
 rustls-rustcrypto.workspace = true
 ureq.workspace = true
 
-[dev-dependencies]
 p256.workspace = true
 rcgen = { version = "0.14", default-features = false }
 

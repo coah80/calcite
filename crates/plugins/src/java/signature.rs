@@ -1,5 +1,7 @@
 mod ec;
 use super::arg;
+use bigdecimal::num_bigint::BigUint;
+use rsa::traits::PublicKeyParts;
 use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 use ec::{AGREEMENT, PARAMETERS};
 use p256::{
@@ -17,6 +19,8 @@ const GENERATOR: &str = "java/security/KeyPairGenerator";
 const FACTORY: &str = "java/security/KeyFactory";
 const PAIR: &str = "java/security/KeyPair";
 const PRIVATE: &str = "java/security/PrivateKey";
+const RSA_SPEC: &str = "java/security/spec/RSAPublicKeySpec";
+const RSA_KEY: &str = "java/security/interfaces/RSAKey";
 const RSA_PUBLIC: &str = "java/security/interfaces/RSAPublicKey";
 const PUBLIC: &str = "java/security/PublicKey";
 const EC_SPEC: &str = "java/security/spec/ECGenParameterSpec";
@@ -45,6 +49,8 @@ pub(super) fn native(class: &str) -> bool {
                 | PAIR
                 | PUBLIC
                 | RSA_PUBLIC
+                | RSA_SPEC
+                | RSA_KEY
                 | PRIVATE
                 | EC_SPEC
                 | PUBLIC_SPEC
@@ -58,11 +64,12 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
         (
             RSA_PUBLIC,
             PUBLIC
-                | "java/security/interfaces/RSAKey"
+                | RSA_KEY
                 | "java/security/Key"
                 | "java/io/Serializable"
         )
-    ) || ec::assignable(name, target)
+    ) || name == RSA_SPEC && target == "java/security/spec/KeySpec"
+        || ec::assignable(name, target)
         || matches!(
             (name, target),
             (
@@ -88,6 +95,10 @@ fn invalid_key<E>(_: E) -> Fault {
 }
 
 impl Execution<'_> {
+    fn key_number(&mut self, n: BigUint) -> Result<Value> {
+        self.allocate("java/math/BigInteger", Data::Text(n.to_string()))
+    }
+
     fn key_pair(&mut self, public: Value, private: Value) -> Result<Value> {
         let pair = self.new_object(PAIR)?;
         self.put(pair, "public", public)?;
@@ -160,6 +171,19 @@ impl Execution<'_> {
             }
             (PAIR, "getPublic") => Ok(self.field(this, "public")),
             (PAIR, "getPrivate") => Ok(self.field(this, "private")),
+            (RSA_SPEC, "<init>") => {
+                self.put(this, "modulus", first()?)?;
+                self.put(this, "exponent", arg(args, 1)?)?;
+                Ok(Null)
+            }
+            (RSA_SPEC, "getModulus") => Ok(self.field(this, "modulus")),
+            (RSA_SPEC, "getPublicExponent") => Ok(self.field(this, "exponent")),
+            (RSA_PUBLIC | RSA_KEY, "getModulus" | "getPublicExponent") => {
+                let key = rsa::PublicKey::from_public_key_der(self.key_bytes(this, RSA_PUBLIC)?)
+                    .map_err(|_| Fault::new("java/security/InvalidKeyException", "invalid RSA key"))?;
+                let bytes = if m.name == "getModulus" { key.n().to_be_bytes() } else { key.e().to_be_bytes() };
+                self.key_number(BigUint::from_bytes_be(&bytes))
+            }
             (PUBLIC_SPEC | PRIVATE_SPEC, "<init>") => {
                 let bytes = self.bytes(first()?)?.to_owned();
                 self.vm.heap.reserve(bytes.len())?;
@@ -177,18 +201,28 @@ impl Execution<'_> {
                 } else {
                     PUBLIC_SPEC
                 };
-                let bytes = self.key_bytes(first()?, spec)?;
-                if self
-                    .text(self.field(this, "algorithm"))?
-                    .eq_ignore_ascii_case("RSA")
-                {
-                    if class != PUBLIC || rsa::PublicKey::from_public_key_der(bytes).is_err() {
-                        return Err(invalid_key(()));
+                if self.text(self.field(this, "algorithm"))?.eq_ignore_ascii_case("RSA") {
+                    let bad = || Fault::new("java/security/spec/InvalidKeySpecException", "invalid RSA public key");
+                    let input = first()?;
+                    if class != PUBLIC {
+                        return Err(bad());
                     }
-                    return self
-                        .allocate(RSA_PUBLIC, Data::Bytes(bytes.to_owned()))
-                        .map(Some);
+                    let key = if self.vm.heap.class(input)? == RSA_SPEC {
+                        let number = |field| {
+                            let digits = self.text(self.field(input, field))?;
+                            if digits.len() > 2500 {
+                                return Err(bad());
+                            }
+                            rsa::BoxedUint::from_str_radix_vartime(digits, 10).map_err(|_| bad())
+                        };
+                        rsa::PublicKey::new(number("modulus")?, number("exponent")?).map_err(|_| bad())?
+                    } else {
+                        rsa::PublicKey::from_public_key_der(self.key_bytes(input, spec)?).map_err(|_| bad())?
+                    };
+                    let der = key.to_public_key_der().map_err(|_| bad())?;
+                    return self.allocate(RSA_PUBLIC, Data::Bytes(der.as_bytes().to_vec())).map(Some);
                 }
+                let bytes = self.key_bytes(first()?, spec)?;
                 let valid = if class == PRIVATE {
                     SigningKey::from_pkcs8_der(bytes).is_ok()
                         || p384::ecdsa::SigningKey::from_pkcs8_der(bytes).is_ok()

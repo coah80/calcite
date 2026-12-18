@@ -51,7 +51,7 @@ pub(super) fn native(name:&str)->bool{
 }
 
 pub(super) fn assignable(class:&str,target:&str)->bool{
-    if login::assignable(class,target)||class==child::ABSTRACT&&target==CHANNEL||datagram::assignable(class,target)||bootstrap::assignable(class,target)||codecs::assignable(class,target){return true;}
+    if login::assignable(class,target)||class==child::SERVER&&matches!(target,child::ABSTRACT|CHANNEL|"io/netty/channel/ServerChannel")||class==child::ABSTRACT&&target==CHANNEL||datagram::assignable(class,target)||bootstrap::assignable(class,target)||codecs::assignable(class,target){return true;}
     match target{
         EXECUTOR|"java/util/concurrent/Executor"|"java/util/concurrent/ExecutorService"|"java/util/concurrent/ScheduledExecutorService" if class==EVENT_LOOP=>true,
         DUPLEX|IN_ADAPTER|ADAPTER|HANDLER|INBOUND|OUTBOUND if class==flow::FLUSH=>true,
@@ -347,6 +347,19 @@ impl Execution<'_>{
     }
 
     fn handler_event(&mut self,entry:&Handler,event:&str)->Result<()>{
+        if matches!(event,"channelRegistered"|"handlerAdded")&&self.is_instance(entry.object,INITIALIZER)?{
+            let socket=self.field(entry.context,"channel");
+            if self.field(socket,"registered").truth(){
+                let id=self.id(entry.context)?;
+                if let Some(channel)=self.vm.bindings.channels.active.get_mut(&id)
+                    &&let Some(index)=channel.entries.iter().position(|e|e.context==entry.context){
+                    channel.entries.remove(index);
+                    self.as_plugin(entry.owner.unwrap_or(self.principal),|exec|exec.virtual_call(entry.object,"initChannel","(Lio/netty/channel/Channel;)V",&[socket]))?;
+                    self.handler_event(entry,"handlerRemoved")?;
+                }
+                return Ok(());
+            }
+        }
         self.finish_flush_batch(entry,event)?;
         if matches!(event,"channelActive"|"handlerAdded"){self.reset_read_timer(entry)?;}
         if matches!(event,"channelInactive"|"handlerRemoved")&&self.field(entry.object,"releaseMessages").truth(){
@@ -458,7 +471,7 @@ impl Execution<'_>{
             bootstrap::GLOBAL=>Member::new(EXECUTOR,m.name,m.descriptor),
             SIMPLE if !matches!(m.name,"<init>"|"acceptInboundMessage"|"channelRead")=>Member::new(IN_ADAPTER,m.name,m.descriptor),
             datagram::DEFAULT_PIPELINE=>Member::new(PIPELINE,m.name,m.descriptor),
-            child::ABSTRACT|tcp::NIO|tcp::SOCKET|"io/netty/channel/socket/DuplexChannel"|datagram::DATAGRAM|datagram::NIO|bootstrap::LOCAL_SERVER|local::CHANNEL=>Member::new(CHANNEL,m.name,m.descriptor),
+            child::ABSTRACT|child::SERVER|tcp::NIO|tcp::SOCKET|"io/netty/channel/socket/DuplexChannel"|datagram::DATAGRAM|datagram::NIO|bootstrap::LOCAL_SERVER|local::CHANNEL=>Member::new(CHANNEL,m.name,m.descriptor),
             _=>m
         };
         if login::native(m.class){return self.login_packet_api(m,this,args);}
@@ -562,6 +575,13 @@ impl Execution<'_>{
                 }
                 future
             }
+            (EVENT_LOOP|EXECUTOR,"newPromise"|"newSucceededFuture"|"newFailedFuture")=>{
+                let promise=self.new_object(future::GENERIC_PROMISE)?;
+                self.put(promise,"executor",this)?;
+                if m.name=="newSucceededFuture"{self.put(promise,"result",first()?)?;}
+                if m.name.ends_with("Future"){self.complete_future(promise,if m.name=="newFailedFuture"{first()?}else{Null})?;}
+                promise
+            }
             (CHANNEL|CONTEXT|PIPELINE,"newSucceededFuture"|"newFailedFuture"|"newPromise"|"voidPromise")=>{
                 let promise=self.allocate(PROMISE,Data::Id(self.id(this)?))?;
                 let socket=self.vm.bindings.channels.channel(self.id(this)?)?.socket;
@@ -660,6 +680,7 @@ impl Execution<'_>{
                 self.vm.bindings.channels.active.get(&id).is_some_and(|c|{
                     if let Some(t)=&c.transport{
                         if self.field(c.socket,"closing").truth(){return false;}
+                        if m.name=="isWritable"&&self.field(self.field(c.socket,"outboundBuffer"),"unwritable").int().unwrap_or_default()!=0{return false;}
                         if let Some(tcp)=&t.stream{return tcp.state(m.name);}
                         match m.name{
                             "isInputShutdown"|"isOutputShutdown"|"isShutdown"=>false,

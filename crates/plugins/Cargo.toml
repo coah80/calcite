@@ -22,6 +22,7 @@ bigdecimal.workspace = true
 image.workspace = true
 i_overlay.workspace = true
 calcite-http.workspace = true
+calcite-webrtc.workspace = true
 ureq.workspace = true
 rustls.workspace = true
 rustls-platform-verifier = "0.7"
@@ -62,9 +63,6 @@ jiff.workspace = true
 calcite-java-core.workspace = true
 calcite-java.workspace = true
 calcite-brigadier.workspace = true
-
-[dev-dependencies]
-rcgen = { version = "0.14", default-features = false }
 
 [lints]
 workspace = true

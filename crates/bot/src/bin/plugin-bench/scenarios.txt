@@ -2477,6 +2477,88 @@ reject Sam .BedrockUser joined
 raknet 2259 1
 quit Sam
 
+[bedrock-nethernet geyser floodgate viaversion viabackwards]
+nethernet-config Geyser-Spigot nethernet
+game-resource Geyser-Spigot/locales/en_us.json assets/minecraft/lang/en_us.json
+setting floodgate.jar floodgate/config.yml player-link.enabled: false
+configure Geyser-Spigot notify-on-new-bedrock-update: false
+configure Geyser-Spigot advanced:
+configure Geyser-Spigot   bedrock:
+configure Geyser-Spigot     validate-bedrock-login: false
+reject console Built-in signaling could not start
+reject console NetherNet will not start!
+reject console UnsatisfiedLinkError
+reject console AccessDeniedException
+await console Finished mapping loading
+join Sam
+nethernet-join 2259 BedrockUser 19132
+expect Sam .BedrockUser joined the game
+BedrockUser hello from NetherNet
+expect Sam hello from NetherNet
+Sam hello from Java
+expect BedrockUser hello from Java
+quit BedrockUser
+await Sam .BedrockUser left the game
+quit Sam
+restart
+reject console Built-in signaling could not start
+reject console NetherNet will not start!
+reject console UnsatisfiedLinkError
+reject console AccessDeniedException
+await console Finished mapping loading
+join Sam
+nethernet-join 2259 BedrockUser 19132
+expect Sam .BedrockUser joined the game
+BedrockUser hello from NetherNet
+expect Sam hello from NetherNet
+Sam hello from Java
+expect BedrockUser hello from Java
+quit BedrockUser
+await Sam .BedrockUser left the game
+quit Sam
+
+[bedrock-both geyser floodgate viaversion viabackwards]
+nethernet-config Geyser-Spigot both
+game-resource Geyser-Spigot/locales/en_us.json assets/minecraft/lang/en_us.json
+setting floodgate.jar floodgate/config.yml player-link.enabled: false
+configure Geyser-Spigot notify-on-new-bedrock-update: false
+configure Geyser-Spigot advanced:
+configure Geyser-Spigot   bedrock:
+configure Geyser-Spigot     validate-bedrock-login: false
+reject console Built-in signaling could not start
+reject console NetherNet will not start!
+reject console UnsatisfiedLinkError
+reject console AccessDeniedException
+await console Finished mapping loading
+join Sam
+nethernet-join 2259 BedrockUser 19133
+expect Sam .BedrockUser joined the game
+raknet 2259 2
+BedrockUser hello from NetherNet
+expect Sam hello from NetherNet
+Sam hello from Java
+expect BedrockUser hello from Java
+quit BedrockUser
+await Sam .BedrockUser left the game
+quit Sam
+restart
+reject console Built-in signaling could not start
+reject console NetherNet will not start!
+reject console UnsatisfiedLinkError
+reject console AccessDeniedException
+await console Finished mapping loading
+join Sam
+nethernet-join 2259 BedrockUser 19133
+expect Sam .BedrockUser joined the game
+raknet 2259 2
+BedrockUser hello from NetherNet
+expect Sam hello from NetherNet
+Sam hello from Java
+expect BedrockUser hello from Java
+quit BedrockUser
+await Sam .BedrockUser left the game
+quit Sam
+
 [bedrock-direct geyser floodgate viaversion viabackwards]
 raknet-config Geyser-Spigot
 game-resource Geyser-Spigot/locales/en_us.json assets/minecraft/lang/en_us.json
@@ -2740,7 +2822,6 @@ expect console Started Geyser on
 expect-error [geyser] XBOX AUTHENTICATION IS DISABLED ON THIS GEYSER INSTANCE!
 expect-error [geyser] While this allows using Bedrock edition proxies, it also opens up the ability for hackers to connect with any username they choose.
 expect-error [geyser] To change this, set "disable-xbox-auth" to "false" in Geyser's config file.
-expect-error [geyser] NetherNet will not start! Could not load its WebRTC native library on linux (x86_64): Cannot identify the JVM's libc; set -Dlibdatachannel.libc=glibc or -Dlibdatachannel.libc=musl. This usually means a system library it depends on is not installed, or that it is not built for this platform.
 expect-error [geyser] Failed to load locale asset cache: geyser may not contact https://launchermeta.mojang.com:443 under plugins/network.yml
 expect console Loaded Floodgate key!
 raknet 2259 0
@@ -2773,7 +2854,6 @@ expect console Started Geyser on
 expect-error [geyser] XBOX AUTHENTICATION IS DISABLED ON THIS GEYSER INSTANCE!
 expect-error [geyser] While this allows using Bedrock edition proxies, it also opens up the ability for hackers to connect with any username they choose.
 expect-error [geyser] To change this, set "disable-xbox-auth" to "false" in Geyser's config file.
-expect-error [geyser] NetherNet will not start! Could not load its WebRTC native library on linux (x86_64): Cannot identify the JVM's libc; set -Dlibdatachannel.libc=glibc or -Dlibdatachannel.libc=musl. This usually means a system library it depends on is not installed, or that it is not built for this platform.
 expect-error [geyser] Failed to load locale asset cache: geyser may not contact https://launchermeta.mojang.com:443 under plugins/network.yml
 raknet 2259 0
 join Sam

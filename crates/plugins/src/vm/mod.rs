@@ -346,6 +346,8 @@ impl<'a> Execution<'a> {
         let receiver_type=ty;
         let ty=receiver_type.as_deref().unwrap_or(member.class);
         let this=receiver.unwrap_or_default();
+        if matches!(member.class,crate::java::signaling::HEADERS|crate::java::signaling::DEFAULT_HEADERS)
+            && let Some(value)=self.signaling_method(member,this,args)?{return Ok(value);}
         if member.class.ends_with("/jarrelocator/JarRelocator") && member.name=="run" && member.descriptor=="()V"
             && self.relocate_jar(member.class,this)? { return Ok(Value::Null); }
         if member.class.ends_with("/snakeyaml/Yaml")
@@ -362,6 +364,10 @@ impl<'a> Execution<'a> {
             if receiver.is_none() {
                 self.initialize(&class)?;
             }
+            if class.name.starts_with("org/cloudburstmc/netty/")
+                && let Some(value)=self.in_loader(class.owner,|exec|exec.signaling_method(member,this,args))?{return Ok(value);}
+            if class.name.starts_with("tel/schich/libdatachannel/")
+                && let Some(value)=self.in_loader(class.owner,|exec|exec.rtc_method(member,this,args))?{return Ok(value);}
             if class.name.starts_with("org/cloudburstmc/nbt/")&&let Some(value)=self.in_loader(class.owner,|exec|{
                 exec.cloudburst_nbt(&class.name,member,this,args)
             })?{return Ok(value);}

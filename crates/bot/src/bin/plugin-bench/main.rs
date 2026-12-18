@@ -1,3 +1,4 @@
+mod nethernet;
 mod bedrock;
 mod corpus;
 mod fixtures;
@@ -24,7 +25,7 @@ use server::Server;
 struct Bench {
     server: Server,
     status: String,
-    raknet_port: Option<u16>,
+    bedrock_port: Option<u16>,
     client: Option<bedrock::Client>,
     players: BTreeMap<String, Player>,
     snapshots: BTreeMap<String,Vec<u8>>,
@@ -157,18 +158,19 @@ impl Bench {
         self.status.clear();
         for player in self.players.values_mut() { player.clear(); }
         match actor {
-            "bedrock-join"|"bedrock-reject"=>{
+            "nethernet-join"|"bedrock-join"|"bedrock-reject"=>{
                 if self.client.is_some(){return Err("Bedrock client already connected".into());}
-                let port=self.raknet_port.ok_or("missing RakNet configuration")?;
+                let port=self.bedrock_port.ok_or("missing Bedrock configuration")?;
                 let (protocol,input)=bedrock::Protocol::selection(input).map_err(|e|e.to_string())?;
                 let (name,mode)=input.split_once(' ').unwrap_or((input,""));
-                let rejection=match (actor,mode){
-                    ("bedrock-join","")=>None,
-                    ("bedrock-reject","authority"|"tamper")=>Some(mode),
+                let (rejection,webrtc)=match (actor,mode){
+                    ("bedrock-join","")=>(None,None),
+                    ("nethernet-join",port)=>(None,Some(port.parse::<u16>().map_err(|_|"missing expected WebRTC UDP port")?)),
+                    ("bedrock-reject","authority"|"tamper")=>(Some(mode),None),
                     _=>return Err("invalid Bedrock login mode".into())
                 };
                 let mut client=self.server.connect_while(
-                    |_|bedrock::Client::connect(port,protocol,name,rejection).map_err(|e|e.to_string()),
+                    |_|bedrock::Client::connect(port,protocol,name,rejection,webrtc).map_err(|e|e.to_string()),
                     ||self.players.values_mut().try_for_each(|player|player.poll(Duration::from_millis(1)))
                 )?;
                 if let Some(mode)=rejection{
@@ -198,7 +200,7 @@ impl Bench {
             }
             name if let Some(client)=&mut self.client && client.name==name=>client.send(input).map_err(|e|e.to_string())?,
             "raknet"=>{
-                let port=self.raknet_port.ok_or("missing RakNet configuration")?;
+                let port=self.bedrock_port.ok_or("missing Bedrock configuration")?;
                 let (protocol,players)=input.split_once(' ').ok_or("expected protocol and player count")?;
                 let protocol=protocol.parse().map_err(|_|"invalid Bedrock protocol")?;
                 let players=players.parse().map_err(|_|"invalid player count")?;
@@ -244,22 +246,30 @@ impl Bench {
 fn play(plugins: &[PathBuf], extras:&[(PathBuf,&str)], steps: &[&str]) -> Result<(), String> {
     let prelude=steps.iter().take_while(|step|setup::is_setup(step)).count();
     let (setup,steps)=steps.split_at(prelude);
-    let mut raknet_port=None;
+    static PORTS:std::sync::Mutex<()>=std::sync::Mutex::new(());
+    let _ports=setup.iter().any(|s|s.starts_with("nethernet-config ")).then(||PORTS.lock().unwrap_or_else(|e|e.into_inner()));
+    let mut bedrock_port=None;
     let mut prelude=Vec::new();
     for step in setup{
-        if let Some(folder)=step.strip_prefix("raknet-config "){
+        if let Some(input)=step.strip_prefix("nethernet-config "){
+            let (folder,mode)=input.split_once(' ').ok_or("missing NetherNet transport")?;
+            let webrtc=match mode{"both"=>19133,"nethernet"=>0,_=>return Err("unknown transport".into())};
+            bedrock_port=Some(19132);
+            let config=raknet::config(mode,19132,webrtc,19132);
+            prelude.push(format!("configure {folder} {config}"));
+        }else if let Some(folder)=step.strip_prefix("raknet-config "){
             let (port,config)=raknet::configuration().map_err(|e|e.to_string())?;
-            raknet_port=Some(port);
+            bedrock_port=Some(port);
             prelude.push(format!("configure {folder} {config}"));
         }else{prelude.push(step.to_string());}
     }
     let setup=prelude.iter().map(String::as_str).collect::<Vec<_>>();
     let server=Server::start(plugins,extras,&setup)?;
-    exercise(server,raknet_port,steps)
+    exercise(server,bedrock_port,steps)
 }
 
-fn exercise(server: Server, raknet_port: Option<u16>, steps: &[&str]) -> Result<(), String> {
-    let mut bench=Bench{server,raknet_port,client:None,players:BTreeMap::new(),snapshots:BTreeMap::new(),voice_servers:Default::default(),http_servers:Default::default(),status:String::new()};
+fn exercise(server: Server, bedrock_port: Option<u16>, steps: &[&str]) -> Result<(), String> {
+    let mut bench=Bench{server,bedrock_port,client:None,players:BTreeMap::new(),snapshots:BTreeMap::new(),voice_servers:Default::default(),http_servers:Default::default(),status:String::new()};
     let result = steps.iter().filter(|s| !s.starts_with("chunks ")).try_for_each(|step| bench.step(step));
     let disconnected=bench.disconnect_players();
     let drained=bench.drive(Duration::from_millis(300),None);

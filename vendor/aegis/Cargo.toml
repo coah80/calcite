@@ -1,0 +1,18 @@
+[package]
+name = "aegis"
+version = "0.9.22"
+edition = "2018"
+license = "MIT"
+repository = "https://github.com/jedisct1/rust-aegis"
+publish = false
+
+[dependencies]
+softaes = "0.1"
+
+[features]
+default = ["std"]
+std = []
+pure-rust = []
+
+[lints.rust]
+unsafe_code = "forbid"

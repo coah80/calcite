@@ -8,6 +8,8 @@ mod address;
 pub(super) mod channels;
 pub(super) mod http_server;
 pub(super) mod tls;
+mod webrtc;
+pub(crate) mod signaling;
 
 use std::path::Path;
 use std::sync::mpsc::{self,Receiver,TryRecvError};
@@ -40,6 +42,7 @@ pub(crate) struct Network {
     policy:Policy,
     channels:channels::Channels,
     http:http_server::Servers,
+    rtc:webrtc::Runtime,
     clients:std::collections::HashMap<usize, socket::Client>,
     pending:Vec<Pending>,
     datagrams:std::collections::HashMap<usize, datagram::Bound>,
@@ -51,12 +54,13 @@ impl Network{
             log(Log::Error,&format!("Plugin network disabled: {e}"));
             Policy::default()
         });
-        Self{policy,channels:Default::default(),http:Default::default(),clients:Default::default(),pending:Vec::new(),datagrams:Default::default()}
+        Self{policy,rtc:Default::default(),channels:Default::default(),http:Default::default(),clients:Default::default(),pending:Vec::new(),datagrams:Default::default()}
     }
 
     pub(crate) fn roots(&self,roots:&mut Vec<Value>){
         self.channels.roots(roots);
         self.http.roots(roots);
+        self.rtc.roots(roots);
         roots.extend(self.clients.keys().copied().map(Value::Ref));
         roots.extend(self.datagrams.keys().copied().map(Value::Ref));
         for task in &self.pending {roots.extend([task.future,task.request,task.handler]);}
@@ -66,6 +70,7 @@ impl Network{
         self.pending.retain(|task|task.owner!=owner);
         self.channels.remove(owner);
         self.http.remove(owner);
+        self.rtc.remove(owner);
         self.clients.retain(|_,client|client.owner!=owner);
         self.datagrams.retain(|_,bound|bound.owner!=owner);
     }
@@ -74,6 +79,7 @@ impl Network{
 impl Plugins{
     pub(crate) fn finish_requests(&mut self,server:&mut dyn Server){
         self.poll_http_servers(server);
+        self.poll_webrtc(server);
         let mut complete=Vec::new();
         let mut index=0;
         while let Some(task)=self.network.pending.get(index){

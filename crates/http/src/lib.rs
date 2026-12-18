@@ -63,5 +63,4 @@ impl Resolver for JavaAddressChoice {
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-mod test_certificate;
+pub mod certificate;

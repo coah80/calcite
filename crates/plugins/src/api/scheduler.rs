@@ -69,7 +69,15 @@ impl Plugins {
         }
     }
 
+    fn clean_references(&mut self,server:&mut dyn Server){
+        let cleanup=self.heap.cleanables.iter().filter_map(|(&value,&owner)|(self.heap.field(Value::Ref(value),"weakReferent")==Value::Null).then_some((Value::Ref(value),owner))).take(512).collect::<Vec<_>>();
+        for (value,owner) in cleanup{
+            self.attempt_once(Some(server),owner,"reference cleanup",|exec|exec.virtual_call(value,"clean","()V",&[]));
+        }
+    }
+
     pub(crate) fn run_immediate(&mut self, server: &mut dyn Server) {
+        self.clean_references(server);
         self.poll_datagrams(server);
         self.run_ready_tasks(server);
     }
@@ -88,6 +96,7 @@ impl Plugins {
 
     pub fn tick(&mut self, server: &mut dyn Server) {
         self.bindings.rates.tick(std::time::Instant::now());
+        self.clean_references(server);
         self.poll_datagrams(server);
         self.finish_requests(server);
         self.finish_chunks(server);

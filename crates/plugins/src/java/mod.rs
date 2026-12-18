@@ -23,7 +23,7 @@ pub(crate) mod object_stream;
 mod base64;
 mod uri;
 mod network;
-pub(crate) use network::{Network, datagram};
+pub(crate) use network::{Network, datagram, signaling};
 mod concurrent;
 pub(crate) use concurrent::ENTITY_COUNTER;
 mod scoped;
@@ -102,7 +102,7 @@ pub(crate) fn native_class(class: &str) -> bool {
         | datagram::SOCKET | datagram::PACKET | network::socket::SOCKET | network::socket::FACTORY | network::socket::CONTEXT
         | network::cookies::MANAGER | network::cookies::STORE | network::cookies::POLICY | "java/net/CookieHandler"
         | "java/time/Instant" | "java/time/Clock" | "java/time/InstantSource" | "java/time/Duration" | "java/net/URI" | "java/net/URL" | "java/net/http/HttpClient"
-        | lang3::STRING_UTILS | lang3::OBJECT_UTILS | strings::WORDS_LANG | strings::WORDS_TEXT | strings::WORDS_LEGACY | "com/mojang/logging/LogUtils" | "io/netty/util/internal/logging/InternalLoggerFactory" | "io/netty/util/internal/logging/InternalLogger" | "org/slf4j/LoggerFactory" | "org/slf4j/Logger" | "org/apache/logging/log4j/LogManager"
+        | lang3::STRING_UTILS | lang3::OBJECT_UTILS | strings::WORDS_LANG | strings::WORDS_TEXT | strings::WORDS_LEGACY | "com/mojang/logging/LogUtils" | signaling::DEFAULT_HEADERS | signaling::HEADERS | "io/netty/util/NetUtil" | "io/netty/util/internal/logging/InternalLoggerFactory" | "io/netty/util/internal/logging/InternalLogger" | "org/slf4j/LoggerFactory" | "org/slf4j/Logger" | "org/apache/logging/log4j/LogManager"
         | "com/google/gson/JsonDeserializer" | "com/google/gson/JsonDeserializationContext"
         | "com/google/gson/JsonSerializer" | "com/google/gson/JsonSerializationContext"
         | "com/google/gson/stream/JsonReader" | "com/google/gson/stream/JsonWriter" | gson::TYPES| "com/google/gson/Gson" | "com/google/gson/GsonBuilder" | "com/google/gson/JsonParser"
@@ -114,6 +114,7 @@ pub(crate) fn native_class(class: &str) -> bool {
 pub(crate) fn assignable(name: &str, target: &str) -> bool {
     if let Some(base)=data::simple_base(name){return base==target||collections::assignable(base,target)||matches!(target,"org/json/simple/JSONAware"|"org/json/simple/JSONStreamAware");}
     if matches!((name,target),("java/lang/RuntimePermission","java/security/BasicPermission"|"java/security/Permission")|("java/security/BasicPermission","java/security/Permission")){return true;}
+    if name==signaling::DEFAULT_HEADERS && target==signaling::HEADERS{return true;}
     if name==beans::PROPERTY && target==beans::FEATURE{return true;}
     if matches!((name,target),("java/net/Inet4Address"|"java/net/Inet6Address","java/net/InetAddress")|
         ("java/net/InetSocketAddress","java/net/SocketAddress")){return true;}
@@ -398,11 +399,7 @@ impl Execution<'_> {
             ("java/net/Proxy$Type",name)=>self.named(field.class,name)?,
             (time::FORMAT,"RFC_1123_DATE_TIME"|"BASIC_ISO_DATE"|"ISO_LOCAL_DATE"|"ISO_DATE"|"ISO_OFFSET_DATE"|"ISO_LOCAL_TIME"|"ISO_OFFSET_TIME"|"ISO_TIME"|"ISO_LOCAL_DATE_TIME"|"ISO_OFFSET_DATE_TIME"|"ISO_DATE_TIME"|"ISO_ZONED_DATE_TIME"|"ISO_ORDINAL_DATE"|"ISO_WEEK_DATE"|"ISO_INSTANT")=>self.named(field.class,field.name)?,
             ("java/time/Duration","ZERO")=>self.duration(0)?,
-            ("java/time/Instant","EPOCH")=>{
-                let epoch=self.named(field.class,"1970-01-01T00:00:00Z")?;
-                self.put(epoch,"millis",Value::Long(0))?;
-                epoch
-            }
+            ("java/time/Instant","EPOCH"|"MIN"|"MAX")=>self.instant_constant(field.name)?,
             ("java/time/ZoneOffset","UTC")=>{
                 let utc=self.named(field.class,"UTC")?;
                 self.put(utc,"seconds",Value::Int(0))?;
@@ -663,6 +660,27 @@ impl Execution<'_> {
                 if let Some(&factory)=args.first(){self.object(factory)?;self.put(cleaner,"threadFactory",factory)?;}
                 cleaner
             }
+            ("java/lang/ref/Cleaner","register")=>{
+                let referent=first()?;
+                let action=arg(args,1)?;
+                self.object(referent)?;
+                self.object(action)?;
+                let cleanable=self.new_object("java/lang/ref/Cleaner$Cleanable")?;
+                self.put(cleanable,"weakValues",true.into())?;
+                self.put(cleanable,"weakReferent",referent)?;
+                self.put(cleanable,"action",action)?;
+                self.vm.heap.cleanables.insert(cleanable.index()?,self.principal);
+                cleanable
+            }
+            ("java/lang/ref/Cleaner$Cleanable","clean")=>{
+                if self.vm.heap.cleanables.remove(&this.index()?).is_some(){
+                    let action=self.field(this,"action");
+                    self.put(this,"action",Null)?;
+                    self.put(this,"weakReferent",Null)?;
+                    self.virtual_call(action,"run","()V",&[])?;
+                }
+                Null
+            }
             ("java/lang/ref/ReferenceQueue","<init>")=>{self.object_mut(this)?.data=Data::Values(Vec::new());Null}
             ("java/lang/ref/ReferenceQueue","poll")=>{
                 let values=self.vm.heap.values_mut(this)?;
@@ -755,7 +773,7 @@ impl Execution<'_> {
             (class,_) if signature::native(class)=>return self.signature(m,this,args),
             (class,_) if network::tls::native(class)=>return self.tls_configuration(m,this,args),
             ("java/net/SocketAddress","<init>") if args.is_empty()=>Null,
-            ("java/net/InetSocketAddress"|"java/net/InetAddress"|"java/net/Inet4Address"|"java/net/Inet6Address",_)=>return self.address_api(m,this,args),
+            ("io/netty/util/NetUtil"|"java/net/InetSocketAddress"|"java/net/InetAddress"|"java/net/Inet4Address"|"java/net/Inet6Address",_)=>return self.address_api(m,this,args),
             (uri::URL,"openConnection") | ("java/net/URLConnection"|"java/net/HttpURLConnection"|"javax/net/ssl/HttpsURLConnection"|"java/net/JarURLConnection",_) => return self.url_connection(m,this,args),
             (uri::URL,"openStream") if self.field(this,"resource")==Null&&!self.text(this)?.starts_with("file:")&&!self.text(this)?.starts_with("jar:") => return self.url_connection(m,this,args),
             (ty,_) if ty.starts_with("java/net/http/")=>return self.http_client(m,this,args),

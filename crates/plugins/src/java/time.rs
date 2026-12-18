@@ -19,6 +19,8 @@ pub(super) fn sql_date(class:&str)->bool{
 mod clock;
 const FORMAT_BUILDER:&str="java/time/format/DateTimeFormatterBuilder";
 const INSTANT: &str = "java/time/Instant";
+const MIN_INSTANT: i128 = -31557014167219200 * 1_000_000_000;
+const MAX_INSTANT: i128 = 31556889864403199 * 1_000_000_000 + 999_999_999;
 const OFFSET_DATE:&str="java/time/OffsetDateTime";
 const TIME:&str="java/time/LocalTime";
 const DAY_NANOS:i64=86_400_000_000_000;
@@ -224,7 +226,33 @@ impl Execution<'_> {
         self.local_date_time(LOCAL,self.zoned(date,Value::Null)?.date(),clock)
     }
 
+    pub(super) fn instant_constant(&mut self,name:&str)->Result<Value>{
+        let (text,nanos)=match name{
+            "MIN"=>("-1000000000-01-01T00:00:00Z",MIN_INSTANT),
+            "MAX"=>("+1000000000-12-31T23:59:59.999999999Z",MAX_INSTANT),
+            _=>("1970-01-01T00:00:00Z",0),
+        };
+        let value=self.named(INSTANT,text)?;
+        self.instant_nanos(value,nanos)
+    }
+
+    fn instant_nanos(&mut self,value:Value,nanos:i128)->Result<Value>{
+        if !(MIN_INSTANT..=MAX_INSTANT).contains(&nanos){return Err(invalid("instant out of range"));}
+        let value=if value==Value::Null{self.new_object(INSTANT)?}else{value};
+        if let Ok(millis)=i64::try_from(nanos.div_euclid(1_000_000)){
+            self.put(value,"millis",Value::Long(millis))?;
+            self.put(value,"submillis",Value::Int(nanos.rem_euclid(1_000_000) as i32))?;
+        }else{
+            self.put(value,"wideSeconds",Value::Long(nanos.div_euclid(1_000_000_000) as i64))?;
+            self.put(value,"nano",Value::Int(nanos.rem_euclid(1_000_000_000) as i32))?;
+        }
+        Ok(value)
+    }
+
     fn epoch_nanos(&self,date:Value)->Result<i128>{
+        if let Value::Long(seconds)=self.field(date,"wideSeconds"){
+            return Ok(i128::from(seconds)*1_000_000_000+i128::from(self.field(date,"nano").int()?));
+        }
         let millis=self.field(date,"millis").long()?;
         Ok(i128::from(millis)*1_000_000+i128::from(self.field(date,"submillis").int().unwrap_or_default()))
     }
@@ -458,6 +486,7 @@ impl Execution<'_> {
                         self.epoch_nanos(this)?+i128::from(amount)*scale
                     }
                 };
+                if m.class==INSTANT{return self.instant_nanos(Null,nanos).map(Some);}
                 let millis=nanos.div_euclid(1_000_000).try_into().map_err(|_|invalid("temporal overflow"))?;
                 let time=self.date_value(m.class,millis)?;
                 self.put(time,"zone",self.field(this,"zone"))?;
@@ -671,7 +700,7 @@ impl Execution<'_> {
                 self.put(this,"submillis",Value::Int(nanos%1_000_000))?;
                 Null
             }
-            (SQL_TIMESTAMP,"getNanos")|(INSTANT,"getNano")=>Value::Int(self.field(this,"millis").long()?.rem_euclid(1000) as i32*1_000_000+self.field(this,"submillis").int().unwrap_or_default()),
+            (SQL_TIMESTAMP,"getNanos")|(INSTANT,"getNano")=>Value::Int(self.epoch_nanos(this)?.rem_euclid(1_000_000_000) as i32),
             (SQL_TIMESTAMP|SQL_TIME|SQL_DATE,"toString")=>{
                 let at=self.zoned(this,Null)?;
                 let s=match m.class{
@@ -694,12 +723,11 @@ impl Execution<'_> {
             (INSTANT, "ofEpochMilli") => self.date_value(INSTANT, first()?.long()?)?,
             (INSTANT, "ofEpochSecond") => {
                 let nanos=args.get(1).copied().unwrap_or(Long(0)).long()?;
-                let value=self.date_value(INSTANT,first()?.long()?.saturating_mul(1000).saturating_add(nanos.div_euclid(1_000_000)))?;
-                self.put(value,"submillis",Value::Int(nanos.rem_euclid(1_000_000) as i32))?;
-                value
+                self.instant_nanos(Null,i128::from(first()?.long()?)*1_000_000_000+i128::from(nanos))?
             }
-            (ZONED|OFFSET_DATE,"toEpochSecond") | (INSTANT, "getEpochSecond") => Long(self.field(this, "millis").long()?.div_euclid(1000)),
-            (INSTANT, "toEpochMilli") | (DATE|SQL_TIMESTAMP|SQL_TIME|SQL_DATE, "getTime") => self.field(this, "millis"),
+            (ZONED|OFFSET_DATE,"toEpochSecond") | (INSTANT, "getEpochSecond") => Long(self.epoch_nanos(this)?.div_euclid(1_000_000_000) as i64),
+            (INSTANT, "toEpochMilli") => Long(self.epoch_nanos(this)?.div_euclid(1_000_000).try_into().map_err(|_|Fault::new("java/lang/ArithmeticException","long overflow"))?),
+            (DATE|SQL_TIMESTAMP|SQL_TIME|SQL_DATE, "getTime") => self.field(this, "millis"),
             (DATE | ZONED | OFFSET_DATE, "toInstant") =>{
                 let out=self.date_value(INSTANT,self.field(this,"millis").long()?)?;
                 self.put(out,"submillis",self.field(this,"submillis"))?;

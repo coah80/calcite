@@ -145,6 +145,14 @@ impl Execution<'_>{
                 if long{Value::Long(value as i64)}else{Int(value as i32)}
             }
             (HEX,"of"|"withLowerCase"|"withUpperCase")=>self.named(HEX,if m.name=="withUpperCase"{"upper"}else{"lower"})?,
+            (HEX,"parseHex")=>{
+                let input=self.text(first()?)?;
+                let (from,to)=if args.len()==1{(0,input.len())}else{(arg(args,1)?.int()? as usize,arg(args,2)?.int()? as usize)};
+                let input=input.get(from..to).ok_or_else(||Fault::new("java/lang/IndexOutOfBoundsException","invalid hex range"))?;
+                if !input.len().is_multiple_of(2)||!input.bytes().all(|b|b.is_ascii_hexdigit()){return Err(Fault::invalid("invalid hexadecimal digits"));}
+                let bytes=input.as_bytes().chunks_exact(2).map(|v|((v[0] as char).to_digit(16).unwrap()*16+(v[1] as char).to_digit(16).unwrap()) as u8).collect();
+                self.allocate("[B",Data::Bytes(bytes))?
+            }
             (HEX,"formatHex") if args.len()==1=>{
                 let mut result=hex(self.bytes(first()?)?);
                 if self.text(this)?=="upper"{result.make_ascii_uppercase();}

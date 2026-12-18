@@ -235,3 +235,42 @@ mod tests {
         }
     }
 }
+
+fn fingerprints(sdp:&str)->Result<Value>{
+    let digest=sdp.lines().find_map(|s|s.strip_prefix("a=fingerprint:sha-256 ")).ok_or_else(||Error::other("missing SDP fingerprint"))?;
+    Ok(json!({"fingerprint":[{"algorithm":"sha-256","digest":digest}]}))
+}
+
+pub(crate) fn offer(secret:&SecretKey,sdp:&str,name:&str)->Result<String>{
+    let key=SigningKey::from(secret);
+    let public=encode(key.verifying_key().to_public_key_der().map_err(Error::other)?.as_bytes());
+    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(Error::other)?.as_secs();
+    let token=sign(&key,&public,json!({"xid":XUID,"xname":name,"cpk":public,"iat":now,"exp":now+300}),false)?;
+    let proof=sign(&key,&public,fingerprints(sdp)?,false)?;
+    let (header,rest)=proof.split_once('.').unwrap();
+    let signature=rest.split_once('.').unwrap().1;
+    let assertion=json!({"token":token,"fingerprints":format!("{header}..{signature}")});
+    let identity=json!({"idp":{"domain":"localhost","protocol":"default"},"assertion":assertion.to_string()});
+    let encoded=encode(identity.to_string().as_bytes());
+    Ok(sdp.replacen("m=application",&format!("a=identity:{encoded}\r\nm=application"),1))
+}
+
+pub(crate) fn verify_answer(sdp:&str)->Result<()>{
+    let invalid=||Error::other("invalid server SDP identity");
+    let raw=sdp.lines().find_map(|s|s.strip_prefix("a=identity:")).and_then(decode).ok_or_else(invalid)?;
+    let identity:Value=serde_json::from_slice(&raw)?;
+    let assertion:Value=serde_json::from_str(identity["assertion"].as_str().ok_or_else(invalid)?)?;
+    let token=assertion["token"].as_str().ok_or_else(invalid)?;
+    let claims:Value=serde_json::from_slice(&unurl(token.split('.').nth(1).ok_or_else(invalid)?)?)?;
+    let der=claims["cpk"].as_str().and_then(decode).ok_or_else(invalid)?;
+    let key=VerifyingKey::from_public_key_der(&der).map_err(Error::other)?;
+    let (header,signature)=assertion["fingerprints"].as_str().and_then(|s|s.split_once("..")).ok_or_else(invalid)?;
+    let proof=format!("{header}.{}.{signature}",url(fingerprints(sdp)?.to_string().as_bytes()));
+    for jwt in [token,&proof]{
+        let (data,signature)=jwt.rsplit_once('.').ok_or_else(invalid)?;
+        let header:Value=serde_json::from_slice(&unurl(data.split_once('.').ok_or_else(invalid)?.0)?)?;
+        if header["alg"]!="ES384"{return Err(invalid());}
+        key.verify(data.as_bytes(),&Signature::from_slice(&unurl(signature)?).map_err(Error::other)?).map_err(|_|invalid())?;
+    }
+    Ok(())
+}

@@ -502,7 +502,7 @@ impl Execution<'_> {
             ("java/nio/file/FileSystem", "isReadOnly") => false.into(),
             ("java/nio/file/FileSystem", "isOpen") => true.into(),
             (FILES, "readAttributes" | "getLastModifiedTime" | "setLastModifiedTime" | "size")
-                | ("java/nio/file/attribute/BasicFileAttributes" | "java/nio/file/attribute/FileTime",_) =>
+                | ("java/nio/file/attribute/BasicFileAttributes" | "java/nio/file/attribute/FileTime" | "java/nio/file/attribute/PosixFilePermissions",_) =>
                 return self.file_attributes(m, this, args),
             (FILE, "<init>") => {
                 let mut path = if first()? == Null && args.len() > 1 { PathBuf::new() }

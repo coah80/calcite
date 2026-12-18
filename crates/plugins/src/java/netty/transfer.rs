@@ -32,7 +32,11 @@ impl Execution<'_>{
 
     fn write_bytes_from(&mut self,buffer:&mut Buffer,position:Option<usize>,args:&[Value])->Result<()>{
         let input=arg(args,0)?;
-        if self.vm.heap.class(input)?=="[B"{
+        if self.vm.heap.class(input)?=="java/nio/ByteBuffer"{
+            let bytes=self.buffer_segment(input)?.to_vec();
+            self.write_buffer_at(buffer,position,&bytes)?;
+            self.put(input,"position",self.field(input,"limit"))
+        }else if self.vm.heap.class(input)?=="[B"{
             let data=self.bytes(input)?;
             let start=args.get(1).map_or(Ok(0),|&v|index(v))?;
             let n=args.get(2).map_or(Ok(data.len()),|&v|index(v))?;
@@ -66,6 +70,13 @@ impl Execution<'_>{
             buffer.range(start,n,available)?;
             let bytes=self.buffer_region(*buffer,start,n)?.to_vec();
             (n,self.byte_buf(bytes)?)
+        }else if self.vm.heap.class(target)?=="java/nio/ByteBuffer"{
+            let n=self.buffer_segment(target)?.len();
+            buffer.range(start,n,available)?;
+            let bytes=self.buffer_region(*buffer,start,n)?.to_vec();
+            let source=self.allocate("[B",Data::Bytes(bytes))?;
+            self.byte_buffer(Member::new("java/nio/ByteBuffer","put","([B)Ljava/nio/ByteBuffer;"),target,&[source])?;
+            (n,this)
         }else if self.vm.heap.class(target)?=="[B"{
             let offset=args.get(1).map_or(Ok(0),|&v|index(v))?;
             let n=args.get(2).map_or(Ok(self.bytes(target)?.len()),|&v|index(v))?;
@@ -312,6 +323,7 @@ impl Execution<'_>{
                     self.put(view,"position",Int(0))?;
                     self.put(view,"limit",Int(length as i32))?;
                 }
+                self.put(view,"direct",buffer.direct.into())?;
                 self.put(view,"readonly",buffer.read_only.into())?;
                 self.put(view,"little",self.field(this,"littleEndian"))?;
                 if m.name=="nioBuffers"{self.allocate("[Ljava/nio/ByteBuffer;",Data::Values(vec![view]))?}else{view}

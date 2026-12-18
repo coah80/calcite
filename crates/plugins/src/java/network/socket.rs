@@ -624,10 +624,6 @@ impl Execution<'_> {
 }
 
 #[cfg(test)]
-#[path = "../../../../http/src/test_certificate.rs"]
-mod test_certificate;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::vm::{Data, test_plugins};
@@ -698,7 +694,7 @@ mod tests {
 
     #[test]
     fn layered_client_negotiates_tls_and_transfers_slices() -> Result<()> {
-        let (cert, key) = test_certificate::generate("localhost");
+        let (cert, key) = calcite_http::certificate::generate("localhost").unwrap();
         let mut roots = RootCertStore::empty();
         roots.add(cert.der().clone()).unwrap();
         let config = ServerConfig::builder_with_provider(calcite_http::provider())

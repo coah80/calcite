@@ -176,6 +176,7 @@ impl Plugins {
         plugin.instance = Value::Null;
         self.bindings.remove(owner);
         self.network.remove(owner);
+        self.heap.cleanables.retain(|_,plugin|*plugin!=owner);
         self.databases.close(owner);
         plugin.bootstrapper = Value::Null;
         plugin.context = Value::Null;

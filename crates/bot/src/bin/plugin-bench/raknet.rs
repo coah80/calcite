@@ -12,13 +12,18 @@ pub fn configuration()->io::Result<(u16,String)>{
     let transport=UdpSocket::bind((Ipv4Addr::LOCALHOST,0))?;
     let webrtc=transport.local_addr()?.port();
     let signaling=UdpSocket::bind((Ipv4Addr::LOCALHOST,0))?.local_addr()?.port();
-    let config=format!("config-version: 12
+    Ok((port,config("both",port,webrtc,signaling)))
+}
+
+pub fn config(mode:&str,port:u16,webrtc:u16,signaling:u16)->String{
+    format!("config-version: 12
 bedrock:
   address: 127.0.0.1
   port: {port}
   webrtc-port: {webrtc}
-  transport: both
+  transport: {mode}
   signaling:
+    mode: builtin
     port: {signaling}
     stun-discovery: false
 motd:
@@ -26,8 +31,7 @@ motd:
   passthrough-motd: false
   passthrough-player-counts: true
   integrated-ping-passthrough: true
-");
-    Ok((port,config))
+")
 }
 
 fn verify_header(packet:&[u8],time:[u8;8])->Result<(),String>{

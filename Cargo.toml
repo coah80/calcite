@@ -12,6 +12,7 @@ calcite-database = { path = "crates/database" }
 turso_parser = "0.8.4"
 turso_core = { version = "=0.8.0", default-features = false, features = ["fs", "json", "time", "uuid", "pure-rust-crypto"] }
 calcite-http = { path = "crates/http" }
+calcite-webrtc = { path = "crates/webrtc" }
 calcite-archive = { path = "crates/archive" }
 calcite-plugins = { path = "crates/plugins" }
 ristretto_classfile = "0.34"
@@ -131,3 +132,6 @@ opt-level = 3
 incremental = false
 lto = "thin"
 strip = "symbols"
+
+[patch.crates-io]
+aegis = { path = "vendor/aegis" }
