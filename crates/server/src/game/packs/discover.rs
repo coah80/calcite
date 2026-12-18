@@ -48,9 +48,13 @@ pub fn discover(folder: &Path, validator: &DirectoryValidator, plugins: &[calcit
         }
     }
     for plugin in plugins {
-        if let Some(metadata) = metadata::read(&plugin.id, Some(&plugin.metadata)) {
+        let Some(archive) = &plugin.archive else {
+            discover_path(&plugin.path, plugin.id.clone(), plugin.id.clone(), validator, &mut found);
+            continue;
+        };
+        if let Some(metadata) = metadata::read(&plugin.id, Some(&archive.metadata)) {
             let pack = world_pack(plugin.id.clone(), plugin.id.clone(), metadata, |overlays| {
-                Contents::Zip { file: plugin.path.clone(), prefix: plugin.prefix.clone(), overlays }
+                Contents::Zip { file: plugin.path.clone(), prefix: archive.prefix.clone(), overlays }
             });
             found.insert(pack.id.clone(), pack);
         }
@@ -99,36 +103,40 @@ fn discover_folder(folder: &Path, validator: &DirectoryValidator, found: &mut BT
         let name = entry.file_name().to_string_lossy().into_owned();
         let content = entry.path();
         let id = format!("{}{name}", PACKS.folder_prefix);
-        match detect(&content, validator) {
-            Err(error) => log::warn(&format!("Failed to read properties of '{}', ignoring\n{}", content.display(), calcite_java::file_exception(&content, &error))),
-            Ok(Detected::Forbidden(refusal)) => log::warn(&format!("Ignoring potential pack entry: {}", refusal.message())),
-            Ok(Detected::NotAPack) => log::info(&format!("Found non-pack entry '{}', ignoring", content.display())),
-            Ok(Detected::Folder(path)) => {
-                let metadata_path = path.join(&PACKS.metadata_file);
-                let text = match fs::read(&metadata_path) {
-                    Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-                    Err(error) => {
-                        log::warn(&format!("Failed to read pack {id} metadata\n{error}"));
-                        continue;
-                    }
-                };
-                if let Some(metadata) = metadata::read(&id, Some(&text)) {
-                    let pack = world_pack(id, name, metadata, |overlays| Contents::Folder { root: path, overlays });
-                    found.insert(pack.id.clone(), pack);
+        discover_path(&content, id, name, validator, found);
+    }
+    Ok(())
+}
+
+fn discover_path(content: &Path, id: String, name: String, validator: &DirectoryValidator, found: &mut BTreeMap<String, Pack>) {
+    match detect(content, validator) {
+        Err(error) => log::warn(&format!("Failed to read properties of '{}', ignoring\n{}", content.display(), calcite_java::file_exception(content, &error))),
+        Ok(Detected::Forbidden(refusal)) => log::warn(&format!("Ignoring potential pack entry: {}", refusal.message())),
+        Ok(Detected::NotAPack) => log::info(&format!("Found non-pack entry '{}', ignoring", content.display())),
+        Ok(Detected::Folder(path)) => {
+            let metadata_path = path.join(&PACKS.metadata_file);
+            let text = match fs::read(&metadata_path) {
+                Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                Err(error) => {
+                    log::warn(&format!("Failed to read pack {id} metadata\n{error}"));
+                    return;
                 }
+            };
+            if let Some(metadata) = metadata::read(&id, Some(&text)) {
+                let pack = world_pack(id, name, metadata, |overlays| Contents::Folder { root: path, overlays });
+                found.insert(pack.id.clone(), pack);
             }
-            Ok(Detected::Zip(path)) => {
-                let Ok(text) = zip_metadata(&id, &path) else {
-                    continue;
-                };
-                if let Some(metadata) = metadata::read(&id, text.as_deref()) {
-                    let pack = world_pack(id, name, metadata, |overlays| Contents::Zip { file: path, prefix: String::new(), overlays });
-                    found.insert(pack.id.clone(), pack);
-                }
+        }
+        Ok(Detected::Zip(path)) => {
+            let Ok(text) = zip_metadata(&id, &path) else {
+                return;
+            };
+            if let Some(metadata) = metadata::read(&id, text.as_deref()) {
+                let pack = world_pack(id, name, metadata, |overlays| Contents::Zip { file: path, prefix: String::new(), overlays });
+                found.insert(pack.id.clone(), pack);
             }
         }
     }
-    Ok(())
 }
 
 fn world_pack(id: String, name: String, metadata: Metadata, contents: impl FnOnce(Vec<String>) -> Contents) -> Pack {

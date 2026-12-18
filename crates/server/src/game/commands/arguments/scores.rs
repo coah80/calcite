@@ -10,7 +10,6 @@ use super::super::Ctx;
 use super::Value;
 use super::getters::argument;
 
-const OPAQUE: i32 = 0xFF00_0000_u32 as i32;
 pub const HEX_COLOR_EXAMPLES: [&str; 2] = ["F00", "FF0000"];
 const WILDCARD: &str = "*";
 const HIDDEN_PREFIX: char = '#';
@@ -121,20 +120,9 @@ pub fn parse_team_color(reader: &mut StringReader) -> Result<usize, CommandError
 }
 
 pub fn parse_hex_color(reader: &mut StringReader) -> Result<i32, CommandError> {
-    let text = reader.read_unquoted_string().to_owned();
-    let channel = |digits: &str, doubled: bool| {
-        let value = i32::from_str_radix(digits, 16).ok()?;
-        Some(if doubled { value * 16 + value } else { value })
-    };
-    let channels = match text.len() {
-        3 => [0, 1, 2].map(|index| channel(&text[index..index + 1], true)),
-        6 => [0, 2, 4].map(|index| channel(&text[index..index + 2], false)),
-        _ => [None; 3],
-    };
-    match channels {
-        [Some(red), Some(green), Some(blue)] => Ok(OPAQUE | (red & 0xFF) << 16 | (green & 0xFF) << 8 | blue & 0xFF),
-        _ => Err(failure_at("argument.hexcolor.invalid", vec![string(&text)], reader)),
-    }
+    let text = reader.read_unquoted_string();
+    calcite_brigadier::arguments::hex_color(text)
+        .ok_or_else(|| failure_at("argument.hexcolor.invalid", vec![string(text)], reader))
 }
 
 pub fn team_color(context: &Ctx, name: &str) -> usize {

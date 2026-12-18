@@ -114,3 +114,17 @@ ProtocolLib now gets past its Guava use: `Ticker`, `ComparisonChain`, `Ordering`
 ## DecentHolograms 2.10.2
 
 The plugin’s version table ends at `v26_2`. On Calcite 26.4 it logged `Unsupported server version: PAPER 26.4` and disabled itself. This build has no 26.4.1 adapter.
+
+## Emotecraft 3.6.0-b.build.182
+
+[Paper build 182](https://modrinth.com/plugin/emotecraft/version/gummoss8) fails at instruction 0 of `BukkitWrapper.onLoad` with `NoSuchFieldError` for `ServerboundCustomPayloadPacket.STREAM_CODEC`. Instructions 1–3 use `StreamCodecUtils.getThis` and `replaceFallback` to read the compiler-generated `this$0` field and rewrite `val$fallback` through a trusted VarHandle. The replacement calls `DiscardedPayload.codec` with a 1,048,576-byte limit. Calcite decodes these packets in Rust with a 32,767-byte limit and has no Java codec object to patch. The plugin never reaches command registration.
+
+## JourneyMap 26.4.1-6.0.12
+
+[The Paper build](https://modrinth.com/plugin/journeymap/version/CAl1ZnhQ) bundles Common Network. It enables, registers channels and accepts Sam’s 6.0.12 handshake. At server load, `WorldIdData.<clinit>` fails at instruction 1. The join handler fails at the same instruction in `journeymap.common.nbt.PlayerData.<clinit>`. Both call `RecordCodecBuilder.create`. Running `/jm waypoint create Home minecraft:overworld 1 64 1 ff0000 Sam` reaches `WaypointIcon.<clinit>`, where instruction 9 invokes `RecordCodecBuilder.mapCodec`.
+
+`PlayerData` uses `Products$P13.apply` to build its settings codec, constructs a `SavedDataType` for `journeymap:player_settings` at instruction 17 and calls `SavedDataStorage.computeIfAbsent` in `get` at instruction 4. Calcite lacks the Java record codecs and their integration with persistent world data.
+
+## CalcMod 1.6.0
+
+Arithmetic and shaped and shapeless crafting calculations work. An unknown recipe key returns null from Bukkit's `getRecipe`. In [the Paper build](https://modrinth.com/plugin/calcmod/version/ZaI1Ynaa), `Craft.lambda$register$1` passes that result directly to `Craft.execute` at instruction 19. Instruction 1 calls `getClass` on the missing recipe and throws `NullPointerException`.

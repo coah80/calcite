@@ -105,7 +105,7 @@ pub(super) fn particle_data(name:&str)->&'static str{
     }
 }
 
-fn symbol(key: &str) -> String {
+pub(crate) fn symbol(key: &str) -> String {
     key.trim_start_matches("minecraft:").replace(['.', '/'], "_").to_ascii_uppercase()
 }
 
@@ -172,7 +172,12 @@ impl Execution<'_> {
 
     pub(super) fn registry_constant(&mut self, class: &str, name: &str) -> Result<Value> {
         let id = TYPES.iter().find(|t| t.2 == class).ok_or_else(|| Fault::invalid("unknown registry type"))?.1;
-        let name=if id=="minecraft:enchantment"{enchantment_symbol(name)}else{name};
+        let name = match id {
+            "minecraft:enchantment" => enchantment_symbol(name),
+            "minecraft:attribute" => ["GENERIC_", "PLAYER_", "ZOMBIE_"].iter()
+                .find_map(|prefix| name.strip_prefix(prefix)).unwrap_or(name),
+            _ => name,
+        };
         let key = (self.vm.environment.registry)(id).iter().find(|key| symbol(key) == name)
             .ok_or_else(|| Fault::new("java/lang/IllegalArgumentException", name))?;
         self.registry_entry(class, key)

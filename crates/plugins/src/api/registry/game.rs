@@ -1,6 +1,6 @@
 use crate::java::arg;
 use crate::vm::{Execution,Fault,Member,Result,Value,reference_type};
-use super::super::keys::IDENTIFIER;
+pub(crate) use super::super::keys::IDENTIFIER;
 
 pub(crate) const CRAFT_SPAWN_CATEGORY: &str = "org/bukkit/craftbukkit/util/CraftSpawnCategory";
 const MOB_CATEGORY: &str = "net/minecraft/world/entity/MobCategory";
@@ -22,7 +22,7 @@ pub(in crate::api) const PROVIDER:&str="net/minecraft/core/HolderLookup$Provider
 pub(in crate::api) const LOOKUP:&str="net/minecraft/core/HolderLookup$RegistryLookup";
 pub(in crate::api) const HOLDER_LOOKUP:&str="net/minecraft/core/HolderLookup";
 pub(in crate::api) const REGISTRIES:&str="net/minecraft/core/registries/Registries";
-pub(in crate::api) const RESOURCE_KEY:&str="net/minecraft/resources/ResourceKey";
+pub(crate) const RESOURCE_KEY:&str="net/minecraft/resources/ResourceKey";
 pub(in crate::api) const BIOME:&str="net/minecraft/world/level/biome/Biome";
 pub(in crate::api) const CLIMATE:&str="net/minecraft/world/level/biome/Biome$ClimateSettings";
 pub(in crate::api) const EFFECTS:&str="net/minecraft/world/level/biome/BiomeSpecialEffects";
@@ -71,7 +71,7 @@ impl Execution<'_>{
         self.enum_value(if bukkit { SPAWN_CATEGORY } else { MOB_CATEGORY }, &converted)
     }
 
-    pub(in crate::api) fn resource_key(&mut self,registry:&str,id:&str)->Result<Value>{
+    pub(crate) fn resource_key(&mut self,registry:&str,id:&str)->Result<Value>{
         let key=self.named(RESOURCE_KEY,&format!("ResourceKey[{registry} / {id}]"))?;
         if self.field(key,"id")==Value::Null{
             let id=self.named(IDENTIFIER,id)?;

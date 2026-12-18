@@ -112,6 +112,10 @@ impl Execution<'_> {
             }
             (GAME_TYPE,"getId"|"id")=>self.field(this,"ordinal"),
             (GAME_TYPE,"getName"|"getSerializedName")=>self.string(self.text(this)?.to_ascii_lowercase())?,
+            (NMS_PLAYER|HUMAN,"getName")=>{
+                let name=self.server()?.player_name(self.id(this)?).ok_or_else(Fault::null)?;
+                self.allocate(super::data::COMPONENT,Data::Rich(Box::new(crate::Message::literal(&name))))?
+            }
             (NMS_PLAYER|HUMAN,"getGameProfile")=>self.game_profile(this)?,
             (NMS_PLAYER,"getTabListDisplayName")=>self.field(this,"listName"),
             (NMS_PLAYER,"getChatSession") if self.field(this,"networkId")!=Null=>Null,

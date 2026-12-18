@@ -74,6 +74,11 @@ pub struct Environment {
 pub struct DataPack {
     pub id: String,
     pub path: PathBuf,
+    pub archive: Option<PackResource>,
+}
+
+#[derive(Clone)]
+pub struct PackResource {
     pub prefix: String,
     pub metadata: String,
 }
@@ -104,7 +109,8 @@ pub trait Profiles {
     fn update_list(&mut self,id:u128,name:Option<&Message>,order:i32)->bool;
     fn chat_completions(&self,id:u128,action:ChatCompletions,entries:&[&str])->bool;
     fn tab_list(&self,id:u128,header:&Message,footer:&Message)->bool;
-    fn is_op(&self, id: u128) -> bool;
+    fn op_level(&self, id: u128) -> u8;
+    fn is_op(&self, id: u128) -> bool { self.op_level(id) > 0 }
     fn set_op(&mut self, id: u128, name: String, enabled: bool);
     fn is_banned(&self, id: u128) -> bool;
     fn is_whitelisted(&self, id: u128) -> bool;

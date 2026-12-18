@@ -8,6 +8,19 @@ pub enum StringKind {
     Greedy,
 }
 
+pub fn hex_color(text: &str) -> Option<i32> {
+    if !matches!(text.len(), 3 | 6) || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let width = text.len() / 3;
+    let mut color = 0xff;
+    for channel in text.as_bytes().chunks_exact(width) {
+        let value = i32::from_str_radix(std::str::from_utf8(channel).ok()?, 16).ok()?;
+        color = (color << 8) | if width == 1 { value * 17 } else { value };
+    }
+    Some(color)
+}
+
 pub fn parse_integer<M: From<BuiltIn>>(
     reader: &mut StringReader,
     min: i32,

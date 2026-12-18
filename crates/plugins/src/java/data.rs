@@ -1,4 +1,5 @@
 use serde_json::Value as Json;
+use crate::api::registry::game::{IDENTIFIER, RESOURCE_KEY};
 use crate::vm::{Data, Execution, Fault, Result, Value};
 
 const DEPTH: usize = 64;
@@ -127,6 +128,15 @@ impl Execution<'_> {
                 match &object.data {
                     Data::Id(id) if object.class.as_ref() == "java/util/UUID" => calcite_java_core::uuid::uuid_to_string(*id).into(),
                     Data::Bytes(items) => Json::Array(items.iter().map(|&b| Json::from(b as i8)).collect()),
+                    Data::Text(s) if !bukkit && object.class.as_ref() == IDENTIFIER => {
+                        let (namespace, path) = s.split_once(':').unwrap_or(("minecraft", s));
+                        serde_json::json!({"namespace": namespace, "path": path})
+                    }
+                    Data::Text(_) if !bukkit && object.class.as_ref() == RESOURCE_KEY => {
+                        let registry = self.encode_nested(self.field(value, "registry"), depth - 1, false)?;
+                        let id = self.encode_nested(self.field(value, "id"), depth - 1, false)?;
+                        serde_json::json!({"registryName": registry, "identifier": id})
+                    }
                     Data::Text(s) => {
                         let text = s.clone();
                         self.charge(text.len())?;

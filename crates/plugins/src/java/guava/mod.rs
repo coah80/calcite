@@ -20,7 +20,7 @@ pub(crate) fn guava_class(name: &str) -> bool {
     match kind {
         "reflect/ClassPath"|"reflect/ClassPath$ResourceInfo"|"reflect/ClassPath$ClassInfo"|
         "collect/Interners"|"collect/Interner"|"base/CaseFormat"|"base/Suppliers"|"base/Supplier"|"base/Function"|"base/Predicate"|
-        "base/CharMatcher"|"collect/Range"|"collect/BoundType"|"reflect/TypeToken"|"reflect/TypeToken$TypeSet"|"primitives/Primitives"|"primitives/Ints"|"primitives/Longs"|"primitives/Doubles"|"primitives/Floats"|"primitives/Shorts"|"primitives/Bytes"|"primitives/Chars"|"primitives/Booleans"|"io/Files"|"io/CharSource"|"io/ByteSource"|"hash/Hashing"|"hash/HashFunction"|"hash/Hasher"|"hash/PrimitiveSink"|"hash/HashCode"|"io/CharStreams" | "io/ByteStreams" | "io/ByteArrayDataInput" | "io/ByteArrayDataOutput" | "base/Charsets" | "base/Preconditions" | "base/Verify" | "base/Throwables" | "base/Strings" | "base/Objects" | "base/MoreObjects"
+        "base/CharMatcher"|"collect/Range"|"collect/BoundType"|"reflect/TypeToken"|"reflect/TypeToken$TypeSet"|"primitives/Primitives"|"primitives/Ints"|"primitives/Longs"|"primitives/Doubles"|"primitives/Floats"|"primitives/Shorts"|"primitives/Bytes"|"primitives/Chars"|"primitives/Booleans"|"io/Files"|"io/CharSink"|"io/CharSource"|"io/ByteSource"|"hash/Hashing"|"hash/HashFunction"|"hash/Hasher"|"hash/PrimitiveSink"|"hash/HashCode"|"io/CharStreams" | "io/ByteStreams" | "io/ByteArrayDataInput" | "io/ByteArrayDataOutput" | "base/Charsets" | "base/Preconditions" | "base/Verify" | "base/Throwables" | "base/Strings" | "base/Objects" | "base/MoreObjects"
             | "base/Enums" | "base/Optional" | "base/Ticker" | "base/Joiner" | "base/Joiner$MapJoiner" | "base/Splitter" | "base/Splitter$MapSplitter"
             |"util/concurrent/AbstractFuture"|"util/concurrent/SettableFuture"|"util/concurrent/MoreExecutors"|"util/concurrent/ListeningExecutorService"|"util/concurrent/ListeningScheduledExecutorService"|"util/concurrent/ListenableFuture"|"util/concurrent/Futures"
             | "base/Ascii" | "util/concurrent/ThreadFactoryBuilder" | "cache/CacheBuilder"
@@ -434,6 +434,19 @@ impl Execution<'_> {
                         self.list(items)?
                     }else{self.string(text)?}
                 }
+            }
+            ("io/Files","asCharSink")=>{
+                let sink=self.new_object("com/google/common/io/CharSink")?;
+                let append=!self.vm.heap.values(arg(args,2)?)?.is_empty();
+                self.put(sink,"file",first()?)?;
+                self.put(sink,"charset",arg(args,1)?)?;
+                self.put(sink,"append",append.into())?;
+                sink
+            }
+            ("io/CharSink","write")=>{
+                let method=if self.field(this,"append").truth(){"append"}else{"write"};
+                let values=[first()?,self.field(this,"file"),self.field(this,"charset")];
+                return self.guava(Member::new("com/google/common/io/Files",method,m.descriptor),Null,&values);
             }
             ("io/Files","asByteSource"|"asCharSource")=>{
                 let source=self.new_object(if m.name=="asCharSource"{"com/google/common/io/CharSource"}else{"com/google/common/io/ByteSource"})?;

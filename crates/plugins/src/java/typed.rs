@@ -3,6 +3,7 @@ use std::sync::Arc;
 use ristretto_classfile::{ClassAccessFlags, FieldAccessFlags, attributes::AnnotationElement};
 use serde_json::Value as Json;
 
+use crate::api::registry::game::{IDENTIFIER, RESOURCE_KEY};
 use crate::vm::{Class, Data, Execution, Fault, Member, Result, Value, type_sequence};
 
 const OBJECT: &str = "java/lang/Object";
@@ -28,6 +29,12 @@ impl Field {
 
 fn syntax(message: impl Into<String>) -> Fault {
     Fault::new("com/google/gson/JsonSyntaxException", message)
+}
+
+fn decode_identifier(data: &Json) -> Result<String> {
+    let namespace = data["namespace"].as_str().ok_or_else(|| syntax("missing identifier namespace"))?;
+    let path = data["path"].as_str().ok_or_else(|| syntax("missing identifier path"))?;
+    calcite_data::identifier::parse(&format!("{namespace}:{path}")).ok_or_else(|| syntax("invalid identifier"))
 }
 
 fn json_adapter(class:&Class,attributes:&[ristretto_classfile::attributes::Attribute])->Result<(Option<String>,bool)>{
@@ -73,12 +80,31 @@ fn property_name(name:&str,policy:&str)->String{
     }else if policy.starts_with("UPPER_"){property.to_uppercase()}else{property.to_lowercase()}
 }
 
-fn fields(class: &Class,policy:&str) -> Result<Vec<Field>> {
+fn version_excluded(class: &Class, attributes: &[ristretto_classfile::attributes::Attribute], version: Value) -> Result<bool> {
+    let Value::Double(version) = version else { return Ok(false) };
+    for annotation in class.annotations(attributes) {
+        let since = match class.utf8(annotation.type_index)? {
+            "Lcom/google/gson/annotations/Since;" => true,
+            "Lcom/google/gson/annotations/Until;" => false,
+            _ => continue,
+        };
+        for element in &annotation.elements {
+            if let AnnotationElement::Double { const_value_index } = element.value {
+                let limit = *class.file.constant_pool.try_get_double(const_value_index).map_err(|e| syntax(e.to_string()))?;
+                if (version < limit) == since { return Ok(true); }
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn fields(class: &Class, policy: &str, version: Value) -> Result<Vec<Field>> {
     let mut fields = Vec::new();
     for field in &class.file.fields {
         if field.access_flags.intersects(FieldAccessFlags::STATIC | FieldAccessFlags::TRANSIENT | FieldAccessFlags::SYNTHETIC) {
             continue;
         }
+        if version_excluded(class, &field.attributes, version)? { continue; }
         let name = class.utf8(field.name_index)?;
         let mut property = property_name(name,policy);
         let (adapter,null_safe)=json_adapter(class,&field.attributes)?;
@@ -140,12 +166,13 @@ fn primitive(ty: &str, data: &Json) -> Result<Option<Value>> {
 impl Execution<'_> {
     fn mapped_fields(&mut self, class: Arc<Class>,gson:Value) -> Result<Vec<Field>> {
         let policy=self.text(self.field(gson,"namingPolicy")).unwrap_or_default().to_owned();
-        let mut result = fields(&class,&policy)?;
+        let version = self.field(gson, "version");
+        let mut result = fields(&class, &policy, version)?;
         let mut current = class;
         for _ in 0..64 {
             let Some(parent) = &current.parent else { break };
             let Some(ty) = self.vm.classes.find(current.owner, parent)? else { break };
-            result.extend(fields(&ty,&policy)?);
+            result.extend(fields(&ty, &policy, version)?);
             current = ty;
         }
         self.charge(result.len())?;
@@ -153,7 +180,7 @@ impl Execution<'_> {
     }
 
     pub(super) fn gson_object(&mut self,gson:Value,value:Value,class:Arc<Class>,depth:usize)->Result<Value>{
-        if self.gson_skip(gson,true,&class.name,None)?{return self.json_element(Json::Null,0);}
+        if version_excluded(&class, &class.file.attributes, self.field(gson, "version"))? || self.gson_skip(gson,true,&class.name,None)?{return self.json_element(Json::Null,0);}
         let serialize_nulls=self.field(gson,"serializeNulls").truth();
         let owner=class.owner;
         let mut pairs=Vec::new();
@@ -345,6 +372,12 @@ impl Execution<'_> {
                 other => return self.decode_data(other, "java/util/LinkedHashMap"),
             }
         }
+        if ty == IDENTIFIER {
+            return self.named(IDENTIFIER, &decode_identifier(&data)?);
+        }
+        if ty == RESOURCE_KEY {
+            return self.resource_key(&decode_identifier(&data["registryName"])?, &decode_identifier(&data["identifier"])?);
+        }
         if crate::api::enum_class(ty){
             let Some(name)=data.as_str()else{return Ok(Value::Null);};
             let desc=format!("(Ljava/lang/String;)L{ty};");
@@ -361,7 +394,7 @@ impl Execution<'_> {
             let name = data.as_str().ok_or_else(|| syntax("expected an enum name"))?;
             return self.static_field(Member::new(ty, name, sig), None);
         }
-        if self.gson_skip(gson,false,ty,None)?{return Ok(Value::Null);}
+        if version_excluded(&class, &class.file.attributes, self.field(gson, "version"))? || self.gson_skip(gson,false,ty,None)?{return Ok(Value::Null);}
         let Json::Object(mut map) = data else { return Err(syntax("expected an object")) };
         let result = if class.method("<init>", "()V").is_some() { self.construct(ty)? }
             else { self.new_object(ty)? };

@@ -200,7 +200,7 @@ impl Profiles for Game {
         }
     }
 
-    fn is_op(&self, uuid: u128) -> bool {
-        self.shared.players.op_level(uuid) > 0
+    fn op_level(&self, uuid: u128) -> u8 {
+        self.shared.players.op_level(uuid)
     }
 }

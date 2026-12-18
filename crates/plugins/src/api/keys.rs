@@ -1,7 +1,7 @@
 use crate::java::arg;
 use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 
-pub(in crate::api) const IDENTIFIER:&str="net/minecraft/resources/Identifier";
+pub(crate) const IDENTIFIER:&str="net/minecraft/resources/Identifier";
 pub(super) const CRAFT_KEY: &str = "org/bukkit/craftbukkit/util/CraftNamespacedKey";
 pub(super) const KEY: &str = "org/bukkit/NamespacedKey";
 pub(super) const ADVENTURE_KEY: &str = "net/kyori/adventure/key/Key";

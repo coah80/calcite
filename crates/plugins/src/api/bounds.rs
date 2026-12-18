@@ -6,7 +6,7 @@ use super::location::{BLOCK,illegal};
 pub(super) const BOX:&str="org/bukkit/util/BoundingBox";
 pub(super) const SHAPE:&str="org/bukkit/util/VoxelShape";
 
-fn dimensions(values:&[Value])->Result<[f64;3]>{
+pub(super) fn dimensions(values:&[Value])->Result<[f64;3]>{
     Ok([arg(values,0)?.number()?,arg(values,1)?.number()?,arg(values,2)?.number()?])
 }
 

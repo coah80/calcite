@@ -364,6 +364,9 @@ impl Execution<'_> {
                 if socket.local_addr()?.is_ipv4() {
                     socket.set_tos_v4(tos.into())?;
                 } else {
+                    #[cfg(any(target_os = "android", target_os = "dragonfly", target_os = "freebsd",
+                        target_os = "fuchsia", target_os = "linux", target_os = "macos",
+                        target_os = "netbsd", target_os = "openbsd", target_os = "cygwin"))]
                     socket.set_tclass_v6(tos.into())?;
                 }
                 Null

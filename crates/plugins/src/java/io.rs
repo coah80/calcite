@@ -209,6 +209,10 @@ impl Execution<'_> {
         let parent=root.parent().ok_or_else(denied)?;
         let plugin=&self.vm.plugins[self.principal];
         if !path.starts_with(parent)&&let Ok(relative)=path.strip_prefix(std::env::current_dir()?){
+            if let Some(Component::Normal(name))=relative.components().next()
+                && name.to_str().is_some_and(|s|s.eq_ignore_ascii_case(&plugin.info.name)) {
+                return checked_path(&root,&root.join(relative.strip_prefix(name).map_err(|_|denied())?));
+            }
             let root_config=relative.components().count()==1&&relative.extension().and_then(|s|s.to_str())
                 .is_some_and(|s|matches!(s,"yml"|"yaml"|"json"|"properties"|"toml"|"conf"|"txt"|"csv"));
             if plugin.info.platform.proxy()||root_config||["logs","crash-reports","debug"].iter().any(|folder|relative.starts_with(folder)){
@@ -320,8 +324,35 @@ impl Execution<'_> {
         Err(Fault::new("java/io/IOException","too many nested output streams"))
     }
 
+    fn console_output(&mut self, stream: Value, bytes: &[u8], flush: bool) -> Result<()> {
+        let key = format!("line.{}", self.owner);
+        let mut buffer = self.field(stream, &key);
+        if buffer == Value::Null {
+            if bytes.is_empty() { return Ok(()); }
+            buffer = self.allocate("[B", Data::Bytes(Vec::new()))?;
+            self.put(stream, &key, buffer)?;
+        }
+        for part in bytes.split_inclusive(|&byte| byte == b'\n') {
+            self.stream_write(buffer, part)?;
+            if part.ends_with(b"\n") { self.flush_console_line(buffer)?; }
+        }
+        if flush && !self.bytes(buffer)?.is_empty() { self.flush_console_line(buffer)?; }
+        Ok(())
+    }
+
+    fn flush_console_line(&mut self, buffer: Value) -> Result<()> {
+        let Data::Bytes(line) = &mut self.object_mut(buffer)?.data else { return Err(Fault::invalid("invalid console buffer")); };
+        let bytes = std::mem::take(line);
+        let text = String::from_utf8_lossy(&bytes);
+        self.log(crate::Log::Info, text.trim_end_matches(['\r', '\n']));
+        Ok(())
+    }
+
     pub(crate) fn stream_write(&mut self, stream: Value, bytes: &[u8]) -> Result<()> {
         let stream=self.stream_target(stream,Some(bytes))?;
+        if self.vm.heap.class(stream)? == "java/io/PrintStream" && matches!(self.object(stream)?.data, Data::Text(_)) {
+            return self.console_output(stream, bytes, false);
+        }
         if self.vm.heap.class(stream)?==super::jars::OUTPUT{return self.zip_write(stream,bytes);}
         let socket=self.field(stream,"tcpSocket");
         if socket!=Value::Null{return self.socket_write(socket,bytes);}
@@ -357,6 +388,9 @@ impl Execution<'_> {
 
     pub(super) fn stream_flush(&mut self, stream: Value) -> Result<()> {
         let stream=self.stream_target(stream,None)?;
+        if self.vm.heap.class(stream)? == "java/io/PrintStream" && matches!(self.object(stream)?.data, Data::Text(_)) {
+            return self.console_output(stream, &[], true);
+        }
         if let Data::Compressor(_)=&self.object(stream)?.data{
             self.finish_compression(stream,"flush")?;
             return Ok(());
@@ -432,7 +466,7 @@ impl Execution<'_> {
             let input=self.field(this,"in");
             if input!=Null{return self.virtual_call(input,m.name,m.descriptor,args).map(Some);}
         }
-        if m.class!="java/io/PrintWriter" || m.name=="<init>" {
+        if !matches!(m.class, "java/io/PrintWriter" | "java/io/PrintStream") || m.name=="<init>" {
             return self.io_operation(m,this,args);
         }
         match m.name{
@@ -444,7 +478,7 @@ impl Execution<'_> {
                 if !self.field(this,"closed").truth(){
                     self.virtual_call(this,"flush","()V",&[])?;
                     let target=self.field(this,"destination");
-                    if self.vm.heap.class(target).ok()==Some("java/io/PrintWriter"){
+                    if matches!(self.vm.heap.class(target).ok(), Some("java/io/PrintWriter" | "java/io/PrintStream")) {
                         return self.virtual_call(target,"checkError","()Z",&[]).map(Some);
                     }
                 }
@@ -954,7 +988,7 @@ impl Execution<'_> {
                 self.put(this,"stringBuffer",buffer)?;
                 Null
             }
-            ("java/io/FileOutputStream" | "java/io/FileWriter" | "java/io/PrintWriter" | "java/io/CharArrayWriter"
+            ("java/io/FileOutputStream" | "java/io/FileWriter" | "java/io/PrintWriter" | "java/io/PrintStream" | "java/io/CharArrayWriter"
                 | "java/io/DataOutputStream" | "java/io/BufferedOutputStream" | "java/io/OutputStreamWriter" | "java/io/BufferedWriter", "<init>")
                 | (FILES, "newOutputStream" | "newBufferedWriter") => {
                 let stream = if m.class == FILES {
@@ -966,7 +1000,7 @@ impl Execution<'_> {
                     if matches!(self.object(dest)?.data, Data::Bytes(_)|Data::File(_))
                         ||m.descriptor.starts_with("(Ljava/io/OutputStream;")||m.descriptor.starts_with("(Ljava/io/Writer;") {
                         self.put(stream,"destination",dest)?;
-                        if m.class=="java/io/PrintWriter"&&m.descriptor.contains(";Z"){
+                        if matches!(m.class, "java/io/PrintWriter" | "java/io/PrintStream") && m.descriptor.contains(";Z"){
                             self.put(stream,"autoFlush",arg(args,1)?)?;
                         }
                     } else if m.class=="java/io/FileOutputStream"||m.name=="newOutputStream"{
@@ -1107,7 +1141,7 @@ impl Execution<'_> {
                 self.string(text)?
             }
             ("java/io/ByteArrayOutputStream", "toByteArray") => self.allocate("[B", Data::Bytes(self.bytes(this)?.to_vec()))?,
-            (class, "append" | "write" | "print" | "println" | "newLine") if class.ends_with("Writer") => {
+            (class, "append" | "write" | "print" | "println" | "newLine") if class.ends_with("Writer") || (class == "java/io/PrintStream" && m.name != "write") => {
                 let array=m.descriptor.starts_with("([C");
                 let mut text = if array{self.char_array_text(args)?}
                 else if args.is_empty() { String::new() } else if matches!(first()?, Int(_)) && m.name == "write" {
@@ -1129,7 +1163,7 @@ impl Execution<'_> {
                 }else{self.stream_write(this,text.as_bytes())?;}
                 if m.result() == "V" { Null } else { this }
             }
-            (class, "write") if class.ends_with("OutputStream") || class=="java/io/DataOutput" => {
+            (class, "write") if class.ends_with("OutputStream") || matches!(class, "java/io/PrintStream" | "java/io/DataOutput") => {
                 let bytes = if let Int(v) = first()? { vec![v as u8] } else {
                     let data = self.bytes(first()?)?;
                     let start = args.get(1).map_or(Ok(0), |x| x.int())? as usize;

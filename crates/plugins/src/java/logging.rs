@@ -239,7 +239,7 @@ impl Execution<'_>{
             "isInfoEnabled" | "isWarnEnabled" | "isErrorEnabled" | "isLoggable" => return Ok(Some(true.into())),
             "warning" | "warn" => Log::Warn,
             "severe" | "error" => Log::Error,
-            "throwing"|"entering"|"exiting"|"config"|"print" | "println" | "info" | "fine" | "finer" | "finest" | "debug" | "trace" => Log::Info,
+            "throwing"|"entering"|"exiting"|"config" | "info" | "fine" | "finer" | "finest" | "debug" | "trace" => Log::Info,
             "log" => match self.text(arg(args, 0)?)? {
                 "WARNING" => Log::Warn,
                 "SEVERE" | "ERROR" => Log::Error,

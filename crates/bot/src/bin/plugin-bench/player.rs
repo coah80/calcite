@@ -139,12 +139,16 @@ impl Player {
             self.session.send(&play::container_click(&play::ContainerClick{
                 container:self.menu,state_id:self.state,slot,button,input,changed:Vec::new(),carried:None
             }))
-        } else if matches!(input,"voice"|"plasmo") || input.starts_with("payload ") {
+        } else if matches!(input,"voice"|"plasmo") || input.starts_with("payload ") || input.starts_with("payload64 ") {
             let info;
             let version=20i32.to_be_bytes();
             let (channel, data) = if let Some(payload)=input.strip_prefix("payload "){
                 let (channel,data)=payload.split_once(' ').unwrap_or((payload,""));
                 (channel,data.as_bytes())
+            }else if let Some(payload)=input.strip_prefix("payload64 "){
+                let (channel,data)=payload.split_once(' ').ok_or("expected channel and base64 payload")?;
+                info=calcite_java_core::base64::decode(data).ok_or("invalid base64 payload")?;
+                (channel,info.as_slice())
             }else if input=="plasmo"{
                 info=super::voice::player_info()?;
                 ("plasmo:voice/v2",info.as_slice())

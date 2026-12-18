@@ -70,11 +70,11 @@ impl Execution<'_> {
         Ok(())
     }
 
-    fn entity_list(&mut self, ids: &[u128], living: bool, filters: &[String]) -> Result<Value> {
+    fn entity_list(&mut self, ids: &[u128], include: impl Fn(&Entity) -> bool, filters: &[String]) -> Result<Value> {
         let mut list = Vec::new();
         for &id in ids {
             self.charge(8)?;
-            if let Some(entity) = self.server()?.entity(id) && (!living || entity.living) {
+            if let Some(entity) = self.server()?.entity(id) && include(&entity) {
                 let value = self.entity_object(entity)?;
                 if !filters.is_empty() {
                     let mut matches = false;
@@ -119,7 +119,7 @@ impl Execution<'_> {
                     for &ty in classes.iter(){ filters.push(self.text(ty)?.to_owned()); }
                 } else { filters.push(self.text(param)?.to_owned()); }
             }
-            return self.entity_list(&ids, m.name == "getLivingEntities", &filters).map(Some);
+            return self.entity_list(&ids, |e| m.name != "getLivingEntities" || e.living, &filters).map(Some);
         }
         if self.is_entity_class(class)&&matches!(m.name,"isTrading"|"getTrader"|"getProfession"|"getVillagerType"|"getVillagerLevel"|"getVillagerExperience"|"getRecipes"){
             return self.merchant_api(m,this);
@@ -129,7 +129,7 @@ impl Execution<'_> {
             | "getHandle" | "remove" | "getName" | "getVehicle" | "isInsideVehicle" | "getPassengers" | "getPassenger" | "isEmpty"
             | "leaveVehicle" | "addPassenger" | "removePassenger" | "eject" | "getScoreboardTags" | "addScoreboardTag" | "removeScoreboardTag"
             | "isGlowing" | "setGlowing" | "isInvisible" | "setInvisible"
-            | "getBoundingBox"|"getWidth"|"getHeight"|"getVelocity" | "setVelocity" | "getEyeHeight" | "getEyeLocation")
+            | "getNearbyEntities" | "getBoundingBox"|"getWidth"|"getHeight"|"getVelocity" | "setVelocity" | "getEyeHeight" | "getEyeLocation")
         {
             return Ok(None);
         }
@@ -182,6 +182,12 @@ impl Execution<'_> {
                 self.server_mut()?.set_entity_flag(id,flag,first()?.truth());
                 Null
             }
+            "getNearbyEntities" => {
+                let world = self.entity_location(this)?.world;
+                let area = entity.bounds.inflate(super::bounds::dimensions(args)?);
+                let ids = self.server()?.entities(world);
+                self.entity_list(&ids, |e| e.uuid != id && area.intersects(&e.bounds), &[])?
+            }
             "getBoundingBox"=>self.bounding_box(entity.bounds)?,
             "getWidth"=>Value::Double(entity.bounds.size_along(0)),
             "getHeight"=>Value::Double(entity.bounds.size_along(1)),
@@ -193,7 +199,7 @@ impl Execution<'_> {
             "isInsideVehicle" => entity.vehicle.is_some().into(),
             "isEmpty" => entity.passengers.is_empty().into(),
             "getVehicle" => if let Some(id) = entity.vehicle { self.entity_value(id)? } else { Null },
-            "getPassengers" => self.entity_list(&entity.passengers, false, &[])?,
+            "getPassengers" => self.entity_list(&entity.passengers, |_| true, &[])?,
             "getPassenger" => if let Some(&id) = entity.passengers.first() { self.entity_value(id)? } else { Null },
             "leaveVehicle" => self.server_mut()?.ride(id, None).into(),
             "addPassenger" => {

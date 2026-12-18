@@ -1,7 +1,7 @@
 use calcite_nbt::{Compound,Tag,json_to_tag};
 use super::inventory::{NMS_STACK,set_tag};
 use crate::java::arg;
-use crate::vm::{Execution,Fault,Member,Result,Value};
+use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 use crate::Item;
 
 pub(crate) const SUCCESS:&str="com/mojang/serialization/DataResult$Success";
@@ -23,6 +23,7 @@ const REFERENCES:&str="net/minecraft/util/datafix/fixes/References";
 const FIXER:&str="com/mojang/datafixers/DataFixer";
 const REFERENCE:&str="com/mojang/datafixers/DSL$TypeReference";
 const DYNAMIC:&str="com/mojang/serialization/Dynamic";
+const PAYLOAD_TYPE:&str="net/minecraft/network/protocol/common/custom/CustomPacketPayload$Type";
 pub(super) const STREAM:&str="net/minecraft/network/codec/StreamCodec";
 pub(super) const DECODER:&str="net/minecraft/network/codec/StreamDecoder";
 pub(super) const ENCODER:&str="net/minecraft/network/codec/StreamEncoder";
@@ -33,7 +34,7 @@ const CUSTOM:&str="minecraft:custom_data";
 const PAIR:&str="com/mojang/datafixers/util/Pair";
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,PATCHED|"net/minecraft/core/component/DataComponentMap"|TYPED|HASH_LOADER|SUCCESS|ERROR|VALUE_DECODER|VALUE_ENCODER|STREAM|DECODER|ENCODER|FIXERS|FIXER|DYNAMIC|REFERENCE|CODEC|OPS|RESULT|JSON_OPS|NBT_OPS|CUSTOM_DATA|TYPE|REPORTER|PAIR)
+    matches!(class,PATCHED|"net/minecraft/core/component/DataComponentMap"|TYPED|HASH_LOADER|SUCCESS|ERROR|VALUE_DECODER|VALUE_ENCODER|PAYLOAD_TYPE|STREAM|DECODER|ENCODER|FIXERS|FIXER|DYNAMIC|REFERENCE|CODEC|OPS|RESULT|JSON_OPS|NBT_OPS|CUSTOM_DATA|TYPE|REPORTER|PAIR)
 }
 
 impl Execution<'_>{
@@ -162,7 +163,7 @@ impl Execution<'_>{
         let tag=if self.vm.heap.class(ops)?==JSON_OPS{json_to_tag(&self.encode_data(input)?)}
             else{self.stored_tag(input,0,&mut (16<<20))?};
         let text=crate::Message::from_tag(&tag);
-        self.allocate(super::inventory::NATIVE_COMPONENT,crate::vm::Data::Rich(Box::new(text)))
+        self.allocate(super::inventory::NATIVE_COMPONENT,Data::Rich(Box::new(text)))
     }
 
     pub(super) fn component_map(&mut self,stack:Value)->Result<Value>{
@@ -184,7 +185,7 @@ impl Execution<'_>{
             let value=if name!=key{Value::Null}else{self.custom_item_data(stack,"get",&[ty])?.unwrap_or_default()};
             entries.push((ty,self.boxed("java/util/Optional",value)?));
         }
-        self.allocate("it/unimi/dsi/fastutil/objects/Reference2ObjectOpenHashMap",crate::vm::Data::Map(entries))
+        self.allocate("it/unimi/dsi/fastutil/objects/Reference2ObjectOpenHashMap",Data::Map(entries))
     }
 
     fn vanilla_item_data(&mut self,stack:Value,name:&str,args:&[Value])->Result<Value>{
@@ -264,14 +265,27 @@ impl Execution<'_>{
         use Value::Null;
         let first=||arg(args,0);
         let answer=match (m.class,m.name){
-            (STREAM,"of")=>{
+            (PAYLOAD_TYPE,"<init>")=>{
+                let id=self.text(first()?)?.to_owned();
+                self.object_mut(this)?.data=Data::Text(id);
+                self.put(this,"id",first()?)?;
+                Null
+            }
+            (PAYLOAD_TYPE,"id")=>self.field(this,"id"),
+            (STREAM,"of"|"ofMember")=>{
                 let codec=self.new_object(STREAM)?;
+                self.put(codec,"member",(m.name=="ofMember").into())?;
                 self.put(codec,"encode",first()?)?;
                 self.put(codec,"decode",arg(args,1)?)?;
                 codec
             }
             (STREAM|DECODER|ENCODER,"decode"|"encode") if self.field(this,m.name)!=Null=>{
-                self.virtual_call(self.field(this,m.name),m.name,m.descriptor,args)?
+                let delegate=self.field(this,m.name);
+                if m.name=="encode"&&self.field(this,"member").truth(){
+                    self.virtual_call(delegate,m.name,m.descriptor,&[arg(args,1)?,first()?])?
+                }else{
+                    self.virtual_call(delegate,m.name,m.descriptor,args)?
+                }
             }
             (HASH_LOADER,"load")=>self.typed_hash(first()?)?,
             (TYPED,"<init>"|"createUnchecked")=>{

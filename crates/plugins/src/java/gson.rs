@@ -83,6 +83,15 @@ impl Execution<'_> {
                 self.put(this,m.name,first()?)?;
                 this
             }
+            (BUILDER, "setVersion") => {
+                let version = first()?.number()?;
+                if version.is_nan() || version < 0.0 {
+                    return Err(Fault::new("java/lang/IllegalArgumentException", "invalid serialization version"));
+                }
+                self.put(this, "version", Value::Double(version))?;
+                self.put(this, "custom", true.into())?;
+                this
+            }
             (BUILDER,"setStrictness")=>{
                 self.put(this,"setLenient",(self.text(first()?)?=="LENIENT").into())?;
                 self.put(this,"strictness",first()?)?;
@@ -202,7 +211,8 @@ impl Execution<'_> {
             (TOKEN,"getRawType")=>self.raw_type(self.field(this,"type"))?,
             (TOKEN, "getType") => self.field(this, "type"),
             (GSON, "fromJson")|("com/google/gson/JsonDeserializationContext","deserialize") => {
-                let json = self.read_json(first()?,self.field(this,"setLenient").truth())?;
+                let lenient = self.field(this, "strictness") == Null || self.field(this, "setLenient").truth();
+                let json = self.read_json(first()?, lenient)?;
                 let target=arg(args,1)?;
                 let ty=self.text(target).or_else(|_|self.text(self.field(target,"type")))?.to_owned();
                 if matches!(ty.as_str(), ELEMENT | OBJECT | ARRAY | PRIMITIVE) {

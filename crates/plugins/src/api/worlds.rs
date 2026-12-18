@@ -92,6 +92,11 @@ impl Execution<'_> {
         Ok(self.server()?.world_count().min(self.vm.visible_worlds))
     }
 
+    fn world_list(&mut self, value: fn(&mut Self, usize) -> Result<Value>) -> Result<Value> {
+        let worlds = (0..self.loaded_world_count()?).map(|index| value(self, index)).collect::<Result<_>>()?;
+        self.list(worlds)
+    }
+
     pub(super) fn world_value(&mut self, index: usize) -> Result<Value> {
         let world = self.server()?.world(index).ok_or_else(|| illegal("unknown world"))?;
         let value = self.named(WORLD, &world.key)?;
@@ -491,6 +496,9 @@ impl Execution<'_> {
         let class = self.vm.heap.class(this).unwrap_or(m.class);
         let class = if matches!(m.class,LOCATION|VECTOR){m.class}else if self.is_entity_class(class) { PLAYER } else { class };
         let result = match (class,m.name) {
+            (super::MINECRAFT_SERVER,"getServerDirectory")=>{
+                self.allocate("java/nio/file/Path",Data::Text(std::env::current_dir()?.to_string_lossy().into_owned()))?
+            }
             (_,"getWorldContainer"|"getLevelDirectory") if server=>{
                 let container=self.server()?.world(0).and_then(|world|world.folder.parent().map(std::path::Path::to_owned))
                     .unwrap_or_default();
@@ -498,12 +506,20 @@ impl Execution<'_> {
                 let kind=if m.name=="getLevelDirectory"{"java/nio/file/Path"}else{"java/io/File"};
                 self.allocate(kind,Data::Text(folder.to_string_lossy().into_owned()))?
             }
-            (_, "getWorlds") if server => {
-                let worlds = (0..self.loaded_world_count()?).map(|i| self.world_value(i)).collect::<Result<_>>()?;
-                self.list(worlds)?
-            }
+            (_, "getWorlds") if server => self.world_list(Self::world_value)?,
+            (super::MINECRAFT_SERVER, "getAllLevels") => self.world_list(Self::native_level)?,
             (_, "getWorld") if server => self.find_world(first()?)?,
             (_, "isOwnedByCurrentRegion" | "isGlobalTickThread") if server => self.active_worker().is_none().into(),
+            (PLAYER, "getX" | "getY" | "getZ" | "getYaw" | "getPitch") => {
+                let location = self.entity_location(this)?;
+                match m.name {
+                    "getYaw" => Value::Float(location.rotation[0]),
+                    "getPitch" => Value::Float(location.rotation[1]),
+                    "getX" => Value::Double(location.position[0]),
+                    "getY" => Value::Double(location.position[1]),
+                    _ => Value::Double(location.position[2]),
+                }
+            }
             (PLAYER, "getWorld"|"getLocation") => {
                 let location=self.entity_location(this)?;
                 if m.name=="getWorld"{self.world_value(location.world)?}else{self.location_object(location,args.first().copied())?}

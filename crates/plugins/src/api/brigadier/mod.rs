@@ -28,6 +28,8 @@ const RANGE: &str = "com/mojang/brigadier/context/StringRange";
 const PARSED: &str = "com/mojang/brigadier/context/ParsedCommandNode";
 pub(super) const SYNTAX: &str = "com/mojang/brigadier/exceptions/CommandSyntaxException";
 pub(super) const EXCEPTIONS: &str = "com/mojang/brigadier/exceptions/BuiltInExceptionProvider";
+const NAMESPACED_KEY:&str="io/calcite/brigadier/NamespacedKeyArgument";
+const HEX_COLOR:&str="net/minecraft/commands/arguments/HexColorArgument";
 const DIMENSION:&str="net/minecraft/commands/arguments/DimensionArgument";
 const BLOCK_PREDICATE:&str="net/minecraft/commands/arguments/blocks/BlockPredicateArgument";
 const ITEM_PREDICATE:&str="net/minecraft/commands/arguments/item/ItemPredicateArgument";
@@ -39,7 +41,7 @@ const CUSTOM_ARGUMENT:&str="io/papermc/paper/command/brigadier/argument/CustomAr
 const CONVERTED_ARGUMENT:&str="io/papermc/paper/command/brigadier/argument/CustomArgumentType$Converted";
 
 pub(super) fn native(class: &str) -> bool {
-    class==registry::INFOS||exceptions::native(class)||coordinates::native(class)||selectors::native(class)||matches!(class, CUSTOM_ARGUMENT | CONVERTED_ARGUMENT | ITEM_STACK | VANILLA_WRAPPER|NATIVE_SOURCE| COMMANDS | BASIC | SOURCE | LITERAL | REQUIRED | BUILDER | COMMAND | LITERAL_NODE
+    class==registry::INFOS||exceptions::native(class)||coordinates::native(class)||selectors::native(class)||matches!(class, CUSTOM_ARGUMENT | CONVERTED_ARGUMENT | NAMESPACED_KEY | ITEM_STACK | VANILLA_WRAPPER|NATIVE_SOURCE| COMMANDS | BASIC | SOURCE | LITERAL | REQUIRED | BUILDER | COMMAND | LITERAL_NODE
         | ARGUMENT_NODE | CONTEXT | RANGE | PARSED | SYNTAX | EXCEPTIONS | SIMPLE_EXCEPTION
         | dispatcher::DISPATCHER | dispatcher::ROOT_NODE | dispatcher::RESULTS | reader::READER
         | suggestions::BUILDER | suggestions::RESULT | suggestions::ENTRY
@@ -57,12 +59,19 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
         SOURCE=>name==NATIVE_SOURCE,
         COMMAND => matches!(name, LITERAL_NODE | ARGUMENT_NODE | dispatcher::ROOT_NODE),
         CUSTOM_ARGUMENT=>name==CONVERTED_ARGUMENT,
-        "com/mojang/brigadier/arguments/ArgumentType" =>matches!(name,CUSTOM_ARGUMENT|CONVERTED_ARGUMENT|ITEM_STACK|DIMENSION|BLOCK_PREDICATE|ITEM_PREDICATE)||name.starts_with("com/mojang/brigadier/arguments/"),
+        "com/mojang/brigadier/arguments/ArgumentType" =>matches!(name,CUSTOM_ARGUMENT|CONVERTED_ARGUMENT|NAMESPACED_KEY|ITEM_STACK|HEX_COLOR|DIMENSION|BLOCK_PREDICATE|ITEM_PREDICATE)||name.starts_with("com/mojang/brigadier/arguments/"),
         _ => false,
     }
 }
 
 impl Execution<'_> {
+    fn command_argument(&self, context: Value, key: Value) -> Result<Value> {
+        let name = self.text(key)?;
+        let value = self.field(context, &format!("arg.{name}"));
+        if value == Value::Null { return Err(Fault::new("java/lang/IllegalArgumentException", name)); }
+        Ok(value)
+    }
+
     pub(super) fn command_source(&mut self, sender: Value) -> Result<Value> {
         if self.vm.plugins[self.owner].info.platform==crate::Platform::Velocity{
             let actor=self.as_sender(sender).ok_or_else(Fault::null)?;
@@ -213,22 +222,35 @@ impl Execution<'_> {
             (class,_) if exceptions::native(class)||matches!(class,SYNTAX|SIMPLE_EXCEPTION)=>return self.brigadier_exception(m,this,args),
             ("net/minecraft/commands/arguments/SerializableArgument","toBrigadier") if self.is_instance(this,"com/mojang/brigadier/arguments/ArgumentType")?=>this,
             (selectors::FACTORY,"itemStack")=>self.new_object(ITEM_STACK)?,
+            (selectors::FACTORY,"namespacedKey")=>self.new_object(NAMESPACED_KEY)?,
+            ("net/minecraft/commands/Commands","literal"|"argument")=>return self.command_builder(m,this,args),
+            (HEX_COLOR,"hexColor")=>self.new_object(HEX_COLOR)?,
+            (_,"parse") if self.vm.heap.class(this).ok()==Some(HEX_COLOR)=>{
+                let reader=first()?;
+                let input=self.command_remaining(reader)?;
+                let token=calcite_brigadier::StringReader::new(input).read_unquoted_string();
+                let color=calcite_brigadier::arguments::hex_color(token)
+                    .ok_or_else(||Fault::new(SYNTAX,"argument.hexcolor.invalid"))?;
+                self.advance_command_reader(reader,token.len())?;
+                self.boxed("java/lang/Integer",Value::Int(color))?
+            }
             (DIMENSION,"dimension")=>self.new_object(DIMENSION)?,
-            (_,"parse") if self.vm.heap.class(this).ok()==Some(DIMENSION)=>{
+            (_,"parse") if matches!(self.vm.heap.class(this).ok(),Some(DIMENSION|NAMESPACED_KEY))=>{
                 let reader=first()?;
                 let input=self.command_remaining(reader)?;
                 let end=input.bytes().take_while(|c|c.is_ascii_lowercase()||c.is_ascii_digit()||b".-_/:".contains(c)).count();
                 let token=&input[..end];
-                if token.is_empty()||token.matches(':').count()>1||token.ends_with(':'){
-                    return Err(Fault::new(SYNTAX,"invalid dimension identifier"));
-                }
-                let name=if token.contains(':'){token.to_owned()}else{format!("minecraft:{token}")};
+                let name=calcite_data::identifier::parse(token).filter(|_| !token.is_empty() && !token.ends_with(':'))
+                    .ok_or_else(||Fault::new(SYNTAX,"invalid resource identifier"))?;
                 self.advance_command_reader(reader,end)?;
-                self.named("net/minecraft/resources/Identifier",&name)?
+                if self.vm.heap.class(this)?==NAMESPACED_KEY {
+                    self.key(&name)?
+                } else {
+                    self.named(super::keys::IDENTIFIER,&name)?
+                }
             }
             (DIMENSION,"getDimension")=>{
-                let name=self.text(arg(args,1)?)?;
-                let id=self.field(first()?,&format!("arg.{name}"));
+                let id = self.command_argument(first()?, arg(args, 1)?)?;
                 let world=self.find_world(id)?;
                 if world==Null{return Err(Fault::new(SYNTAX,"unknown dimension"));}
                 self.native_level(self.level_index(world)?)?
@@ -283,9 +305,7 @@ impl Execution<'_> {
                 parser
             }
             (ty, name) if (ty.starts_with("com/mojang/brigadier/arguments/")||ty.starts_with("net/minecraft/commands/arguments/")) && name.starts_with("get") && args.len() == 2 => {
-                let key = self.text(arg(args,1)?)?;
-                let v = self.field(first()?,&format!("arg.{key}"));
-                if v == Null { return Err(Fault::new("java/lang/IllegalArgumentException",key)); }
+                let v = self.command_argument(first()?, arg(args, 1)?)?;
                 self.adapt(v,m.result())?
             }
             (VANILLA_WRAPPER,"getListener")=>self.command_source(first()?)?,
@@ -297,9 +317,15 @@ impl Execution<'_> {
                 Null
             }
             (SOURCE|NATIVE_SOURCE, "getSender"|"getBukkitSender") => self.field(this,"sender"),
-            (SOURCE|NATIVE_SOURCE, "getExecutor") => {
-                let sender = self.field(this,"sender");
-                if self.vm.heap.class(sender)? == PLAYER { sender } else { Null }
+            (SOURCE | NATIVE_SOURCE, "getExecutor") | (NATIVE_SOURCE, "getEntity" | "getPlayer" | "isPlayer") => {
+                let sender = self.field(this, "sender");
+                let player = self.vm.heap.class(sender)? == PLAYER;
+                match m.name {
+                    "isPlayer" => player.into(),
+                    _ if !player => Null,
+                    "getExecutor" => sender,
+                    _ => self.native_player(sender)?,
+                }
             }
             (SOURCE|NATIVE_SOURCE, "getLocation") => {
                 let sender = self.field(this,"sender");
@@ -315,12 +341,7 @@ impl Execution<'_> {
             (CONTEXT, "getSource") => self.field(this,"source"),
             (CONTEXT, "getLastChild") => this,
             (CONTEXT, "getChild") => Null,
-            (CONTEXT, "getArgument") => {
-                let name = self.text(first()?)?;
-                let v = self.field(this,&format!("arg.{name}"));
-                if v == Null { return Err(Fault::new("java/lang/IllegalArgumentException",name)); }
-                v
-            }
+            (CONTEXT, "getArgument") => self.command_argument(this, first()?)?,
             (PARSED, "getRange") => self.field(this,"range"),
             (PARSED, "getNode") => self.field(this,"node"),
             (RANGE, "get")=>{

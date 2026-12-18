@@ -81,10 +81,18 @@ impl Execution<'_>{
                 let from=self.as_sender(self.field(arg(args,0)?,"sender")).ok_or_else(Fault::null)?;
                 self.select_entities(from,this,self.field(this,"single").truth(),self.field(this,"playersOnly").truth(),true)?
             }
-            (SELECTOR,"findPlayers"|"findEntities"|"findSingleEntity"|"findSinglePlayer")=>{
-                let from=self.as_sender(self.field(arg(args,0)?,"sender")).ok_or_else(Fault::null)?;
-                let single=m.name.starts_with("findSingle");
-                let entities=self.select_entities(from,this,single,matches!(m.name,"findPlayers"|"findSinglePlayer"),single)?;
+            (SELECTOR, "findPlayers" | "findEntities" | "findSingleEntity" | "findSinglePlayer") |
+            (ENTITY, "getPlayers" | "getEntities" | "getEntity" | "getPlayer") => {
+                let context = arg(args, 0)?;
+                let (source, selector) = if m.class == ENTITY {
+                    (self.field(context, "source"), self.command_argument(context, arg(args, 1)?)?)
+                } else {
+                    (context, this)
+                };
+                let from = self.as_sender(self.field(source, "sender")).ok_or_else(Fault::null)?;
+                let single = m.name.ends_with("Entity") || m.name.ends_with("Player");
+                let players = m.name.ends_with("Players") || m.name.ends_with("Player");
+                let entities = self.select_entities(from, selector, single, players, single || m.class == ENTITY)?;
                 let mut handles=Vec::new();
                 for bukkit in self.vm.heap.values(entities)?.to_vec(){
                     handles.push(self.entity_handle(bukkit)?);

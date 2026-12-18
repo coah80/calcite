@@ -186,7 +186,8 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
         SERVER=>name==CRAFT_SERVER,
         profiles::API_PROFILE=>name==profiles::PROFILE,
         keys::ADVENTURE_KEY => name == keys::KEY,
-        recipes::RECIPE if name==recipes::SHAPELESS=>true,
+        recipes::RECIPE if matches!(name,recipes::SHAPED|recipes::SHAPELESS)=>true,
+        recipes::CHOICE=>name==recipes::MATERIAL_CHOICE,
         serialization::SERIALIZABLE => matches!(name,location::LOCATION|location::VECTOR|color::COLOR|inventory::STACK|inventory::CRAFT_STACK)||inventory::assignable(name,target),
         "java/lang/Enum" => enum_class(name),
         "io/papermc/paper/entity/TeleportFlag"=>matches!(name,"io/papermc/paper/entity/TeleportFlag$EntityState"|"io/papermc/paper/entity/TeleportFlag$Relative"),
@@ -205,6 +206,7 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
         "org/bukkit/command/CommandMap"=>name=="org/bukkit/command/SimpleCommandMap",
         "org/bukkit/command/PluginIdentifiableCommand"=>name==commands::PLUGIN_COMMAND,
         adventure::OBJECT_CONTENTS=>name==adventure::SPRITE,
+        adventure::CLICK_PAYLOAD=>name==adventure::CLICK_TEXT,
         "net/kyori/adventure/text/ComponentBuilder"=>name.starts_with("net/kyori/adventure/text/")&&name.ends_with("Component$Builder"),
         "net/kyori/adventure/text/ComponentLike" if name=="net/kyori/adventure/text/TranslationArgument"=>true,
         COMPONENT | "net/kyori/adventure/text/ComponentLike" | "net/kyori/adventure/text/BuildableComponent" =>
@@ -219,7 +221,7 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
 
 impl Execution<'_> {
     pub(crate) fn native_class(&self, class: &str) -> bool {
-        class.starts_with("net/minecraft/")&&calcite_data::vanilla_class(class).is_some()||moonrise::native(class)||dialogs::native(class)||config::configuration_class(class)||effects::particles::native(class)||lifecycle::native(class)||block_data::native(class)||signs::native(class)||rays::native(class)||damage::native(class)||class==adventure::DECORATION_STATE||adventure::pointers::native(class)||events::chat::native(class)||codecs::native(class)||inventory::vanilla::native(class)||adventure::json::native(class)||ping::native(class)||proxy::native(class)||attributes::native(class)||class==angle::ANGLE||matches!(class,bounds::BOX|bounds::SHAPE|features::FLAG|features::HOLDER|features::DEPENDENT)||matches!(class,scheduler::TASK|scheduler::PAPER_TASK|scheduler::WORKER|scheduler::RUNNABLE|scheduler::SCHEDULER)||bossbars::native(class)||scoreboards::native(class)||profiles::auth::native(class)||registry::blocks::native(class)||packets::native(class)||!self.data_accessors(class).is_empty()||nbt::native(class)||registry::game::native(class)||self.is_entity_class(class) || internals::superclass(class).is_some() || crate::java::native_class(class) || brigadier::native(class) || registry::entry_type(class) || matches!(class,recipes::SHAPELESS|recipes::RECIPE|entities::OFFER) || inventory::native(class) || enums::variants(class).is_some() || matches!(class, worldedit::ADAPTER | CRAFT_SERVER | MINECRAFT_SERVER | SERVER | BUKKIT | PLAYER | PLAYER_API | permissions::BASE | "org/bukkit/permissions/Permissible" | "org/bukkit/permissions/ServerOperator" | profiles::storage::LIST | profiles::storage::STORAGE | rules::RULE | rules::RULES | profiles::TEXTURES | profiles::PROFILE | profiles::API_PROFILE | profiles::PROPERTY | profiles::OFFLINE | profiles::OFFLINE_API | JAVA_PLUGIN | PLUGIN | COMPONENT | audience::AUDIENCE | audience::FORWARDING | audience::FORWARDING_SINGLE | MANAGER | SIMPLE_MANAGER
+        class.starts_with("net/minecraft/")&&calcite_data::vanilla_class(class).is_some()||moonrise::native(class)||dialogs::native(class)||config::configuration_class(class)||effects::particles::native(class)||lifecycle::native(class)||block_data::native(class)||signs::native(class)||rays::native(class)||damage::native(class)||matches!(class,adventure::DECORATION_STATE|adventure::CLICK_PAYLOAD|adventure::CLICK_TEXT)||adventure::pointers::native(class)||events::chat::native(class)||codecs::native(class)||inventory::vanilla::native(class)||adventure::json::native(class)||ping::native(class)||proxy::native(class)||attributes::native(class)||class==angle::ANGLE||matches!(class,bounds::BOX|bounds::SHAPE|features::FLAG|features::HOLDER|features::DEPENDENT)||matches!(class,scheduler::TASK|scheduler::PAPER_TASK|scheduler::WORKER|scheduler::RUNNABLE|scheduler::SCHEDULER)||bossbars::native(class)||scoreboards::native(class)||profiles::auth::native(class)||registry::blocks::native(class)||packets::native(class)||!self.data_accessors(class).is_empty()||nbt::native(class)||registry::game::native(class)||self.is_entity_class(class) || internals::superclass(class).is_some() || crate::java::native_class(class) || brigadier::native(class) || registry::entry_type(class) || recipes::native(class) || inventory::native(class) || enums::variants(class).is_some() || matches!(class, worldedit::ADAPTER | CRAFT_SERVER | MINECRAFT_SERVER | SERVER | BUKKIT | PLAYER | PLAYER_API | permissions::BASE | "org/bukkit/permissions/Permissible" | "org/bukkit/permissions/ServerOperator" | profiles::storage::LIST | profiles::storage::STORAGE | rules::RULE | rules::RULES | profiles::TEXTURES | profiles::PROFILE | profiles::API_PROFILE | profiles::PROPERTY | profiles::OFFLINE | profiles::OFFLINE_API | JAVA_PLUGIN | PLUGIN | COMPONENT | audience::AUDIENCE | audience::FORWARDING | audience::FORWARDING_SINGLE | MANAGER | SIMPLE_MANAGER
             | enums::BUNGEE_COLOR | commands::tab::STRING_UTIL | commands::tab::ASYNC | commands::tab::COMPLETE | commands::tab::ENTRY | events::PAPER_CHAT | events::INITIAL_SPAWN | events::CONFIGURATION | events::OPEN_SIGN | events::ADVANCEMENT_GRANT | events::PRE_CREATURE_SPAWN | events::PLAYER_SET_SPAWN | events::PLAYER_SPAWN_CHANGE | events::ENTITY_PORTAL_READY | audience::PLAYER_SPIGOT | audience::SENDER_SPIGOT | settings::GLOBAL | settings::PROXIES | settings::BUNGEE_CONFIG | settings::VELOCITY_CONFIG | settings::EXTENSIONS | settings::PAPER | settings::SPIGOT | events::MOUNT | events::DISMOUNT | events::SNEAK | events::SWIM | events::HANDLERS | events::REGISTERED | interact::EVENT | events::FOOD | events::REGAIN | potions::EFFECT | potions::MOB_EFFECT | potions::EFFECTS | potions::INSTANCE | tags::TAG | "org/bukkit/UnsafeValues" | color::AWT | color::COLOR | effects::SOUND_GROUP | location::BLOCK | location::CRAFT_BLOCK | worlds::ACCESSOR | worlds::WORLD_API | worlds::WORLD | worlds::LEVEL | worlds::LEVEL_DATA | worlds::RESPAWN_DATA | worlds::PALETTES | worlds::STRATEGY | "org/bukkit/Material" | "org/bukkit/Location" | "org/bukkit/ChatColor"
             | "org/bukkit/command/Command" | commands::FORMATTED | commands::PLUGIN_COMMAND | "org/bukkit/command/SimpleCommandMap"
             | "org/bukkit/help/HelpMap" | "org/bukkit/help/HelpTopic" | "org/bukkit/help/HelpTopicFactory" | "org/bukkit/Keyed" | "org/bukkit/event/Listener" | "org/bukkit/event/server/ServerLoadEvent"
@@ -408,7 +410,7 @@ impl Execution<'_> {
         if (dialogs::native(m.class) || dialogs::native(&ty)) && let Some(value) = self.dialog_api(m, this, args)? { return Ok(Some(value)); }
         if matches!(ty.as_str(),login::PRE|login::LOGIN)&&let Some(v)=self.login_api(m,this,args)?{return Ok(Some(v));}
         let server = matches!(m.class, BUKKIT | SERVER | CRAFT_SERVER) || matches!(ty.as_str(),SERVER|CRAFT_SERVER);
-        if matches!(m.class,recipes::SHAPELESS|recipes::RECIPE|entities::OFFER)||server&&matches!(m.name,"addRecipe"|"removeRecipe"){
+        if recipes::native(m.class)||server&&matches!(m.name,"addRecipe"|"removeRecipe"|"getRecipe"|"getRecipesFor"){
             return self.recipe_api(m,this,args);
         }
         if bossbars::native(m.class)||server&&matches!(m.name,"createBossBar"|"getBossBar"|"getBossBars"|"removeBossBar")||m.name=="getKey"&&ty==bossbars::KEYED {
@@ -474,7 +476,7 @@ impl Execution<'_> {
             (registry::game::BIOME|registry::game::EFFECTS|registry::game::CLIMATE,_)=>return self.biome_api(m,this),
             (registry::game::ENTITY_TYPE,"getCategory")=>self.entity_category(this)?,
             (registry::game::CRAFT_SPAWN_CATEGORY,"toBukkit"|"toNMS")=>self.convert_spawn_category(arg(args,0)?,m.name=="toBukkit")?,
-            (registry::game::CRAFT_REGISTRY,"getMinecraftRegistry")|(MINECRAFT_SERVER,"registryAccess")=>self.named(registry::game::FROZEN,"server")?,
+            (registry::game::CRAFT_REGISTRY,"getMinecraftRegistry")|(MINECRAFT_SERVER|inventory::NMS_PLAYER,"registryAccess")=>self.named(registry::game::FROZEN,"server")?,
             (registry::game::FROZEN|registry::game::ACCESS|registry::game::PROVIDER,_)=>return self.registry_lookup(m,args),
             (registry::game::RESOURCE_KEY,_)=>return self.resource_key_api(m,this,args),
             (registry::game::HOLDER|registry::game::REFERENCE,_)=>return self.holder_api(m,this,args),
@@ -504,7 +506,7 @@ impl Execution<'_> {
                 let name = if plugin { self.vm.plugins[id].info.name.clone() } else { "Calcite".into() };
                 self.named(class, &name)?
             }
-            (MINECRAFT_SERVER|CRAFT_SERVER,"getServer") if m.result()=="Lnet/minecraft/server/MinecraftServer;"=>
+            (MINECRAFT_SERVER|CRAFT_SERVER,"getServer") if matches!(m.result(),"Lnet/minecraft/server/MinecraftServer;"|"Lnet/minecraft/server/dedicated/DedicatedServer;")=>
                 self.named(MINECRAFT_SERVER, "Calcite")?,
             (_,"getTPS") if server=>self.tps()?,
             (_,"getAverageTickTime") if server=>Value::Double(self.server()?.average_tick_ms()),
@@ -518,10 +520,24 @@ impl Execution<'_> {
             ("net/minecraft/SharedConstants","getCurrentVersion")=>self.named("net/minecraft/WorldVersion",self.vm.environment.version)?,
             ("net/minecraft/SharedConstants","getProtocolVersion")|("net/minecraft/WorldVersion","protocolVersion"|"getProtocolVersion")|("org/bukkit/UnsafeValues","getProtocolVersion")=>Int(self.vm.environment.protocol),
             ("net/minecraft/WorldVersion","id"|"name")=>self.string(self.vm.environment.version)?,
+            ("net/minecraft/WorldVersion","packVersion")=>{
+                let version = match self.text(first()?)? {
+                    "SERVER_DATA" => calcite_data::DATA_PACK_VERSION,
+                    "CLIENT_RESOURCES" => calcite_data::RESOURCE_PACK_VERSION,
+                    _ => return Err(Fault::invalid("unknown pack type")),
+                };
+                self.named("net/minecraft/server/packs/metadata/pack/PackFormat",version)?
+            }
+            ("net/minecraft/server/packs/metadata/pack/PackFormat","major"|"minor")=>{
+                let (major,minor)=self.text(this)?.split_once('.').ok_or_else(||Fault::invalid("invalid pack version"))?;
+                let part=if m.name=="major"{major}else{minor};
+                Int(if part=="*"{i32::MAX}else{part.parse().map_err(|_|Fault::invalid("invalid pack format"))?})
+            }
             ("net/minecraft/WorldVersion","dataVersion")=>self.named("net/minecraft/world/level/storage/DataVersion","server")?,
             ("net/minecraft/world/level/storage/DataVersion","version"|"getVersion")=>Int(self.vm.environment.data_version),
             ("net/minecraft/world/level/storage/DataVersion","series"|"getSeries")=>self.string("main")?,
             (MINECRAFT_SERVER,"getConnection")=>self.server_listener()?,
+            (MINECRAFT_SERVER,"isDedicatedServer")=>true.into(),
             (MINECRAFT_SERVER,"isRunning")=>(!self.vm.stopping).into(),
             (_, "getName") if server => self.string("Calcite")?,
             (_, "getUnsafe") if server=>self.named("org/bukkit/UnsafeValues","server")?,

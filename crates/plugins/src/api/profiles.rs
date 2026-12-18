@@ -25,6 +25,8 @@ use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 
 pub(super) const OFFLINE:&str="org/bukkit/craftbukkit/CraftOfflinePlayer";
 pub(super) const OFFLINE_API:&str="org/bukkit/OfflinePlayer";
+const PERMISSION_LEVEL: &str = "net/minecraft/server/permissions/PermissionLevel";
+const PERMISSION_SET: &str = "net/minecraft/server/permissions/LevelBasedPermissionSet";
 const IDENTITY:&str="net/minecraft/server/players/NameAndId";
 
 impl Execution<'_>{
@@ -53,6 +55,25 @@ impl Execution<'_>{
             return self.profile_identity(m,this,args);
         }
         let value=match m.name{
+            "nameAndId" if matches!(m.class, super::inventory::NMS_PLAYER | "net/minecraft/world/entity/player/Player") => {
+                let profile = self.game_profile(this)?;
+                let identity = self.new_object(IDENTITY)?;
+                self.put(identity, "id", self.field(profile, "id"))?;
+                self.put(identity, "name", self.field(profile, "name"))?;
+                identity
+            }
+            "getProfilePermissions" if m.class == super::MINECRAFT_SERVER => {
+                let id = self.id(self.field(arg(args, 0)?, "id"))?;
+                let level = self.server()?.op_level(id);
+                let permissions = self.new_object(PERMISSION_SET)?;
+                let value = self.enum_at(PERMISSION_LEVEL, i32::from(level))?;
+                self.put(permissions, "level", value)?;
+                permissions
+            }
+            "level" if m.class == PERMISSION_SET => self.field(this, "level"),
+            "isEqualOrHigherThan" if m.class == PERMISSION_LEVEL => {
+                (self.field(this, "ordinal").int()? >= self.field(arg(args, 0)?, "ordinal").int()?).into()
+            }
             "<init>" if m.class==IDENTITY=>{
                 let (id,name)=match args{
                     [id,name]=>(*id,*name),

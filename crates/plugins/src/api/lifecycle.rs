@@ -1,5 +1,5 @@
 use super::PAPER_META;
-use crate::DataPack;
+use crate::{DataPack, PackResource};
 use crate::java::arg;
 use crate::vm::{Data, Execution, Fault, Member, Result, Value, reference_type};
 
@@ -146,22 +146,34 @@ impl Execution<'_> {
             (REGISTRAR_EVENT | RELOADABLE, "registrar") => self.field(this, "registrar"),
             (REGISTRAR, "discoverPack") if args.len() == 2 => {
                 let path = self.field(args[0], "resource");
-                if path == Value::Null {
-                    return Err(Fault::new("java/io/IOException", "expected plugin jar resource"));
-                }
                 let id = self.text(args[1])?.to_owned();
                 if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
                     return Err(Fault::new("java/lang/IllegalArgumentException", "invalid data pack id"));
                 }
-                let prefix = format!("{}/", self.text(path)?.trim_matches('/'));
-                let archive = &self.vm.classes.loaders[self.owner].jar;
-                let Some(bytes) = archive.read(&format!("{prefix}pack.mcmeta")).map_err(Fault::invalid)? else {
-                    return Ok(Some(Value::Null));
+                let (path, archive) = if path == Value::Null {
+                    let requested = std::path::Path::new(self.text(args[0])?);
+                    let path = self.file_path(args[0]).or_else(|error| {
+                        (0..self.vm.plugins.len())
+                            .filter(|&dep| self.vm.requires_classpath(self.principal, dep))
+                            .find_map(|dep| self.private_path(dep, requested).ok())
+                            .ok_or(error)
+                    })?;
+                    if !path.exists() {
+                        return Ok(Some(Value::Null));
+                    }
+                    (path, None)
+                } else {
+                    let prefix = format!("{}/", self.text(path)?.trim_matches('/'));
+                    let jar = &self.vm.classes.loaders[self.owner].jar;
+                    let Some(bytes) = jar.read(&format!("{prefix}pack.mcmeta")).map_err(Fault::invalid)? else {
+                        return Ok(Some(Value::Null));
+                    };
+                    let metadata = String::from_utf8(bytes).map_err(|e| Fault::invalid(e.to_string()))?;
+                    (jar.path.clone(), Some(PackResource { prefix, metadata }))
                 };
-                let metadata = String::from_utf8(bytes).map_err(|e| Fault::invalid(e.to_string()))?;
                 let plugin = &mut self.vm.plugins[self.owner];
                 let id = format!("{}/{}", plugin.info.name.to_ascii_lowercase(), id);
-                let pack = DataPack { id: id.clone(), path: archive.path.clone(), prefix, metadata };
+                let pack = DataPack { id: id.clone(), path, archive };
                 plugin.data_packs.push(pack);
                 self.allocate("io/papermc/paper/datapack/DiscoveredDatapack", Data::Text(id))?
             }

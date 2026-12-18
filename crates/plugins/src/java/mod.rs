@@ -1,3 +1,4 @@
+mod asm;
 mod beans;
 mod cloudburst;
 mod collections;
@@ -85,7 +86,7 @@ const STRING: &str = "java/lang/String";
 
 pub(crate) fn native_class(class: &str) -> bool {
     if matches!(class,data::OBJECT|data::ARRAY|data::PARSER|data::JSON_VALUE|"java/lang/RuntimePermission"|"java/security/BasicPermission"|"java/security/Permission"){return true;}
-    if beans::native(class){return true;}
+    if asm::native(class)||beans::native(class){return true;}
     if class.strip_prefix("java/util/function/").and_then(functions::abstract_method).is_some(){return true;}
     if system_info::native(class)||xml::native(class)||object_stream::native(class)||concurrent::builder(class)||matches!(class,unicode_blocks::CLASS|number_format::COMPACT|"java/text/NumberFormat$Style"|"java/text/NumberFormat"|"java/text/DecimalFormat"|"java/text/DecimalFormatSymbols"){return true;}
     if class==io::matcher::MATCHER||class==loaders::URL_PATH||locks::native(class)||matches!(class,random::SPLIT|random::RANDOM|"java/util/Random"|"java/util/random/RandomGenerator"|"java/util/zip/InflaterInputStream"|io::zlib::INFLATER|io::zlib::DEFLATER|"java/util/zip/GZIPInputStream"|io::compression::GZIP|io::compression::DEFLATE)||netty::native(class)||collections::fastutil(class).is_some()||sql::native(class)||class=="java/lang/annotation/Annotation"||annotations::native(class)||class==strings::TOKENIZER||vectors::native(class)||maven::native(class)||class==maven::version::COMPARABLE||binary::element(class).is_some(){return true;}
@@ -103,7 +104,7 @@ pub(crate) fn native_class(class: &str) -> bool {
         | datagram::SOCKET | datagram::PACKET | network::socket::SOCKET | network::socket::FACTORY | network::socket::CONTEXT
         | network::cookies::MANAGER | network::cookies::STORE | network::cookies::POLICY | "java/net/CookieHandler"
         | "java/time/Instant" | "java/time/Clock" | "java/time/InstantSource" | "java/time/Duration" | "java/net/URI" | "java/net/URL" | "java/net/http/HttpClient"
-        | lang3::STRING_UTILS | lang3::OBJECT_UTILS | strings::WORDS_LANG | strings::WORDS_TEXT | strings::WORDS_LEGACY | "com/mojang/logging/LogUtils" | signaling::DEFAULT_HEADERS | signaling::HEADERS | "io/netty/util/NetUtil" | "io/netty/util/internal/logging/InternalLoggerFactory" | "io/netty/util/internal/logging/InternalLogger" | "org/slf4j/LoggerFactory" | "org/slf4j/Logger" | "org/apache/logging/log4j/LogManager"
+        | "org/apache/logging/log4j/util/Strings" | lang3::STRING_UTILS | lang3::OBJECT_UTILS | strings::WORDS_LANG | strings::WORDS_TEXT | strings::WORDS_LEGACY | "com/mojang/logging/LogUtils" | signaling::DEFAULT_HEADERS | signaling::HEADERS | "io/netty/util/NetUtil" | "io/netty/util/internal/logging/InternalLoggerFactory" | "io/netty/util/internal/logging/InternalLogger" | "org/slf4j/LoggerFactory" | "org/slf4j/Logger" | "org/apache/logging/log4j/LogManager"
         | "com/google/gson/JsonDeserializer" | "com/google/gson/JsonDeserializationContext"
         | "com/google/gson/JsonSerializer" | "com/google/gson/JsonSerializationContext"
         | "com/google/gson/stream/JsonReader" | "com/google/gson/stream/JsonWriter" | gson::TYPES| "com/google/gson/Gson" | "com/google/gson/GsonBuilder" | "com/google/gson/JsonParser"
@@ -198,7 +199,7 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
         "java/io/Writer" => name.ends_with("Writer"),
         "java/lang/ClassLoader" => name == "java/net/URLClassLoader",
         "java/io/Reader" => name.ends_with("Reader"),
-        "java/io/OutputStream" => name.ends_with("OutputStream"),
+        "java/io/OutputStream" => name.ends_with("OutputStream") || name == "java/io/PrintStream",
         "java/io/Closeable" | "java/lang/AutoCloseable" => name.starts_with("java/io/")
             || matches!(name,jars::JAR | "java/util/zip/ZipFile" | "java/net/URLClassLoader" | "java/net/http/HttpClient"),
         "java/lang/Appendable"=>matches!(name,"java/lang/StringBuilder"|"java/lang/StringBuffer"|"java/nio/CharBuffer"|"java/io/PrintStream")||(name.starts_with("java/io/")&&name.ends_with("Writer")),
@@ -441,6 +442,7 @@ impl Execution<'_> {
         let first = || arg(args, 0);
         if m.class.starts_with("org/apache/logging/log4j/")&&let Some(value)=self.log4j(m,this,args)?{return Ok(Some(value));}
         if matches!(m.class,data::OBJECT|data::ARRAY|data::PARSER|data::JSON_VALUE){return self.simple_json(m,this,args);}
+        if asm::native(m.class){return self.asm(m,this,args);}
         if beans::native(m.class){return self.beans(m,this,args);}
         if system_info::native(m.class)&&let Some(value)=self.system_info(m,this)?{return Ok(Some(value));}
         if xml::native(m.class)&&let Some(value)=self.xml_api(m,this,args)?{return Ok(Some(value));}
@@ -860,7 +862,7 @@ impl Execution<'_> {
             ("java/util/Scanner",_)=>return self.scanner(m,this,args),
             ("java/util/BitSet", _) => return self.bit_set(m,this,args),
             ("java/util/UUID", _) => return self.uuid_method(m, this, args),
-            ("java/io/PrintStream" | "net/kyori/adventure/text/logger/slf4j/ComponentLogger"
+            ("net/kyori/adventure/text/logger/slf4j/ComponentLogger"
                 | "org/bukkit/plugin/PluginLogger" | "java/util/logging/Logger" | "java/lang/System$Logger" | "org/slf4j/Logger"
                 | "io/netty/util/internal/logging/InternalLogger" | "org/apache/logging/log4j/Logger", _) => return self.logger(m, this, args),
             (class,_) if class.starts_with("java/util/logging/")=>return self.log_api(m,this,args),
@@ -874,6 +876,7 @@ impl Execution<'_> {
                 }
                 if m.result()=="V"{Null}else{value}
             }
+            ("org/apache/logging/log4j/util/Strings","isEmpty"|"isNotEmpty"|"isBlank"|"isNotBlank") |
             (lang3::STRING_UTILS|"org/apache/commons/lang/StringUtils",_)=>return self.string_utils(m,args),
             (lang3::OBJECT_UTILS,_)=>return self.object_utils(m,args),
             ("io/netty/util/internal/logging/InternalLoggerFactory","getInstance") |

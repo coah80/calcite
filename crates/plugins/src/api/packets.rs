@@ -4,6 +4,8 @@ mod info;
 pub(in crate::api) mod position;
 pub(in crate::api) mod spawn;
 pub(super) mod channel;
+const PAYLOAD:&str="net/minecraft/network/protocol/common/ClientboundCustomPayloadPacket";
+const DISCARDED:&str="net/minecraft/network/protocol/common/custom/DiscardedPayload";
 const CHAT:&str="net/minecraft/network/protocol/game/ClientboundSystemChatPacket";
 mod synced;
 pub(super) use synced::SYNC;
@@ -52,11 +54,11 @@ fn kind(name: &str) -> Option<&str> {
 }
 
 pub(super) fn native(class: &str) -> bool {
-    protocol::native(class)||component::native(class)||position::native(class)||spawn::native(class)||channel::native(class)||class==CHAT||equipment::native(class)||synced::native(class)||scores::native(class)||team::native(class)||entity::native(class)||delta::native(class)||matches!(class,DELTA|ANIMATION|VEC|PACKET|POSITION|INFO_ENTRY) || kind(class).is_some() || data::native(class)
+    protocol::native(class)||component::native(class)||position::native(class)||spawn::native(class)||channel::native(class)||matches!(class,CHAT|PAYLOAD|DISCARDED)||equipment::native(class)||synced::native(class)||scores::native(class)||team::native(class)||entity::native(class)||delta::native(class)||matches!(class,DELTA|ANIMATION|VEC|PACKET|POSITION|INFO_ENTRY) || kind(class).is_some() || data::native(class)
 }
 
 pub(super) fn assignable(name:&str, target:&str) -> bool {
-    scores::assignable(name,target)||protocol::assignable(name,target)||component::assignable(name,target)||position::assignable(name,target)||channel::assignable(name,target)||delta::assignable(name,target)||target == PACKET && (name==CHAT||kind(name).is_some()) || data::assignable(name,target)
+    scores::assignable(name,target)||protocol::assignable(name,target)||component::assignable(name,target)||position::assignable(name,target)||channel::assignable(name,target)||delta::assignable(name,target)||target == PACKET && (matches!(name,CHAT|PAYLOAD)||kind(name).is_some()) || data::assignable(name,target)
 }
 
 impl Execution<'_> {
@@ -159,8 +161,15 @@ impl Execution<'_> {
             (ty,"id"|"packedItems") if kind(ty)==Some(METADATA)=>arg(&self.vm.heap.values(this)?,usize::from(m.name=="packedItems"))?,
             (ty,"subPackets") if kind(ty)==Some(BUNDLE)=>arg(&self.vm.heap.values(this)?,0)?,
             (ty,"teleport") if kind(ty)==Some(TELEPORT)=>self.allocate(ty,Data::Values(args.to_vec()))?,
-            (ty,"<init>") if ty==CHAT||kind(ty).is_some() => {
+            (PAYLOAD,"payload")=>arg(&self.vm.heap.values(this)?,0)?,
+            (DISCARDED,"id"|"data")=>arg(&self.vm.heap.values(this)?,usize::from(m.name=="data"))?,
+            (ty,"<init>") if matches!(ty,CHAT|PAYLOAD|DISCARDED)||kind(ty).is_some() => {
                 self.object_mut(this)?.data=Data::Values(args.to_vec());
+                Null
+            }
+            (CONNECTION,"disconnect") if m.descriptor=="(Lnet/minecraft/network/chat/Component;)V"=>{
+                let reason=self.message(first()?)?;
+                self.request_kick(self.id(this)?,&reason,"PLUGIN")?;
                 Null
             }
             (CONNECTION,"resetPosition")=>{
@@ -178,6 +187,21 @@ impl Execution<'_> {
                 let viewer=self.id(this)?;
                 let packet=first()?;
                 let class=self.vm.heap.class(packet)?;
+                if class==PAYLOAD{
+                    let payload=arg(&self.vm.heap.values(packet)?,0)?;
+                    if self.vm.heap.class(payload)?!=DISCARDED{return Ok(None);}
+                    let values=self.vm.heap.values(payload)?;
+                    let channel=self.text(arg(&values,0)?)?.to_owned();
+                    let bytes=self.bytes(arg(&values,1)?)?.to_vec();
+                    drop(values);
+                    if bytes.len()>super::messaging::MAX_PAYLOAD || !super::messaging::valid_channel(&channel){
+                        return Err(Fault::invalid("invalid custom payload"));
+                    }
+                    if self.route_plugin_message(viewer,&channel,&bytes,false)?{
+                        self.server_mut()?.plugin_message(viewer,&channel,&bytes);
+                    }
+                    return Ok(Some(Null));
+                }
                 if class==CHAT{
                     let args=self.vm.heap.values(packet)?;
                     let overlay=arg(&args,1)?.truth();

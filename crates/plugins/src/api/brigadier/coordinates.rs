@@ -95,6 +95,7 @@ impl Execution<'_>{
                 self.put(this,"center",args.first().is_none_or(|v|v.truth()).into())?;
                 Value::Null
             }
+            (BLOCK_ARG | FLAT_ARG | FINE_ARG, "getCoordinates") => self.command_argument(first()?, arg(args, 1)?)?,
             (UUID_ARG,"uuid")=>self.new_object(UUID_ARG)?,
             (BLOCK_ARG|FLAT_ARG|FINE_ARG|FACTORY,"blockPos"|"vec2"|"vec3"|"blockPosition"|"finePosition")=>{
                 let resolver=actual==FACTORY;
@@ -113,12 +114,17 @@ impl Execution<'_>{
                 self.uuid(id)?
             }
             (COORDS,"isXRelative"|"isYRelative"|"isZRelative")=>self.field(this,m.name),
-            (FINE_RESOLVER|BLOCK_RESOLVER,"resolve")=>{
+            (FINE_RESOLVER|BLOCK_RESOLVER,"resolve") | (COORDS,"getBlockPos") => {
                 let sender=self.as_sender(self.field(first()?,"sender")).ok_or_else(Fault::null)?;
-                let block=actual==BLOCK_RESOLVER;
+                let block=self.field(this,"block").truth();
                 let format=kind(block,self.field(this,"center").truth());
                 let result=self.server()?.coordinates(self.text(this)?,format,Some(sender)).map_err(|e|Fault::new(SYNTAX,e))?;
-                self.position_object(result.position.ok_or_else(Fault::null)?,if block{BLOCK}else{FINE})?
+                let position = result.position.ok_or_else(Fault::null)?;
+                if actual == COORDS {
+                    self.native_block_pos(position.map(|v| v.floor() as i32))?
+                } else {
+                    self.position_object(position, if block { BLOCK } else { FINE })?
+                }
             }
             _=>return Ok(None),
         };

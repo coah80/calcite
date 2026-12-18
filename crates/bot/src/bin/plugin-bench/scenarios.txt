@@ -3150,3 +3150,77 @@ console squaremap radiusrender minecraft:overworld 16
 await console Finished rendering map for minecraft:overworld
 http +1 200 /tiles/minecraft_overworld/3/0_0.png PNG
 quit Sam
+
+[veinminer-enchantment veinminer-enchantment]
+expect console Enabled Veinminer_Enchantment
+join Sam
+console op Sam
+console give Sam diamond_pickaxe
+Sam /enchant Sam veinminer_enchantment:veinminer
+expect Sam Applied enchantment Veinmine to Sam's item
+console data get entity Sam SelectedItem
+expect console "veinminer_enchantment:veinminer": 1
+quit Sam
+
+[common-network common-network]
+expect console Enabled commonnetworking v26.4.1-1.1.1
+join Sam
+console op Sam
+Sam /plugins
+expect Sam Plugins (1): commonnetworking
+quit Sam
+restart
+join Sam
+Sam /list
+expect Sam Sam
+quit Sam
+
+[custom-player-models custom-player-models]
+join Sam
+expect Sam payload cpm_net:hello
+console op Sam
+Sam /cpm scaling debug Sam
+expect Sam Scaling debug for Sam
+expect Sam 'Health' M: Scaling limited to normal value
+Sam /cpm kick disable
+expect Sam Set 'Kick players without the mod' to '0'
+quit Sam
+
+[itemswapper itemswapper]
+join Sam
+expect Sam itemswapper:swap
+console give Sam diamond 2
+console give Sam shulker_box[container=[{slot:0,item:{id:"minecraft:diamond",count:3}}]]
+expect Sam inventory 37 minecraft:shulker_box
+Sam payload64 itemswapper:refill AAAAAA==
+expect Sam inventory 36 minecraft:diamond x5
+Sam payload64 itemswapper:swap AAAAAQAAAAA=
+expect Sam inventory 36 empty
+expect Sam item:{count:5,id:"minecraft:diamond"},slot:0
+quit Sam
+
+[patpat patpat]
+join Sam
+console op Sam
+Sam /patpat info
+expect Sam [PatPat] Version: 1.2.5
+join Alex
+console tp Alex Sam
+Sam /patpat pat Alex
+expect Sam [PatPat] Player Alex has been patted
+quit Alex
+quit Sam
+
+[calcmod calcmod]
+join Sam
+console op Sam
+Sam /calc 123+456
+expect Sam 123+456 = 579 [Click to Copy]
+Sam /calc craft minecraft:stick 8
+expect Sam Ingredients to craft 8 stick
+expect Sam oak planks: Items: 4
+Sam /calc craft minecraft:oak_planks 12
+expect Sam oak log: Items: 3
+Sam /calc craft minecraft:stick depth 2 8
+expect Sam oak log: Items: 1
+quit Sam

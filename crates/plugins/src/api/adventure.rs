@@ -39,6 +39,8 @@ const PLACEHOLDER: &str = "net/kyori/adventure/text/minimessage/tag/resolver/Pla
 const LEGACY: &str = "net/kyori/adventure/text/serializer/legacy/LegacyComponentSerializer";
 const LEGACY_BUILDER: &str = "net/kyori/adventure/text/serializer/legacy/LegacyComponentSerializer$Builder";
 const PLAIN: &str = "net/kyori/adventure/text/serializer/plain/PlainTextComponentSerializer";
+pub(super) const CLICK_PAYLOAD: &str = "net/kyori/adventure/text/event/ClickEvent$Payload";
+pub(super) const CLICK_TEXT: &str = "net/kyori/adventure/text/event/ClickEvent$Payload$Text";
 const CLICK: &str = "net/kyori/adventure/text/event/ClickEvent";
 const HOVER: &str = "net/kyori/adventure/text/event/HoverEvent";
 pub(super) const NAMED_COLOR:&str="net/kyori/adventure/text/format/NamedTextColor";
@@ -357,9 +359,20 @@ impl Execution<'_> {
                 pair
             }
             (DECORATION_STATE,"decoration"|"state")=>self.field(this,m.name),
+            (CLICK_PAYLOAD,"string")|(CLICK,"payload")=>{
+                let value=if m.class==CLICK { self.field(this,"input") } else { first()? };
+                let payload=self.new_object(CLICK_TEXT)?;
+                self.put(payload,"value",value)?;
+                payload
+            }
+            (CLICK_TEXT,"value")=>self.field(this,"value"),
             (CLICK,"action")=>self.enum_value("net/kyori/adventure/text/event/ClickEvent$Action",&self.text(this)?.to_ascii_uppercase())?,
             (CLICK,"value")=>self.field(this,"input"),
-            (CLICK,"clickEvent")=>self.click_event(&self.text(first()?)?.to_ascii_lowercase(),arg(args,1)?)?,
+            (CLICK,"clickEvent")=>{
+                let input=arg(args,1)?;
+                let value=if self.vm.heap.class(input)?==CLICK_TEXT { self.field(input,"value") } else { input };
+                self.click_event(&self.text(first()?)?.to_ascii_lowercase(),value)?
+            }
             ("net/kyori/adventure/util/TriState"|STATE,"byBoolean")=>{
                 let value=first()?;
                 let name=if value==Null{"NOT_SET"}else if self.adapt(value,"Z")?.truth(){"TRUE"}else{"FALSE"};

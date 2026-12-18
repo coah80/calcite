@@ -164,6 +164,13 @@ impl Execution<'_> {
                             include(self,&self.text(name)?.to_owned(),&desc,0x4019)?;
                         }
                     }
+                } else if let Some(&(_, registry, _)) = crate::api::registry::TYPES.iter().find(|t| t.2 == ty) {
+                    let desc = format!("L{ty};");
+                    for key in (self.vm.environment.registry)(registry) {
+                        if include(self, &crate::api::registry::symbol(key), &desc, 25)? {
+                            return Ok(members);
+                        }
+                    }
                 }
                 if ty==crate::api::registry::REGISTRY{
                     for &(name,_,_) in crate::api::registry::TYPES{
