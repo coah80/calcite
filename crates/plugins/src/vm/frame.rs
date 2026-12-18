@@ -466,24 +466,62 @@ impl Execution<'_> {
                 if write.is_none() { f.stack.push(value); }
             }
             Invokevirtual(i) | Invokestatic(i) | Invokespecial(i) | Invokeinterface(i, _) => {
-                let member = class.member(i)?;
-                let instance=!matches!(op,Invokestatic(_));
-                let site=Site::new(class,i);
-                let start=f.argument_start(self.vm.classes.links.arity(site,member)+usize::from(instance))?;
-                let receiver=instance.then(||f.stack[start]);
-                let args=&f.stack[start+usize::from(instance)..];
-                let result=self.invoke_at(Some(site),member,receiver,args,matches!(op,Invokespecial(_)));
-                if let Some(pause)=&self.suspended{
-                    if pause.retry||!pause.frames.is_empty(){
-                        f.pc-=1;
-                    }else{
+                let instance = !matches!(op, Invokestatic(_));
+                let exact = matches!(op, Invokespecial(_));
+                let site = Site::new(class, i);
+                let (start, is_void, result) = if let Some(arity) = self.vm.classes.links.fast_bytecode_arity(site, exact) {
+                    let start = f.argument_start(arity + usize::from(instance))?;
+                    let fast_target = if instance {
+                        let this = f.stack[start];
+                        let object = self.object(this)?;
+                        if !matches!(object.data, Data::Lambda(..))
+                            && (exact || &*object.class != crate::java::proxy::PROXY)
+                        {
+                            let (owner, receiver) = if exact {
+                                (self.owner, None)
+                            } else {
+                                (object.owner, Some(&*object.class))
+                            };
+                            self.vm.classes.links.fast_bytecode(site, owner, receiver, exact)
+                        } else {
+                            None
+                        }
+                    } else {
+                        self.vm.classes.links.fast_bytecode(site, self.owner, None, false)
+                    };
+                    if let Some((target, method_index, is_void)) = fast_target {
+                        let this = if instance { f.stack[start] } else { Null };
+                        let args = &f.stack[start + usize::from(instance)..];
+                        let result = self.execute_fast(&target, method_index, this, args, !instance);
+                        (start, is_void, result)
+                    } else {
+                        let member = class.member(i)?;
+                        let receiver = instance.then(|| f.stack[start]);
+                        let args = &f.stack[start + usize::from(instance)..];
+                        let result = self.invoke_at(Some(site), member, receiver, args, exact);
+                        (start, member.result() == "V", result)
+                    }
+                } else {
+                    let member = class.member(i)?;
+                    let start = f.argument_start(self.vm.classes.links.arity(site, member) + usize::from(instance))?;
+                    let receiver = instance.then(|| f.stack[start]);
+                    let args = &f.stack[start + usize::from(instance)..];
+                    let result = self.invoke_at(Some(site), member, receiver, args, exact);
+                    (start, member.result() == "V", result)
+                };
+                if let Some(pause) = &self.suspended {
+                    if pause.retry || !pause.frames.is_empty() {
+                        f.pc -= 1;
+                    } else {
                         f.stack.truncate(start);
                     }
                     return Ok(None);
                 }
                 f.stack.truncate(start);
-                let result=result?;
-                if member.result()!="V" {f.stack.push(result);}
+                let result = result?;
+                if !is_void {
+                    f.stack.push(result);
+                }
             }
             Invokedynamic(i) => {
                 let (&bootstrap, &index) = class.file.constant_pool.try_get_invoke_dynamic(i)?;

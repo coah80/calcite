@@ -72,7 +72,7 @@ impl Repositories{
 impl Execution<'_>{
     pub(super) fn install_library(&mut self,path:&Path)->Result<()>{
         let loader=self.loader_object(self.owner)?;
-        self.vm.classes.loaders[self.owner].add_library(path,loader)?;
+        self.vm.classes.add_library(self.owner,path,loader)?;
         let url=self.archive_url(self.owner,path)?;
         let urls=self.field(loader,"urls");
         self.vm.heap.append_element(urls,url)

@@ -6,7 +6,7 @@ mod frame;
 mod heap;
 mod links;
 
-use links::Site;
+use links::{ResolvedLink, Site};
 mod value;
 
 use std::sync::Arc;
@@ -357,13 +357,36 @@ impl<'a> Execution<'a> {
             && self.relocate_jar(member.class,this)? { return Ok(Value::Null); }
         if member.class.ends_with("/snakeyaml/Yaml")
             &&let Some(value)=self.yaml_document(member,this,args)?{return Ok(value);}
-        let cached=site.and_then(|key|self.vm.classes.links.method(key,owner,receiver_type.as_deref()));
-        let target=if cached.is_some(){cached}else{
-            let resolved=self.vm.classes.resolve(owner,ty,member)?;
-            if let (Some(key),Some((class,index)))=(site,&resolved){
-                self.vm.classes.links.remember_method(key,owner,receiver_type.clone(),class,*index,args.len());
+        let cached = site.and_then(|key| self.vm.classes.links.method(key, owner, receiver_type.as_deref(), exact));
+        let native_cached = matches!(cached, Some(ResolvedLink::Native));
+        let target = match cached {
+            Some(ResolvedLink::Bytecode(class, index)) => Some((class, index)),
+            Some(ResolvedLink::Native) => None,
+            None => {
+                let resolved = self.vm.classes.resolve(owner, ty, member)?;
+                if let (Some(key), Some((class, index))) = (site, &resolved) {
+                    let plain = !matches!(
+                        member.class,
+                        crate::java::signaling::HEADERS | crate::java::signaling::DEFAULT_HEADERS
+                    ) && !member.class.ends_with("/jarrelocator/JarRelocator")
+                        && !member.class.ends_with("/snakeyaml/Yaml")
+                        && !class.name.starts_with("org/cloudburstmc/netty/")
+                        && !class.name.starts_with("tel/schich/libdatachannel/")
+                        && !class.name.starts_with("org/cloudburstmc/nbt/");
+                    self.vm.classes.links.remember_method(
+                        key,
+                        owner,
+                        receiver_type.clone(),
+                        exact,
+                        class,
+                        *index,
+                        args.len(),
+                        member.result() == "V",
+                        plain,
+                    );
+                }
+                resolved
             }
-            resolved
         };
         if let Some((class, index)) = target {
             if receiver.is_none() {
@@ -378,8 +401,11 @@ impl<'a> Execution<'a> {
             })?{return Ok(value);}
             return self.execute(&class, index, this, args);
         }
-        if member.arguments().count() != args.len() {
+        if !native_cached && member.arguments().count() != args.len() {
             return Err(Fault::invalid(format!("argument count mismatch for {member}")));
+        }
+        if let Some(key) = site && !native_cached {
+            self.vm.classes.links.remember_native(key, owner, receiver_type.clone(), exact, args.len());
         }
         if !exact && member.class=="java/lang/Object" && member.name=="toString" && this!=Value::Null {
             let text=self.describe(this,"")?;
@@ -428,6 +454,21 @@ impl<'a> Execution<'a> {
             return self.copy_object(this,&class);
         }
         Err(Fault::missing(&member))
+    }
+
+    pub(super) fn execute_fast(&mut self, target: &Arc<Class>, method: usize, this: Value, args: &[Value], is_static: bool) -> Result<Value> {
+        self.charge(5)?;
+        self.enter_frame()?;
+        let result = if is_static {
+            match self.initialize(target) {
+                Ok(()) => self.execute(target, method, this, args),
+                Err(err) => Err(err),
+            }
+        } else {
+            self.execute(target, method, this, args)
+        };
+        self.depth -= 1;
+        result
     }
 
     pub fn execute(&mut self, class: &Arc<Class>, index: usize, this: Value, args: &[Value]) -> Result<Value> {

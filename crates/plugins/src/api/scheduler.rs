@@ -125,20 +125,19 @@ impl Plugins {
             self.run_ready_tasks(server);
         }
         self.finish_requests(server);
-        self.poll_datagrams(server);
-        if !self.bindings.scheduler.immediate.is_empty() && !self.tick_budget_exhausted() {
-            self.run_ready_tasks(server);
-        }
         self.finish_chunks(server);
         let scheduler = &mut self.bindings.scheduler;
         scheduler.tick = scheduler.tick.saturating_add(1);
         let now = scheduler.tick;
         if now.is_multiple_of(100){self.forget_dead_entities(server);}
         self.expire_permissions(server,now);
-        let pending = self.bindings.scheduler.tasks.iter().filter_map(|(&id, t)| (t.due <= now).then_some(id))
-            .take(512).collect::<Vec<_>>();
+        let mut pending = self.bindings.scheduler.tasks.iter()
+            .filter_map(|(&id, t)| (t.due <= now).then_some((t.due, id)))
+            .collect::<Vec<_>>();
+        pending.sort_unstable();
+        pending.truncate(512);
         let mut ran = 0usize;
-        for id in pending {
+        for (_, id) in pending {
             if ran > 0 && self.tick_budget_exhausted() {
                 break;
             }
@@ -148,6 +147,10 @@ impl Plugins {
             });
             self.bindings.scheduler.active=None;
             ran += 1;
+        }
+        self.poll_datagrams(server);
+        if !self.bindings.scheduler.immediate.is_empty() && !self.tick_budget_exhausted() {
+            self.run_ready_tasks(server);
         }
         self.poll_webrtc(server);
         self.refresh_inventories(server);

@@ -167,11 +167,12 @@ pub(crate) struct Loader {
     pub instance: Value,
     pub imports: Vec<usize>,
     pub loaded: HashMap<String, Arc<Class>>,
+    pub missing: HashSet<String>,
 }
 
 impl Loader {
     pub fn new(jar: Archive) -> Self {
-        Self { jar, libraries: Vec::new(), instance: Value::Null, imports: Vec::new(), loaded: HashMap::new() }
+        Self { jar, libraries: Vec::new(), instance: Value::Null, imports: Vec::new(), loaded: HashMap::new(), missing: HashSet::new() }
     }
 
     pub fn archives(&self) -> impl Iterator<Item = &Archive> {
@@ -221,9 +222,21 @@ pub(crate) struct Classes {
 }
 
 impl Classes {
+    pub fn add_library(&mut self, owner: usize, path: &std::path::Path, loader: Value) -> Result<()> {
+        self.loaders[owner].add_library(path, loader)?;
+        self.links = Default::default();
+        for loader in &mut self.loaders {
+            loader.missing.clear();
+        }
+        Ok(())
+    }
+
     pub fn release(&mut self, owner: usize) {
         self.links=Default::default();
-        for loader in &mut self.loaders { loader.imports.retain(|id| *id != owner); }
+        for loader in &mut self.loaders {
+            loader.imports.retain(|id| *id != owner);
+            loader.missing.clear();
+        }
         self.loaders[owner].libraries.clear();
         self.loaders[owner].instance = Value::Null;
         for class in self.loaders[owner].loaded.drain().map(|(_, class)| class) {
@@ -279,9 +292,18 @@ impl Classes {
         if let Some(class) = loader.loaded.get(name) {
             return Ok(Some(Arc::clone(class)));
         }
+        if loader.missing.contains(name) {
+            return Ok(None);
+        }
         let entry = format!("{name}.class");
         let source=self.source(owner,name,&entry);
-        let Some(source) = source else { return Ok(None) };
+        let Some(source) = source else {
+            let missing = &mut self.loaders[owner].missing;
+            if missing.len() < 16_384 {
+                missing.insert(name.to_owned());
+            }
+            return Ok(None);
+        };
         let loader = &mut self.loaders[source];
         if let Some(class) = loader.loaded.get(name) {
             return Ok(Some(Arc::clone(class)));
@@ -311,13 +333,15 @@ impl Classes {
             return Err(Fault::new("java/lang/SecurityException","reserved class name"));
         }
         let class=Arc::new(class);
-        let loader=&mut self.loaders[source];
-        if loader.loaded.contains_key(&class.name){
+        if self.loaders[source].loaded.contains_key(&class.name){
             return Err(Fault::new("java/lang/LinkageError",format!("duplicate class {}",class.name)));
         }
         self.runtime.push(ClassState { state: State::New, statics: HashMap::new() });
         self.bytes += bytes.len();
-        loader.loaded.insert(class.name.clone(),Arc::clone(&class));
+        self.loaders[source].loaded.insert(class.name.clone(),Arc::clone(&class));
+        for loader in &mut self.loaders {
+            loader.missing.remove(&class.name);
+        }
         Ok(class)
     }
 

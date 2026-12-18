@@ -55,7 +55,7 @@ impl Execution<'_> {
             return Err(Fault::new("java/net/MalformedURLException", "only local plugin libraries can be loaded"));
         }
         let path = self.file_path(path)?;
-        self.vm.classes.loaders[owner].add_library(&path,loader)
+        self.vm.classes.add_library(owner,&path,loader)
     }
 
     pub(super) fn loaders(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {

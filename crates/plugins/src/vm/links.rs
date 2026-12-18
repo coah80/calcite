@@ -20,9 +20,15 @@ impl Site{
     }
 }
 
+pub(super) enum ResolvedLink{
+    Bytecode(Arc<Class>,usize),
+    Native,
+}
+
 enum Link{
     Field{key:Box<str>,zero:Value,statics:Option<usize>},
-    Method{owner:usize,receiver:Option<Arc<str>>,target:Arc<Class>,method:usize,arity:usize},
+    Method{owner:usize,receiver:Option<Arc<str>>,exact:bool,target:Arc<Class>,method:usize,arity:usize,is_void:bool,plain:bool},
+    Native{owner:usize,receiver:Option<Arc<str>>,exact:bool,arity:usize},
 }
 
 #[derive(Default)]
@@ -43,18 +49,42 @@ impl Links{
 
     pub(super) fn arity(&self,site:Site,member:Member<'_>)->usize{
         match self.get(site){
-            Some(Link::Method{arity,..})=>*arity,
+            Some(Link::Method{arity,..}|Link::Native{arity,..})=>*arity,
             _=>member.arguments().count(),
         }
     }
 
-    pub(super) fn method(&self,site:Site,owner:usize,receiver:Option<&str>)->Option<(Arc<Class>,usize)>{
-        let Link::Method{owner:loader,receiver:ty,target,method,..}=self.get(site)? else{return None};
-        (*loader==owner&&ty.as_deref()==receiver).then(||(target.clone(),*method))
+    pub(super) fn method(&self,site:Site,owner:usize,receiver:Option<&str>,exact:bool)->Option<ResolvedLink>{
+        match self.get(site)?{
+            Link::Method{owner:loader,receiver:ty,exact:e,target,method,..}
+                if *loader==owner&&*e==exact&&ty.as_deref()==receiver=>Some(ResolvedLink::Bytecode(target.clone(),*method)),
+            Link::Native{owner:loader,receiver:ty,exact:e,..}
+                if *loader==owner&&*e==exact&&ty.as_deref()==receiver=>Some(ResolvedLink::Native),
+            _=>None,
+        }
     }
 
-    pub(super) fn remember_method(&mut self,site:Site,owner:usize,receiver:Option<Arc<str>>,target:&Arc<Class>,method:usize,arity:usize){
-        self.insert(site,Link::Method{owner,receiver,target:target.clone(),method,arity});
+    pub(super) fn fast_bytecode_arity(&self,site:Site,exact:bool)->Option<usize>{
+        match self.get(site){
+            Some(Link::Method{exact:e,arity,plain:true,..}) if *e==exact=>Some(*arity),
+            _=>None,
+        }
+    }
+
+    pub(super) fn fast_bytecode(&self,site:Site,owner:usize,receiver:Option<&str>,exact:bool)->Option<(Arc<Class>,usize,bool)>{
+        match self.get(site)?{
+            Link::Method{owner:loader,receiver:ty,exact:e,target,method,is_void,plain:true,..}
+                if *loader==owner&&*e==exact&&ty.as_deref()==receiver=>Some((Arc::clone(target),*method,*is_void)),
+            _=>None,
+        }
+    }
+
+    pub(super) fn remember_method(&mut self,site:Site,owner:usize,receiver:Option<Arc<str>>,exact:bool,target:&Arc<Class>,method:usize,arity:usize,is_void:bool,plain:bool){
+        self.insert(site,Link::Method{owner,receiver,exact,target:target.clone(),method,arity,is_void,plain});
+    }
+
+    pub(super) fn remember_native(&mut self,site:Site,owner:usize,receiver:Option<Arc<str>>,exact:bool,arity:usize){
+        self.insert(site,Link::Native{owner,receiver,exact,arity});
     }
 
     pub(super) fn remember_field(&mut self,site:Site,key:&str,descriptor:&str,statics:Option<usize>){
