@@ -12,6 +12,8 @@ use crate::world::chunk_map::RULES;
 
 const NEIGHBOR_BUFFER: i64 = 2;
 const VIEW_BUFFER: i64 = 1;
+const CHUNK_BACKPRESSURE_BYTES: usize = 32 * 1024;
+const BACKPRESSURED_BATCH_BYTES: usize = 48 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct View {
@@ -65,6 +67,7 @@ pub struct ChunkView {
     quota: f32,
     unacknowledged: i32,
     max_unacknowledged: i32,
+    throttled: bool,
 }
 
 impl ChunkView {
@@ -76,6 +79,7 @@ impl ChunkView {
             quota: 0.0,
             unacknowledged: 0,
             max_unacknowledged: 1,
+            throttled: false,
         }
     }
 
@@ -129,6 +133,7 @@ impl ChunkView {
     pub fn forget_all(&mut self) {
         self.view = None;
         self.pending.clear();
+        self.throttled = false;
     }
 
     pub fn view(&self) -> Option<View> {
@@ -151,11 +156,18 @@ impl ChunkView {
         commands: &Outbox,
         sent: &mut dyn FnMut((i32, i32)),
     ) {
+        if commands.backlog() >= CHUNK_BACKPRESSURE_BYTES {
+            self.throttled = true;
+            return;
+        }
         if self.unacknowledged >= self.max_unacknowledged {
             return;
         }
         self.quota = (self.quota + self.desired).min(self.desired.max(1.0));
         if self.quota < 1.0 || self.pending.is_empty() {
+            if self.pending.is_empty() {
+                self.throttled = false;
+            }
             return;
         }
         let distance = |&(x, z): &(i32, i32)| {
@@ -166,10 +178,19 @@ impl ChunkView {
         let mut batch: Vec<(i32, i32)> = self.pending.iter().copied().collect();
         batch.sort_unstable_by_key(distance);
         batch.truncate(self.quota.floor() as usize);
-        let packets: Vec<_> = batch
-            .iter()
-            .filter_map(|&(x, z)| world.chunk_packet(level, x, z).map(|packet| ((x, z), packet)))
-            .collect();
+        let mut packets = Vec::new();
+        let mut bytes = 0usize;
+        for &(x, z) in &batch {
+            let Some(packet) = world.chunk_packet(level, x, z) else {
+                continue;
+            };
+            let len = packet.bytes().len();
+            if self.throttled && !packets.is_empty() && bytes.saturating_add(len) > BACKPRESSURED_BATCH_BYTES {
+                break;
+            }
+            bytes = bytes.saturating_add(len);
+            packets.push(((x, z), packet));
+        }
         for (position, _) in &packets {
             self.pending.remove(position);
         }

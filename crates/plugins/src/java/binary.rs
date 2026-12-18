@@ -30,18 +30,48 @@ pub(super) fn width(kind: &str) -> Option<usize> {
     }
 }
 
+pub(super) fn encode_number_into(kind: &str, value: Value, out: &mut [u8; 8]) -> Result<usize> {
+    match kind {
+        "" | "Byte" => {
+            out[0] = value.int()? as u8;
+            Ok(1)
+        }
+        "Boolean" => {
+            out[0] = u8::from(value.truth());
+            Ok(1)
+        }
+        "Short" | "Char" => {
+            out[..2].copy_from_slice(&(value.int()? as u16).to_be_bytes());
+            Ok(2)
+        }
+        "Medium" => {
+            out[..3].copy_from_slice(&value.int()?.to_be_bytes()[1..]);
+            Ok(3)
+        }
+        "Int" => {
+            out[..4].copy_from_slice(&value.int()?.to_be_bytes());
+            Ok(4)
+        }
+        "Long" => {
+            out[..8].copy_from_slice(&value.long()?.to_be_bytes());
+            Ok(8)
+        }
+        "Float" => {
+            out[..4].copy_from_slice(&value.float()?.to_be_bytes());
+            Ok(4)
+        }
+        "Double" => {
+            out[..8].copy_from_slice(&value.double()?.to_be_bytes());
+            Ok(8)
+        }
+        _ => Err(Fault::invalid("expected numeric output type")),
+    }
+}
+
 pub(super) fn encode_number(kind: &str, value: Value) -> Result<Vec<u8>> {
-    Ok(match kind {
-        "" | "Byte" => vec![value.int()? as u8],
-        "Boolean" => vec![u8::from(value.truth())],
-        "Short" | "Char" => (value.int()? as u16).to_be_bytes().to_vec(),
-        "Medium"=>value.int()?.to_be_bytes()[1..].to_vec(),
-        "Int" => value.int()?.to_be_bytes().to_vec(),
-        "Long" => value.long()?.to_be_bytes().to_vec(),
-        "Float" => value.float()?.to_be_bytes().to_vec(),
-        "Double" => value.double()?.to_be_bytes().to_vec(),
-        _ => return Err(Fault::invalid("expected numeric output type")),
-    })
+    let mut out = [0u8; 8];
+    let len = encode_number_into(kind, value, &mut out)?;
+    Ok(out[..len].to_vec())
 }
 
 pub(super) fn decode_number(kind: &str, bytes: &[u8]) -> Result<Value> {

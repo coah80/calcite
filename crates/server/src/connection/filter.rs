@@ -29,10 +29,21 @@ impl Connection<'_>{
     pub(super) async fn flush_packets(&mut self)->Flow{
         if self.pending_packets.is_empty(){return Flow::Continue;}
         let packets=std::mem::take(&mut self.pending_packets);
-        let Some(packets)=self.filter(packets,false).await else{return Flow::Close;};
+        self.filtering_bytes=packets.iter().map(Vec::len).sum();
+        self.sync_backlog();
+        let filtered=self.filter(packets,false).await;
+        self.filtering_bytes=0;
+        let Some(packets)=filtered else{
+            self.sync_backlog();
+            return Flow::Close;
+        };
         for packet in packets{
-            if let Err(error)=self.send_filtered(&packet){return self.fail(&error);}
+            if let Err(error)=self.send_filtered(&packet){
+                self.sync_backlog();
+                return self.fail(&error);
+            }
         }
+        self.sync_backlog();
         Flow::Continue
     }
 

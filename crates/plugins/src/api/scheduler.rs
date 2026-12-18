@@ -142,9 +142,7 @@ impl Plugins {
                 break;
             }
             let Some(task) = self.bindings.scheduler.tasks.get(&id).copied() else { continue };
-            self.attempt(Some(server),task.owner,"scheduled task",|exec|{
-                exec.run_pending(id,task)
-            });
+            self.attempt_once(Some(server),task.owner,"scheduled task",|exec|exec.run_pending(id,task));
             self.bindings.scheduler.active=None;
             ran += 1;
         }
@@ -154,7 +152,7 @@ impl Plugins {
         }
         self.poll_webrtc(server);
         self.refresh_inventories(server);
-        if self.heap.needs_gc() { self.collect(); }
+        if self.heap.pressure() || !self.tick_budget_exhausted() && self.heap.needs_gc() { self.collect(); }
     }
 }
 

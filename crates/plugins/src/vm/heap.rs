@@ -220,7 +220,9 @@ impl Heap {
     pub fn request_gc(&mut self){self.requested=true;}
 
     pub fn needs_gc(&self) -> bool {
-        self.pressure() || self.allocations >= 16_384 + (self.objects.len() - self.free.len()) / 16 || self.since_gc >= 24 << 20
+        self.pressure()
+            || self.allocations >= 131_072 + (self.objects.len() - self.free.len()) / 4
+            || self.since_gc >= 48 << 20
     }
 
     pub fn enqueue_reference(&mut self,reference:Value)->Result<bool>{

@@ -64,6 +64,8 @@ struct Connection<'a> {
     state: &'a NetworkState,
     phase: Phase,
     out: Vec<u8>,
+    out_offset: usize,
+    filtering_bytes: usize,
     scratch: Vec<u8>,
     pending_packets: Vec<Vec<u8>>,
     compression: Option<Compression>,
@@ -102,6 +104,8 @@ pub async fn run<S: AsyncRead + AsyncWrite + Unpin>(
         state: &state,
         phase: Phase::Handshake,
         out: Vec::new(),
+        out_offset: 0,
+        filtering_bytes: 0,
         scratch: Vec::new(),
         pending_packets: Vec::new(),
         compression: None,
@@ -128,6 +132,13 @@ pub async fn run<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 impl Connection<'_> {
+    pub(super) fn sync_backlog(&self) {
+        if let Some(outbox) = &self.commands {
+            let pending: usize = self.pending_packets.iter().map(Vec::len).sum();
+            outbox.set_buffered((self.out.len() - self.out_offset) + pending + self.filtering_bytes);
+        }
+    }
+
     async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         &mut self,
         stream: S,
@@ -135,7 +146,6 @@ impl Connection<'_> {
     ) -> Component {
         let (mut reader, mut writer) = tokio::io::split(stream);
         let mut taken = Vec::new();
-        let mut out_offset = 0usize;
         let mut buffer = Vec::with_capacity(1024);
         let mut first_read = true;
         let mut deadline = Instant::now() + crate::clock::real(self.state.read_timeout);
@@ -165,7 +175,7 @@ impl Connection<'_> {
                     }
                     self.receive_frames(&mut buffer,deadline).await
                 }
-                () = outbox.ready(), if self.out.len() - out_offset < MAX_OUT_BUFFER => {
+                () = outbox.ready(), if self.out.len() - self.out_offset < MAX_OUT_BUFFER => {
                     let suspended=self.link.channel.reads_suspended();
                     outbox.swap(&mut taken);
                     let mut flow = Flow::Continue;
@@ -175,24 +185,26 @@ impl Connection<'_> {
                             if flow==Flow::Continue&&self.pending_packets.len()>=128{flow=self.flush_packets().await;}
                         }
                     }
+                    self.sync_backlog();
                     if suspended && !self.link.channel.reads_suspended() && flow==Flow::Continue {
                         self.receive_frames(&mut buffer,deadline).await
                     } else { flow }
                 }
-                write = writer.write(&self.out[out_offset..]), if out_offset < self.out.len() => {
+                write = writer.write(&self.out[self.out_offset..]), if self.out_offset < self.out.len() => {
                     match write {
                         Ok(0) | Err(_) => return internal_exception(crate::log::connection_reset()),
                         Ok(n) => {
-                            out_offset += n;
-                            if out_offset == self.out.len() {
+                            self.out_offset += n;
+                            if self.out_offset == self.out.len() {
                                 self.out.clear();
-                                out_offset = 0;
+                                self.out_offset = 0;
                                 self.out.shrink_to(KEPT_CAPACITY);
                                 self.scratch.shrink_to(KEPT_CAPACITY);
-                            } else if out_offset >= 65_536 && out_offset * 2 >= self.out.len() {
-                                self.out.drain(..out_offset);
-                                out_offset = 0;
+                            } else if self.out_offset >= 65_536 && self.out_offset * 2 >= self.out.len() {
+                                self.out.drain(..self.out_offset);
+                                self.out_offset = 0;
                             }
+                            self.sync_backlog();
                         }
                     }
                     Flow::Continue
@@ -207,9 +219,10 @@ impl Connection<'_> {
                 }
             };
             if self.flush_status(deadline).await==Flow::Close||self.link.channel.closed(){return closed_by_client();}
+            self.sync_backlog();
             if flow == Flow::Close {
-                if out_offset < self.out.len() {
-                    let _ = timeout(CLOSE_FLUSH, writer.write_all(&self.out[out_offset..])).await;
+                if self.out_offset < self.out.len() {
+                    let _ = timeout(CLOSE_FLUSH, writer.write_all(&self.out[self.out_offset..])).await;
                 }
                 return self.closed_by.take().unwrap_or_else(closed_by_client);
             }

@@ -107,23 +107,26 @@ impl Execution<'_>{
         let little=kind.ends_with("LE")||self.field(this,"littleEndian").truth();
         let kind=kind.strip_suffix("LE").unwrap_or(kind);
         let Some(width)=binary::width(kind).filter(|_|!kind.is_empty())else{return Ok(None)};
+        let mut data=[0u8;8];
         let value=match action{
             "read"|"get"=>{
                 let cursor=if action=="read"{
                     if buffer.readable()<width{return Err(bounds());}
                     buffer.reader
                 }else{index(arg(args,0)?)?};
-                let mut data=self.buffer_region(*buffer,cursor,width)?.to_vec();
-                if little{data.reverse();}
-                let value=binary::decode_number(kind,&data)?;
+                let bytes=&mut data[..width];
+                bytes.copy_from_slice(self.buffer_region(*buffer,cursor,width)?);
+                if little{bytes.reverse();}
+                let value=binary::decode_number(kind,bytes)?;
                 if action=="read"{buffer.reader+=width;}
                 value
             }
             _=>{
                 let position=if action=="set"{Some(index(arg(args,0)?)?)}else{None};
-                let mut data=binary::encode_number(kind,arg(args,usize::from(position.is_some()))?)?;
-                if little{data.reverse();}
-                self.write_buffer_at(buffer,position,&data)?;
+                let len=binary::encode_number_into(kind,arg(args,usize::from(position.is_some()))?,&mut data)?;
+                let bytes=&mut data[..len];
+                if little{bytes.reverse();}
+                self.write_buffer_at(buffer,position,bytes)?;
                 this
             }
         };

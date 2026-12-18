@@ -24,7 +24,7 @@ impl Execution<'_> {
         } else {
             std::net::SocketAddr::from(([127, 0, 0, 1], 0))
         };
-        let (client, server) = tokio::io::duplex(1024 * 1024);
+        let (client, server) = tokio::io::duplex(32 * 1024);
         let endpoint = self.server()?.accept_local(id, remote, server)?;
         let channels = &mut self.vm.bindings.channels.active;
         let transport = channels

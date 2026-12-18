@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::Notify;
@@ -25,10 +26,21 @@ struct Queue {
     closed: bool,
 }
 
+fn command_bytes(command: &Command) -> usize {
+    match command {
+        Command::Send(packet) | Command::SendOr(packet, _) | Command::FinishLogin(packet, _) => packet.len(),
+        Command::Filtered { inbound: false, packet } => packet.len(),
+        Command::SendShared(packet) => packet.bytes().len(),
+        _ => 0,
+    }
+}
+
 #[derive(Default)]
 struct State {
     queue: Mutex<Queue>,
     ready: Notify,
+    queued: AtomicUsize,
+    buffered: AtomicUsize,
 }
 
 #[derive(Clone, Default)]
@@ -50,6 +62,7 @@ impl Outbox {
         if queue.closed {
             return Err(Closed);
         }
+        self.0.queued.fetch_add(command_bytes(&command), Ordering::Relaxed);
         queue.commands.push(command);
         if !queue.woken && !(queue.held && on_game_thread()) {
             queue.woken = true;
@@ -74,13 +87,26 @@ impl Outbox {
     }
 
     pub fn take(&self) -> Vec<Command> {
-        std::mem::take(&mut self.queue().commands)
+        let mut queue = self.queue();
+        self.0.queued.store(0, Ordering::Relaxed);
+        std::mem::take(&mut queue.commands)
     }
 
     pub(crate) fn swap(&self, spare: &mut Vec<Command>) {
         let mut queue = self.queue();
         queue.woken = false;
         std::mem::swap(&mut queue.commands, spare);
+        let moved = self.0.queued.load(Ordering::Relaxed);
+        self.0.buffered.fetch_add(moved, Ordering::Relaxed);
+        self.0.queued.store(0, Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_buffered(&self, bytes: usize) {
+        self.0.buffered.store(bytes, Ordering::Relaxed);
+    }
+
+    pub fn backlog(&self) -> usize {
+        self.0.queued.load(Ordering::Relaxed).saturating_add(self.0.buffered.load(Ordering::Relaxed))
     }
 
     pub(crate) async fn ready(&self) {
@@ -91,5 +117,7 @@ impl Outbox {
         let mut queue = self.queue();
         queue.closed = true;
         queue.commands.clear();
+        self.0.queued.store(0, Ordering::Relaxed);
+        self.0.buffered.store(0, Ordering::Relaxed);
     }
 }
