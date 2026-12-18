@@ -112,8 +112,64 @@ wait 600
 expect Sam Processed: 9 chunks
 Sam /chunky progress
 expect Sam No tasks running
+restart
+join Sam
+join Alex
+Sam /chunky world minecraft:overworld
+Sam /chunky center 3200 3200
+Sam /chunky radius 256
+Sam /chunky start
+expect Sam Task started
+Alex testing generation
+expect Sam player chat testing generation
+Sam /chunky pause
+expect Sam Task paused
+Sam /chunky cancel
+expect Sam Cancelled tasks cannot be continued
+Sam /chunky confirm
+expect Sam Cancelling all tasks
+Sam /chunky progress
+expect Sam No tasks running
+quit Alex
 quit Sam
 chunks minecraft:overworld 99 99 101 101
+
+[chunksmith chunksmith]
+configure Chunksmith lod-enabled: false
+join Sam
+console op Sam
+Sam /cs world minecraft:overworld
+Sam /cs center 1600 1600
+Sam /cs radius 16
+Sam /cs start
+expect console 9 newly generated
+restart
+join Sam
+join Alex
+Sam /cs world minecraft:overworld
+Sam /cs center 3200 3200
+Sam /cs radius 256
+Sam /cs start
+expect Sam To start a new task
+Sam /cs confirm
+expect Sam Task started
+Alex generating regions
+expect Sam player chat generating regions
+Sam /cs pause
+expect Sam Task paused
+Sam /cs cancel
+expect Sam Cancelled tasks cannot be continued
+Sam /cs confirm
+expect Sam Cancelling all tasks
+Sam /cs progress
+expect Sam No tasks running
+quit Alex
+quit Sam
+chunks minecraft:overworld 99 99 101 101
+
+[chunk-http chunksmith]
+expect console LOD backchannel listening
+http +1 404 /lod/not-a-chunk
 
 [border chunkyborder]
 join Sam
@@ -1827,6 +1883,75 @@ expect Sam Alex sent you a TPA-Request
 quit Alex
 quit Sam
 
+[chest-shop chestshop]
+configure Essentials update-check: false
+configure ChestShop TURN_OFF_UPDATE_NOTIFIER: true
+configure ChestShop TURN_OFF_DEV_UPDATE_NOTIFIER: true
+join Sam
+console op Sam
+console tp Sam 10.5 -60 10.5 0 34
+console gamemode survival Sam
+console setblock 10 -60 13 chest[facing=north]
+console minecraft:item replace block 10 -60 13 container.0 with minecraft:diamond 32
+console setblock 10 -60 12 oak_wall_sign[facing=north]
+Sam place 10 -60 12
+Sam sign 10 -60 12 ||2|B 10 : 5 S|Diamond
+expect Sam Shop successfully created!
+console minecraft:data get block 10 -60 12 front_text
+expect console B 10 : 5 S
+join Alex
+console tp Alex 10.5 -60 10.5 0 34
+wait 800
+Alex place 10 -60 12
+expect Alex enough money
+Sam /essentials:balance Alex
+expect Sam Balance of Alex: $0
+console minecraft:data get block 10 -60 13 Items
+expect console count: 32
+Sam /essentials:eco give Alex 100
+expect Alex $100 has been added
+console minecraft:give Alex stone 2304
+wait 500
+Alex place 10 -60 12
+expect Alex enough space in inventory
+Sam /essentials:balance Alex
+expect Sam Balance of Alex: $100
+Sam /essentials:balance
+expect Sam Balance: $0
+console minecraft:data get block 10 -60 13 Items
+expect console count: 32
+console minecraft:clear Alex stone
+wait 500
+Alex place 10 -60 12
+expect Alex You bought 2 Diamond from Sam for $10
+expect Alex inventory 36 minecraft:diamond x2
+Sam /essentials:balance Alex
+expect Sam Balance of Alex: $90
+Sam /essentials:balance
+expect Sam Balance: $10
+console minecraft:data get block 10 -60 13 Items
+expect console count: 30
+restart
+join Sam
+join Alex
+console minecraft:data get block 10 -60 12 front_text
+expect console B 10 : 5 S
+console minecraft:data get block 10 -60 13 Items
+expect console count: 30
+Sam /essentials:balance Alex
+expect Sam Balance of Alex: $90
+Alex dig 10 -60 12
+expect Alex You sold 2 Diamond to Sam for $5
+Alex abort 10 -60 12
+Sam /essentials:balance Alex
+expect Sam Balance of Alex: $95
+Sam /essentials:balance
+expect Sam Balance: $5
+console minecraft:data get block 10 -60 13 Items
+expect console count: 32
+quit Alex
+quit Sam
+
 [shop quickshop-hikari]
 configure Essentials update-check: false
 join Sam
@@ -2412,6 +2537,7 @@ bedrock-join 2259 BedrockUser
 expect Sam .BedrockUser joined the game
 console tp .BedrockUser 3.5 -60 0.5
 console tp Sam 0.8 -60 0.5
+console gamerule random_tick_speed 0
 console setblock 0 -60 0 minecraft:bamboo
 console item replace entity Sam weapon.mainhand with minecraft:bamboo 3
 Sam place 0 -60 0
@@ -2865,3 +2991,67 @@ Sam /balance
 expect Sam Balance: $1,095
 quit Alex
 quit Sam
+
+[gui-shop economyshopgui]
+seed EconomyShopGUI/commands.yml aliases: {}
+configure Essentials update-check: false
+configure EconomyShopGUI update-checking: false
+configure EconomyShopGUI override-sell-command: false
+seed EconomyShopGUI/sections/Ores.yml enable: true
+seed EconomyShopGUI/sections/Ores.yml slot: 14
+seed EconomyShopGUI/sections/Ores.yml item: {material: IRON_INGOT, name: Ores, displayname: Ores}
+seed EconomyShopGUI/shops/Ores.yml pages: {page1: {items: {"1": {material: DIAMOND, buy: 10, sell: 5}}}}
+configure EconomyShopGUI main-menu-nav-bar: {enabled: false}
+configure EconomyShopGUI shops-nav-bar: {enabled: false}
+configure EconomyShopGUI transaction-screens-nav-bar: {enabled: false}
+configure EconomyShopGUI click-mappings: {BUY: LEFT, SELL: RIGHT, SELL_ALL: SHIFT_RIGHT}
+join Sam
+console op Sam
+console gamemode survival Sam
+Sam /essentials:eco give Sam 100
+expect Sam $100 has been added
+Sam /shop
+expect Sam slot 13 minecraft:iron_ingot
+wait 350
+Sam click 13
+expect Sam slot 0 minecraft:diamond
+wait 350
+Sam click 0
+expect Sam slot 13 minecraft:paper
+expect Sam slot 22 minecraft:diamond
+wait 350
+Sam click 13
+expect Sam You have successfully bought 1 x Diamond for $10.00
+Sam close
+Sam /essentials:balance
+expect Sam Balance: $90
+restart
+join Sam
+expect Sam inventory 36 minecraft:diamond x1
+Sam /essentials:balance
+expect Sam Balance: $90
+Sam /shop
+expect Sam slot 13 minecraft:iron_ingot
+wait 350
+Sam click 13
+expect Sam slot 0 minecraft:diamond
+wait 350
+Sam click 0 right
+expect Sam slot 13 minecraft:paper
+wait 350
+Sam click 13
+expect Sam You have successfully sold 1 x Diamond for $5.00
+Sam close
+Sam /essentials:balance
+expect Sam Balance: $95
+console minecraft:clear Sam diamond 0
+expect console No items were found
+quit Sam
+
+[squaremap squaremap]
+configure squaremap settings: {update-checker: false, internal-webserver: {enabled: true, bind: "127.0.0.1", port: {http-port}}}
+expect console Internal webserver running on 127.0.0.1
+wait 3200
+http +1 200 / squaremap
+http +1 200 /tiles/settings.json worlds
+http +1 200 /tiles/minecraft_overworld/settings.json spawn

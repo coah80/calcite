@@ -253,8 +253,9 @@ impl Execution<'_> {
     }
 
     fn bootstrap(&mut self) -> Result<()> {
+        self.platform_libraries()?;
         let info = &self.vm.plugins[self.owner].info;
-        if info.platform.proxy(){return self.proxy_libraries();}
+        if info.platform.proxy(){return Ok(());}
         let loader = text(&info.metadata["loader"]).or_else(|| text(&info.metadata["paper-plugin-loader"]));
         let bootstrapper = text(&info.metadata["bootstrapper"]);
         self.setup_classpath(loader)?;

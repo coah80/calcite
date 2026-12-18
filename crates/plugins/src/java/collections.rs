@@ -420,9 +420,35 @@ impl Execution<'_> {
         Ok(entry)
     }
 
+    fn refresh_map_view(&mut self,view:Value,map:Value,mode:i32)->Result<()>{
+        self.sync_linked_map(map,false)?;
+        let size=self.pairs(map)?.len();
+        self.charge(size)?;
+        self.vm.heap.reserve(size.saturating_sub(self.vm.heap.values(view)?.len())*size_of::<Value>())?;
+        let entries=self.pairs(map)?;
+        let items=match mode{
+            1=>entries.iter().map(|pair|pair.0).collect(),
+            2=>entries.iter().map(|pair|pair.1).collect(),
+            _=>{
+                let mut items=Vec::with_capacity(entries.len());
+                for (key,value) in entries.to_vec(){
+                    let entry=self.entry(key,value)?;
+                    self.put(entry,"entryMap",map)?;
+                    items.push(entry);
+                }
+                items
+            }
+        };
+        *self.vm.heap.values_mut(view)?=items;
+        Ok(())
+    }
+
     fn sync_linked_map(&mut self,map:Value,write:bool)->Result<()>{
         let source=self.field(map,"persistentSource");
-        if self.field(map,"rangeSource")!=Value::Null{
+        let cache=self.field(map,"cacheSource");
+        if cache!=Value::Null{
+            self.sync_cache_view(map,cache,write)?;
+        }else if self.field(map,"rangeSource")!=Value::Null{
             self.sync_range_map(map,write)?;
         }else if source!=Value::Null{
             self.sync_persistent_map(map,source,write)?;
@@ -433,7 +459,7 @@ impl Execution<'_> {
     }
 
     fn map_method(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
-        if self.field(this,"rangeSource")==Value::Null&&self.field(this,"persistentSource")==Value::Null&&!self.field(this,"commandView").truth(){
+        if self.field(this,"cacheSource")==Value::Null&&self.field(this,"rangeSource")==Value::Null&&self.field(this,"persistentSource")==Value::Null&&!self.field(this,"commandView").truth(){
             return self.map_operation(m,this,args)
         }
         self.sync_linked_map(this,false)?;
@@ -551,21 +577,12 @@ impl Execution<'_> {
                 self.pairs_mut(this)?.clear();
                 Null
             }
-            "keySet" | "stringPropertyNames" | "values" => {
-                let view = if m.name == "values" { self.list(map.iter().map(|p| p.1).collect())? }
-                    else { self.set(map.iter().map(|p| p.0).collect())? };
+            "keySet" | "stringPropertyNames" | "values" | "entrySet" => {
+                let mode=match m.name{"values"=>2,"entrySet"=>3,_=>1};
+                let view=if mode==2{self.list(Vec::new())?}else{self.set(Vec::new())?};
                 self.put(view,"map",this)?;
-                view
-            }
-            "entrySet" => {
-                let mut entries = Vec::new();
-                for (key, value) in map.to_vec() {
-                    let entry=self.entry(key,value)?;
-                    self.put(entry,"entryMap",this)?;
-                    entries.push(entry);
-                }
-                let view = self.set(entries)?;
-                self.put(view,"map",this)?;
+                if m.name!="stringPropertyNames"{self.put(view,"mapView",Int(mode))?;}
+                self.refresh_map_view(view,this,mode)?;
                 view
             }
             "replaceAll"=>{
@@ -617,6 +634,14 @@ impl Execution<'_> {
         path.pop();
         result.push(']');
         Ok(result)
+    }
+
+    fn iterator_item(&mut self,cursor:Value,index:i32)->Result<Value>{
+        let item=self.vm.heap.values(cursor)?.get(index as usize).copied()
+            .ok_or_else(||Fault::new("java/util/NoSuchElementException","iterator exhausted"))?;
+        let inventory=self.field(cursor,"inventory");
+        if inventory==Value::Null{return Ok(item);}
+        self.virtual_call(inventory,"getItem","(I)Lorg/bukkit/inventory/ItemStack;",&[Value::Int(index)])
     }
 
     pub(crate) fn iterator_of(&mut self,items:Vec<Value>)->Result<Value>{
@@ -705,6 +730,32 @@ impl Execution<'_> {
             && matches!(m.name,"add" | "addAll" | "set" | "clear" | "remove" | "removeAll" | "removeIf" | "put" | "putAll" | "replace" | "replaceAll" | "putIfAbsent" | "compute" | "computeIfAbsent" | "computeIfPresent" | "merge" | "retainAll") {
             return Err(Fault::new("java/lang/UnsupportedOperationException","immutable collection"));
         }
+        if this!=Null&&let Int(mode)=self.field(this,"mapView"){
+            let map=self.field(this,"map");
+            self.refresh_map_view(this,map,mode)?;
+            if matches!(m.name,"add"|"addAll"|"set"){
+                return Err(Fault::new("java/lang/UnsupportedOperationException","cannot insert into map view"));
+            }
+            if matches!(m.name,"clear"|"remove"|"removeIf"|"removeAll"|"retainAll"){
+                if self.field(map,"immutable").truth(){return Err(Fault::new("java/lang/UnsupportedOperationException","immutable map"));}
+                let items=self.vm.heap.values(this)?.to_vec();
+                let mut deleted=Vec::new();
+                for (i,item) in items.iter().copied().enumerate(){
+                    let remove=match m.name{
+                        "clear"=>true,
+                        "remove"=>self.java_equals(first()?,item)?,
+                        "removeIf"=>self.virtual_call(first()?,"test","(Ljava/lang/Object;)Z",&[item])?.truth(),
+                        _=>self.virtual_call(first()?,"contains","(Ljava/lang/Object;)Z",&[item])?.truth()!=(m.name=="retainAll"),
+                    };
+                    if remove{deleted.push(i);if m.name=="remove"{break;}}
+                }
+                let changed=!deleted.is_empty();
+                if self.pairs(map)?.len()!=items.len(){return Err(Fault::new("java/util/ConcurrentModificationException","map changed"));}
+                for i in deleted.into_iter().rev(){self.pairs_mut(map)?.remove(i);}
+                if changed{self.sync_linked_map(map,true)?;}
+                return Ok(Some(if m.name=="clear"{Null}else{changed.into()}));
+            }
+        }
         if this!=Null&&self.field(this,"collectionSource")!=Null{
             return self.collection_operation(m,self.field(this,"collectionSource"),args);
         }
@@ -721,6 +772,17 @@ impl Execution<'_> {
                     self.virtual_call(rng, "<init>", "()V", &[])?;
                 }
                 rng
+            }
+            ("Random" | "ThreadLocalRandom", "nextBytes") => {
+                if self.vm.heap.class(this)?==super::random::RANDOM{return self.secure_random(m,this,args);}
+                let array=first()?;
+                let size=self.bytes(array)?.len();
+                self.charge(size)?;
+                for start in (0..size).step_by(4) {
+                    let bytes=self.virtual_call(this,"nextInt","()I",&[])?.int()?.to_le_bytes();
+                    self.write_slice(array,start,&bytes[..(size-start).min(4)])?;
+                }
+                Null
             }
             ("Random" | "ThreadLocalRandom", "nextInt" | "nextLong" | "nextDouble" | "nextFloat" | "nextBoolean") => {
                 let secure=self.vm.heap.class(this)?==super::random::RANDOM;
@@ -1109,11 +1171,15 @@ impl Execution<'_> {
             ("ListIterator","nextIndex")=>self.field(this,"cursor"),
             ("ListIterator","previous")=>{
                 let index=self.field(this,"cursor").int()?-1;
-                let value=self.vm.heap.values(this)?.get(index as usize).copied()
-                    .ok_or_else(||Fault::new("java/util/NoSuchElementException","iterator exhausted"))?;
+                let value=self.iterator_item(this,index)?;
                 self.put(this,"cursor",Int(index))?;
                 self.put(this,"last",Int(index))?;
                 value
+            }
+            ("ListIterator","set") if self.field(this,"inventory")!=Null=>{
+                let slot=self.field(this,"last");
+                if slot==Null{return Err(Fault::new("java/lang/IllegalStateException","no current item"));}
+                self.virtual_call(self.field(this,"inventory"),"setItem","(ILorg/bukkit/inventory/ItemStack;)V",&[slot,first()?])?
             }
             ("ListIterator","add"|"set")=>{
                 let source=self.field(this,"source");
@@ -1139,8 +1205,7 @@ impl Execution<'_> {
             }
             ("Iterator" | "ListIterator" | "Enumeration", "next" | "nextElement" | "nextInt" | "nextLong" | "nextDouble") => {
                 let n = self.field(this, "cursor").int()?;
-                let item = self.vm.heap.values(this)?.get(n as usize).copied()
-                    .ok_or_else(|| Fault::new("java/util/NoSuchElementException", "iterator exhausted"))?;
+                let item=self.iterator_item(this,n)?;
                 self.put(this, "cursor", Int(n + 1))?;
                 self.put(this, "last",Int(n))?;
                 if m.name=="next"&&self.vm.heap.class(this)?.starts_with("java/util/PrimitiveIterator$"){

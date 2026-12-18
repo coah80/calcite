@@ -1,3 +1,5 @@
+mod output;
+pub(super) use output::OUTPUT;
 use std::sync::Arc;
 use calcite_archive::zip::ZipArchive;
 use crate::archive::{Archive,MAX_ENTRY,attributes};
@@ -173,6 +175,12 @@ impl Execution<'_> {
                 let archive = self.archive_for(file)?;
                 let entry = archive.read(self.text(this)?).map_err(Fault::invalid)?;
                 Value::Long(entry.map_or(-1,|data|data.len() as i64))
+            }
+            (MANIFEST, "<init>") if m.descriptor=="(Ljava/io/InputStream;)V"=>{
+                let bytes=self.remaining_bytes(first()?)?;
+                let manifest=self.jar_manifest(attributes(&bytes))?;
+                self.put(this,"attributes",self.field(manifest,"attributes"))?;
+                Null
             }
             (MANIFEST, "getMainAttributes") => self.field(this,"attributes"),
             (ATTRS, "getValue") => {

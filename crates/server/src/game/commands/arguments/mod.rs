@@ -246,7 +246,7 @@ impl Parser {
             "minecraft:vec3" => Parser::Coordinates(CoordinateType::Offset),
             "minecraft:block_pos" => Parser::Coordinates(CoordinateType::BlockPos),
             "minecraft:column_pos" => Parser::Coordinates(CoordinateType::ColumnPos),
-            "minecraft:vec2" if flag(node, "auto_center")? => Parser::Coordinates(CoordinateType::Vec2),
+            "minecraft:vec2" => Parser::Coordinates(CoordinateType::Vec2(flag(node, "auto_center")?)),
             "minecraft:rotation" => Parser::Coordinates(CoordinateType::Rotation),
             "minecraft:nbt_compound_tag" => Parser::NbtCompound,
             "minecraft:nbt_tag" => Parser::NbtTag,

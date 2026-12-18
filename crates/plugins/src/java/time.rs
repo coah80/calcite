@@ -237,7 +237,7 @@ impl Execution<'_> {
         TimeZone::get(self.text(zone)?).map_err(invalid)
     }
 
-    fn zoned(&self,date:Value,zone:Value)->Result<Zoned>{
+    pub(super) fn zoned(&self,date:Value,zone:Value)->Result<Zoned>{
         let at = Timestamp::from_millisecond(self.field(date, "millis").long()?).map_err(invalid)?;
         let zone = if zone == Value::Null { self.field(date, "zone") } else { zone };
         let rules=self.zone_rules(zone)?;
@@ -306,7 +306,7 @@ impl Execution<'_> {
     pub(crate) fn duration(&mut self,n:i128)->Result<Value>{
         let seconds=i64::try_from(n.div_euclid(1_000_000_000))
             .map_err(|_|Fault::new("java/lang/ArithmeticException","duration overflow"))?;
-        let duration=self.new_object(DURATION)?;
+        let duration=if n==0{self.named(DURATION,"PT0S")?}else{self.new_object(DURATION)?};
         self.put(duration,"seconds",Value::Long(seconds))?;
         self.put(duration,"nano",Value::Int(n.rem_euclid(1_000_000_000) as i32))?;
         Ok(duration)
@@ -335,6 +335,23 @@ impl Execution<'_> {
         use Value::{Long, Null};
         let first = || arg(args, 0);
         let result = match (m.class, m.name) {
+            (FORMAT,"parse") if args.len()==1&&self.text(this)?=="ISO_OFFSET_DATE_TIME"=>{
+                let text=self.text(first()?)?;
+                let invalid_date=||Fault::new("java/time/format/DateTimeParseException","invalid ISO offset date-time");
+                let (_,time)=text.split_once(['T','t']).ok_or_else(invalid_date)?;
+                let start=time.find(['+','-','Z','z']).ok_or_else(invalid_date)?;
+                let offset=&time[start..];
+                let zone=if offset.eq_ignore_ascii_case("Z"){"UTC"}else{offset};
+                let parsed=format!("{text}[{zone}]").parse::<Zoned>().map_err(|_|invalid_date())?;
+                let offset=self.named(OFFSET,&parsed.offset().to_string())?;
+                self.put(offset,"seconds",Value::Int(parsed.offset().seconds()))?;
+                let value=self.date_value(OFFSET_DATE,parsed.timestamp().as_millisecond())?;
+                self.put(value,"submillis",Value::Int(parsed.subsec_nanosecond()%1_000_000))?;
+                self.put(value,"zone",offset)?;
+                value
+            }
+            (LOCAL,"from") if self.vm.heap.class(first()?)?==LOCAL=>first()?,
+            (LOCAL,"from")=>self.virtual_call(first()?,"toLocalDateTime","()Ljava/time/LocalDateTime;",&[])?,
             (FORMAT_BUILDER,"<init>")=>{
                 self.object_mut(this)?.data=Data::Text(String::new());
                 Null

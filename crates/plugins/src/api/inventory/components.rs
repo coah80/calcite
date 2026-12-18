@@ -9,11 +9,12 @@ pub(in crate::api) const TYPES:&str="io/papermc/paper/datacomponent/DataComponen
 pub(in crate::api) const TYPE:&str="io/papermc/paper/datacomponent/DataComponentType";
 const VALUED:&str="io/papermc/paper/datacomponent/DataComponentType$Valued";
 const FLAG:&str="io/papermc/paper/datacomponent/DataComponentType$NonValued";
+pub(super) const LORE:&str="io/papermc/paper/datacomponent/item/ItemLore";
 const REGISTRY:&str="minecraft:data_component_type";
 
 pub(in crate::api) fn subtype(class:&str)->bool{matches!(class,VALUED|FLAG)}
 
-pub(super) fn native(class:&str)->bool{matches!(class,TYPE|TYPES)||subtype(class)}
+pub(super) fn native(class:&str)->bool{matches!(class,TYPE|TYPES|LORE)||subtype(class)}
 
 pub(super) fn assignable(class:&str,target:&str)->bool{target==TYPE&&subtype(class)}
 
@@ -27,11 +28,37 @@ pub(in crate::api) fn class_for(key:&str)->&'static str{
 fn illegal(reason:impl Into<String>)->Fault{Fault::new("java/lang/IllegalArgumentException",reason)}
 
 impl Execution<'_>{
+    pub(super) fn item_lore(&mut self,lines:Value)->Result<Value>{
+        let values=self.iterable_items(lines)?;
+        if values.len()>256||values.contains(&Value::Null){return Err(illegal("invalid item lore"));}
+        let lines=self.list(values)?;
+        let lore=self.new_object(LORE)?;
+        self.put(lore,"lines",lines)?;
+        Ok(lore)
+    }
+
+    pub(super) fn lore_tags(&mut self,lines:Value)->Result<Vec<Tag>>{
+        let mut tags=Vec::new();
+        if lines!=Value::Null{
+            for item in self.iterable_items(lines)?{
+                let message=if item==Value::Null{Message::default()}else{self.message(item)?};
+                tags.push(message_tag(&message));
+            }
+        }
+        Ok(tags)
+    }
+
     fn read_component(&mut self,id:u16,value:&calcite_items::Value)->Result<Value>{
         let key=calcite_items::component_name(id);
         let tag=encode_component(id,value);
         let text=||match &tag{Tag::String(s)=>Ok(s.as_str()),_=>Err(illegal(key))};
         Ok(match key{
+            "minecraft:lore"=>{
+                let Tag::List(lines)=tag else{return Err(illegal(key));};
+                let values=lines.iter().map(|line|self.component(Message::from_tag(line))).collect::<Result<Vec<_>>>()?;
+                let list=self.list(values)?;
+                self.item_lore(list)?
+            }
             flags::TOOLTIP=>self.display_value(flags::DISPLAY,match &tag{Tag::Compound(v)=>v,_=>return Err(illegal(key))})?,
             model::KEY=>self.model_value(model::MODEL,match &tag{Tag::Compound(v)=>Some(v),_=>return Err(illegal(key))})?,
             "minecraft:custom_name"|"minecraft:item_name"=>self.component(Message::from_tag(&tag))?,
@@ -50,6 +77,7 @@ impl Execution<'_>{
     pub(in crate::api) fn write_component(&mut self,id:u16,object:Value)->Result<calcite_items::Value>{
         let key=calcite_items::component_name(id);
         let tag=match key{
+            "minecraft:lore"=>Tag::List(self.lore_tags(self.field(object,"lines"))?),
             flags::TOOLTIP=>self.display_data(object)?,
             model::KEY=>Tag::Compound(self.model_data(object)?),
             "minecraft:custom_name"|"minecraft:item_name"=>message_tag(&self.message(object)?),

@@ -51,6 +51,7 @@ impl Execution<'_>{
     }
 
     pub(super) fn refresh_list(&mut self,view:Value)->Result<()>{
+        if let Value::Int(mode)=self.field(view,"mapView"){self.refresh_map_view(view,self.field(view,"map"),mode)?;}
         if self.field(view,"sliceParent")!=Value::Null{self.list_chain(view)?;}
         Ok(())
     }

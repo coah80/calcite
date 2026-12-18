@@ -126,14 +126,43 @@ impl Execution<'_> {
                 if deserializer || !serializer{self.put(this,&format!("adapter:{ty}"),adapter)?;}
                 this
             }
-            (GSON,"getAdapter")=>{
-                let value=self.gson_adapter(this,first()?)?;
-                if value==Null{return Ok(None);}
+            (GSON,"getAdapter"|"getDelegateAdapter")=>{
+                let delegate=m.name=="getDelegateAdapter";
+                let token=arg(args,usize::from(delegate))?;
+                let target=if self.vm.heap.class(token)?==TOKEN{self.field(token,"type")}else{token};
+                let mut value=Null;
+                if delegate{
+                    let factories=self.vm.heap.values(self.field(this,"factories")).unwrap_or_default().to_vec();
+                    let skip=first()?;
+                    let start=factories.iter().position(|&v|v==skip).map_or(0,|n|n+1);
+                    for factory in factories.into_iter().skip(start){
+                        value=self.create_gson_adapter(factory,this,token)?;
+                        if value!=Null{break;}
+                    }
+                }else{value=self.gson_adapter(this,token)?;}
+                if value==Null{
+                    value=self.new_object(writer::ADAPTER)?;
+                    self.put(value,"gson",this)?;
+                    self.put(value,"type",target)?;
+                }
                 value
+            }
+            (writer::ADAPTER,"read"|"fromJsonTree"|"fromJson") if self.field(this,"gson")!=Null=>{
+                let gson=self.field(this,"gson");
+                let target=self.field(this,"type");
+                let ty=self.text(target)?.to_owned();
+                let json=self.read_json(first()?,self.field(gson,"setLenient").truth())?;
+                let owner=if crate::vm::Classes::platform(&ty){self.owner}else{self.object(target)?.owner};
+                self.in_loader(owner,|exec|exec.decode_adapted(gson,json,&ty,0,Some(Null)))?
             }
             (exclusion::ATTRIBUTES,_)=>return self.field_attributes(m,this,args),
             (BUILDER,"setExclusionStrategies"|"addSerializationExclusionStrategy"|"addDeserializationExclusionStrategy")=>{
                 self.exclusions(this,m.name,first()?)?;
+                this
+            }
+            (BUILDER,"setFieldNamingPolicy")=>{
+                self.put(this,"namingPolicy",first()?)?;
+                self.put(this,"custom",true.into())?;
                 this
             }
             (BUILDER, "setLenient" | "enableComplexMapKeySerialization" | "setPrettyPrinting" | "disableHtmlEscaping" | "serializeNulls") => {

@@ -249,6 +249,15 @@ impl Execution<'_>{
         };
         let value=match m.name{
             "getSize"=>Int(size),
+            "iterator"=>{
+                let start=args.first().map_or(Ok(0),|n|n.int())?;
+                let start=if start<0{size+1+start}else{start};
+                if !(0..=size).contains(&start){return Err(invalid_slot());}
+                let cursor=self.allocate("java/util/ListIterator",Data::Values(vec![Null;size as usize]))?;
+                self.put(cursor,"inventory",this)?;
+                self.put(cursor,"cursor",Int(start))?;
+                cursor
+            }
             "getHeldItemSlot" if storage.main()=>Int(hand),
             "getMaxStackSize"=>Int(limit),
             "setMaxStackSize"=>{
@@ -263,7 +272,12 @@ impl Execution<'_>{
             }
             "getHolder"=>match storage{
                 Storage::Player{uuid,..}=>self.sender(Sender::Player(uuid))?,
-                _=>self.field(this,"holder")
+                Storage::Block(container)=>{
+                    let world=self.world_value(container.world)?;
+                    let block=self.block_object(world,container.first)?;
+                    self.snapshot(block,super::super::worlds::SNAPSHOT)?
+                }
+                Storage::Local(..)=>self.field(this,"holder")
             }
             "getLocation"=>match storage{
                 Storage::Player{uuid,..}=>{

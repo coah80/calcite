@@ -122,8 +122,8 @@ impl Execution<'_>{
                 &&!class.file.access_flags.contains(ristretto_classfile::ClassAccessFlags::ENUM){
                 return self.gson_object(gson,value,class,depth);
             }
-            if let Data::Values(items)=&self.object(value)?.data{
-                let items=items.clone();
+            if matches!(self.object(value)?.data,Data::Values(_)|Data::PackedArray(_)){
+                let items=self.vm.heap.values(value)?.into_owned();
                 let element=if self.vm.heap.class(ty)?=="java/lang/reflect/ParameterizedType"{
                     self.generic_arguments(ty)?.first().copied().unwrap_or_default()
                 }else{Null};
@@ -182,6 +182,9 @@ impl Execution<'_>{
             }
             "value"|"nullValue"|"jsonValue"=>{
                 let value=args.first().copied().unwrap_or(Null);
+                if !self.field(this,"lenient").truth()&&matches!(value,Value::Double(n) if !n.is_finite()){
+                    return Err(Fault::new("java/lang/IllegalArgumentException","non-finite JSON number"));
+                }
                 let item=if value==Null{self.named(NULL,"null")?}else if m.name=="jsonValue"{
                     let json=self.read_json(value,false)?;
                     self.json_element(json,0)?
@@ -198,6 +201,12 @@ impl Execution<'_>{
                 let top=self.vm.heap.values_mut(this)?.pop().ok_or_else(||state("unmatched closing delimiter"))?;
                 if self.vm.heap.class(top)?!=expected||self.field(this,"pending")!=Null{return Err(state("incomplete JSON object or array"));}
             }
+            "setLenient"=>self.put(this,"lenient",first()?)?,
+            "isLenient"=>return Ok(Some(self.field(this,"lenient").truth().into())),
+            "setIndent"=>{
+                if self.text(first()?)?.len()>128{return Err(state("JSON indentation exceeds limit"));}
+                self.put(this,"indent",first()?)?;
+            }
             "setSerializeNulls"=>self.put(this,"serializeNulls",first()?)?,
             "getSerializeNulls"=>return Ok(Some(self.field(this,"serializeNulls").truth().into())),
             "flush"|"close"=>{
@@ -208,7 +217,15 @@ impl Execution<'_>{
                     let root=self.field(this,"root");
                     if root!=Null&&!self.field(this,"written").truth(){
                         let data=self.encode_data(root)?;
-                        let text=self.string(data.to_string())?;
+                        let indent=self.text(self.field(this,"indent")).unwrap_or_default();
+                        let json=if indent.is_empty(){data.to_string()}else{
+                            let mut bytes=Vec::new();
+                            let formatter=serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes());
+                            let mut serializer=serde_json::Serializer::with_formatter(&mut bytes,formatter);
+                            serde::Serialize::serialize(&data,&mut serializer).map_err(|e|state(&e.to_string()))?;
+                            String::from_utf8(bytes).map_err(|e|state(&e.to_string()))?
+                        };
+                        let text=self.string(json)?;
                         self.virtual_call(output,"write","(Ljava/lang/String;)V",&[text])?;
                         self.put(this,"written",true.into())?;
                     }

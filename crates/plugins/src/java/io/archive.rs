@@ -56,6 +56,7 @@ impl Execution<'_>{
         let file=self.path_object(PATH,&path)?;
         let system=self.path_object(FILE_SYSTEM,&path)?;
         self.attach_archive(system,file)?;
+        self.put(system,"archiveFile",file)?;
         self.put(system,PROVIDER,system)?;
         if registered{self.vm.heap.archive_systems.insert(key,system);}
         Ok(system)
@@ -77,6 +78,11 @@ impl Execution<'_>{
         let source=self.archive_for(system)?;
         if source.has(name){return Ok(Some(false));}
         Ok(source.contains_resource(name).then_some(true))
+    }
+
+    pub(super) fn archive_directory_flag(&self,system:Value,path:Value)->Result<bool>{
+        let name=entry_name(self.text(path)?);
+        self.archive_kind(system,&name)?.ok_or_else(||missing(&name))
     }
 
     pub(super) fn archive_path(&mut self,system:Value,path:&Path)->Result<Value>{
@@ -174,12 +180,6 @@ impl Execution<'_>{
                     "isRegularFile"=>what==Some(false),
                     _=>false,
                 }.into()
-            }
-            (FILES,"list"|"walk")=>{
-                let walk=m.name=="walk";
-                let depth=if walk{args.get(1).and_then(|v|v.int().ok()).unwrap_or(i32::MAX)}else{1};
-                let entries=self.archive_directory(target,walk,depth)?;
-                self.value_stream(super::super::streams::STREAM,entries)?
             }
             (FILES,"size")=>Value::Long(self.read_path(target)?.len() as i64),
             _=>return Ok(None),

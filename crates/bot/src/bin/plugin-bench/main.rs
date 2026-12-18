@@ -28,6 +28,7 @@ struct Bench {
     client: Option<bedrock::Client>,
     players: BTreeMap<String, Player>,
     snapshots: BTreeMap<String,Vec<u8>>,
+    http_servers: std::collections::BTreeSet<std::net::SocketAddr>,
     voice_servers: std::collections::BTreeSet<std::net::SocketAddr>,
 }
 
@@ -121,6 +122,11 @@ impl Bench {
                 self.disconnect_players()?;
                 self.drive(Duration::from_millis(300), None)?;
                 return self.server.restart(input);
+            }
+            "http" => {
+                let address=self.server.with_connection(|address|server::assert_http(address,input))?;
+                self.http_servers.insert(address);
+                return Ok(());
             }
             "file" => return self.server.assert_file(input),
             "snapshot" => {
@@ -253,7 +259,7 @@ fn play(plugins: &[PathBuf], extras:&[(PathBuf,&str)], steps: &[&str]) -> Result
 }
 
 fn exercise(server: Server, raknet_port: Option<u16>, steps: &[&str]) -> Result<(), String> {
-    let mut bench=Bench{server,raknet_port,client:None,players:BTreeMap::new(),snapshots:BTreeMap::new(),voice_servers:Default::default(),status:String::new()};
+    let mut bench=Bench{server,raknet_port,client:None,players:BTreeMap::new(),snapshots:BTreeMap::new(),voice_servers:Default::default(),http_servers:Default::default(),status:String::new()};
     let result = steps.iter().filter(|s| !s.starts_with("chunks ")).try_for_each(|step| bench.step(step));
     let disconnected=bench.disconnect_players();
     let drained=bench.drive(Duration::from_millis(300),None);
@@ -263,6 +269,10 @@ fn exercise(server: Server, raknet_port: Option<u16>, steps: &[&str]) -> Result<
     disconnected?;
     drained?;
     stopped?;
+    for address in bench.http_servers {
+        std::net::TcpListener::bind(address).map_err(|error|format!("HTTP socket {address} was not released: {error}"))?;
+        println!("Rebound HTTP socket {address} after shutdown");
+    }
     for address in bench.voice_servers {
         std::net::UdpSocket::bind(address).map_err(|error|format!("voice UDP socket {address} was not released: {error}"))?;
         println!("Rebound voice UDP socket {address} after shutdown");

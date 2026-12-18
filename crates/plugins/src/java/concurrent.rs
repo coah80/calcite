@@ -23,6 +23,9 @@ const SCHEDULED: &str = "java/util/concurrent/ScheduledThreadPoolExecutor";
 const FACTORY: &str = "java/util/concurrent/ThreadFactory";
 const UNIT: &str = "java/util/concurrent/TimeUnit";
 const EXEC: &str = "java/util/concurrent/Executor";
+const COMPLETION:&str="java/util/concurrent/CompletionService";
+const EXECUTOR_COMPLETION:&str="java/util/concurrent/ExecutorCompletionService";
+const ABSTRACT: &str = "java/util/concurrent/AbstractExecutorService";
 const SERVICE: &str = "java/util/concurrent/ExecutorService";
 const DELAYED: &str = "java/util/concurrent/ScheduledExecutorService";
 const EXECUTORS: &str = "java/util/concurrent/Executors";
@@ -30,10 +33,12 @@ const EXECUTORS: &str = "java/util/concurrent/Executors";
 pub(super) fn assignable(name: &str, target: &str) -> bool {
     match target {
         BUILDER=>matches!(name,PLATFORM|VIRTUAL),
-        EXEC | SERVICE => matches!(name, FORK | POOL | SCHEDULED | SERVICE | DELAYED),
+        ABSTRACT=>matches!(name,FORK|POOL|SCHEDULED),
+        EXEC | SERVICE => matches!(name, ABSTRACT | FORK | POOL | SCHEDULED | SERVICE | DELAYED),
         DELAYED | POOL => name == SCHEDULED,
         "java/lang/Runnable" if name==TIMER_TASK=>true,
         "java/lang/Runnable"|"java/util/concurrent/RunnableFuture" if name==super::futures::TASK=>true,
+        COMPLETION=>name==EXECUTOR_COMPLETION,
         "java/util/concurrent/Future" => matches!(name, FORK_TASK|super::futures::TASK|"java/util/concurrent/ScheduledFuture" | "java/util/concurrent/CompletableFuture"),
         super::futures::STAGE => name == super::futures::FUTURE,
         RUNNABLE => name == THREAD || name == "java/util/concurrent/CompletableFuture$Completion",
@@ -41,7 +46,7 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
     }
 }
 
-fn convert(m: Member<'_>, from: &str, amount: i64, to: Option<&str>) -> Result<Value> {
+pub(super) fn convert(m: Member<'_>, from: &str, amount: i64, to: Option<&str>) -> Result<Value> {
     let unit = match m.name {
         "toNanos" => "NANOSECONDS",
         "toMicros" => "MICROSECONDS",
@@ -50,7 +55,7 @@ fn convert(m: Member<'_>, from: &str, amount: i64, to: Option<&str>) -> Result<V
         "toMinutes" => "MINUTES",
         "toHours" => "HOURS",
         "toDays" => "DAYS",
-        "convert" if to.is_some() => to.unwrap_or_default(),
+        "convert" | "to" if to.is_some() => to.unwrap_or_default(),
         _ => return Err(Fault::missing(&m)),
     };
     let value = time_nanos(from, amount)? / time_nanos(unit, 1)?;
@@ -293,8 +298,8 @@ impl Execution<'_> {
                 }
                 return Err(self.pause_worker(time_ticks("MILLISECONDS",millis.saturating_add(i64::from(nanos>0)))?,false));
             }
-            "yield" if self.active_worker().is_some()=>return Err(self.pause_worker(1,false)),
-            "yield"=>Null,
+            "yield"|"onSpinWait" if self.active_worker().is_some()=>return Err(self.pause_worker(1,false)),
+            "yield"|"onSpinWait"=>{self.step_worker(0)?;Null},
             "join"=>{
                 let task=self.field(this,"task");
                 if task!=Null{
@@ -454,6 +459,25 @@ impl Execution<'_> {
         let listening=matches!(self.vm.heap.class(this).ok(),Some(super::guava::LISTENING|super::guava::LISTENING_SCHEDULED));
         let this=if listening{self.object(this)?.get("executor").unwrap_or(this)}else{this};
         let result = match (m.class, m.name) {
+            (EXECUTOR_COMPLETION,"<init>")=>{
+                self.object(first()?)?;
+                let queue=if let Some(&queue)=args.get(1){self.object(queue)?;queue}else{
+                    self.allocate("java/util/concurrent/LinkedBlockingQueue",Data::Values(Vec::new()))?
+                };
+                self.put(this,"completionQueue",queue)?;
+                self.put(this,"executor",first()?)?;
+                Null
+            }
+            (COMPLETION|EXECUTOR_COMPLETION,"submit")=>{
+                let task=self.future_task(first()?,args.get(1).copied(),false)?;
+                self.put(task,"completionQueue",self.field(this,"completionQueue"))?;
+                self.virtual_call(self.field(this,"executor"),"execute","(Ljava/lang/Runnable;)V",&[task])?;
+                task
+            }
+            (COMPLETION|EXECUTOR_COMPLETION,"poll"|"take")=>{
+                let desc=if args.is_empty(){"()Ljava/lang/Object;"}else{"(JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;"};
+                self.virtual_call(self.field(this,"completionQueue"),m.name,desc,args)?
+            }
             (class,"<init>") if class.starts_with("java/util/concurrent/ThreadPoolExecutor$")&&class.ends_with("Policy")=>Null,
             (class,"rejectedExecution") if class.starts_with("java/util/concurrent/ThreadPoolExecutor$")=>match class.rsplit('$').next(){
                 Some("AbortPolicy")=>return Err(Fault::new("java/util/concurrent/RejectedExecutionException","task rejected by executor")),
@@ -617,6 +641,16 @@ impl Execution<'_> {
                     self.put(this,key,v)?;
                 }
                 Null
+            }
+            (ABSTRACT,"<init>")=>{
+                self.put(this,"shutdown",false.into())?;
+                Null
+            }
+            (ABSTRACT,"newTaskFor"|"submit")=>{
+                let default=m.descriptor.starts_with("(Ljava/lang/Runnable;").then(||args.get(1).copied().unwrap_or_default());
+                let task=self.future_task(first()?,default,false)?;
+                if m.name=="submit"{self.virtual_call(this,"execute","(Ljava/lang/Runnable;)V",&[task])?;}
+                task
             }
             (POOL | SCHEDULED, "<init>") => {
                 self.put(this, "size", first()?)?;

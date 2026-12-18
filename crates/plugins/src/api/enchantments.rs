@@ -13,6 +13,20 @@ impl Execution<'_>{
 
     pub(super) fn enchantment_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         let value=match m.name{
+            "getByName"|"getByKey"=>{
+                let input=arg(args,0)?;
+                if input==Value::Null{return Ok(Some(Value::Null));}
+                let key=self.text(input)?.to_owned();
+                if m.name=="getByKey"||key.contains(':'){
+                    if calcite_data::entry_id(REGISTRY,&key).is_some(){self.registry_entry(ENCHANTMENT,&key)?}else{Value::Null}
+                }else{
+                    match self.registry_constant(ENCHANTMENT,&key.to_ascii_uppercase()){
+                        Err(e) if e.class=="java/lang/IllegalArgumentException"=>Value::Null,
+                        result=>result?,
+                    }
+                }
+            }
+            "getName"=>self.string(self.text(this)?.to_owned())?,
             "getMaxLevel"=>Value::Int(calcite_data::enchantment_rules(self.enchantment_id(this)?).max_level),
             "getStartLevel"=>Value::Int(1),
             "getAnvilCost"=>Value::Int(calcite_data::enchantment_rules(self.enchantment_id(this)?).anvil_cost),

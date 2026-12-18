@@ -109,7 +109,7 @@ mod tests {
                     assert!(path.ends_with(".jar") || path.ends_with(".mcpack"));
                 }
                 assert!(Path::new(path).components().all(|c|matches!(c,std::path::Component::Normal(_))));
-            }else{assert!(plugin.url.starts_with("https://maven-central.storage-download.googleapis.com/maven2/")||plugin.url.starts_with("https://ci.codemc.io/job/AuthMe/job/AuthMeReloaded/")||plugin.url.starts_with("https://cdn.modrinth.com/data/")||plugin.url.starts_with("https://repo.essentialsx.net/snapshots/net/essentialsx/")||plugin.url.starts_with("https://download.geysermc.org/v2/projects/"));}
+            }else{assert!(plugin.url.starts_with("https://maven-central.storage-download.googleapis.com/maven2/")||plugin.url.starts_with("https://ci.minebench.de/job/ChestShop-3/")||plugin.url.starts_with("https://ci.codemc.io/job/AuthMe/job/AuthMeReloaded/")||plugin.url.starts_with("https://cdn.modrinth.com/data/")||plugin.url.starts_with("https://repo.essentialsx.net/snapshots/net/essentialsx/")||plugin.url.starts_with("https://download.geysermc.org/v2/projects/"));}
             for required in &plugin.dependencies {
                 assert!(plugins.contains_key(required));
             }

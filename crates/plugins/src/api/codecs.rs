@@ -14,9 +14,10 @@ const OPS:&str="com/mojang/serialization/DynamicOps";
 const JSON_OPS:&str="com/mojang/serialization/JsonOps";
 const NBT_OPS:&str="net/minecraft/nbt/NbtOps";
 const REPORTER:&str="net/minecraft/util/ProblemReporter";
+pub(super) const PATCHED:&str="net/minecraft/core/component/PatchedDataComponentMap";
 const DATA_COMPONENTS:&str="net/minecraft/core/component/DataComponents";
 const TYPE:&str="net/minecraft/core/component/DataComponentType";
-const CUSTOM_DATA:&str="net/minecraft/world/item/component/CustomData";
+pub(super) const CUSTOM_DATA:&str="net/minecraft/world/item/component/CustomData";
 const FIXERS:&str="net/minecraft/util/datafix/DataFixers";
 const REFERENCES:&str="net/minecraft/util/datafix/fixes/References";
 const FIXER:&str="com/mojang/datafixers/DataFixer";
@@ -32,7 +33,7 @@ const CUSTOM:&str="minecraft:custom_data";
 const PAIR:&str="com/mojang/datafixers/util/Pair";
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,TYPED|HASH_LOADER|SUCCESS|ERROR|VALUE_DECODER|VALUE_ENCODER|STREAM|DECODER|ENCODER|FIXERS|FIXER|DYNAMIC|REFERENCE|CODEC|OPS|RESULT|JSON_OPS|NBT_OPS|CUSTOM_DATA|TYPE|REPORTER|PAIR)
+    matches!(class,PATCHED|"net/minecraft/core/component/DataComponentMap"|TYPED|HASH_LOADER|SUCCESS|ERROR|VALUE_DECODER|VALUE_ENCODER|STREAM|DECODER|ENCODER|FIXERS|FIXER|DYNAMIC|REFERENCE|CODEC|OPS|RESULT|JSON_OPS|NBT_OPS|CUSTOM_DATA|TYPE|REPORTER|PAIR)
 }
 
 impl Execution<'_>{
@@ -62,6 +63,7 @@ impl Execution<'_>{
 
     pub(super) fn codec_field(&mut self,m:Member<'_>)->Result<Option<Value>>{
         Ok(Some(match (m.class,m.name){
+            (super::registry::blocks::STATE,"CODEC")=>self.named(CODEC,m.class)?,
             (NMS_STACK,"CODEC"|"OPTIONAL_CODEC"|"SINGLE_ITEM_CODEC"|"STRICT_CODEC")=>self.named(CODEC,m.name)?,
             (NMS_STACK,"STREAM_CODEC"|"OPTIONAL_STREAM_CODEC")=>self.named(STREAM,m.name)?,
             (JSON_OPS|NBT_OPS,"INSTANCE")=>self.named(m.class,"INSTANCE")?,
@@ -78,6 +80,28 @@ impl Execution<'_>{
             }
             _=>return Ok(None)
         }))
+    }
+
+    fn decode_palette_item(&mut self,codec:Value,ops:Value,input:Value)->Result<Value>{
+        let tag=if self.vm.heap.class(ops)?==JSON_OPS{json_to_tag(&self.encode_data(input)?)}
+            else{self.stored_tag(input,0,&mut (16<<20))?};
+        let invalid=||Fault::new("java/lang/IllegalArgumentException","invalid palette entry");
+        if self.field(codec,"holderClass")!=Value::Null{
+            let Tag::String(key)=tag else{return Err(invalid());};
+            let registry=self.text(codec)?.to_owned();
+            if (self.vm.environment.entry_id)(&registry,&key).is_none(){return Err(invalid());}
+            let value=self.named(&self.text(self.field(codec,"holderClass"))?.to_owned(),&key)?;
+            return self.named_holder(&registry,&key,value);
+        }
+        let Tag::Compound(data)=tag else{return Err(invalid());};
+        let mut state=calcite_data::Block::from_name(data.string("Name").ok_or_else(invalid)?).ok_or_else(invalid)?.default_state();
+        if let Some(props)=data.compound("Properties"){
+            for (key,value) in props.iter(){
+                let Tag::String(text)=value else{return Err(invalid());};
+                state=state.with_named(key,text).ok_or_else(invalid)?;
+            }
+        }
+        self.native_state(state)
     }
 
     fn custom_data(&mut self,data:&Compound)->Result<Value>{
@@ -141,6 +165,28 @@ impl Execution<'_>{
         self.allocate(super::inventory::NATIVE_COMPONENT,crate::vm::Data::Rich(Box::new(text)))
     }
 
+    pub(super) fn component_map(&mut self,stack:Value)->Result<Value>{
+        let current=self.field(stack,"components");
+        if current!=Value::Null{return Ok(current);}
+        let map=self.new_object(PATCHED)?;
+        self.put(map,"stack",stack)?;
+        self.put(stack,"components",map)?;
+        Ok(map)
+    }
+
+    pub(super) fn component_patch(&mut self,map:Value)->Result<Value>{
+        let stack=self.field(map,"stack");
+        let data=self.item_data(stack)?.components()?;
+        let mut entries=Vec::new();
+        for key in data.keys(){
+            let name=key.strip_prefix('!').unwrap_or(key);
+            let ty=self.named(TYPE,name)?;
+            let value=if name!=key{Value::Null}else{self.custom_item_data(stack,"get",&[ty])?.unwrap_or_default()};
+            entries.push((ty,self.boxed("java/util/Optional",value)?));
+        }
+        self.allocate("it/unimi/dsi/fastutil/objects/Reference2ObjectOpenHashMap",crate::vm::Data::Map(entries))
+    }
+
     fn vanilla_item_data(&mut self,stack:Value,name:&str,args:&[Value])->Result<Value>{
         use Value::Null;
         let key=self.text(arg(args,0)?)?.to_owned();
@@ -174,6 +220,17 @@ impl Execution<'_>{
         })
     }
 
+    pub(super) fn update_custom_tag(&mut self,tag:Value)->Result<()>{
+        let stack=self.field(tag,"itemStack");
+        if stack!=Value::Null&&self.field(stack,"liveCustomTag")==tag{
+            let mut components=self.item_data(stack)?.components()?;
+            components.insert(CUSTOM.to_owned(),Tag::Compound(self.native_compound(tag)?));
+            self.set_item_data(stack,&components)?;
+            self.put(stack,"liveCustomTag",tag)?;
+        }
+        Ok(())
+    }
+
     fn custom_item_data(&mut self,stack:Value,name:&str,args:&[Value])->Result<Option<Value>>{
         use Value::Null;
         let key=arg(args,0)?;
@@ -183,6 +240,11 @@ impl Execution<'_>{
         let data=components.compound(CUSTOM);
         if name=="has"{return Ok(Some(data.is_some().into()));}
         let previous=if let Some(data)=data{self.custom_data(data)?}else{Null};
+        if previous!=Null&&matches!(name,"get"|"getOrDefault"){
+            let tag=self.field(previous,"tag");
+            self.put(tag,"itemStack",stack)?;
+            self.put(stack,"liveCustomTag",tag)?;
+        }
         let value=match name{
             "get"=>previous,
             "getOrDefault"=>if previous==Null{arg(args,1)?}else{previous},
@@ -315,7 +377,9 @@ impl Execution<'_>{
             }
             (CODEC|VALUE_DECODER,"parse"|"decode")=>{
                 let input=arg(args,1)?;
-                let result=self.decode_stack(this,first()?,input);
+                let result=if self.field(this,"holderClass")!=Null||self.text(this).ok()==Some(super::registry::blocks::STATE){
+                    self.decode_palette_item(this,first()?,input)
+                }else{self.decode_stack(this,first()?,input)};
                 let result=match result{
                     Ok(stack) if m.name=="decode"=>self.pair(stack,input),
                     other=>other,
@@ -355,6 +419,9 @@ impl Execution<'_>{
                 self.field(this,"value")
             }
             (RESULT|SUCCESS|ERROR,"isSuccess"|"isError")=>((self.field(this,"error")==Null)==(m.name=="isSuccess")).into(),
+            (NMS_STACK,"getComponents")=>self.component_map(this)?,
+            (_,"get"|"getOrDefault"|"has"|"remove"|"set") if self.vm.heap.class(this).ok()==Some(PATCHED)
+                &&m.descriptor.starts_with("(Lnet/minecraft/core/component/DataComponentType;")=>return self.custom_item_data(self.field(this,"stack"),m.name,args),
             (_,"get"|"getOrDefault"|"has"|"remove"|"set") if self.vm.heap.class(this).ok()==Some(NMS_STACK)
                 &&m.descriptor.starts_with("(Lnet/minecraft/core/component/DataComponentType;")=>return self.custom_item_data(this,m.name,args),
             _=>return Ok(None)

@@ -507,6 +507,12 @@ impl Worlds for Game {
             .is_none_or(|chunk|section_empty(chunk,y))
     }
 
+    fn poll_chunk(&mut self, index: usize, x: i32, z: i32, generate: bool) -> Option<bool> {
+        if !valid_chunk(x, z) { return Some(false); }
+        let Some(level) = self.shared.world.levels.get_mut(index) else { return Some(false) };
+        level.poll_chunk((x, z), generate)
+    }
+
     fn load_chunk(&mut self, index: usize, x: i32, z: i32, generate: bool) -> bool {
         if !valid_chunk(x, z) { return false; }
         let Some(level) = self.shared.world.levels.get_mut(index) else { return false };
@@ -537,6 +543,22 @@ impl Worlds for Game {
         if !valid_chunk(x,z){return Vec::new();}
         level.load_chunk((x,z));
         level.chunk_block_entities((x,z)).into_iter().map(describe_tile).collect()
+    }
+
+    fn world_directory(&self)->&std::path::Path{&self.shared.world.dir}
+
+    fn biome_properties(&self,key:&str)->Option<calcite_plugins::Biome>{
+        let (_,data)=calcite_registries::elements("minecraft:worldgen/biome").iter().find(|(id,_)|id==key)?;
+        let climate=data.field(0)?;
+        let effects=data.field(2)?;
+        Some(calcite_plugins::Biome{
+            temperature:climate.field(1)?.float(),
+            downfall:climate.field(3)?.float(),
+            water_color:effects.field(0)?.int(),
+            foliage_color:effects.field(1).map(|color|color.int()),
+            dry_foliage_color:effects.field(2).map(|color|color.int()),
+            grass_color:effects.field(3).map(|color|color.int()),
+        })
     }
 
     fn tag_entries(&self,registry:&str,name:&str)->Option<Vec<u32>>{

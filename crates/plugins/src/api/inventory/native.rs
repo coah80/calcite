@@ -157,6 +157,13 @@ impl Execution<'_>{
         let mut item=self.item_data(this)?.clone();
         Ok(Some(match m.name{
             "getItem"=>self.named(super::super::registry::game::ITEM,&item.kind)?,
+            "is" if self.vm.heap.class(arg(args,0)?).ok()==Some("net/minecraft/tags/TagKey")=>{
+                let tag=arg(args,0)?;
+                let registry=self.text(self.field(tag,"registry"))?;
+                let entries=self.server()?.tag_entries(registry,self.text(tag)?).unwrap_or_default();
+                (self.vm.environment.entry_id)(registry,&item.kind).is_some_and(|id|entries.contains(&id)).into()
+            }
+            "is" if m.descriptor=="(Ljava/lang/Object;)Z"=>(arg(args,0)?==self.named(super::super::registry::game::ITEM,&item.kind)?).into(),
             "getCount"=>Int(item.amount),
             "getMaxStackSize"=>Int(item.max_stack_size()),
             "isEmpty"=>item.is_empty().into(),

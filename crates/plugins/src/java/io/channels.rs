@@ -2,7 +2,7 @@ use std::fs::{self,OpenOptions,TryLockError};
 use std::io::{Read,Write,Seek,SeekFrom};
 use std::sync::Arc;
 
-use super::{arg, path_string, Data, Execution, Fault, Member, Result, Value, FILES, MAX_FILE};
+use super::{arg, path_string, Data, Execution, Fault, Member, Result, Value, FILES, MAX_TRANSFER};
 
 pub(super) const FILE_LOCK:&str="java/nio/channels/FileLock";
 pub(super) const FILE_CHANNEL: &str = "java/nio/channels/FileChannel";
@@ -15,7 +15,7 @@ fn invalid_position() -> Fault {
 }
 
 fn position(value: Value) -> Result<usize> {
-    usize::try_from(value.long()?).ok().filter(|n| *n <= MAX_FILE).ok_or_else(invalid_position)
+    usize::try_from(value.long()?).ok().filter(|n| *n <= MAX_TRANSFER).ok_or_else(invalid_position)
 }
 
 impl Execution<'_> {
@@ -75,7 +75,7 @@ impl Execution<'_> {
         std::os::unix::fs::OpenOptionsExt::mode(&mut opts,0o600);
         let handle=Arc::new(opts.open(path)?);
         let len=handle.metadata()?.len();
-        if len>MAX_FILE as u64{return Err(invalid_position());}
+        if len>MAX_TRANSFER as u64{return Err(invalid_position());}
         let pos=if append{len}else{0};
         self.vm.open_files.push(Arc::downgrade(&handle));
             (Data::File(handle),pos)
@@ -142,7 +142,7 @@ impl Execution<'_> {
         let pos=if self.field(target,"append").truth(){self.channel_length(channel)?}else{
             at.unwrap_or(self.field(target,"cursor").int()? as usize)
         };
-        let end=pos.checked_add(bytes.len()).filter(|n|*n<=MAX_FILE).ok_or_else(invalid_position)?;
+        let end=pos.checked_add(bytes.len()).filter(|n|*n<=MAX_TRANSFER).ok_or_else(invalid_position)?;
         self.charge_write(bytes.len())?;
         let mut file=self.native_file(channel)?;
         file.seek(SeekFrom::Start(pos as u64))?;
@@ -159,7 +159,7 @@ impl Execution<'_> {
             let mut file=self.native_file(stream)?;
             file.seek(SeekFrom::Start(start as u64))?;
             let mut result=Vec::new();
-            file.take(count.min(MAX_FILE) as u64).read_to_end(&mut result)?;
+            file.take(count.min(MAX_TRANSFER) as u64).read_to_end(&mut result)?;
             result
         }else{
             let bytes=self.bytes(stream)?.get(start..).unwrap_or_default();
@@ -287,7 +287,7 @@ impl Execution<'_> {
                 if start>self.channel_length(this)?{return Ok(Some(Long(0)));}
                 let (src,dst)=if from{(other,this)}else{(this,other)};
                 self.channel_stream(dst,true)?;
-                let n=(count as usize).min(MAX_FILE.saturating_sub(start));
+                let n=(count as usize).min(MAX_TRANSFER.saturating_sub(start));
                 let bytes=self.read_channel(src,(!from).then_some(start),n)?;
                 self.write_channel(dst,from.then_some(start),&bytes)?;
                 Long(bytes.len() as i64)

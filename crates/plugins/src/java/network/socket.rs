@@ -1,93 +1,805 @@
-use std::net::{IpAddr,SocketAddr};
+use socket2::{Domain, Protocol, Socket, Type};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
-use socket2::{Domain,Protocol,Socket,Type};
 
 use crate::java::arg;
-use crate::vm::{Data,Execution,Fault,Member,Result,Value};
+use crate::vm::{Execution, Fault, Member, Result, Value};
 
-pub(in crate::java) const SOCKET:&str="java/net/Socket";
-pub(in crate::java) const FACTORY:&str="com/sun/jndi/dns/DnsContextFactory";
-pub(in crate::java) const CONTEXT:&str="javax/naming/directory/InitialDirContext";
-const ERROR:&str="java/net/SocketException";
+pub(in crate::java) const SOCKET: &str = "java/net/Socket";
+pub(in crate::java) const FACTORY: &str = "com/sun/jndi/dns/DnsContextFactory";
+pub(in crate::java) const CONTEXT: &str = "javax/naming/directory/InitialDirContext";
+const ERROR: &str = "java/net/SocketException";
 
-impl Execution<'_>{
-    pub(crate) fn check_tcp_destination(&self,addr:SocketAddr)->Result<()>{
-        if self.vm.network.policy.open{return Ok(());}
-        let settings=self.server()?.settings();
-        if addr.ip().is_loopback()&&settings.port==i32::from(addr.port())
-            && (settings.host.is_empty()||settings.host.eq_ignore_ascii_case("localhost")||
-                settings.host.parse::<IpAddr>().is_ok_and(|host|host.is_unspecified()||host==addr.ip())){
+impl Execution<'_> {
+    pub(crate) fn check_tcp_destination(&self, addr: SocketAddr) -> Result<()> {
+        if self.vm.network.policy.open {
             return Ok(());
         }
-        Err(Fault::new(ERROR,"raw TCP connections are restricted by plugins/network.yml"))
+        let settings = self.server()?.settings();
+        if addr.ip().is_loopback()
+            && settings.port == i32::from(addr.port())
+            && (settings.host.is_empty()
+                || settings.host.eq_ignore_ascii_case("localhost")
+                || settings
+                    .host
+                    .parse::<IpAddr>()
+                    .is_ok_and(|host| host.is_unspecified() || host == addr.ip()))
+        {
+            return Ok(());
+        }
+        Err(Fault::new(
+            ERROR,
+            "raw TCP connections are restricted by plugins/network.yml",
+        ))
     }
 
-    fn dns_context(&mut self,context:Value,environment:Value)->Result<()>{
-        let environment=self.copy_object(environment,"java/util/Hashtable")?;
-        for &(key,value) in self.pairs(environment)?{
-            match self.text(key)?{
-                "java.naming.factory.initial" if self.text(value)?!="com.sun.jndi.dns.DnsContextFactory"=>
-                    return Err(Fault::new("javax/naming/NoInitialContextException",self.text(value)?)),
-                "java.naming.provider.url" if !self.text(value)?.starts_with("dns:")=>
-                    return Err(Fault::new("javax/naming/ConfigurationException",self.text(value)?)),
-                _=>{}
+    fn dns_context(&mut self, context: Value, environment: Value) -> Result<()> {
+        let environment = self.copy_object(environment, "java/util/Hashtable")?;
+        for &(key, value) in self.pairs(environment)? {
+            match self.text(key)? {
+                "java.naming.factory.initial"
+                    if self.text(value)? != "com.sun.jndi.dns.DnsContextFactory" =>
+                {
+                    return Err(Fault::new(
+                        "javax/naming/NoInitialContextException",
+                        self.text(value)?,
+                    ));
+                }
+                "java.naming.provider.url" if !self.text(value)?.starts_with("dns:") => {
+                    return Err(Fault::new(
+                        "javax/naming/ConfigurationException",
+                        self.text(value)?,
+                    ));
+                }
+                _ => {}
             }
         }
-        self.put(context,"environment",environment)
+        self.put(context, "environment", environment)
+    }
+}
+
+use super::tls::{self, TLS_SOCKET};
+use std::io::{self, ErrorKind, Read, Write};
+use std::time::Instant;
+
+pub(super) struct Client {
+    pub(super) owner: usize,
+    socket: Arc<Socket>,
+    tls: Option<rustls::ClientConnection>,
+    deadline: Option<Instant>,
+    written: usize,
+    pending_input: std::collections::VecDeque<u8>,
+}
+
+fn closed() -> Fault {
+    Fault::new(ERROR, "socket closed")
+}
+
+impl Client {
+    fn new(owner: usize, socket: Arc<Socket>) -> Self {
+        Self {
+            owner,
+            socket,
+            tls: None,
+            deadline: None,
+            written: 0,
+            pending_input: Default::default(),
+        }
     }
 
-    pub(in crate::java) fn socket_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
-        use Value::Null;
-        let first=||arg(args,0);
-        match (m.class,m.name){
-            (CONTEXT,"<init>")=>{self.dns_context(this,first()?)?;return Ok(Some(Null));}
-            (CONTEXT,"getEnvironment")=>return self.copy_object(self.field(this,"environment"),"java/util/Hashtable").map(Some),
-            (CONTEXT,"close")=>{self.put(this,"environment",Null)?;return Ok(Some(Null));}
-            (FACTORY,"getInitialContext")=>{
-                let context=self.new_object(CONTEXT)?;
-                self.dns_context(context,first()?)?;
-                return Ok(Some(context));
+    fn handshake(&mut self) -> io::Result<()> {
+        if let Some(tls) = &mut self.tls {
+            while tls.is_handshaking() || tls.wants_write() {
+                tls.complete_io(&mut self.socket.as_ref())?;
             }
-            (SOCKET,"<init>") if matches!(m.descriptor,"()V"|"(Ljava/net/Proxy;)V")=>{
-                if !args.is_empty()&&self.text(first()?)?!="DIRECT"{return Err(Fault::new(ERROR,"unsupported socket proxy"));}
-                let socket=Socket::new(Domain::IPV6,Type::STREAM,Some(Protocol::TCP))?;
-                socket.set_only_v6(false)?;
-                self.object_mut(this)?.data=Data::Socket(Arc::new(socket));
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let mut socket = self.socket.as_ref();
+        while self.written < bytes.len() {
+            let rest = &bytes[self.written..];
+            let n = match &mut self.tls {
+                Some(tls) => rustls::Stream::new(tls, &mut socket).write(rest)?,
+                None => socket.write(rest)?,
+            };
+            if n == 0 {
+                return Err(ErrorKind::WriteZero.into());
+            }
+            self.written += n;
+        }
+        if let Some(tls) = &mut self.tls {
+            rustls::Stream::new(tls, &mut socket).flush()?;
+        }
+        self.written = 0;
+        Ok(())
+    }
+
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        if !self.pending_input.is_empty() {
+            return self.pending_input.read(bytes);
+        }
+        let mut socket = self.socket.as_ref();
+        match &mut self.tls {
+            Some(tls) => rustls::Stream::new(tls, &mut socket).read(bytes),
+            None => socket.read(bytes),
+        }
+    }
+}
+
+impl Execution<'_> {
+    fn client(&mut self, this: Value) -> Result<&mut Client> {
+        self.vm
+            .network
+            .clients
+            .get_mut(&this.index()?)
+            .filter(|c| c.owner == self.principal)
+            .ok_or_else(closed)
+    }
+
+    pub(super) fn install_client(&mut self, this: Value, socket: Arc<Socket>) -> Result<()> {
+        if self.vm.network.clients.len() >= 256 {
+            return Err(Fault::new(ERROR, "socket limit reached"));
+        }
+        self.vm
+            .network
+            .clients
+            .insert(this.index()?, Client::new(self.principal, socket));
+        Ok(())
+    }
+
+    fn init_client(&mut self, this: Value) -> Result<()> {
+        let socket = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
+        socket.set_only_v6(false)?;
+        self.install_client(this, Arc::new(socket))
+    }
+
+    fn peer_name(&self, target: Value) -> Result<&str> {
+        let name = self.field(target, "hostname");
+        self.text(if name == Value::Null {
+            self.field(self.field(target, "host"), "ip")
+        } else {
+            name
+        })
+    }
+
+    fn connect_tcp_socket(&mut self, this: Value, target: Value, millis: i32) -> Result<()> {
+        use Value::Null;
+        if millis < 0 {
+            return Err(Fault::new(super::ILLEGAL, "negative timeout"));
+        }
+        if self.field(this, "remote") != Null {
+            return Err(Fault::new(ERROR, "already connected"));
+        }
+        if self.field(target, "host") == Null {
+            return Err(Fault::new(
+                "java/net/UnknownHostException",
+                self.text(self.field(target, "hostname"))?,
+            ));
+        }
+        let addr = self.inet_address(target)?;
+        let name = self.peer_name(target)?.to_owned();
+        let plugin = self
+            .vm
+            .plugins
+            .get(self.principal)
+            .map_or("", |p| p.policy_name.as_str());
+        let policy = &self.vm.network.policy;
+        let secure = self.field(this, "protocol") != Null;
+        if !policy.open {
+            let trusted = self.field(self.field(target, "host"), "resolved").truth()
+                || name == addr.ip().to_string();
+            if trusted && policy.permits_tls(plugin, &name, addr.port()) {
+                self.put(this, "tlsOnly", true.into())?;
+            } else if secure || self.check_tcp_destination(addr).is_err() {
+                return Err(Fault::new(
+                    ERROR,
+                    "connection restricted by plugins/network.yml",
+                ));
+            }
+        }
+        let address = match addr.ip() {
+            IpAddr::V4(ip) => SocketAddr::new(ip.to_ipv6_mapped().into(), addr.port()),
+            _ => addr,
+        };
+        let timeout = if millis == 0 {
+            super::TIMEOUT
+        } else {
+            Duration::from_millis(millis as u64).min(super::TIMEOUT)
+        };
+        let socket = self.client(this)?.socket.clone();
+        socket
+            .connect_timeout(&address.into(), timeout)
+            .map_err(|e| Fault::new("java/net/ConnectException", e.to_string()))?;
+        socket.set_nonblocking(true)?;
+        self.put(this, "remote", target)?;
+        if secure {
+            self.init_tls(this, &name)?;
+        }
+        Ok(())
+    }
+
+    fn init_tls(&mut self, this: Value, name: &str) -> Result<()> {
+        let protocol = self.text(self.field(this, "protocol"))?;
+        let session = tls::session(protocol, name, None)?;
+        self.client(this)?.tls = Some(session);
+        Ok(())
+    }
+
+    pub(super) fn create_client(&mut self, protocol: Value, args: &[Value]) -> Result<Value> {
+        use Value::Null;
+        let secure = protocol != Null;
+        let this = self.new_object(if secure { TLS_SOCKET } else { SOCKET })?;
+        self.put(this, "protocol", protocol)?;
+        let result = (|| {
+            match args {
+                [base, host, port, auto] if secure && self.vm.heap.class(*base)? == SOCKET => {
+                    let target = self.field(*base, "remote");
+                    if target == Null {
+                        return Err(Fault::new(ERROR, "socket not connected"));
+                    }
+                    let name = self.text(*host)?.to_owned();
+                    if !self.vm.network.policy.open
+                        && (!self.field(*base, "tlsOnly").truth()
+                            || !self.peer_name(target)?.eq_ignore_ascii_case(&name)
+                            || self.field(target, "port") != *port)
+                    {
+                        return Err(Fault::new(
+                            ERROR,
+                            "TLS peer restricted by plugins/network.yml",
+                        ));
+                    }
+                    let socket = self.client(*base)?.socket.clone();
+                    self.install_client(this, socket)?;
+                    self.put(this, "remote", target)?;
+                    if auto.truth() {
+                        self.put(this, "closeBase", *base)?;
+                    }
+                    self.init_tls(this, &name)?;
+                }
+                [] => self.init_client(this)?,
+                [host, port] | [host, port, _, _] => {
+                    let target = self.new_object("java/net/InetSocketAddress")?;
+                    let address = if self.vm.heap.class(*host)? == "java/lang/String" {
+                        self.lookup_addresses(*host, false)?[0]
+                    } else {
+                        *host
+                    };
+                    let port = u16::try_from(port.int()?)
+                        .map_err(|_| Fault::new(super::ILLEGAL, "invalid port"))?;
+                    self.resolved_socket(target, address, port)?;
+                    self.init_client(this)?;
+                    if let [_, _, local, port] = args {
+                        let port = u16::try_from(port.int()?)
+                            .map_err(|_| Fault::new(super::ILLEGAL, "invalid local port"))?;
+                        let ip = if *local == Null {
+                            IpAddr::from([0u16; 8])
+                        } else {
+                            self.text(self.field(*local, "ip"))?
+                                .parse()
+                                .map_err(|_| Fault::new(ERROR, "invalid local address"))?
+                        };
+                        let ip = match ip {
+                            IpAddr::V4(v4) => v4.to_ipv6_mapped().into(),
+                            _ => ip,
+                        };
+                        self.client(this)?
+                            .socket
+                            .bind(&SocketAddr::new(ip, port).into())?;
+                    }
+                    self.connect_tcp_socket(this, target, 0)?;
+                }
+                _ => return Err(Fault::new(ERROR, "unsupported socket arguments")),
+            }
+            Ok(this)
+        })();
+        if result.is_err() {
+            self.close_client(this)?;
+        }
+        result
+    }
+
+    pub(super) fn close_client(&mut self, this: Value) -> Result<()> {
+        let id = this.index()?;
+        if self
+            .vm
+            .network
+            .clients
+            .get(&id)
+            .is_some_and(|client| client.owner != self.principal)
+        {
+            return Err(closed());
+        }
+        if let Some(mut client) = self.vm.network.clients.remove(&id) {
+            let channel = self.field(this, "channel");
+            if channel != Value::Null {
+                self.vm.network.channels.streams.remove(&channel.index()?);
+                self.put(channel, "closed", true.into())?;
+            }
+            if let Some(tls) = &mut client.tls {
+                tls.send_close_notify();
+                let _ = tls.write_tls(&mut client.socket.as_ref());
+            }
+            let base = self.field(this, "closeBase");
+            if base != Value::Null {
+                self.vm.network.clients.remove(&base.index()?);
+            }
+        }
+        Ok(())
+    }
+
+    fn client_result<T>(
+        &mut self,
+        this: Value,
+        result: io::Result<T>,
+        handshake: bool,
+    ) -> Result<T> {
+        let timeout = self.field(this, "timeout").int().unwrap_or(0);
+        let client = self.client(this)?;
+        if result
+            .as_ref()
+            .is_err_and(|e| e.kind() == ErrorKind::WouldBlock)
+        {
+            let duration = if timeout > 0 {
+                Some(Duration::from_millis(timeout as u64))
+            } else {
+                handshake.then_some(super::TIMEOUT)
+            };
+            if let Some(duration) = duration {
+                let now = Instant::now();
+                if now >= *client.deadline.get_or_insert(now + duration) {
+                    client.deadline = None;
+                    return Err(Fault::new(
+                        "java/net/SocketTimeoutException",
+                        "socket timed out",
+                    ));
+                }
+            }
+            return Err(self.pause_worker(1, true));
+        }
+        client.deadline = None;
+        result.map_err(|e| {
+            Fault::new(
+                if handshake {
+                    "javax/net/ssl/SSLHandshakeException"
+                } else {
+                    ERROR
+                },
+                e.to_string(),
+            )
+        })
+    }
+
+    pub(super) fn handshake(&mut self, this: Value) -> Result<()> {
+        if self.field(this, "remote") == Value::Null {
+            return Err(Fault::new(ERROR, "socket not connected"));
+        }
+        let client = self.client(this)?;
+        if client
+            .tls
+            .as_ref()
+            .is_none_or(|session| !session.is_handshaking() && !session.wants_write())
+        {
+            return Ok(());
+        }
+        let result = client.handshake();
+        self.client_result(this, result, true)
+    }
+
+    pub(in crate::java) fn socket_write(&mut self, this: Value, bytes: &[u8]) -> Result<()> {
+        self.charge(bytes.len())?;
+        self.handshake(this)?;
+        let result = self.client(this)?.write(bytes);
+        self.client_result(this, result, false)
+    }
+
+    pub(in crate::java) fn socket_stream(
+        &mut self,
+        m: Member<'_>,
+        this: Value,
+        args: &[Value],
+    ) -> Result<Option<Value>> {
+        use Value::{Int, Null};
+        match m.name {
+            "close" => {
+                self.close_client(this)?;
                 return Ok(Some(Null));
             }
-            (SOCKET,"close")=>{self.object_mut(this)?.data=Data::Empty;return Ok(Some(Null));}
-            (SOCKET,"isClosed")=>return Ok(Some((!matches!(self.object(this)?.data,Data::Socket(_))).into())),
-            (SOCKET,"isConnected")=>return Ok(Some((self.field(this,"remote")!=Null).into())),
-            (SOCKET,"getRemoteSocketAddress")=>return Ok(Some(self.field(this,"remote"))),
-            (SOCKET,_)=>{}
-            _=>return Ok(None)
+            "flush" => {
+                self.handshake(this)?;
+                return Ok(Some(Null));
+            }
+            "read" | "available" => {}
+            _ => return Ok(None),
         }
-        let Data::Socket(socket)=&self.object(this)?.data else{return Err(Fault::new(ERROR,"socket closed"))};
-        let result=match m.name{
-            "setTcpNoDelay"=>{socket.set_tcp_nodelay(first()?.truth())?;Null}
-            "getTcpNoDelay"=>socket.tcp_nodelay()?.into(),
-            "setReuseAddress"=>{socket.set_reuse_address(first()?.truth())?;Null}
-            "getReuseAddress"=>socket.reuse_address()?.into(),
-            "setKeepAlive"=>{socket.set_keepalive(first()?.truth())?;Null}
-            "getKeepAlive"=>socket.keepalive()?.into(),
-            "connect"=>{
-                let target=first()?;
-                let timeout=args.get(1).copied().unwrap_or_default();
-                let millis=if timeout==Null{0}else{timeout.int()?};
-                if millis<0{return Err(Fault::new("java/lang/IllegalArgumentException","negative timeout"));}
-                let ip=self.field(self.field(target,"host"),"ip");
-                if ip==Null{return Err(Fault::new("java/net/UnknownHostException",self.text(self.field(target,"hostname"))?));}
-                let ip:IpAddr=self.text(ip)?.parse().map_err(|_|Fault::new(ERROR,"invalid destination"))?;
-                self.check_tcp_destination(SocketAddr::new(ip,self.field(target,"port").int()? as u16))?;
-                let addr=SocketAddr::new(match ip{IpAddr::V4(v4)=>IpAddr::V6(v4.to_ipv6_mapped()),v6=>v6},self.field(target,"port").int()? as u16);
-                let timeout=if millis==0{super::TIMEOUT}else{Duration::from_millis(millis as u64).min(super::TIMEOUT)};
-                socket.connect_timeout(&addr.into(),timeout).map_err(|error|Fault::new("java/net/ConnectException",error.to_string()))?;
-                self.put(this,"remote",target)?;
+        self.handshake(this)?;
+        if m.name == "available" {
+            let buffered = self.client(this)?.pending_input.len();
+            if buffered > 0 {
+                return Ok(Some(Int(buffered as i32)));
+            }
+            let client = self.client(this)?;
+            let n = if let Some(tls) = &mut client.tls {
+                tls.process_new_packets()
+                    .map_err(|e| Fault::new(ERROR, e.to_string()))?
+                    .plaintext_bytes_to_read()
+            } else {
+                let stream = std::net::TcpStream::from(client.socket.try_clone()?);
+                match stream.peek(&mut [0; 8192]) {
+                    Ok(n) => n,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => 0,
+                    Err(e) => return Err(e.into()),
+                }
+            };
+            return Ok(Some(Int(n as i32)));
+        }
+        let array = args.first().copied().unwrap_or(Null);
+        let start = args.get(1).map_or(Ok(0), |v| v.int())? as usize;
+        let len = if args.is_empty() {
+            1
+        } else {
+            let capacity = self.bytes(array)?.len();
+            let count = args.get(2).map_or(Ok(capacity as i32), |v| v.int())? as usize;
+            if start.saturating_add(count) > capacity {
+                return Err(crate::java::io::index_error());
+            }
+            count
+        };
+        if len == 0 {
+            return Ok(Some(Int(0)));
+        }
+        let ahead = self.field(this, "readAhead").int().unwrap_or(0) as usize;
+        let mut bytes = vec![0; len.max(ahead).min(65536)];
+        let result = self.client(this)?.read(&mut bytes);
+        let count = self.client_result(this, result, false)?;
+        let count = if count > len {
+            self.client(this)?.pending_input.extend(&bytes[len..count]);
+            len
+        } else {
+            count
+        };
+        self.charge(count)?;
+        if count == 0 {
+            return Ok(Some(Int(-1)));
+        }
+        if args.is_empty() {
+            return Ok(Some(Int(bytes[0].into())));
+        }
+        self.write_slice(array, start, &bytes[..count])?;
+        Ok(Some(Int(count as i32)))
+    }
+    pub(in crate::java) fn socket_api(
+        &mut self,
+        m: Member<'_>,
+        this: Value,
+        args: &[Value],
+    ) -> Result<Option<Value>> {
+        use Value::Null;
+        let first = || arg(args, 0);
+        match (m.class, m.name) {
+            (CONTEXT, "<init>") => {
+                self.dns_context(this, first()?)?;
+                return Ok(Some(Null));
+            }
+            (CONTEXT, "getEnvironment") => {
+                return self
+                    .copy_object(self.field(this, "environment"), "java/util/Hashtable")
+                    .map(Some);
+            }
+            (CONTEXT, "close") => {
+                self.put(this, "environment", Null)?;
+                return Ok(Some(Null));
+            }
+            (FACTORY, "getInitialContext") => {
+                let context = self.new_object(CONTEXT)?;
+                self.dns_context(context, first()?)?;
+                return Ok(Some(context));
+            }
+            (SOCKET, "<init>") if matches!(m.descriptor, "()V" | "(Ljava/net/Proxy;)V") => {
+                if !args.is_empty() && self.text(first()?)? != "DIRECT" {
+                    return Err(Fault::new(ERROR, "unsupported socket proxy"));
+                }
+                self.init_client(this)?;
+                return Ok(Some(Null));
+            }
+            (SOCKET, "close") => {
+                self.close_client(this)?;
+                return Ok(Some(Null));
+            }
+            (SOCKET, "isClosed") => {
+                return Ok(Some(
+                    (!self.vm.network.clients.contains_key(&this.index()?)).into(),
+                ));
+            }
+            (SOCKET, "getChannel") => return Ok(Some(self.field(this, "channel"))),
+            (SOCKET, "isInputShutdown" | "isOutputShutdown") => {
+                return Ok(Some(
+                    self.field(
+                        this,
+                        if m.name == "isInputShutdown" {
+                            "inputShutdown"
+                        } else {
+                            "outputShutdown"
+                        },
+                    )
+                    .truth()
+                    .into(),
+                ));
+            }
+            (SOCKET, "isConnected") => {
+                return Ok(Some((self.field(this, "remote") != Null).into()));
+            }
+            (SOCKET, "getRemoteSocketAddress") => return Ok(Some(self.field(this, "remote"))),
+            (SOCKET, "getInetAddress") => {
+                return Ok(Some(self.field(self.field(this, "remote"), "host")));
+            }
+            (SOCKET, "getPort") => return Ok(Some(self.field(self.field(this, "remote"), "port"))),
+            (SOCKET, _) => {}
+            _ => return Ok(None),
+        }
+        let socket = self.client(this)?.socket.clone();
+        let result = match m.name {
+            "shutdownInput" | "shutdownOutput" => {
+                let input = m.name == "shutdownInput";
+                socket.shutdown(if input {
+                    std::net::Shutdown::Read
+                } else {
+                    std::net::Shutdown::Write
+                })?;
+                self.put(
+                    this,
+                    if input {
+                        "inputShutdown"
+                    } else {
+                        "outputShutdown"
+                    },
+                    true.into(),
+                )?;
                 Null
             }
-            _=>return Ok(None)
+            "setOOBInline" => {
+                socket.set_out_of_band_inline(first()?.truth())?;
+                Null
+            }
+            "getOOBInline" => socket.out_of_band_inline()?.into(),
+            "setSendBufferSize" | "setReceiveBufferSize" => {
+                let key = if m.name == "setSendBufferSize" {
+                    "SO_SNDBUF"
+                } else {
+                    "SO_RCVBUF"
+                };
+                super::datagram::apply_option(&socket, key, first()?)?;
+                Null
+            }
+            "getSendBufferSize" => Value::Int(socket.send_buffer_size()? as i32),
+            "getReceiveBufferSize" => Value::Int(socket.recv_buffer_size()? as i32),
+            "setTcpNoDelay" => {
+                socket.set_tcp_nodelay(first()?.truth())?;
+                Null
+            }
+            "getTcpNoDelay" => socket.tcp_nodelay()?.into(),
+            "setReuseAddress" => {
+                socket.set_reuse_address(first()?.truth())?;
+                Null
+            }
+            "getReuseAddress" => socket.reuse_address()?.into(),
+            "setKeepAlive" => {
+                socket.set_keepalive(first()?.truth())?;
+                Null
+            }
+            "getKeepAlive" => socket.keepalive()?.into(),
+            "setSoTimeout" => {
+                if first()?.int()? < 0 {
+                    return Err(Fault::new(super::ILLEGAL, "negative timeout"));
+                }
+                self.put(this, "timeout", first()?)?;
+                Null
+            }
+            "getSoTimeout" => Value::Int(self.field(this, "timeout").int().unwrap_or(0)),
+            "connect" => {
+                self.connect_tcp_socket(this, first()?, args.get(1).map_or(Ok(0), |v| v.int())?)?;
+                Null
+            }
+            "getInputStream" | "getOutputStream" => {
+                if self.field(this, "remote") == Null {
+                    return Err(Fault::new(ERROR, "socket not connected"));
+                }
+                if self.field(this, "tlsOnly").truth() && self.client(this)?.tls.is_none() {
+                    return Err(Fault::new(ERROR, "TLS required by plugins/network.yml"));
+                }
+                let stream = self.new_object(if m.name == "getInputStream" {
+                    "java/io/InputStream"
+                } else {
+                    "java/io/OutputStream"
+                })?;
+                self.put(stream, "tcpSocket", this)?;
+                stream
+            }
+            _ => return Ok(None),
         };
         Ok(Some(result))
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../../http/src/test_certificate.rs"]
+mod test_certificate;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vm::{Data, test_plugins};
+    use Value::{Int, Null};
+    use rustls::{ProtocolVersion, RootCertStore, ServerConfig, ServerConnection, StreamOwned};
+    use std::net::TcpListener;
+
+    fn factory(exec: &mut Execution<'_>, name: &str) -> Result<Value> {
+        let context = "javax/net/ssl/SSLContext";
+        let protocol = exec.string(name)?;
+        let value = exec
+            .tls_configuration(
+                Member::new(
+                    context,
+                    "getInstance",
+                    "(Ljava/lang/String;)Ljavax/net/ssl/SSLContext;",
+                ),
+                Null,
+                &[protocol],
+            )?
+            .unwrap();
+        exec.tls_configuration(Member::new(context,"init","([Ljavax/net/ssl/KeyManager;[Ljavax/net/ssl/TrustManager;Ljava/security/SecureRandom;)V"),value,&[Null;3])?;
+        Ok(exec
+            .tls_configuration(
+                Member::new(
+                    context,
+                    "getSocketFactory",
+                    "()Ljavax/net/ssl/SSLSocketFactory;",
+                ),
+                value,
+                &[],
+            )?
+            .unwrap())
+    }
+
+    #[test]
+    fn restricted_tls_rejects_get_only_and_wrong_ports() -> Result<()> {
+        let mut plugins = test_plugins();
+        let mut vm = Execution::new(&mut plugins, None, 0);
+        vm.vm.network.policy =
+            super::super::Policy::parse("'': ['GET https://localhost', 'https://localhost:444']")?;
+        for name in ["SSL", "TLS", "TLSv1.2", "TLSv1.3"] {
+            let factory = factory(&mut vm, name)?;
+            let host = vm.string("localhost")?;
+            for port in [443, 445] {
+                let error = vm
+                    .tls_configuration(
+                        Member::new(
+                            "javax/net/SocketFactory",
+                            "createSocket",
+                            "(Ljava/lang/String;I)Ljava/net/Socket;",
+                        ),
+                        factory,
+                        &[host, Int(port)],
+                    )
+                    .unwrap_err();
+                assert_eq!(error.class, ERROR);
+                assert!(error.message.contains("network.yml"));
+            }
+        }
+        assert_eq!(
+            factory(&mut vm, "SSLv3").unwrap_err().class,
+            "java/security/NoSuchAlgorithmException"
+        );
+        assert!(vm.vm.network.clients.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn layered_client_negotiates_tls_and_transfers_slices() -> Result<()> {
+        let (cert, key) = test_certificate::generate("localhost");
+        let mut roots = RootCertStore::empty();
+        roots.add(cert.der().clone()).unwrap();
+        let config = ServerConfig::builder_with_provider(calcite_http::provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.der().clone()], key.into())
+            .unwrap();
+        let config = Arc::new(config);
+        for (version, expected) in [
+            ("TLSv1.2", ProtocolVersion::TLSv1_2),
+            ("TLSv1.3", ProtocolVersion::TLSv1_3),
+        ] {
+            let listener = TcpListener::bind(("localhost", 0))?;
+            let port = listener.local_addr()?.port();
+            let mut plugins = test_plugins();
+            let mut vm = Execution::new(&mut plugins, None, 0);
+            vm.vm.network.policy =
+                super::super::Policy::parse(&format!("'': ['https://localhost:{port}']"))?;
+            let host = vm.string("localhost")?;
+            let port = Int(port.into());
+            let base = vm.create_client(Null, &[host, port])?;
+            let input = Member::new(SOCKET, "getInputStream", "()Ljava/io/InputStream;");
+            assert_eq!(vm.socket_api(input, base, &[]).unwrap_err().class, ERROR);
+            let factory = factory(&mut vm, version)?;
+            let socket = vm
+                .tls_configuration(
+                    Member::new(
+                        "javax/net/ssl/SSLSocketFactory",
+                        "createSocket",
+                        "(Ljava/net/Socket;Ljava/lang/String;IZ)Ljava/net/Socket;",
+                    ),
+                    factory,
+                    &[base, host, port, Int(1)],
+                )?
+                .unwrap();
+            let client = vm.client(socket)?;
+            client.tls = Some(tls::session(version, "localhost", Some(roots.clone()))?);
+            let server = ServerConnection::new(config.clone()).unwrap();
+            let worker = std::thread::spawn(move || {
+                let (tcp, _) = listener.accept().unwrap();
+                tcp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut stream = StreamOwned::new(server, tcp);
+                let mut bytes = [0; 4];
+                stream.read_exact(&mut bytes).unwrap();
+                assert_eq!(&bytes, b"ping");
+                assert_eq!(stream.conn.server_name(), Some("localhost"));
+                assert_eq!(stream.conn.protocol_version(), Some(expected));
+                stream.write_all(b"pong").unwrap();
+                stream.flush().unwrap();
+                assert_eq!(stream.read(&mut bytes).unwrap(), 0);
+            });
+            let output = vm
+                .socket_api(
+                    Member::new(SOCKET, "getOutputStream", "()Ljava/io/OutputStream;"),
+                    socket,
+                    &[],
+                )?
+                .unwrap();
+            let input = vm.socket_api(input, socket, &[])?.unwrap();
+            let start = Instant::now();
+            while let Err(error) = vm.client(socket)?.handshake() {
+                assert_eq!(error.kind(), ErrorKind::WouldBlock);
+                assert!(start.elapsed() < Duration::from_secs(3));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            vm.stream_write(output, b"ping")?;
+            let mut encrypted = std::net::TcpStream::from(vm.client(socket)?.socket.try_clone()?);
+            let session = vm.client(socket)?.tls.as_mut().unwrap();
+            while session
+                .process_new_packets()
+                .unwrap()
+                .plaintext_bytes_to_read()
+                < 4
+            {
+                match session.read_tls(&mut encrypted) {
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(1))
+                    }
+                    result => assert!(result? > 0),
+                }
+                assert!(start.elapsed() < Duration::from_secs(3));
+            }
+            let array = vm.allocate("[B", Data::Bytes(vec![0; 6]))?;
+            assert_eq!(
+                vm.io(
+                    Member::new("java/io/InputStream", "read", "([BII)I"),
+                    input,
+                    &[array, Int(1), Int(4)]
+                )?,
+                Some(Int(4))
+            );
+            assert_eq!(vm.bytes(array)?, b"\0pong\0");
+            vm.io(
+                Member::new("java/io/InputStream", "close", "()V"),
+                input,
+                &[],
+            )?;
+            assert!(vm.vm.network.clients.is_empty());
+            worker.join().unwrap();
+        }
+        Ok(())
     }
 }

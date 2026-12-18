@@ -47,6 +47,7 @@ impl Execution<'_>{
         let floats=first=="F";
         let doubles=first=="D";
         Ok(Some(match m.name{
+            "clamp"=>crate::java::numbers::clamp(arg(args,0)?,arg(args,1)?,arg(args,2)?)?,
             "sin"=>Float(mth::sin(double(0)?)),
             "cos"=>Float(mth::cos(double(0)?)),
             "sqrt"=>Float(float(0)?.sqrt()),

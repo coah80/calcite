@@ -90,6 +90,7 @@ impl Plugins {
         self.bindings.rates.tick(std::time::Instant::now());
         self.poll_datagrams(server);
         self.finish_requests(server);
+        self.finish_chunks(server);
         let scheduler = &mut self.bindings.scheduler;
         scheduler.tick = scheduler.tick.saturating_add(1);
         let now = scheduler.tick;
@@ -136,7 +137,7 @@ impl Execution<'_> {
         }
         let previous=self.vm.bindings.scheduler.active.replace(id);
         let now=self.vm.bindings.scheduler.tick;
-        let result=self.run_scheduled(id,task,now);
+        let result=self.run_scheduled(id,task,now,previous.is_none());
         let scheduler=&mut self.vm.bindings.scheduler;
         scheduler.active=previous;
         if !scheduler.suspended.contains_key(&id){
@@ -147,7 +148,7 @@ impl Execution<'_> {
         result
     }
 
-    fn run_scheduled(&mut self,id:i32,task:Task,now:u64)->Result<Value>{
+    fn run_scheduled(&mut self,id:i32,task:Task,now:u64,top_level:bool)->Result<Value>{
         let saved=self.vm.bindings.scheduler.suspended.remove(&id);
         if let Some(state)=saved{
             if self.field(task.object,"parked").truth(){
@@ -160,7 +161,7 @@ impl Execution<'_> {
                 self.put(task.object,"monitor",Value::Null)?;
                 self.put(task.object,"notified",Value::Null)?;
             }
-            self.resuming=state;
+            self.resume_worker(state,top_level);
         }
         else if let Value::Long(next)=self.field(task.object,"timerNext"){
             let when=if self.field(task.object,"fixedRate").truth(){next}else{jiff::Timestamp::now().as_millisecond()};
@@ -274,12 +275,16 @@ impl Execution<'_> {
             (id>after&&task.owner==self.principal&&task.period.is_none()
                 &&pool.is_none_or(|executor|self.field(task.object,"pool")==executor)&&task.due<=scheduler.tick.saturating_add(1)
                 &&(scheduler.active.is_none()||task.parent==scheduler.active)&&scheduler.active!=Some(id)
-                &&(!scheduler.suspended.contains_key(&id)||self.field(task.object,"notified").truth())
+                &&(!scheduler.suspended.contains_key(&id)||self.field(task.object,"notified").truth()
+                    ||self.vm.stopping&&!self.field(task.object,"parked").truth()&&!self.field(task.object,"shutdownStep").truth())
                 &&(self.vm.heap.class(task.object).ok()==Some("java/util/concurrent/ScheduledFuture")
                     || self.background && pool.is_none() && task.background_sync)
                 &&self.field(task.object,"timerNext")==Value::Null).then_some((id,task))
         });
         let Some((id,task))=ready else{return Ok(false);};
+        if self.vm.stopping&&scheduler.suspended.contains_key(&id)&&!self.field(task.object,"notified").truth(){
+            self.put(task.object,"shutdownStep",true.into())?;
+        }
         self.charge(16)?;
         let frames=std::mem::take(&mut self.frames);
         let bindings=std::mem::take(&mut self.bindings);

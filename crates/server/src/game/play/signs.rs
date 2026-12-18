@@ -222,24 +222,16 @@ impl PlayListener {
         self.send_in_order(commands, play::open_sign_editor(pack_position(pos), slot.id()));
     }
 
-    pub fn update_sign(&mut self, pos: Pos, lines: &[FilteredText], slot: i32, now: u64, shared: &mut Shared) {
+    pub fn sign_edit(&mut self, pos: Pos, lines: &[FilteredText], slot: TextSlot, now: u64, shared: &Shared) -> Option<crate::world::block_entities::sign::SignText> {
         self.last_action = now;
         let filtering = self.information.text_filtering;
         let uuid = self.profile.id;
-        let level = &mut shared.world.levels[self.level];
-        let Some(sign) = level.sign_mut(pos) else {
-            return;
-        };
+        let sign=shared.world.levels[self.level].sign(pos)?;
         if sign.waxed || sign.editor != Some(uuid) {
             log::warn(&format!("Player {} just tried to change non-editable sign", self.profile.name));
-            return;
+            return None;
         }
-        let slot = TextSlot::from_id(slot);
-        let edited = sign.text(slot).edited(lines, filtering);
-        *sign.text_mut(slot) = edited;
-        sign.editor = None;
-        level.sign_updated(pos);
-        level.send_block_updated(pos);
+        Some(sign.text(slot).edited(lines, filtering))
     }
 
     fn other_editing(&self, sign: &Sign) -> bool {

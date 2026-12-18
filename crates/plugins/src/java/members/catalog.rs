@@ -9,11 +9,6 @@ pub(super) fn methods(class:&str)->Vec<Signature>{
         add("toBukkit", "(Lnet/minecraft/world/entity/MobCategory;)Lorg/bukkit/entity/SpawnCategory;", 9);
         add("toNMS", "(Lorg/bukkit/entity/SpawnCategory;)Lnet/minecraft/world/entity/MobCategory;", 9);
     }
-    if class == "org/bukkit/inventory/meta/ItemMeta" {
-        add("setItemModel","(Lorg/bukkit/NamespacedKey;)V",1025);
-        add("getItemModel","()Lorg/bukkit/NamespacedKey;",1025);
-        add("hasItemModel","()Z",1025);
-    }
     if class == "org/bukkit/entity/Projectile" {
         add("getShooter", "()Lorg/bukkit/projectiles/ProjectileSource;", 1025);
         add("setShooter", "(Lorg/bukkit/projectiles/ProjectileSource;)V", 1025);
@@ -253,7 +248,9 @@ pub(super) fn methods(class:&str)->Vec<Signature>{
         }
         crate::api::inventory::CRAFT_STACK=>{
             add("asNMSCopy","(Lorg/bukkit/inventory/ItemStack;)Lnet/minecraft/world/item/ItemStack;",9);
-            add("asBukkitCopy","(Lnet/minecraft/world/item/ItemStack;)Lorg/bukkit/inventory/ItemStack;",9);
+            for name in ["asBukkitCopy","asBukkitMirror"] {
+                add(name,"(Lnet/minecraft/world/item/ItemStack;)Lorg/bukkit/inventory/ItemStack;",9);
+            }
             add("asCraftCopy","(Lorg/bukkit/inventory/ItemStack;)Lorg/bukkit/craftbukkit/inventory/CraftItemStack;",9);
             add("asCraftMirror","(Lnet/minecraft/world/item/ItemStack;)Lorg/bukkit/craftbukkit/inventory/CraftItemStack;",9);
         }
@@ -268,6 +265,15 @@ pub(super) fn methods(class:&str)->Vec<Signature>{
             add("deserializeBytes","([B)Lorg/bukkit/inventory/ItemStack;",9);
         }
         "org/bukkit/inventory/meta/ItemMeta"=>{
+            add("setItemModel","(Lorg/bukkit/NamespacedKey;)V",1025);
+            add("getItemModel","()Lorg/bukkit/NamespacedKey;",1025);
+            add("hasItemModel","()Z",1025);
+            for name in ["displayName","customName","itemName"] {
+                add(name,"()Lnet/kyori/adventure/text/Component;",1025);
+                add(name,"(Lnet/kyori/adventure/text/Component;)V",1025);
+            }
+            add("lore","()Ljava/util/List;",1025);
+            add("lore","(Ljava/util/List;)V",1025);
             add("isUnbreakable","()Z",1025);
             add("setUnbreakable","(Z)V",1025);
             add("getPersistentDataContainer","()Lorg/bukkit/persistence/PersistentDataContainer;",1025);
@@ -295,8 +301,38 @@ pub(super) fn methods(class:&str)->Vec<Signature>{
             add("isEmpty","()Z",1);
         }
         crate::api::brigadier::COMMAND=>add("removeCommand","(Ljava/lang/String;)V",1),
+        "net/kyori/adventure/text/serializer/legacy/LegacyComponentSerializer"=>{
+            add("toBuilder","()Lnet/kyori/adventure/text/serializer/legacy/LegacyComponentSerializer$Builder;",1025);
+        }
+        "javax/net/ssl/SSLContext"=>{
+            add("getInstance","(Ljava/lang/String;)Ljavax/net/ssl/SSLContext;",9);
+            add("getDefault","()Ljavax/net/ssl/SSLContext;",9);
+            add("init","([Ljavax/net/ssl/KeyManager;[Ljavax/net/ssl/TrustManager;Ljava/security/SecureRandom;)V",17);
+            add("getSocketFactory","()Ljavax/net/ssl/SSLSocketFactory;",17);
+        }
+        "javax/net/SocketFactory"|"javax/net/ssl/SSLSocketFactory"=>{
+            add("getDefault","()Ljavax/net/SocketFactory;",9);
+            for args in ["","Ljava/lang/String;I","Ljava/net/InetAddress;I","Ljava/lang/String;ILjava/net/InetAddress;I","Ljava/net/InetAddress;ILjava/net/InetAddress;I"]{
+                add("createSocket",&format!("({args})Ljava/net/Socket;"),1);
+            }
+            if class=="javax/net/ssl/SSLSocketFactory"{
+                add("createSocket","(Ljava/net/Socket;Ljava/lang/String;IZ)Ljava/net/Socket;",1025);
+            }
+        }
+        "javax/net/ssl/SSLSocket"=>{
+            add("getSSLParameters","()Ljavax/net/ssl/SSLParameters;",1);
+            add("setSSLParameters","(Ljavax/net/ssl/SSLParameters;)V",1);
+            add("startHandshake","()V",1025);
+        }
+        "javax/net/ssl/SSLParameters"=>{
+            add("setEndpointIdentificationAlgorithm","(Ljava/lang/String;)V",1);
+            add("getEndpointIdentificationAlgorithm","()Ljava/lang/String;",1);
+        }
         "org/bukkit/World"=>{
-            for params in ["Lorg/bukkit/Location;","II","IIZ","IIZZ"]{
+            for params in ["Lorg/bukkit/Location;","Lorg/bukkit/Location;Z","II","IIZ"]{
+                add("getChunkAtAsyncUrgently",&format!("({params})Ljava/util/concurrent/CompletableFuture;"),1);
+            }
+            for params in ["Lorg/bukkit/Location;","Lorg/bukkit/Location;Z","II","IIZ","IIZZ"]{
                 add("getChunkAtAsync",&format!("({params})Ljava/util/concurrent/CompletableFuture;"),1);
             }
         }

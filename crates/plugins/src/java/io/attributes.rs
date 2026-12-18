@@ -24,9 +24,18 @@ impl Execution<'_> {
                 first()?
             }
             (FILES, _) => {
-                let (path, _) = self.metadata_path(first()?)?;
+                let target=first()?;
+                let system=self.field(target,super::archive::PROVIDER);
+                let (path, _) = self.metadata_path(if system==Null{target}else{self.field(system,"archiveFile")})?;
                 let meta = fs::metadata(path)?;
-                if m.name=="size" {return Ok(Some(Long(meta.len() as i64)));}
+                let (directory,file,link,size)=if system==Null {
+                    (meta.is_dir(),meta.is_file(),meta.is_symlink(),meta.len() as i64)
+                }else{
+                    let directory=self.archive_directory_flag(system,target)?;
+                    let size=if directory{0}else{self.read_path(target)?.len() as i64};
+                    (directory,!directory,false,size)
+                };
+                if m.name=="size" {return Ok(Some(Long(size)));}
                 let modified = meta.modified()?;
                 if m.name == "getLastModifiedTime" {
                     return Ok(Some(self.date_value(TIME, millis(modified))?));
@@ -35,11 +44,11 @@ impl Execution<'_> {
                     return Err(Fault::new("java/lang/UnsupportedOperationException","unsupported file attribute view"));
                 }
                 let attributes = self.new_object(BASIC)?;
-                self.put(attributes,"size",Long(meta.len() as i64))?;
-                self.put(attributes,"isDirectory",meta.is_dir().into())?;
-                self.put(attributes,"isRegularFile",meta.is_file().into())?;
-                self.put(attributes,"isSymbolicLink",meta.is_symlink().into())?;
-                self.put(attributes,"isOther",(!meta.is_dir() && !meta.is_file() && !meta.is_symlink()).into())?;
+                self.put(attributes,"size",Long(size))?;
+                self.put(attributes,"isDirectory",directory.into())?;
+                self.put(attributes,"isRegularFile",file.into())?;
+                self.put(attributes,"isSymbolicLink",link.into())?;
+                self.put(attributes,"isOther",(!directory && !file && !link).into())?;
                 for (field, time) in [("lastModifiedTime",modified), ("creationTime",meta.created().unwrap_or(modified)), ("lastAccessTime",meta.accessed().unwrap_or(modified))] {
                     let value = self.date_value(TIME, millis(time))?;
                     self.put(attributes,field,value)?;
@@ -50,6 +59,7 @@ impl Execution<'_> {
             (BASIC,"size"|"isDirectory"|"isRegularFile"|"isSymbolicLink"|"isOther"|"lastModifiedTime"|"creationTime"|"lastAccessTime") => self.field(this,m.name),
             (TIME,"fromMillis") => self.date_value(TIME,first()?.long()?)?,
             (TIME,"from") if args.len()==1 => self.date_value(TIME,self.field(first()?,"millis").long()?)?,
+            (TIME,"to") => crate::java::concurrent::convert(m, "MILLISECONDS", self.field(this,"millis").long()?, Some(self.text(first()?)?))?,
             (TIME,"toMillis") => self.field(this,"millis"),
             (TIME,"toInstant") => self.date_value("java/time/Instant",self.field(this,"millis").long()?)?,
             (TIME,"compareTo") => Value::Int(self.field(this,"millis").long()?.cmp(&self.field(first()?,"millis").long()?) as i32),

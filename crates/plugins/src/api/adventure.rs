@@ -19,7 +19,7 @@ mod replacement;
 mod hover;
 use crate::message::Hover;
 pub(super) const ORDER:&str="net/kyori/adventure/text/ComponentIteratorType";
-const FLATTENER:&str="net/kyori/adventure/text/flattener/ComponentFlattener";
+pub(super) const FLATTENER:&str="net/kyori/adventure/text/flattener/ComponentFlattener";
 pub(super) const TAG:&str="net/kyori/adventure/text/minimessage/tag/Tag";
 const STANDARD:&str="net/kyori/adventure/text/minimessage/tag/standard/StandardTags";
 pub(super) const DECORATION:&str="net/kyori/adventure/text/format/TextDecoration";
@@ -392,6 +392,21 @@ impl Execution<'_> {
             (render::FORMAT,"characterAndFormat")=>self.legacy_pair(first()?,arg(args,1)?)?,
             (render::FORMAT,"character"|"format")=>self.field(this,m.name),
             (render::RENDERER,"<init>")=>{self.object(this)?;Null}
+            ("net/kyori/adventure/translation/GlobalTranslator","render")=>{
+                let locale=arg(args,1)?;
+                if locale==Null{return Err(Fault::null());}
+                let message=self.message(first()?)?;
+                let mut rendered=Message::default();
+                for (text,style) in message.parts(){
+                    let mut part=Message::default();
+                    part.push(text,style);
+                    if matches!(part.root_content(),Some(Content::Language{..})){
+                        let text=calcite_protocol::plain_text(&crate::message_tag(&part));
+                        rendered.push(&text,&part.appearance());
+                    }else{rendered.push(text,style);}
+                }
+                self.component(rendered)?
+            }
             (render::RENDERER,"render")=>{
                 let message=self.message(first()?)?;
                 let rendered=self.render_translation(this,&message,arg(args,1)?)?;

@@ -134,6 +134,34 @@ impl Execution<'_>{
         self.cache_prune(cache,now)
     }
 
+    pub(in crate::java) fn sync_cache_view(&mut self,map:Value,cache:Value,write:bool)->Result<()>{
+        let now=monotonic_nanos();
+        if !write{
+            self.cache_prune(cache,now)?;
+            let items=self.pairs(cache)?.iter().map(|&(key,entry)|(key,self.cached_value(entry))).collect();
+            *self.pairs_mut(map)?=items;
+            return Ok(());
+        }
+        let mut removed=Vec::new();
+        for (key,entry) in self.pairs(cache)?.to_vec(){
+            if self.collection_index(map,key)?.is_none(){removed.push((key,entry));}
+        }
+        for (key,entry) in removed{
+            if let Some(index)=self.collection_index(cache,key)?{
+                self.pairs_mut(cache)?.remove(index);
+                self.removed_entry(cache,key,entry,0)?;
+            }
+        }
+        for (key,value) in self.pairs(map)?.to_vec(){
+            if let Some(index)=self.collection_index(cache,key)?{
+                let entry=self.pairs(cache)?[index].1;
+                if self.cached_value(entry)==value{continue;}
+            }
+            self.cache_insert(cache,key,value,now)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn guava_cache(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::{Long,Null};
         let first=||arg(args,0);
@@ -243,7 +271,9 @@ impl Execution<'_>{
                     "size"=>Long(self.pairs(this)?.len() as i64),
                     "asMap"=>{
                         let items=self.pairs(this)?.iter().map(|&(key,entry)|(key,self.cached_value(entry))).collect();
-                        self.allocate("java/util/concurrent/ConcurrentHashMap",Data::Map(items))?
+                        let map=self.allocate("java/util/concurrent/ConcurrentHashMap",Data::Map(items))?;
+                        self.put(map,"cacheSource",this)?;
+                        map
                     }
                     _=>return Ok(None),
                 }

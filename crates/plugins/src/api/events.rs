@@ -157,7 +157,7 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
         "org/bukkit/event/block/BlockEvent" => name.starts_with("org/bukkit/event/block/"),
         "org/bukkit/event/world/WorldEvent" =>name.starts_with("org/bukkit/event/world/"),
         "org/bukkit/event/server/ServerEvent" => name==super::ping::PAPER||name.starts_with("org/bukkit/event/server/")||name==super::commands::tab::ASYNC,
-        "org/bukkit/event/Cancellable" => matches!(name, OPEN_SIGN|AT|MANIPULATE|INTERACT|ATTACK|BY_ENTITY|BY_BLOCK|DEATH|PLAYER_DEATH|KICK|TELEPORT|SPRINT|FLIGHT|HELD|super::ping::PAPER| super::commands::tab::ASYNC|super::commands::tab::COMPLETE| MOUNT | DISMOUNT | SNEAK | SWIM | FOOD | REGAIN | PLAYER_COMMAND | CHAT | PAPER_CHAT | chat::BASE | chat::SYNC | "org/bukkit/event/player/PlayerChatEvent" | SERVER_COMMAND | REMOTE_COMMAND)
+        "org/bukkit/event/Cancellable" => matches!(name, super::signs::CHANGE|OPEN_SIGN|AT|MANIPULATE|INTERACT|ATTACK|BY_ENTITY|BY_BLOCK|DEATH|PLAYER_DEATH|KICK|TELEPORT|SPRINT|FLIGHT|HELD|super::ping::PAPER| super::commands::tab::ASYNC|super::commands::tab::COMPLETE| MOUNT | DISMOUNT | SNEAK | SWIM | FOOD | REGAIN | PLAYER_COMMAND | CHAT | PAPER_CHAT | chat::BASE | chat::SYNC | "org/bukkit/event/player/PlayerChatEvent" | SERVER_COMMAND | REMOTE_COMMAND)
             || name.ends_with("GameModeChangeEvent") || name.ends_with("BreakEvent") || name.ends_with("PlaceEvent") || name.ends_with("MoveEvent")
             || name.ends_with("InteractEvent") || name.ends_with("DamageEvent"),
         SERVER_COMMAND => name == REMOTE_COMMAND,

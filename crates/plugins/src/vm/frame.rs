@@ -10,6 +10,7 @@ use super::{Class, Data, Execution, Fault, Result, Value};
 #[derive(Default)]
 pub(crate) struct Continuation {
     pub delay:u64,
+    budget:Option<(usize,usize)>,
     retry:bool,
     frames:Vec<(usize,usize,Frame)>,
 }
@@ -198,11 +199,34 @@ impl Execution<'_> {
         self.throwable(object)
     }
 
+    pub(crate) fn yield_chunk_work(&mut self)->Result<()> {
+        if self.chunk_slice.is_some_and(|end|std::time::Instant::now()>=end) && !self.frames.is_empty() {
+            self.suspended=Some(Continuation{delay:1,retry:true,..Continuation::default()});
+            return Err(Fault::invalid("chunk callback suspended"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn yield_worker(&mut self)->Fault {
+        let fault=self.pause_worker(1,true);
+        if let Some(state)=&mut self.suspended {
+            state.budget=Some((self.remaining,self.write_allowance));
+        }
+        fault
+    }
+
+    pub(crate) fn resume_worker(&mut self,mut state:Continuation,top_level:bool){
+        if top_level&&let Some(budget)=state.budget.take(){
+            (self.remaining,self.write_allowance)=budget;
+        }
+        self.resuming=state;
+    }
+
     pub(crate) fn pause_worker(&mut self,delay:u64,retry:bool)->Fault {
         if self.active_worker().is_none() || self.frames.is_empty() {
             return Fault::new("java/lang/IllegalStateException","cannot block a synchronous server callback");
         }
-        self.suspended=Some(Continuation{delay:delay.max(1),retry,frames:Vec::new()});
+        self.suspended=Some(Continuation{delay:delay.max(1),retry,..Continuation::default()});
         Fault::invalid("plugin task suspended")
     }
 

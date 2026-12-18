@@ -18,7 +18,7 @@ fn is_nan(value:Value)->bool{
     match value{Value::Float(f)=>f.is_nan(),Value::Double(d)=>d.is_nan(),_=>false}
 }
 
-fn clamp(value:Value,lower:Value,upper:Value)->Result<Value>{
+pub(crate) fn clamp(value:Value,lower:Value,upper:Value)->Result<Value>{
     let invalid=||Fault::new("java/lang/IllegalArgumentException","invalid clamp bounds");
     if is_nan(lower)||is_nan(upper)||compare(lower,upper).ok_or_else(invalid)?.is_gt(){return Err(invalid());}
     if let (Value::Long(n),Value::Int(min),Value::Int(max))=(value,lower,upper){

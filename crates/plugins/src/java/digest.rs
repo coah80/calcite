@@ -40,7 +40,7 @@ impl Execution<'_>{
     pub(super) fn update_digest(&mut self,digest:Value,bytes:&[u8])->Result<()>{
         self.vm.heap.reserve(bytes.len())?;
         let Data::Bytes(buffer)=&mut self.object_mut(digest)?.data else{return Err(Fault::null());};
-        if buffer.len().saturating_add(bytes.len())>crate::archive::MAX_ENTRY{return Err(Fault::new("java/lang/OutOfMemoryError","digest buffer limit exceeded"));}
+        if buffer.len().saturating_add(bytes.len())>super::io::MAX_TRANSFER{return Err(Fault::new("java/lang/OutOfMemoryError","digest buffer limit exceeded"));}
         buffer.extend_from_slice(bytes);
         Ok(())
     }

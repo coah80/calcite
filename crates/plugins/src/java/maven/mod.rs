@@ -35,7 +35,7 @@ pub(super) fn assignable(name:&str,target:&str)->bool{
 }
 
 impl Execution<'_>{
-    pub(crate) fn proxy_libraries(&mut self)->Result<()>{
+    pub(crate) fn platform_libraries(&mut self)->Result<()>{
         let jar=&self.vm.classes.loaders[self.owner].jar;
         let info=&self.vm.plugins[self.owner].info;
         let guice=info.platform==crate::Platform::Velocity&&!jar.has("com/google/inject/Guice.class")

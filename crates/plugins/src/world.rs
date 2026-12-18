@@ -203,6 +203,15 @@ pub enum DataHolder{
     World(usize),
 }
 
+pub struct Biome {
+    pub temperature:f32,
+    pub downfall:f32,
+    pub water_color:i32,
+    pub foliage_color:Option<i32>,
+    pub dry_foliage_color:Option<i32>,
+    pub grass_color:Option<i32>,
+}
+
 pub trait Worlds {
     fn save_world(&mut self,index:usize);
     fn feature_flags(&self,all:bool)->Vec<&'static str>;
@@ -243,10 +252,13 @@ pub trait Worlds {
     fn generated_chunk(&self, index: usize, x: i32, z: i32) -> bool;
     fn has_chunk(&self, index: usize, x: i32, z: i32) -> bool;
     fn section_empty(&self,index:usize,x:i32,y:i32,z:i32)->bool;
+    fn poll_chunk(&mut self, index: usize, x: i32, z: i32, generate: bool) -> Option<bool>;
     fn load_chunk(&mut self, index: usize, x: i32, z: i32, generate: bool) -> bool;
     fn block_entity(&mut self,world:usize,pos:[i32;3])->Option<BlockEntity>;
     fn block_light(&mut self,world:usize,pos:[i32;3])->Option<[i32;3]>;
     fn block_entities(&mut self,world:usize,x:i32,z:i32)->Vec<BlockEntity>;
+    fn world_directory(&self)->&std::path::Path;
+    fn biome_properties(&self,key:&str)->Option<Biome>;
     fn tag_entries(&self,registry:&str,name:&str)->Option<Vec<u32>>;
     fn tag_names(&self,registry:&str)->Vec<String>;
     fn container(&mut self,world:usize,pos:[i32;3],combined:bool)->Option<BlockInventory>;

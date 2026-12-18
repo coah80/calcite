@@ -208,6 +208,17 @@ impl Execution<'_>{
                 let class=reference_type(m.result()).ok_or_else(||Fault::missing(&m))?;
                 self.copy_object(this,class)?
             }
+            (URL,"openStream") if self.text(this)?.starts_with("jar:")=>{
+                let (source,path)=self.text(this)?[4..].split_once("!/")
+                    .ok_or_else(||Fault::new("java/net/MalformedURLException","missing jar entry"))?;
+                let owner=self.object(this)?.owner;
+                let archive=self.vm.classes.loaders[owner].archives()
+                    .find(|jar|file_url(&jar.path).is_ok_and(|url|url==source))
+                    .ok_or_else(||Fault::new("java/io/FileNotFoundException","jar outside class loader"))?;
+                let bytes=archive.read(path).map_err(Fault::invalid)?
+                    .ok_or_else(||Fault::new("java/io/FileNotFoundException",path))?;
+                self.stream("java/io/ByteArrayInputStream",bytes)?
+            }
             (URL,"openStream") if self.field(this,"resource")!=Null=>{
                 let path=self.text(self.field(this,"resource"))?.to_owned();
                 self.resource(self.object(this)?.owner,&path)?

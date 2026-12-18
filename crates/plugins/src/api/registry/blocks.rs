@@ -10,7 +10,7 @@ const MAPPER:&str="net/minecraft/core/IdMapper";
 const BLOCKS:&str="net/minecraft/world/level/block/Blocks";
 pub(in crate::api) const BLOCK:&str="net/minecraft/world/level/block/Block";
 const COLORS:&str="net/minecraft/world/level/block/ColorCollection";
-const STATE:&str="net/minecraft/world/level/block/state/BlockState";
+pub(in crate::api) const STATE:&str="net/minecraft/world/level/block/state/BlockState";
 const BASE:&str="net/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase";
 const HOLDER:&str="net/minecraft/world/level/block/state/StateHolder";
 const PROPERTY:&str="net/minecraft/world/level/block/state/properties/Property";
@@ -23,7 +23,7 @@ const DIRECTION:&str="net/minecraft/core/Direction";
 const BED_PART:&str="net/minecraft/world/level/block/state/properties/BedPart";
 
 pub(in crate::api) fn native(name:&str)->bool{
-    matches!(name,CHUNK|SECTION|MAPPER|BLOCKS|BLOCK|COLORS|STATE|BASE|HOLDER|PROPERTY)
+    matches!(name,MAP_COLOR|CHUNK|SECTION|MAPPER|BLOCKS|BLOCK|COLORS|STATE|BASE|HOLDER|PROPERTY)
         ||name.starts_with(PROPERTIES)&&name.ends_with("Property")
 }
 
@@ -45,6 +45,9 @@ impl Execution<'_>{
     pub(in crate::api) fn block_constant(&mut self,m:Member<'_>)->Result<Option<Value>>{
         let Some(ty)=reference_type(m.descriptor)else{return Ok(None);};
         let name=m.name.to_ascii_lowercase();
+        if m.class==MAP_COLOR&&ty==MAP_COLOR&&let Some(id)=PALETTE.iter().position(|(name,_)|*name==m.name){
+            return self.map_color(id).map(Some);
+        }
         if m.class==BLOCK&&m.name=="BLOCK_STATE_REGISTRY"&&ty==MAPPER{
             return self.named(MAPPER,m.name).map(Some);
         }
@@ -105,6 +108,7 @@ impl Execution<'_>{
         let first=||arg(args,0);
         let invalid=||Fault::new("java/lang/IllegalArgumentException","invalid block state");
         let result=match (m.class,m.name){
+            (MAP_COLOR,"byId")=>self.map_color(first()?.int()? as usize)?,
             (worlds::LEVEL,"getChunkIfLoaded")=>{
                 let world=self.level_index(this)?;
                 let (x,z)=(first()?.int()?,arg(args,1)?.int()?);
@@ -181,6 +185,7 @@ impl Execution<'_>{
                 let state=BlockState::from_id(self.state_id(this)?).ok_or_else(invalid)?;
                 match method{
                     "getBlock"=>self.named(BLOCK,state.block().name())?,
+                    "getMapColor"=>self.map_color(state.map_color() as usize)?,
                     "isAir"=>matches!(state.block().name(),"minecraft:air"|"minecraft:cave_air"|"minecraft:void_air").into(),
                     "is" if self.vm.heap.class(first()?).ok()==Some(BLOCK)=>(self.text(first()?)?==state.block().name()).into(),
                     "getProperties"=>{
@@ -223,5 +228,81 @@ impl Execution<'_>{
             _=>return Ok(None),
         };
         Ok(Some(result))
+    }
+}
+
+pub(in crate::api) const MAP_COLOR:&str="net/minecraft/world/level/material/MapColor";
+const PALETTE:[(&str,i32);62]=[
+    ("NONE",0x000000),
+    ("GRASS",0x7fb238),
+    ("SAND",0xf7e9a3),
+    ("WOOL",0xc7c7c7),
+    ("FIRE",0xff0000),
+    ("ICE",0xa0a0ff),
+    ("METAL",0xa7a7a7),
+    ("PLANT",0x007c00),
+    ("SNOW",0xffffff),
+    ("CLAY",0xa4a8b8),
+    ("DIRT",0x976d4d),
+    ("STONE",0x707070),
+    ("WATER",0x4040ff),
+    ("WOOD",0x8f7748),
+    ("QUARTZ",0xfffcf5),
+    ("COLOR_ORANGE",0xd87f33),
+    ("COLOR_MAGENTA",0xb24cd8),
+    ("COLOR_LIGHT_BLUE",0x6699d8),
+    ("COLOR_YELLOW",0xe5e533),
+    ("COLOR_LIGHT_GREEN",0x7fcc19),
+    ("COLOR_PINK",0xf27fa5),
+    ("COLOR_GRAY",0x4c4c4c),
+    ("COLOR_LIGHT_GRAY",0x999999),
+    ("COLOR_CYAN",0x4c7f99),
+    ("COLOR_PURPLE",0x7f3fb2),
+    ("COLOR_BLUE",0x334cb2),
+    ("COLOR_BROWN",0x664c33),
+    ("COLOR_GREEN",0x667f33),
+    ("COLOR_RED",0x993333),
+    ("COLOR_BLACK",0x191919),
+    ("GOLD",0xfaee4d),
+    ("DIAMOND",0x5cdbd5),
+    ("LAPIS",0x4a80ff),
+    ("EMERALD",0x00d93a),
+    ("PODZOL",0x815631),
+    ("NETHER",0x700200),
+    ("TERRACOTTA_WHITE",0xd1b1a1),
+    ("TERRACOTTA_ORANGE",0x9f5224),
+    ("TERRACOTTA_MAGENTA",0x95576c),
+    ("TERRACOTTA_LIGHT_BLUE",0x706c8a),
+    ("TERRACOTTA_YELLOW",0xba8524),
+    ("TERRACOTTA_LIGHT_GREEN",0x677535),
+    ("TERRACOTTA_PINK",0xa04d4e),
+    ("TERRACOTTA_GRAY",0x392923),
+    ("TERRACOTTA_LIGHT_GRAY",0x876b62),
+    ("TERRACOTTA_CYAN",0x575c5c),
+    ("TERRACOTTA_PURPLE",0x7a4958),
+    ("TERRACOTTA_BLUE",0x4c3e5c),
+    ("TERRACOTTA_BROWN",0x4c3223),
+    ("TERRACOTTA_GREEN",0x4c522a),
+    ("TERRACOTTA_RED",0x8e3c2e),
+    ("TERRACOTTA_BLACK",0x251610),
+    ("CRIMSON_NYLIUM",0xbd3031),
+    ("CRIMSON_STEM",0x943f61),
+    ("CRIMSON_HYPHAE",0x5c191d),
+    ("WARPED_NYLIUM",0x167e86),
+    ("WARPED_STEM",0x3a8e8c),
+    ("WARPED_HYPHAE",0x562c3e),
+    ("WARPED_WART_BLOCK",0x14b485),
+    ("DEEPSLATE",0x646464),
+    ("RAW_IRON",0xd8af93),
+    ("GLOW_LICHEN",0x7fa796),
+];
+
+impl Execution<'_>{
+    fn map_color(&mut self,id:usize)->Result<Value>{
+        let (name,color)=PALETTE.get(id).ok_or_else(||Fault::new("java/lang/IndexOutOfBoundsException","invalid map color"))?;
+        let object=self.named(MAP_COLOR,name)?;
+        self.put(object,&format!("{MAP_COLOR}.id"),Value::Int(id as i32))?;
+        self.put(object,&format!("{MAP_COLOR}.col"),Value::Int(*color))?;
+        Ok(object)
     }
 }

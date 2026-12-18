@@ -59,6 +59,13 @@ fn append_path(base: &mut PathBuf, child: &str) {
     }
 }
 
+fn region_name(path:&Path)->bool{
+    let Some(name)=path.file_name().and_then(|s|s.to_str())else{return false};
+    let mut fields=name.split('.');
+    fields.next()==Some("r")&&(0..2).all(|_|fields.next().is_some_and(|n|n.parse::<i32>().is_ok()))
+        &&fields.next()==Some("mca")&&fields.next().is_none()
+}
+
 fn normalized(path:&Path)->PathBuf{
     let mut result=PathBuf::new();
     for component in path.components(){
@@ -137,6 +144,19 @@ impl Execution<'_> {
         path.is_file().then_some((uuid,path))
     }
 
+    fn region_path(&self,path:&Path)->Option<PathBuf>{
+        let server=self.server().ok()?;
+        let root=absolute(server.world_directory()).ok()?;
+        if !path.starts_with(root.join("dimensions")){return None;}
+        for index in 0..self.loaded_world_count().ok()?{
+            let region=absolute(server.world(index)?.folder).ok()?.join("region");
+            if path==region||path.parent()==Some(&region)&&region_name(path){
+                return checked_path(&root,path).ok();
+            }
+        }
+        None
+    }
+
     fn input_path(&self,value:Value)->Result<(PathBuf,bool)>{
         if let Ok(path) = self.file_path(value) {
             return Ok((path, false));
@@ -147,6 +167,7 @@ impl Execution<'_> {
                 return Ok((checked_path(&other.data_dir,&path)?,true));
             }
         }
+        if let Some(region)=self.region_path(&path){return Ok((region,true));}
         let jar = absolute(&self.vm.classes.loaders[self.principal].jar.path)?;
         if absolute(self.text(value)?)? == jar {
             return Ok((checked_path(&jar, &jar)?, true));
@@ -156,6 +177,13 @@ impl Execution<'_> {
 
     fn metadata_path(&self,value:Value)->Result<(PathBuf,bool)>{
         if let Ok(path)=self.input_path(value){return Ok(path);}
+        if let Ok(server)=self.server(){
+            let root=absolute(server.world_directory())?;
+            let path=absolute(self.text(value)?)?;
+            if path==root||path.starts_with(root.join("dimensions"))&&(0..self.loaded_world_count()?).any(|i|server.world(i).is_some_and(|w|absolute(w.folder).is_ok_and(|folder|folder.starts_with(&path)))){
+                return Ok((checked_path(&root,&path)?,true));
+            }
+        }
         if self.is_player_directory(value) {
             let dir = self.server()?.player_directory();
             return Ok((checked_path(&dir, &dir)?, true));
@@ -239,7 +267,7 @@ impl Execution<'_> {
     pub(crate) fn remaining_bytes(&mut self, value: Value) -> Result<Vec<u8>> {
         let mut value=value;
         for _ in 0..64 {
-            if !matches!(self.object(value)?.data,Data::Empty){break;}
+            if !matches!(self.object(value)?.data,Data::Empty)||self.vm.heap.class(value)?=="java/security/DigestInputStream"{break;}
             let source=self.field(value,"in");
             if source==Value::Null{break;}
             value=source;
@@ -248,13 +276,14 @@ impl Execution<'_> {
         let channel=self.field(value,"fileChannel");
         if channel!=Value::Null{return self.read_channel(channel,None,MAX_FILE);}
         if matches!(self.object(value)?.data,Data::Empty){
+            let limit=if self.vm.heap.class(value)?=="java/security/DigestInputStream"{MAX_TRANSFER}else{MAX_FILE};
             let mut output=Vec::new();
             let buffer=self.allocate("[B",Data::Bytes(vec![0;8192]))?;
             loop{
                 self.charge(16)?;
                 let count=self.virtual_call(value,"read","([BII)I",&[buffer,Value::Int(0),Value::Int(8192)])?.int()?;
                 if count== -1{break;}
-                if !(1..=8192).contains(&count)||output.len()+count as usize>MAX_FILE{
+                if !(1..=8192).contains(&count)||output.len()+count as usize>limit{
                     return Err(Fault::new("java/io/IOException","invalid or oversized plugin input stream"));
                 }
                 output.extend_from_slice(self.bytes(buffer)?.get(..count as usize).ok_or_else(||Fault::new("java/io/IOException","invalid buffer length"))?);
@@ -292,6 +321,9 @@ impl Execution<'_> {
 
     pub(crate) fn stream_write(&mut self, stream: Value, bytes: &[u8]) -> Result<()> {
         let stream=self.stream_target(stream,Some(bytes))?;
+        if self.vm.heap.class(stream)?==super::jars::OUTPUT{return self.zip_write(stream,bytes);}
+        let socket=self.field(stream,"tcpSocket");
+        if socket!=Value::Null{return self.socket_write(socket,bytes);}
         let string_buffer=self.field(stream,"stringBuffer");
         if string_buffer!=Value::Null{
             let text=self.string(String::from_utf8_lossy(bytes).into_owned())?;
@@ -340,7 +372,9 @@ impl Execution<'_> {
 
     fn directory_entries(&mut self, directory:Value, max_depth: i32, walking: bool, class: &str) -> Result<Vec<Value>> {
         if max_depth < 0 { return Err(Fault::new("java/lang/IllegalArgumentException", "negative depth")); }
-        let root=self.file_path(directory)?;
+        if self.field(directory,archive::PROVIDER)!=Value::Null{return self.archive_directory(directory,walking,max_depth);}
+        let region=self.region_path(&absolute(self.text(directory)?)?);
+        let root=if let Some(path)=&region{path.clone()}else{self.file_path(directory)?};
         let base=PathBuf::from(self.text(directory)?);
         let mut pending = vec![(root.clone(), 0)];
         let mut items = Vec::new();
@@ -357,7 +391,8 @@ impl Execution<'_> {
             if meta.is_dir() && depth < max_depth {
                 for entry in fs::read_dir(&path)? {
                     if pending.len() + items.len() >= 16_384 { return Err(Fault::invalid("directory listing too large")); }
-                    pending.push((entry?.path(), depth + 1));
+                    let path=entry?.path();
+                    if region.is_none()||region_name(&path)&&depth==0{pending.push((path,depth+1));}
                 }
             }
         }
@@ -366,9 +401,31 @@ impl Execution<'_> {
 
     pub(super) fn io(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
         use Value::Null;
+        if matches!(m.class,"java/io/InputStream"|"java/io/BufferedInputStream"|"java/io/FilterInputStream"|"java/io/OutputStream"|"java/io/Closeable"|"java/lang/AutoCloseable")
+            && self.field(this,"tcpSocket")!=Null && m.name!="write" {
+            return self.socket_stream(m,self.field(this,"tcpSocket"),args);
+        }
         if matches!(m.name,"close"|"finish"|"flush")&&self.vm.heap.class(this).is_ok_and(compression::native){
             self.finish_compression(this,m.name)?;
             return Ok(Some(Null));
+        }
+        if self.vm.heap.class(this).ok()==Some("java/security/DigestInputStream") {
+            if m.name=="readAllBytes"{
+                let bytes=self.remaining_bytes(this)?;
+                return self.allocate("[B",Data::Bytes(bytes)).map(Some);
+            }
+            if matches!(m.name,"read"|"available"|"mark"|"markSupported"|"reset"|"skip"|"close"){
+                let result=self.virtual_call(self.field(this,"in"),m.name,m.descriptor,args)?;
+                if m.name=="read"&&self.field(this,"digestEnabled").truth()&&result.int()?>=0{
+                    let bytes=if args.is_empty(){vec![result.int()? as u8]}else{
+                        let start=args.get(1).map_or(Ok(0),|v|v.int())? as usize;
+                        let end=start.saturating_add(result.int()? as usize);
+                        self.bytes(args[0])?.get(start..end).ok_or_else(index_error)?.to_vec()
+                    };
+                    self.update_digest(self.field(this,"digest"),&bytes)?;
+                }
+                return Ok(Some(result));
+            }
         }
         if matches!(m.class,"java/io/Reader"|"java/io/InputStream")&&matches!(m.name,"read"|"ready"|"available"|"mark"|"markSupported"|"reset"|"skip"|"close"){
             let input=self.field(this,"in");
@@ -459,7 +516,7 @@ impl Execution<'_> {
                 self.object_mut(this)?.data = Data::Text(path_string(&path));
                 Null
             }
-            (PATH | "java/nio/file/Paths", "of" | "get") => {
+            (PATH | "java/nio/file/Paths", "of" | "get") | ("java/nio/file/FileSystem", "getPath") => {
                 let mut path = self.local_path(first()?)?;
                 if let Some(&more) = args.get(1) {
                     for &item in self.vm.heap.values(more)?.iter(){ append_path(&mut path,self.text(item)?); }
@@ -639,17 +696,12 @@ impl Execution<'_> {
                 let players=self.is_player_directory(directory);
                 let requested=absolute(self.text(directory)?)?;
                 let plugins=m.class==FILE && absolute(&self.vm.plugins[self.principal].data_dir)?.parent()==Some(&requested);
-                let root=if plugins{
-                    checked_path(&requested,&requested)?
-                }else if players{
-                    let dir=self.server()?.player_directory();
-                    checked_path(&dir,&dir)?
-                }else{self.file_path(directory)?};
                 let walk = m.name == "walk";
                 let depth = if walk { args.get(1).and_then(|v| v.int().ok()).unwrap_or(i32::MAX) } else { 1 };
                 let ty = if m.class == FILES { PATH } else if m.name == "listFiles" { FILE } else { "java/lang/String" };
-                if m.class == FILE && !root.is_dir() { return Ok(Some(Null)); }
+                if m.class == FILE && !plugins && !players && !self.input_path(directory)?.0.is_dir() { return Ok(Some(Null)); }
                 let mut entries=if plugins{
+                    let root=checked_path(&requested,&requested)?;
                     let mut paths=std::collections::BTreeSet::new();
                     for path in self.vm.classes.loaders.iter().map(|loader|&loader.jar.path)
                         .chain(self.vm.plugins.iter().map(|plugin|&plugin.data_dir)){
@@ -693,7 +745,11 @@ impl Execution<'_> {
                     }
                     entries=kept;
                 }
-                if m.class == FILES { self.value_stream(super::streams::STREAM, entries)? }
+                if m.class == FILES {
+                    let stream=self.value_stream(super::streams::STREAM,entries)?;
+                    self.put(stream,"directory",true.into())?;
+                    stream
+                }
                 else { self.allocate(&crate::vm::array_type(ty), Data::Values(entries))? }
             }
             (FILES | FILE, "createDirectories" | "createDirectory" | "mkdir" | "mkdirs") => {
@@ -789,6 +845,15 @@ impl Execution<'_> {
             ("java/io/FileInputStream" | "java/io/FileReader" | "java/io/InputStreamReader"
                 | "java/io/PushbackInputStream" | "java/io/DataInputStream" | "java/io/BufferedReader" | "java/io/BufferedInputStream" | "java/io/ByteArrayInputStream"
                 | "java/io/StringReader"|"java/io/CharArrayReader", "<init>") => {
+                if m.class=="java/io/BufferedInputStream"&&self.field(first()?,"tcpSocket")!=Null{
+                    let socket=self.field(first()?,"tcpSocket");
+                    let size=args.get(1).map_or(Ok(8192),|v|v.int())?;
+                    if size<=0{return Err(Fault::new("java/lang/IllegalArgumentException","invalid buffer size"));}
+                    self.put(this,"tcpSocket",socket)?;
+                    self.put(this,"in",first()?)?;
+                    self.put(socket,"readAhead",Int(size.min(65536)))?;
+                    return Ok(Some(Null));
+                }
                 if m.class=="java/io/DataInputStream"&&self.field(first()?,"bufferSource")!=Null{
                     for key in ["bufferSource","bufferEnd"]{self.put(this,key,self.field(first()?,key))?;}
                     return Ok(Some(Null));
@@ -817,16 +882,17 @@ impl Execution<'_> {
                 self.object_mut(this)?.data = Data::Bytes(input);
                 Null
             }
-            ("java/security/DigestOutputStream","<init>")=>{
-                self.object_mut(this)?.data=Data::Bytes(Vec::new());
-                self.put(this,"destination",first()?)?;
+            ("java/security/DigestInputStream"|"java/security/DigestOutputStream","<init>")=>{
+                let input=m.class.ends_with("InputStream");
+                if !input{self.object_mut(this)?.data=Data::Bytes(Vec::new());}
+                self.put(this,if input{"in"}else{"destination"},first()?)?;
                 self.put(this,"digest",arg(args,1)?)?;
                 self.put(this,"digestEnabled",true.into())?;
                 Null
             }
-            ("java/security/DigestOutputStream","on")=>{self.put(this,"digestEnabled",first()?)?;Null}
-            ("java/security/DigestOutputStream","setMessageDigest")=>{self.put(this,"digest",first()?)?;Null}
-            ("java/security/DigestOutputStream","getMessageDigest")=>self.field(this,"digest"),
+            ("java/security/DigestInputStream"|"java/security/DigestOutputStream","on")=>{self.put(this,"digestEnabled",first()?)?;Null}
+            ("java/security/DigestInputStream"|"java/security/DigestOutputStream","setMessageDigest")=>{self.put(this,"digest",first()?)?;Null}
+            ("java/security/DigestInputStream"|"java/security/DigestOutputStream","getMessageDigest")=>self.field(this,"digest"),
             ("java/io/FilterReader"|"java/io/FilterInputStream","<init>")=>{
                 let input=first()?;
                 self.object(input)?;
@@ -1003,6 +1069,12 @@ impl Execution<'_> {
             ("java/io/ByteArrayOutputStream", "<init>") => {
                 self.object_mut(this)?.data = Data::Bytes(Vec::new());
                 Null
+            }
+            ("java/io/ByteArrayOutputStream","toString") if m.descriptor.starts_with("(Ljava/")=>{
+                let charset=self.text(first()?)?;
+                let text=super::charset::decode(self.bytes(this)?,charset)?;
+                self.charge(text.len())?;
+                self.string(text)?
             }
             ("java/io/ByteArrayOutputStream", "toByteArray") => self.allocate("[B", Data::Bytes(self.bytes(this)?.to_vec()))?,
             (class, "append" | "write" | "print" | "println" | "newLine") if class.ends_with("Writer") => {

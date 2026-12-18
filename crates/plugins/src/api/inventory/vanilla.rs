@@ -5,6 +5,7 @@ use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 use crate::{Message,message_tag};
 
 const LORE:&str="net/minecraft/world/item/component/ItemLore";
+const AMPLIFIER:&str="net/minecraft/world/item/component/OminousBottleAmplifier";
 const DYED:&str="net/minecraft/world/item/component/DyedItemColor";
 const MODEL_DATA:&str="net/minecraft/world/item/component/CustomModelData";
 const TOOLTIP:&str="net/minecraft/world/item/component/TooltipDisplay";
@@ -18,9 +19,10 @@ const COMPONENT_TYPE:&str="net/minecraft/core/component/DataComponentType";
 const IDENTIFIER:&str="net/minecraft/resources/Identifier";
 const LEVELS:&str="it/unimi/dsi/fastutil/objects/Object2IntLinkedOpenHashMap";
 
-const RECORDS:[(&str,&[&str]);4]=[
+const RECORDS:[(&str,&[&str]);5]=[
     (LORE,&["lines","styledLines"]),
     (DYED,&["rgb"]),
+    (AMPLIFIER,&["value"]),
     (MODEL_DATA,&["floats","flags","strings","colors"]),
     (TOOLTIP,&["splitLines","hideTooltip","hiddenComponents"]),
 ];
@@ -86,6 +88,7 @@ impl Execution<'_>{
                 let lines=self.tag_list(Some(tag),|line|Some(Message::from_tag(line)),|exec,line|exec.allocate(COMPONENT,Data::Rich(Box::new(line))))?;
                 self.record(LORE,&[("lines",lines),("styledLines",lines)])?
             }
+            "minecraft:ominous_bottle_amplifier"=>match tag{Tag::Int(n)=>self.record(AMPLIFIER,&[("value",Value::Int(*n))])?,_=>return Err(invalid(key))},
             "minecraft:dyed_color"=>match tag{
                 Tag::Int(rgb)=>self.record(DYED,&[("rgb",Value::Int(*rgb))])?,
                 _=>return Err(invalid(key)),
@@ -134,6 +137,7 @@ impl Execution<'_>{
                 if lines.len()>256{return Err(invalid(key));}
                 Tag::List(lines.into_iter().map(|line|Ok(message_tag(&self.message(line)?))).collect::<Result<_>>()?)
             }
+            "minecraft:ominous_bottle_amplifier"=>Tag::Int(self.field(value,"value").int()?),
             "minecraft:dyed_color"=>Tag::Int(self.field(value,"rgb").int()?&0xffffff),
             "minecraft:custom_model_data"=>{
                 let mut data=Compound::new();

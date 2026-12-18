@@ -166,6 +166,7 @@ impl Execution<'_> {
     }
 
     pub(in crate::api) fn replace_item(&mut self,value:Value,item:Item)->Result<()>{
+        if self.field(value,"liveCustomTag")!=Value::Null{self.put(value,"liveCustomTag",Value::Null)?;}
         if let Some(handle)=self.stack_handle(value)?{
             if self.vm.heap.class(handle)?!=NMS_STACK{return Err(invalid_slot());}
             if handle!=self.empty_native_stack()?{
@@ -271,6 +272,11 @@ impl Execution<'_> {
             super::SERVER|super::BUKKIT|super::CRAFT_SERVER if m.name=="getItemFactory"=>return Ok(Some(self.named(meta::FACTORY,"items")?)),
             ty if meta::is_meta(ty)=>return self.item_meta(m,this,args),
             ty if persistent::native(ty)=>return self.persistent_data(m,this,args),
+            components::LORE=>return match m.name{
+                "lore" if args.len()==1=>self.item_lore(args[0]).map(Some),
+                "lines"=>self.copy_object(self.field(this,"lines"),"java/util/ArrayList").map(Some),
+                _=>Ok(None),
+            },
             flags::DISPLAY|flags::BUILDER=>return self.display_api(m,this,args),
             ty if model::native(ty)=>return self.custom_model(m,this,args),
             firework::BUILDER|firework::EFFECT=>return self.firework(m,this,args),

@@ -47,7 +47,7 @@ impl Execution<'_>{
         self.nullable_text(value)
     }
 
-    fn lang3_empty(&mut self,value:Value)->Result<bool>{
+    pub(super) fn lang3_empty(&mut self,value:Value)->Result<bool>{
         if value==Value::Null{return Ok(true);}
         let class=self.vm.heap.class(value)?.to_owned();
         if class.starts_with('['){return Ok(self.object(value)?.data.array_len()?==0);}

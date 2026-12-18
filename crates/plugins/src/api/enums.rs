@@ -49,6 +49,7 @@ fn listed_variants(ty: &str) -> Option<&'static [&'static str]> {
         "com/google/common/base/CaseFormat"=>&["LOWER_HYPHEN","LOWER_UNDERSCORE","LOWER_CAMEL","UPPER_CAMEL","UPPER_UNDERSCORE"],
         "com/google/gson/stream/JsonToken"=>&["BEGIN_ARRAY","END_ARRAY","BEGIN_OBJECT","END_OBJECT","NAME","STRING","NUMBER","BOOLEAN","NULL","END_DOCUMENT"],
         "com/google/gson/ToNumberPolicy"=>&["DOUBLE","LAZILY_PARSED_NUMBER","LONG_OR_DOUBLE","BIG_DECIMAL"],
+        "com/google/gson/FieldNamingPolicy"=>&["IDENTITY","UPPER_CAMEL_CASE","UPPER_CAMEL_CASE_WITH_SPACES","UPPER_CASE_WITH_UNDERSCORES","LOWER_CASE_WITH_UNDERSCORES","LOWER_CASE_WITH_DASHES","LOWER_CASE_WITH_DOTS"],
         "com/google/gson/Strictness"=>&["LENIENT","LEGACY_STRICT","STRICT"],
         "com/google/common/cache/RemovalCause"=>&["EXPLICIT","REPLACED","COLLECTED","EXPIRED","SIZE"],
         "org/sqlite/SQLiteConfig$Encoding"=>&["UTF8","UTF16","UTF16_LITTLE_ENDIAN","UTF16_BIG_ENDIAN"],

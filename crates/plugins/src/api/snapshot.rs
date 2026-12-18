@@ -24,6 +24,7 @@ impl Execution<'_> {
 
     pub(super) fn chunk_snapshot_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::Int;
+        self.yield_chunk_work()?;
         let Data::Chunk(chunk)=&self.object(this)?.data else{return Ok(None)};
         let chunk=chunk.clone();
         let low=self.field(this,"low").int()?;

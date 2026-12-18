@@ -78,6 +78,13 @@ impl Execution<'_>{
     }
 
     pub(super) fn block_event_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        if m.class==super::signs::CHANGE{
+            match m.name{
+                "getSide"=>return Ok(Some(self.field(this,"side"))),
+                "getLines"|"getLine"|"setLine"|"line"|"lines"=>return self.sign_api(m,this,args),
+                _=>{}
+            }
+        }
         let result=match m.name{
             "<init>" if m.class==PLACE=>{
                 for (i,key) in ["block","replaced","against","item","player","build"].into_iter().enumerate(){

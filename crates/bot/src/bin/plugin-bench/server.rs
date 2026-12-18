@@ -37,7 +37,9 @@ impl BenchDirectory {
             fs::create_dir_all(file.parent().expect("version directory"))?;
             fs::copy(cached, file)?;
         }
-        super::setup::prepare(&target,setup)?;
+        let http_port=port.checked_add(1).ok_or_else(||io::Error::other("HTTP port overflow"))?.to_string();
+        let options:Vec<_>=setup.iter().map(|line|line.replace("{http-port}",&http_port)).collect();
+        super::setup::prepare(&target,&options.iter().map(String::as_str).collect::<Vec<_>>())?;
         world.configure(port)?;
         Ok(world)
     }
@@ -104,6 +106,26 @@ fn forward(pipe: impl io::Read + Send + 'static, sender: mpsc::SyncSender<String
             if sender.send(line).is_err() { break; }
         }
     })
+}
+
+pub(super) fn assert_http(mut address: SocketAddr, input: &str) -> Result<SocketAddr,String> {
+    let mut fields=input.splitn(4,' ');
+    let port=fields.next().ok_or("expected HTTP port")?;
+    let status=fields.next().ok_or("expected HTTP status")?.parse::<u16>().map_err(|_|"invalid HTTP status")?;
+    let path=fields.next().filter(|s|s.starts_with('/')&&!s.contains(['\r','\n'])).ok_or("invalid HTTP path")?;
+    let port=if let Some(offset)=port.strip_prefix('+') {
+        address.port().checked_add(offset.parse().map_err(|_|"invalid port offset")?).ok_or("HTTP port overflow")?
+    }else{port.parse().map_err(|_|"invalid HTTP port")?};
+    address.set_port(port);
+    let url=format!("http://{address}{path}");
+    let mut response=calcite_http::direct(Duration::from_secs(5)).get(&url).call().map_err(|e|e.to_string())?;
+    if response.status().as_u16()!=status{return Err(format!("{url} returned {}, expected {status}",response.status()));}
+    let bytes=response.body_mut().read_to_vec().map_err(|e|e.to_string())?;
+    if let Some(text)=fields.next().filter(|s|!s.is_empty()) && !bytes.windows(text.len()).any(|w|w==text.as_bytes()){
+        return Err(format!("{url} did not contain {text:?}"));
+    }
+    println!("{url} returned {status}, {} bytes",bytes.len());
+    Ok(address)
 }
 
 fn exact_error(failures:&[String],message:&str)->Result<usize,String>{

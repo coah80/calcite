@@ -29,7 +29,7 @@ pub enum CoordinateType {
     Offset,
     BlockPos,
     ColumnPos,
-    Vec2,
+    Vec2(bool),
     Rotation,
 }
 
@@ -134,7 +134,7 @@ pub fn parse(reader: &mut StringReader, kind: CoordinateType) -> Result<Coordina
     let local = reader.peek() == Some(LOCAL);
     match kind {
         CoordinateType::Vec3 | CoordinateType::Offset | CoordinateType::BlockPos if local => parse_local(reader),
-        CoordinateType::ColumnPos | CoordinateType::Vec2 if local => parse_local_flat(reader),
+        CoordinateType::ColumnPos | CoordinateType::Vec2(_) if local => parse_local_flat(reader),
         CoordinateType::Vec3 => parse_world(reader, Number::Double { center: true }, Number::Double { center: false }),
         CoordinateType::Offset => parse_world(reader, Number::Double { center: false }, Number::Double { center: false }),
         CoordinateType::BlockPos => parse_world(reader, Number::Int, Number::Int),
@@ -142,8 +142,8 @@ pub fn parse(reader: &mut StringReader, kind: CoordinateType) -> Result<Coordina
             let [x, z] = parse_pair(reader, Number::Int, POS2D_INCOMPLETE)?;
             Ok(Coordinates::World([x, UNUSED, z]))
         }
-        CoordinateType::Vec2 => {
-            let [x, z] = parse_pair(reader, Number::Double { center: true }, POS2D_INCOMPLETE)?;
+        CoordinateType::Vec2(center) => {
+            let [x, z] = parse_pair(reader, Number::Double { center }, POS2D_INCOMPLETE)?;
             Ok(Coordinates::World([x, UNUSED, z]))
         }
         CoordinateType::Rotation => {
@@ -252,7 +252,7 @@ fn read_local(reader: &mut StringReader, start: usize) -> Result<f64, CommandErr
 pub fn suggest(kind: CoordinateType, mut builder: Builder) -> Suggestions<Message> {
     let axes = match kind {
         CoordinateType::Vec3 | CoordinateType::Offset | CoordinateType::BlockPos => 3,
-        CoordinateType::ColumnPos | CoordinateType::Vec2 => 2,
+        CoordinateType::ColumnPos | CoordinateType::Vec2(_) => 2,
         CoordinateType::Rotation => return Suggestions::empty(),
     };
     let candidates = candidates(builder.remaining(), kind, axes);

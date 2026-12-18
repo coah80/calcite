@@ -152,10 +152,19 @@ impl Player {
             let mut packet = PacketWriter::new(serverbound::CUSTOM_PAYLOAD);
             packet.utf(channel, 32767).map_err(|e| format!("{e:?}"))?.bytes(data);
             self.session.send(&packet.finish())
-        } else if let Some((action,coords)) = input.split_once(' ').filter(|(a,_)|matches!(*a,"dig"|"finish"|"abort"|"place")) {
+        } else if let Some((action,coords)) = input.split_once(' ').filter(|(a,_)|matches!(*a,"dig"|"finish"|"abort"|"place"|"sign")) {
+            let (coords,lines)=if action=="sign"{
+                let (pos,lines)=coords.split_once(" |").ok_or("expected x y z |line1|line2|line3|line4")?;
+                (pos,Some(lines))
+            }else{(coords,None)};
             let position:[i32;3]=coords.split_whitespace().map(str::parse::<i32>)
                 .collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?
                 .try_into().map_err(|_|"expected block position x y z")?;
+            if let Some(lines)=lines{
+                let lines:[&str;4]=lines.split('|').collect::<Vec<_>>().try_into().map_err(|_|"expected four sign lines")?;
+                if lines.iter().any(|line|line.encode_utf16().count()>384){return Err("sign line too long".into());}
+                return self.session.send(&play::sign_update(position,&lines,1));
+            }
             self.sequence+=1;
             if action=="place"{
                 return self.session.send(&play::use_item_on(&play::UseItemOnRequest{

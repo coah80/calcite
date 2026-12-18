@@ -3,50 +3,18 @@ use std::net::TcpListener;
 use std::sync::Arc;
 use std::time::Duration;
 
-use p256::ecdsa::{Signature, SigningKey, signature::Signer};
-use p256::elliptic_curve::Generate;
-use p256::pkcs8::EncodePrivateKey;
-use rcgen::{CertificateParams, PKCS_ECDSA_P256_SHA256, PublicKeyData, SignatureAlgorithm};
-use rustls::pki_types::PrivatePkcs8KeyDer;
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
 
 use super::{direct, provider};
 
-struct LocalKey {
-    key: SigningKey,
-    point: p256::Sec1Point,
-}
-
-impl PublicKeyData for LocalKey {
-    fn der_bytes(&self) -> &[u8] {
-        self.point.as_bytes()
-    }
-
-    fn algorithm(&self) -> &'static SignatureAlgorithm {
-        &PKCS_ECDSA_P256_SHA256
-    }
-}
-
-impl rcgen::SigningKey for LocalKey {
-    fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rcgen::Error> {
-        let signature: Signature = self.key.sign(msg);
-        Ok(signature.to_der().as_bytes().to_vec())
-    }
-}
-
 #[test]
 fn rejects_unknown_issuer_and_accepts_explicit_trust() {
-    let key = SigningKey::try_generate().unwrap();
-    let private = key.to_pkcs8_der().unwrap();
-    let point = key.verifying_key().to_sec1_point(false);
-    let mut params = CertificateParams::new(vec!["127.0.0.1".to_owned()]).unwrap();
-    params.serial_number = Some(1u64.into());
-    let cert = params.self_signed(&LocalKey { key, point }).unwrap();
+    let (cert, private) = super::test_certificate::generate("127.0.0.1");
     let config = ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions().unwrap()
         .with_no_client_auth()
-        .with_single_cert(vec![cert.der().clone()], PrivatePkcs8KeyDer::from(private.as_bytes().to_vec()).into())
+        .with_single_cert(vec![cert.der().clone()], private.into())
         .unwrap();
     let config = Arc::new(config);
     let timeout = Duration::from_secs(5);

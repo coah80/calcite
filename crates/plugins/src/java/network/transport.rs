@@ -70,7 +70,7 @@ impl Policy {
         Ok(Self{mirror,..Self::parse(&data)?})
     }
 
-    fn parse(data:&str)->io::Result<Self>{
+    pub(super) fn parse(data:&str)->io::Result<Self>{
         let entries:HashMap<String,Vec<String>>=serde_saphyr::from_str(data)
             .map_err(|_|io::Error::new(io::ErrorKind::InvalidData,"network.yml must map each plugin name to a list of HTTP origins"))?;
         let mut origins=HashMap::new();
@@ -78,6 +78,15 @@ impl Policy {
             origins.insert(name,list.into_iter().map(Rule::parse).collect::<io::Result<Vec<_>>>()?);
         }
         Ok(Self{origins,..Self::default()})
+    }
+
+    pub(super) fn permits_tls(&self, plugin: &str, name: &str, port: u16) -> bool {
+        if self.open { return true; }
+        let host = if name.contains(':') { format!("[{name}]") } else { name.to_owned() };
+        let destination = format!("https://{}:{port}", host.to_ascii_lowercase());
+        self.origins.get(plugin).is_some_and(|rules| {
+            rules.iter().any(|rule| !rule.get_only && rule.origin == destination)
+        })
     }
 
     pub(super) fn permits_lookup(&self, plugin: &str, name: &str) -> bool {

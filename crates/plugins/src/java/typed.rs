@@ -51,14 +51,36 @@ fn json_adapter(class:&Class,attributes:&[ristretto_classfile::attributes::Attri
     Ok((adapter,null_safe))
 }
 
-fn fields(class: &Class) -> Result<Vec<Field>> {
+fn property_name(name:&str,policy:&str)->String{
+    let separator=match policy{
+        "UPPER_CAMEL_CASE_WITH_SPACES"=>" ",
+        "UPPER_CASE_WITH_UNDERSCORES"|"LOWER_CASE_WITH_UNDERSCORES"=>"_",
+        "LOWER_CASE_WITH_DASHES"=>"-",
+        "LOWER_CASE_WITH_DOTS"=>".",
+        "UPPER_CAMEL_CASE"=>"",
+        _=>return name.to_owned()
+    };
+    let mut property=String::new();
+    for ch in name.chars(){
+        if !property.is_empty()&&ch.is_uppercase(){property.push_str(separator);}
+        property.push(ch);
+    }
+    if policy.starts_with("UPPER_CAMEL_CASE"){
+        if let Some((i,c))=property.char_indices().find(|(_,c)|c.is_alphabetic()){
+            property.replace_range(i..i+c.len_utf8(),&c.to_uppercase().to_string());
+        }
+        property
+    }else if policy.starts_with("UPPER_"){property.to_uppercase()}else{property.to_lowercase()}
+}
+
+fn fields(class: &Class,policy:&str) -> Result<Vec<Field>> {
     let mut fields = Vec::new();
     for field in &class.file.fields {
         if field.access_flags.intersects(FieldAccessFlags::STATIC | FieldAccessFlags::TRANSIENT | FieldAccessFlags::SYNTHETIC) {
             continue;
         }
         let name = class.utf8(field.name_index)?;
-        let mut property = name;
+        let mut property = property_name(name,policy);
         let (adapter,null_safe)=json_adapter(class,&field.attributes)?;
         for annotation in class.annotations(&field.attributes) {
             if class.utf8(annotation.type_index)? == "Lcom/google/gson/annotations/SerializedName;" {
@@ -66,7 +88,7 @@ fn fields(class: &Class) -> Result<Vec<Field>> {
                     if class.utf8(element.name_index)? == "value"
                         && let AnnotationElement::String { const_value_index } = element.value
                     {
-                        property = class.utf8(const_value_index)?;
+                        property = class.utf8(const_value_index)?.to_owned();
                     }
                 }
             }
@@ -76,7 +98,7 @@ fn fields(class: &Class) -> Result<Vec<Field>> {
         fields.push(Field {
             flags:field.access_flags.bits(),
             key: format!("{}.{name}", class.name),
-            property: property.into(),
+            property,
             ty: ty.into(),
             descriptor: descriptor.into(),
             adapter,
@@ -116,13 +138,14 @@ fn primitive(ty: &str, data: &Json) -> Result<Option<Value>> {
 }
 
 impl Execution<'_> {
-    fn mapped_fields(&mut self, class: Arc<Class>) -> Result<Vec<Field>> {
-        let mut result = fields(&class)?;
+    fn mapped_fields(&mut self, class: Arc<Class>,gson:Value) -> Result<Vec<Field>> {
+        let policy=self.text(self.field(gson,"namingPolicy")).unwrap_or_default().to_owned();
+        let mut result = fields(&class,&policy)?;
         let mut current = class;
         for _ in 0..64 {
             let Some(parent) = &current.parent else { break };
             let Some(ty) = self.vm.classes.find(current.owner, parent)? else { break };
-            result.extend(fields(&ty)?);
+            result.extend(fields(&ty,&policy)?);
             current = ty;
         }
         self.charge(result.len())?;
@@ -134,7 +157,7 @@ impl Execution<'_> {
         let serialize_nulls=self.field(gson,"serializeNulls").truth();
         let owner=class.owner;
         let mut pairs=Vec::new();
-        for field in self.mapped_fields(class)?{
+        for field in self.mapped_fields(class,gson)?{
             let input=self.object(value)?.get(&field.key).unwrap_or_else(||Value::zero(&field.descriptor));
             if input==value||input==Value::Null&&!serialize_nulls||field.excluded(self,gson,true)?{continue;}
             let element=match field.descriptor.as_str(){
@@ -161,7 +184,7 @@ impl Execution<'_> {
             return Ok(self.describe(value, "")?.into());
         }
         let mut result = serde_json::Map::new();
-        for field in self.mapped_fields(class)? {
+        for field in self.mapped_fields(class,Value::Null)? {
             let input = self.object(value)?.get(&field.key).unwrap_or_else(|| Value::zero(&field.descriptor));
             if input == Value::Null || input == value { continue; }
             let data = match field.descriptor.as_str() {
@@ -197,7 +220,7 @@ impl Execution<'_> {
     }
 
     pub(super) fn decode_typed(&mut self, gson:Value, data: Json, signature: &str, depth: usize) -> Result<Value> {
-        self.decode_adapted(gson,data,signature,depth,Value::Null)
+        self.decode_adapted(gson,data,signature,depth,None)
     }
 
     fn annotated_adapter(&mut self,gson:Value,name:&str,key:&str,signature:&str)->Result<Value>{
@@ -216,18 +239,20 @@ impl Execution<'_> {
         Ok(adapter)
     }
 
-    fn decode_adapted(&mut self,gson:Value,data:Json,signature:&str,depth:usize,custom:Value)->Result<Value>{
+    pub(super) fn decode_adapted(&mut self,gson:Value,data:Json,signature:&str,depth:usize,custom:Option<Value>)->Result<Value>{
         if depth > 64 { return Err(syntax("JSON nesting exceeds 64")); }
         self.charge(1)?;
-        if data.is_null()&&custom==Value::Null { return Ok(Value::Null); }
+        if data.is_null()&&custom.unwrap_or_default()==Value::Null { return Ok(Value::Null); }
         let sig = signature.trim_start_matches(['+', '-']);
         let name = sig.strip_prefix('L').and_then(|s| s.strip_suffix(';')).unwrap_or(sig);
         let (ty, params) = name.split_once('<').unwrap_or((name, ""));
-        let mut adapter=if custom!=Value::Null{custom}else{self.field(gson,&format!("adapter:{ty}"))};
-        if adapter==Value::Null&&sig.starts_with('L')&&let Some(class)=self.vm.classes.find(self.owner,ty)?
+        let mut adapter=custom.unwrap_or_else(||self.field(gson,&format!("adapter:{ty}")));
+        if custom.is_none()&&adapter==Value::Null&&!sig.starts_with('[')&&ty.contains('/')&&let Some(class)=self.vm.classes.find(self.owner,ty)?
             &&let (Some(name),null_safe)=json_adapter(&class,&class.file.attributes)?{
             if null_safe&&data.is_null(){return Ok(Value::Null);}
-            adapter=self.annotated_adapter(gson,&name,sig,sig)?;
+            let descriptor;
+            let target=if sig.ends_with(';'){sig}else{descriptor=format!("L{ty};");&descriptor};
+            adapter=self.annotated_adapter(gson,&name,target,target)?;
         }
         if adapter!=Value::Null&&self.is_instance(adapter,super::gson::ADAPTER)?{
             let input=self.json_element(data,depth as u32)?;
@@ -254,6 +279,11 @@ impl Execution<'_> {
         let mut args = type_sequence(params);
         if ty == OBJECT || ty.is_empty() || ty == "*" || ty.starts_with('T') && ty.ends_with(';') {
             return self.gson_untyped(gson,data,depth);
+        }
+        if matches!(ty,"com/google/gson/JsonElement"|"com/google/gson/JsonArray"|"com/google/gson/JsonObject"|"com/google/gson/JsonPrimitive"){
+            let element=self.json_element(data,depth as u32)?;
+            if ty!="com/google/gson/JsonElement"&&self.vm.heap.class(element)?!=ty{return Err(syntax("wrong JSON element type"));}
+            return Ok(element);
         }
         if ty=="java/lang/Number"{
             return self.gson_number(gson,"setNumberToNumberStrategy",data);
@@ -335,7 +365,7 @@ impl Execution<'_> {
         let Json::Object(mut map) = data else { return Err(syntax("expected an object")) };
         let result = if class.method("<init>", "()V").is_some() { self.construct(ty)? }
             else { self.new_object(ty)? };
-        for field in self.mapped_fields(class)? {
+        for field in self.mapped_fields(class,gson)? {
             if field.excluded(self,gson,false)?{continue;}
             let Some(input) = map.remove(&field.property) else { continue };
             if input.is_null() && field.descriptor.len() == 1 { continue; }
@@ -343,7 +373,7 @@ impl Execution<'_> {
             if let Some(name)=&field.adapter&&(!field.null_safe||!input.is_null()){
                 adapter=self.annotated_adapter(gson,name,&field.key,&field.ty)?;
             }
-            let value = self.decode_adapted(gson,input, &field.ty, depth + 1,adapter)?;
+            let value = self.decode_adapted(gson,input, &field.ty, depth + 1,(adapter!=Value::Null).then_some(adapter))?;
             self.put(result, &field.key, value)?;
         }
         Ok(result)

@@ -1,13 +1,20 @@
 use super::{PLAYER, location::{LOCATION, VECTOR, CHUNK, BLOCK, CRAFT_BLOCK, illegal}};
+mod chunks;
+pub(super) use chunks::ChunkQueue;
 use super::signs;
 use crate::java::arg;
 use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 use crate::{Location, Sender};
 
 pub(super) const WORLD: &str = "org/bukkit/craftbukkit/CraftWorld";
+pub(super) const LEVEL_DATA:&str="io/papermc/paper/world/saveddata/PaperLevelOverrides";
+pub(super) const RESPAWN_DATA:&str="net/minecraft/world/level/storage/LevelData$RespawnData";
+pub(super) const STRATEGY:&str="net/minecraft/world/level/chunk/Strategy";
+pub(super) const PALETTES:&str="net/minecraft/world/level/chunk/PalettedContainerFactory";
 pub(super) const LEVEL: &str = "net/minecraft/server/level/ServerLevel";
 pub(super) const WORLD_API: &str = "org/bukkit/World";
 const BORDER: &str = "org/bukkit/WorldBorder";
+const NATIVE_BORDER:&str="net/minecraft/world/level/border/WorldBorder";
 pub(super) const SNAPSHOT:&str="org/bukkit/block/BlockState";
 const TILE:&str="org/bukkit/block/TileState";
 use super::inventory::containers::{CONTAINER,container_class,is_container};
@@ -81,7 +88,7 @@ impl Execution<'_> {
         }))
     }
 
-    pub(super) fn loaded_world_count(&self)->Result<usize>{
+    pub(crate) fn loaded_world_count(&self)->Result<usize>{
         Ok(self.server()?.world_count().min(self.vm.visible_worlds))
     }
 
@@ -96,6 +103,9 @@ impl Execution<'_> {
         let world=self.server()?.world(index).ok_or_else(||illegal("world unloaded"))?;
         let level=self.named(LEVEL,&world.key)?;
         self.put(level,"index",Value::Int(index as i32))?;
+        let data=self.named(LEVEL_DATA,&world.key)?;
+        self.put(data,"index",Value::Int(index as i32))?;
+        self.put(level,&format!("{LEVEL}.serverLevelData"),data)?;
         Ok(level)
     }
 
@@ -233,13 +243,13 @@ impl Execution<'_> {
                     self.allocate("[Lorg/bukkit/Chunk;", Data::Values(values))?
                 }
             }
-            "isChunkGenerated" | "isChunkGeneratedAsync" => {
+            "isChunkGenerated" => {
                 self.charge(2048)?;
-                let value = self.server()?.generated_chunk(index, first()?.int()?, arg(args,1)?.int()?);
-                if m.name.ends_with("Async") {
-                    let val = self.boxed("java/lang/Boolean",value.into())?;
-                    self.completed_future(val)?
-                } else { value.into() }
+                self.server()?.generated_chunk(index, first()?.int()?, arg(args,1)?.int()?).into()
+            }
+            "isChunkGeneratedAsync" => {
+                let pos=(first()?.int()?,arg(args,1)?.int()?);
+                self.request_chunk(this,index,pos,chunks::Operation::Generated,false,Null)?
             }
             "isChunkLoaded" | "getChunkAt" | "getChunkAtAsync" | "getChunkAtAsyncUrgently" | "loadChunk" => {
                 let (x,z,generate) = if let Int(x) = first()? {
@@ -250,20 +260,18 @@ impl Execution<'_> {
                     let [x,_,z] = self.position_from(&args[..1])?;
                     (x >> 4, z >> 4, args.get(1).is_none_or(|v| v.truth()))
                 };
-                if m.name == "isChunkLoaded" { self.server()?.has_chunk(index,x,z).into() } else {
+                if m.name.contains("Async") {
+                    let callback = if m.result() == "V" { *args.last().ok_or_else(|| Fault::missing(&m))? } else { Null };
+                    let urgent_index=if matches!(first()?,Int(_)){3}else{2};
+                    let urgent = m.name.ends_with("Urgently") || matches!(args.get(urgent_index), Some(Int(1)));
+                    self.request_chunk(this, index, (x,z), chunks::Operation::Load{generate}, urgent, callback)?
+                } else if m.name == "isChunkLoaded" { self.server()?.has_chunk(index,x,z).into() } else {
                     self.charge(32_768)?;
                     let loaded = self.server_mut()?.load_chunk(index, x, z, generate);
                     if m.name == "loadChunk" {
                         if m.result() == "V" { Null } else { loaded.into() }
                     } else {
-                        let chunk = if loaded { self.chunk_object(this,x,z)? } else { Null };
-                        if m.name.contains("Async") {
-                            if m.result() == "V" {
-                                let callback = *args.last().ok_or_else(|| Fault::missing(&m))?;
-                                self.virtual_call(callback, "accept", "(Ljava/lang/Object;)V", &[chunk])?;
-                                Null
-                            } else { self.completed_future(chunk)? }
-                        } else { chunk }
+                        if loaded { self.chunk_object(this,x,z)? } else { Null }
                     }
                 }
             }
@@ -461,6 +469,8 @@ impl Execution<'_> {
         let result = match m.name {
             "getWorld" => world,
             "getCenter" => self.location_object(Location { world: index, position: [x,0.,z], rotation:[0.,0.] },None)?,
+            "getCenterX"=>Double(x),
+            "getCenterZ"=>Double(z),
             "getSize" => Double(border.size),
             "getDamageAmount" => Double(border.damage),
             "getDamageBuffer" => Double(border.buffer),
@@ -507,6 +517,32 @@ impl Execution<'_> {
                 }
             }
             (LEVEL, "players")=>return self.world_api(m,this,args),
+            (LEVEL_DATA,"getRespawnData")=>{
+                let index=self.field(this,"index").int()? as usize;
+                let world=self.server()?.world(index).ok_or_else(||illegal("world unloaded"))?;
+                let position=self.native_block_pos(world.spawn.position.map(|v|v.floor() as i32))?;
+                let data=self.new_object(RESPAWN_DATA)?;
+                self.put(data,"pos",position)?;
+                self.put(data,"yaw",Value::Float(world.spawn.rotation[0]))?;
+                self.put(data,"pitch",Value::Float(world.spawn.rotation[1]))?;
+                data
+            }
+            (RESPAWN_DATA,"pos"|"yaw"|"pitch")=>self.field(this,m.name),
+            (LEVEL,"getWorldBorder")=>{
+                let border=self.named(NATIVE_BORDER,&self.text(this)?.to_owned())?;
+                self.put(border,"world",this)?;
+                border
+            }
+            (LEVEL,"registryAccess")=>self.named(super::registry::game::FROZEN,"server")?,
+            (LEVEL,"palettedContainerFactory")=>self.named(PALETTES,"server")?,
+            (PALETTES,"defaultBlockState")=>self.native_state(calcite_data::Block::from_name("minecraft:air").ok_or_else(||illegal("missing air"))?.default_state())?,
+            (PALETTES,"blockStatesStrategy"|"biomeStrategy")=>self.named(STRATEGY,m.name)?,
+            (STRATEGY,"entryCount")=>Value::Int(if self.text(this)?=="biomeStrategy"{64}else{4096}),
+            (PALETTES,"defaultBiome")=>{
+                let biome=self.named(super::registry::game::BIOME,"minecraft:plains")?;
+                self.named_holder("minecraft:worldgen/biome","minecraft:plains",biome)?
+            }
+            (LEVEL,"dimension")=>self.resource_key("minecraft:dimension",&self.text(this)?.to_owned())?,
             (LEVEL, "getWorld") => self.world_value(self.level_index(this)?)?,
             (LEVEL, "getServer") => self.named(super::MINECRAFT_SERVER, "Calcite")?,
             (LEVEL, "getSeed" | "getDayTime" | "getGameTime" | "getMinY" | "getMaxY") => {
@@ -532,7 +568,7 @@ impl Execution<'_> {
             (BLOCK|CRAFT_BLOCK,_) => return self.block_api(m,this,args),
             (CHUNK,_) => return self.chunk_api(m,this,args),
             (super::snapshot::CHUNK_SNAPSHOT,_) => return self.chunk_snapshot_api(m,this,args),
-            (BORDER,_) => return self.border(m,this,args),
+            (BORDER|NATIVE_BORDER,_) => return self.border(m,this,args),
             _ => return Ok(None),
         };
         Ok(Some(result))

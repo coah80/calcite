@@ -393,6 +393,47 @@ impl Execution<'_> {
         Ok(items)
     }
 
+    fn visit_directory(&mut self,stream:Value,op:Value,task:Value)->Result<Value>{
+        use Value::{Int,Null};
+        let cursor=self.field(stream,"cursor");
+        let mut index=if let Int(position)=cursor{
+            if self.field(stream,"worker")!=task||self.field(stream,"visitor")!=op{return Err(consumed());}
+            position as usize
+        }else{
+            if self.field(stream,"used").truth(){return Err(consumed());}
+            self.put(stream,"used",true.into())?;
+            0
+        };
+        self.put(stream,"cursor",Null)?;
+        self.put(stream,"worker",Null)?;
+        self.put(stream,"visitor",Null)?;
+        let end=std::time::Instant::now()+std::time::Duration::from_millis(32);
+        let mut source=stream;
+        let mut predicates=Vec::new();
+        while self.field(source,"source")!=Null{
+            if predicates.len()>=512{return Err(Fault::invalid("stream pipeline too deep"));}
+            predicates.push(self.field(source,"arg"));
+            source=self.field(source,"source");
+        }
+        while let Some(item)=self.vm.heap.values(source)?.get(index).copied(){
+            self.charge(1)?;
+            let result=predicates.iter().rev().try_fold(true,|keep,&predicate|{
+                Ok(keep&&self.virtual_call(predicate,"test","(Ljava/lang/Object;)Z",&[item])?.truth())
+            }).and_then(|keep|if keep{self.virtual_call(op,"accept","(Ljava/lang/Object;)V",&[item])}else{Ok(Null)});
+            if self.suspended.is_none(){
+                result?;
+                index+=1;
+                if index==self.vm.heap.values(source)?.len()||std::time::Instant::now()<end{continue;}
+            }
+            self.put(stream,"worker",task)?;
+            self.put(stream,"visitor",op)?;
+            self.put(stream,"cursor",Int(index as i32))?;
+            if self.suspended.is_some(){return Err(Fault::invalid("directory visit suspended"));}
+            return Err(self.yield_worker());
+        }
+        Ok(Null)
+    }
+
     pub(super) fn streams(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
         use Value::{Int, Long, Null};
         let first = || arg(args, 0);
@@ -468,7 +509,30 @@ impl Execution<'_> {
                     else { args.to_vec() };
                 self.value_stream(output, items)?
             }
-            (_, "close") => { self.put(this, "used", true.into())?; Null }
+            (_, "onClose")=>{
+                if self.field(this,"used").truth(){return Err(consumed());}
+                let handler=first()?;
+                if handler==Null{return Err(Fault::null());}
+                let mut hooks=self.field(this,"closeHandlers");
+                if hooks==Null{
+                    hooks=self.list(Vec::new())?;
+                    self.put(this,"closeHandlers",hooks)?;
+                }
+                self.add_element(hooks,handler,false)?;
+                this
+            }
+            (_, "close") => {
+                self.put(this,"used",true.into())?;
+                let hooks=self.field(this,"closeHandlers");
+                if hooks!=Null{
+                    let mut failure=None;
+                    for handler in std::mem::take(self.vm.heap.values_mut(hooks)?){
+                        if let Err(e)=self.virtual_call(handler,"run","()V",&[]){failure.get_or_insert(e);}
+                    }
+                    if let Some(error)=failure{return Err(error);}
+                }
+                Null
+            }
             (_, "isParallel") => false.into(),
             (_, "parallel" | "sequential" | "unordered") => this,
             (_, "map" | "mapToObj" | "mapToInt" | "mapToLong" | "mapToDouble" | "filter" | "limit" | "skip"
@@ -481,6 +545,8 @@ impl Execution<'_> {
                 self.put(this, "used", true.into())?;
                 let stage = self.allocate(output, Data::Text(m.name.into()))?;
                 self.put(stage, "source", this)?;
+                if m.name=="filter"&&self.field(this,"directory").truth(){self.put(stage,"directory",true.into())?;}
+                self.put(stage,"closeHandlers",self.field(this,"closeHandlers"))?;
                 self.put(stage, "arg", arg)?;
                 stage
             }
@@ -519,6 +585,7 @@ impl Execution<'_> {
                 let values = self.stream_values(this)?;
                 self.collect_values(first()?, values,0)?
             }
+            (STREAM, "forEach" | "forEachOrdered") if self.field(this,"directory").truth()&&let Some(task)=self.active_worker()=>self.visit_directory(this,first()?,task)?,
             (_, "forEach" | "forEachOrdered") => {
                 let op = first()?;
                 self.stream_items(this, |vm, item| {

@@ -196,6 +196,7 @@ impl Execution<'_> {
                     _=>crate::api::scheduler::time_ticks("NANOSECONDS",args.last().ok_or_else(Fault::null)?.long()?.max(0))?
                 };
                 if delay>0&&!self.field(thread,"interrupted").truth(){
+                    if self.active_worker().is_none(){self.step_worker(0)?;}
                     if self.field(thread,"parkPermit").truth(){self.put(thread,"parkPermit",Null)?;}
                     else if let Some(task)=self.active_worker(){
                         let blocker=if args.len()>usize::from(m.name!="park"){first()?}else{Null};

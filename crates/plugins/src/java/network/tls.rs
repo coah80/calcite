@@ -7,6 +7,9 @@ const SERVICE:&str="java/security/Provider$Service";
 const PROVIDER:&str="java/security/Provider";
 const KEY_FACTORY:&str="javax/net/ssl/KeyManagerFactory";
 const FACTORY:&str="javax/net/ssl/TrustManagerFactory";
+pub(super) const TLS_SOCKET:&str="javax/net/ssl/SSLSocket";
+const PARAMETERS:&str="javax/net/ssl/SSLParameters";
+const PROTOCOLS:[&str;4]=["TLS","TLSv1.2","TLSv1.3","SSL"];
 const CONTEXT:&str="javax/net/ssl/SSLContext";
 const SECURE_SOCKETS:&str="javax/net/ssl/SSLSocketFactory";
 const SOCKETS:&str="javax/net/SocketFactory";
@@ -16,11 +19,11 @@ const PLATFORM:&str="platform";
 const UNSUPPORTED:&str="java/security/NoSuchAlgorithmException";
 
 pub(in crate::java) fn native(name:&str)->bool{
-    matches!(name,KEY_STORE|SECURITY|SERVICE|PROVIDER|KEY_FACTORY|FACTORY|CONTEXT|SECURE_SOCKETS|SOCKETS|TRUST|X509)
+    matches!(name,TLS_SOCKET|PARAMETERS|KEY_STORE|SECURITY|SERVICE|PROVIDER|KEY_FACTORY|FACTORY|CONTEXT|SECURE_SOCKETS|SOCKETS|TRUST|X509)
 }
 
 pub(in crate::java) fn assignable(name:&str,target:&str)->bool{
-    matches!((name,target),(X509,TRUST)|(SECURE_SOCKETS,SOCKETS))
+    matches!((name,target),(TLS_SOCKET,super::socket::SOCKET)|(X509,TRUST)|(SECURE_SOCKETS,SOCKETS))
 }
 
 impl Execution<'_>{
@@ -40,8 +43,9 @@ impl Execution<'_>{
                     .chain(["SHA-1","SHA-224","SHA-256","SHA-384","SHA-512","MD5"].into_iter().map(|name|("MessageDigest",name)))
                     .chain(["HmacSHA256","HmacSHA384","HmacSHA512"].into_iter().map(|name|("Mac",name)))
                     .chain(["AES/GCM/NoPadding","AES/CTR/NoPadding","AES/CFB8/NoPadding"].into_iter().map(|name|("Cipher",name)))
-                    .chain([("KeyManagerFactory","SunX509"),("TrustManagerFactory","PKIX"),("SSLContext","TLS"),
-                        ("KeyAgreement","ECDH"),("KeyPairGenerator","EC"),("KeyFactory","EC"),("KeyFactory","RSA"),("AlgorithmParameters","EC"),("KeyGenerator","AES")]);
+                    .chain([("KeyManagerFactory","SunX509"),("TrustManagerFactory","PKIX"),
+                        ("KeyAgreement","ECDH"),("KeyPairGenerator","EC"),("KeyFactory","EC"),("KeyFactory","RSA"),("AlgorithmParameters","EC"),("KeyGenerator","AES")])
+                    .chain(PROTOCOLS.map(|name|("SSLContext",name)));
                 for (kind,name) in algorithms{
                     if m.name=="getAlgorithms"{
                         if self.text(first()?).is_ok_and(|requested|requested.eq_ignore_ascii_case(kind)){
@@ -80,7 +84,7 @@ impl Execution<'_>{
                 let name=self.text(first()?)?.to_owned();
                 if args.len()!=1||!(m.class==FACTORY&&name.eq_ignore_ascii_case("PKIX")
                     ||m.class==KEY_FACTORY&&name.eq_ignore_ascii_case("SunX509")
-                    ||m.class==CONTEXT&&name.eq_ignore_ascii_case("TLS")){
+                    ||m.class==CONTEXT&&PROTOCOLS.iter().any(|protocol|name.eq_ignore_ascii_case(protocol))){
                     return Err(Fault::new(UNSUPPORTED,name));
                 }
                 self.allocate(m.class,Data::Text(name))?
@@ -114,12 +118,59 @@ impl Execution<'_>{
             }
             (CONTEXT,"getSocketFactory")=>{
                 if !self.field(this,"ready").truth(){return Err(Fault::new("java/lang/IllegalStateException","TLS context is uninitialized"));}
-                self.named(SECURE_SOCKETS,PLATFORM)?
+                self.named(SECURE_SOCKETS,&self.text(this)?.to_owned())?
             }
-            (SECURE_SOCKETS|SOCKETS,"getDefault")=>self.named(m.class,PLATFORM)?,
-            (SECURE_SOCKETS|SOCKETS,"createSocket")=>return Err(Fault::new("java/net/SocketException","raw sockets are disabled for plugins")),
+            (SECURE_SOCKETS|SOCKETS,"getDefault")=>self.named(m.class,"TLS")?,
+            (SECURE_SOCKETS|SOCKETS,"createSocket")=>{
+                let secure=self.vm.heap.class(this)?==SECURE_SOCKETS;
+                let protocol=if secure{self.string(self.text(this)?.to_owned())?}else{Null};
+                self.create_client(protocol,args)?
+            }
+            (PARAMETERS,"<init>") if args.is_empty()=>Null,
+            (PARAMETERS,"getEndpointIdentificationAlgorithm")=>self.field(this,"endpoint"),
+            (PARAMETERS,"setEndpointIdentificationAlgorithm")=>{
+                self.put(this,"endpoint",first()?)?;
+                Null
+            }
+            (TLS_SOCKET,"getSSLParameters")=>{
+                let parameters=self.new_object(PARAMETERS)?;
+                self.put(parameters,"endpoint",self.field(this,"endpoint"))?;
+                parameters
+            }
+            (TLS_SOCKET,"setSSLParameters")=>{
+                let algorithm=self.field(first()?,"endpoint");
+                if algorithm!=Null&&!self.text(algorithm)?.eq_ignore_ascii_case("HTTPS")&&!self.text(algorithm)?.is_empty(){
+                    return Err(Fault::new("java/lang/IllegalArgumentException","unsupported endpoint algorithm"));
+                }
+                self.put(this,"endpoint",algorithm)?;
+                Null
+            }
+            (TLS_SOCKET,"startHandshake")=>{self.handshake(this)?;Null}
+            (TLS_SOCKET,_)=>return self.socket_api(Member::new(super::socket::SOCKET,m.name,m.descriptor),this,args),
             _=>return Ok(None),
         };
         Ok(Some(result))
     }
+}
+
+pub(super) fn session(protocol: &str, host: &str, roots: Option<rustls::RootCertStore>) -> Result<rustls::ClientConnection> {
+    use rustls::{ClientConfig, ClientConnection, pki_types::ServerName, version};
+    use rustls_platform_verifier::BuilderVerifierExt;
+    let versions: &[&rustls::SupportedProtocolVersion] = if protocol.eq_ignore_ascii_case("TLSv1.2") {
+        &[&version::TLS12]
+    } else if protocol.eq_ignore_ascii_case("TLSv1.3") {
+        &[&version::TLS13]
+    } else {
+        rustls::DEFAULT_VERSIONS
+    };
+    let error = |e: rustls::Error| Fault::new("javax/net/ssl/SSLHandshakeException",e.to_string());
+    let builder = ClientConfig::builder_with_provider(calcite_http::provider())
+        .with_protocol_versions(versions).map_err(error)?;
+    let config = match roots {
+        Some(roots) => builder.with_root_certificates(roots),
+        None => builder.with_platform_verifier().map_err(error)?,
+    }.with_no_client_auth();
+    let name = ServerName::try_from(host.trim_matches(['[',']']).to_owned())
+        .map_err(|_| Fault::new("javax/net/ssl/SSLException","invalid peer name"))?;
+    ClientConnection::new(config.into(),name).map_err(error)
 }

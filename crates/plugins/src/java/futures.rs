@@ -18,7 +18,7 @@ impl Execution<'_> {
         Ok(future)
     }
 
-    pub(super) fn future(&mut self) -> Result<Value> {
+    pub(crate) fn future(&mut self) -> Result<Value> {
         self.allocate(FUTURE,Data::Values(Vec::new()))
     }
 
@@ -28,7 +28,7 @@ impl Execution<'_> {
         Ok(future)
     }
 
-    pub(super) fn finish_future(&mut self, future: Value, result: Value, error: Value) -> Result<bool> {
+    pub(crate) fn finish_future(&mut self, future: Value, result: Value, error: Value) -> Result<bool> {
         if self.field(future,"done").truth() { return Ok(false); }
         self.put(future,"done",true.into())?;
         let timers=self.field(future,"timers");
@@ -40,6 +40,11 @@ impl Execution<'_> {
         }
         self.put(future,"result",result)?;
         self.put(future,"error",error)?;
+        let queue=self.field(future,"completionQueue");
+        if queue!=Value::Null{
+            self.put(future,"completionQueue",Value::Null)?;
+            self.virtual_call(queue,"add","(Ljava/lang/Object;)Z",&[future])?;
+        }
         let pending = std::mem::take(self.vm.heap.values_mut(future)?);
         for action in pending { self.resume_future(action)?; }
         Ok(true)
@@ -51,13 +56,15 @@ impl Execution<'_> {
             self.virtual_call(executor,"execute","(Ljava/lang/Runnable;)V",&[action])?;
         } else if self.field(action,"async").truth() {
             self.defer(action, 1, None)?;
+        } else if self.chunk_slice.is_some() && self.frames.is_empty() {
+            self.queue_chunk_action(action)?;
         } else {
             self.virtual_call(action,"run","()V",&[])?;
         }
         Ok(())
     }
 
-    pub(super) fn chain_future(&mut self, source: Value, destination: Value, op: &str, callback: Value, executor: Value) -> Result<()> {
+    pub(crate) fn chain_future(&mut self, source: Value, destination: Value, op: &str, callback: Value, executor: Value) -> Result<()> {
         if source == destination { return Err(Fault::new("java/lang/IllegalStateException","circular completion")); }
         let action = self.allocate(ACTION,Data::Text(op.trim_end_matches("Async").into()))?;
         self.put(action,"source",source)?;
@@ -137,6 +144,7 @@ impl Execution<'_> {
             "forward" | "anyOf" | "exceptionally" | "exceptionallyCompose" => Ok(result),
             _ => return Err(Fault::invalid("unknown completion operation")),
         };
+        if self.suspended.is_some(){return Ok(());}
         match v {
             Err(e) => {
                 let cause=self.exception_object(e)?;

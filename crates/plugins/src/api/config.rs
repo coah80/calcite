@@ -63,6 +63,7 @@ impl Execution<'_> {
             _ => return Err(config_error("configuration must have a mapping at its root")),
         };
         self.object_mut(map)?.class = YAML.into();
+        self.link_sections(map,0)?;
         Ok(map)
     }
 
@@ -87,7 +88,9 @@ impl Execution<'_> {
 
     fn config_string(&mut self, value: Value) -> Result<String> {
         let data = self.encode_configuration(value)?;
-        let body = serde_saphyr::to_string(&data).map_err(config_error)?;
+        let mut options = serde_saphyr::SerializerOptions::default();
+        options.prefer_block_scalars = false;
+        let body = serde_saphyr::to_string_with_options(&data, options).map_err(config_error)?;
         let header = self.config_comment(value, "header")?;
         let footer = self.config_comment(value, "footer")?;
         let mut text = String::new();
@@ -164,6 +167,18 @@ impl Execution<'_> {
         section
     }
 
+    fn link_sections(&mut self,section:Value,depth:usize)->Result<()>{
+        if depth>=64{return Err(config_error("configuration nesting exceeds 64"));}
+        for (key,item) in self.pairs(section)?.to_vec(){
+            if self.vm.heap.class(item).ok()==Some(SECTION){
+                self.put(item,"sectionParent",section)?;
+                self.put(item,"sectionName",key)?;
+                self.link_sections(item,depth+1)?;
+            }
+        }
+        Ok(())
+    }
+
     fn config_set(&mut self, mut section: Value, path: &str, item: Value) -> Result<()> {
         let mut parts=path_parts(path).peekable();
         if parts.peek().is_none(){return Err(config_error("empty configuration key"));}
@@ -175,6 +190,10 @@ impl Execution<'_> {
                     let class=if self.vm.heap.class(section)?==B_CONFIG{B_CONFIG}else{SECTION};
                     child = self.allocate(class, Data::Map(Vec::new()))?;
                     self.map_put(section, k, child)?;
+                    if class==SECTION{
+                        self.put(child,"sectionParent",section)?;
+                        self.put(child,"sectionName",k)?;
+                    }
                 }
                 section = child;
             } else if item == Value::Null {
@@ -183,6 +202,11 @@ impl Execution<'_> {
             } else {
                 let k = self.string(key)?;
                 self.map_put(section, k, item)?;
+                if self.vm.heap.class(item).ok()==Some(SECTION)&&self.field(item,"sectionParent")==Value::Null{
+                    self.put(item,"sectionParent",section)?;
+                    self.put(item,"sectionName",k)?;
+                    self.link_sections(item,0)?;
+                }
             }
         }
         Ok(())
@@ -382,7 +406,23 @@ impl Execution<'_> {
                     let config = parsed?;
                     let data = std::mem::take(&mut self.object_mut(config)?.data);
                     self.object_mut(this)?.data = data;
+                    self.link_sections(this,0)?;
                     Null
+                }
+            }
+            "getParent"=>self.field(this,"sectionParent"),
+            "getName"|"getCurrentPath"|"getRoot"=>{
+                let mut section=this;
+                let mut parts=Vec::new();
+                while self.field(section,"sectionParent")!=Null{
+                    if parts.len()>=64{return Err(config_error("configuration cycle"));}
+                    parts.push(self.text(self.field(section,"sectionName"))?.to_owned());
+                    section=self.field(section,"sectionParent");
+                    if m.name=="getName"{break;}
+                }
+                if m.name=="getRoot"{section}else{
+                    parts.reverse();
+                    self.string(parts.join("."))?
                 }
             }
             "saveToString" => {

@@ -378,7 +378,7 @@ impl Execution<'_> {
                 let params = member.arguments().map(|desc| self.class_for_descriptor(owner, desc)).collect::<Result<_>>()?;
                 self.allocate("[Ljava/lang/Class;", Data::Values(params))?
             }
-            "get" | "getInt" | "getLong" | "getBoolean" | "getDouble" | "set" | "setInt" | "setLong" | "setDouble" | "setBoolean" => {
+            "get" | "getInt" | "getByte" | "getShort" | "getChar" | "getFloat" | "getLong" | "getBoolean" | "getDouble" | "set" | "setInt" | "setByte" | "setShort" | "setChar" | "setFloat" | "setLong" | "setDouble" | "setBoolean" => {
                 let write = if m.name.starts_with("set") { Some(self.adapt(arg(args, 1)?, &desc)?) } else { None };
                 let value = if is_static { self.static_field(member, write)? } else { self.instance_field(member, first()?, write)? };
                 self.adapt_result(value,&desc,m.result())?

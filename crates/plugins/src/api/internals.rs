@@ -65,7 +65,10 @@ fn inherits(class: &str, target: &str) -> bool {
 
 pub(crate) fn superclass(class:&str)->Option<&'static str>{
     Some(match class{
+        "org/bukkit/configuration/file/YamlConstructor"=>"org/yaml/snakeyaml/constructor/SafeConstructor",
+        "org/yaml/snakeyaml/constructor/SafeConstructor"=>"org/yaml/snakeyaml/constructor/BaseConstructor",
         "java/io/FilterReader"=>"java/io/Reader",
+        "java/security/DigestInputStream"=>"java/io/FilterInputStream",
         "java/io/FilterInputStream"=>"java/io/InputStream",
         "java/io/FilterWriter"=>"java/io/Writer",
         super::worlds::LEVEL=>super::packets::spawn::BASE_LEVEL,
@@ -142,15 +145,25 @@ pub(crate) fn fields(class:&str)->&'static [(&'static str,&'static str,u16)]{
         super::inventory::CRAFT_META=>&[
             ("unhandledTags","Ljava/util/Map;",18),("displayName","Lnet/minecraft/network/chat/Component;",2),
             ("lore","Ljava/util/List;",2)],
+        super::codecs::CUSTOM_DATA=>&[("tag","Lnet/minecraft/nbt/CompoundTag;",18)],
+        super::registry::game::BIOME=>&[("climateSettings","Lnet/minecraft/world/level/biome/Biome$ClimateSettings;",18)],
+        super::registry::game::CLIMATE=>&[("downfall","F",18),("temperature","F",18)],
+        super::codecs::PATCHED=>&[("patch","Lit/unimi/dsi/fastutil/objects/Reference2ObjectMap;",2)],
+        super::inventory::NMS_STACK=>&[("components","Lnet/minecraft/core/component/PatchedDataComponentMap;",18)],
         super::inventory::CRAFT_STACK=>&[("handle","Lnet/minecraft/world/item/ItemStack;",1)],
         crate::java::loaders::URL_LOADER=>&[("ucp","Ljdk/internal/loader/URLClassPath;",18)],
         crate::java::loaders::URL_PATH=>&[("path","Ljava/util/ArrayList;",18),("unopenedUrls","Ljava/util/ArrayDeque;",18)],
         "java/lang/invoke/MethodHandles$Lookup"=>&[("IMPL_LOOKUP","Ljava/lang/invoke/MethodHandles$Lookup;",24)],
+        super::profiles::auth::PROPERTY=>&[
+            ("name","Ljava/lang/String;",18),("value","Ljava/lang/String;",18),("signature","Ljava/lang/String;",18),
+        ],
+        super::profiles::auth::PROPERTY_MAP=>&[("properties","Lcom/google/common/collect/Multimap;",18)],
         super::profiles::auth::GAME_PROFILE=>&[
             ("id","Ljava/util/UUID;",18),("name","Ljava/lang/String;",18),
             ("properties","Lcom/mojang/authlib/properties/PropertyMap;",18),
         ],
         "sun/misc/Unsafe"=>&[("theUnsafe","Lsun/misc/Unsafe;",26)],
+        "org/yaml/snakeyaml/constructor/BaseConstructor"=>&[("yamlConstructors","Ljava/util/Map;",20)],
         "java/io/FilterReader"=>&[("in","Ljava/io/Reader;",4)],
         "java/io/FilterInputStream"=>&[("in","Ljava/io/InputStream;",68)],
         "java/io/FilterWriter"=>&[("out","Ljava/io/Writer;",4)],
@@ -275,6 +288,21 @@ impl Execution<'_>{
     pub(crate) fn internal_field(&mut self,m:Member<'_>,this:Value,write:Option<Value>)->Result<Option<Value>>{
         let readonly=||Fault::new("java/lang/IllegalAccessException","final field");
         Ok(Some(match (m.class,m.name){
+            ("org/yaml/snakeyaml/constructor/BaseConstructor","yamlConstructors")=>{
+                if self.vm.classes.find(self.owner,m.class)?.is_some(){return Ok(None);}
+                if write.is_some(){return Err(readonly());}
+                let map=self.field(this,m.name);
+                if map!=Value::Null{return Ok(Some(map));}
+                let mut entries=Vec::new();
+                for name in ["MAP","SEQ","STR","INT","BOOL","FLOAT","NULL","TIMESTAMP","BINARY","SET"]{
+                    let tag=self.named("org/yaml/snakeyaml/nodes/Tag",name)?;
+                    let construct=self.named("org/yaml/snakeyaml/constructor/Construct",name)?;
+                    entries.push((tag,construct));
+                }
+                let map=self.allocate("java/util/HashMap",crate::vm::Data::Map(entries))?;
+                self.put(this,m.name,map)?;
+                map
+            }
             ("org/bukkit/inventory/meta/SkullMeta","profile")=>{
                 if let Some(value)=write{
                     self.item_meta(Member::new(m.class,"setOwnerProfile","(Lorg/bukkit/profile/PlayerProfile;)V"),this,&[value])?;
@@ -312,6 +340,26 @@ impl Execution<'_>{
             |("java/io/FilterReader"|"java/io/FilterInputStream","in")|("java/io/FilterWriter","out")|("java/io/Reader"|"java/io/Writer","lock")=>{
                 if let Some(value)=write{self.put(this,m.name,value)?;}
                 self.field(this,m.name)
+            }
+            (super::codecs::CUSTOM_DATA,"tag")=>{
+                if write.is_some(){return Err(readonly());}
+                self.field(this,"tag")
+            }
+            (super::registry::game::BIOME,"climateSettings")=>{
+                if write.is_some(){return Err(readonly());}
+                self.named(super::registry::game::CLIMATE,&self.text(this)?.to_owned())?
+            }
+            (super::registry::game::CLIMATE,"temperature"|"downfall")=>{
+                if write.is_some(){return Err(readonly());}
+                return self.biome_api(m,this);
+            }
+            (super::codecs::PATCHED,"patch")=>{
+                if write.is_some(){return Err(readonly());}
+                self.component_patch(this)?
+            }
+            (super::inventory::NMS_STACK,"components")=>{
+                if write.is_some(){return Err(readonly());}
+                self.component_map(this)?
             }
             (super::inventory::CRAFT_STACK,"handle")=>{
                 if let Some(handle)=write{
@@ -358,6 +406,11 @@ impl Execution<'_>{
                 if let Some(value)=write{self.put(this,m.name,value)?;}
                 self.field(this,m.name)
             }
+            (super::profiles::auth::PROPERTY_MAP,"properties")=>{
+                if write.is_some(){return Err(readonly());}
+                self.copy_object(this,"com/google/common/collect/ImmutableMultimap")?
+            }
+            (super::profiles::auth::PROPERTY,"name"|"value"|"signature")|
             (super::profiles::auth::GAME_PROFILE,"id"|"name"|"properties")=>{
                 if write.is_some(){return Err(readonly());}
                 self.field(this,m.name)

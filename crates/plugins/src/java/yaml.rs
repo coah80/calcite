@@ -8,7 +8,7 @@ pub(super) fn native(class:&str)->bool{
     class.strip_prefix(BASE).is_some_and(|kind|matches!(kind,
         "Yaml"|"reader/UnicodeReader"|"DumperOptions$LineBreak"|"DumperOptions"|"LoaderOptions"|"DumperOptions$FlowStyle"|"DumperOptions$ScalarStyle"
         |"representer/Representer"|"representer/BaseRepresenter"|"representer/SafeRepresenter"
-        |"constructor/SafeConstructor"|"constructor/BaseConstructor"|"constructor/Constructor"
+        |"constructor/Construct"|"constructor/SafeConstructor"|"constructor/BaseConstructor"|"constructor/Constructor"
         |"inspector/TagInspector"|"resolver/Resolver"|"nodes/Tag"|"error/YAMLException"))
 }
 
@@ -51,6 +51,7 @@ impl Execution<'_>{
                 let data=self.encode_data(first()?)?;
                 let options=self.field(this,"DumperOptions");
                 let mut settings=serde_saphyr::SerializerOptions::default();
+                settings.prefer_block_scalars=false;
                 if let Value::Int(indent)=self.field(options,"Indent"){settings.indent_step=indent.clamp(1,10) as usize;}
                 let mut text=serde_saphyr::to_string_with_options(&data,settings).map_err(|e|error(e.to_string()))?;
                 if !text.ends_with('\n'){text.push('\n');}
@@ -88,6 +89,11 @@ impl Execution<'_>{
             return self.io(Member::new("java/io/Reader",m.name,m.descriptor),this,args);
         }
         let value=match m.name{
+            "<init>" if m.class.ends_with("/nodes/Tag")=>{
+                let tag=self.text(first()?)?.to_owned();
+                self.object_mut(this)?.data=crate::vm::Data::Text(tag);
+                Null
+            }
             "<init>"=>{
                 for &arg in args{
                     if let Ok(class)=self.vm.heap.class(arg)&&let Some(key)=class.strip_prefix(BASE){

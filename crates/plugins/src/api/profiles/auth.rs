@@ -4,7 +4,7 @@ use crate::ProfileProperty;
 
 pub(in crate::api) const GAME_PROFILE: &str = "com/mojang/authlib/GameProfile";
 pub(in crate::api) const PROPERTY_MAP: &str = "com/mojang/authlib/properties/PropertyMap";
-const PROPERTY: &str = "com/mojang/authlib/properties/Property";
+pub(in crate::api) const PROPERTY: &str = "com/mojang/authlib/properties/Property";
 
 pub(in crate::api) fn native(class:&str) -> bool {
     matches!(class, GAME_PROFILE | PROPERTY_MAP | PROPERTY)

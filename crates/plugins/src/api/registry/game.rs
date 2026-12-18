@@ -23,6 +23,9 @@ pub(in crate::api) const LOOKUP:&str="net/minecraft/core/HolderLookup$RegistryLo
 pub(in crate::api) const HOLDER_LOOKUP:&str="net/minecraft/core/HolderLookup";
 pub(in crate::api) const REGISTRIES:&str="net/minecraft/core/registries/Registries";
 pub(in crate::api) const RESOURCE_KEY:&str="net/minecraft/resources/ResourceKey";
+pub(in crate::api) const BIOME:&str="net/minecraft/world/level/biome/Biome";
+pub(in crate::api) const CLIMATE:&str="net/minecraft/world/level/biome/Biome$ClimateSettings";
+pub(in crate::api) const EFFECTS:&str="net/minecraft/world/level/biome/BiomeSpecialEffects";
 pub(in crate::api) const GAME_EVENT:&str="net/minecraft/world/level/gameevent/GameEvent";
 pub(in crate::api) const ATTRIBUTES:&str="net/minecraft/world/entity/ai/attributes/Attributes";
 pub(in crate::api) const ENTITY_TYPES:&str="net/minecraft/world/entity/EntityTypes";
@@ -38,6 +41,7 @@ pub(in crate::api) fn native(class:&str)->bool{
 fn entry_class(registry:&str)->Option<&'static str>{
     Some(match registry{
         "minecraft:item"=>ITEM,
+        "minecraft:worldgen/biome"=>BIOME,
         "minecraft:command_argument_type"=>crate::api::brigadier::registry::ARGUMENT,
         "minecraft:block"=>super::blocks::BLOCK,
         "minecraft:entity_type"=>ENTITY_TYPE,
@@ -67,7 +71,7 @@ impl Execution<'_>{
         self.enum_value(if bukkit { SPAWN_CATEGORY } else { MOB_CATEGORY }, &converted)
     }
 
-    fn resource_key(&mut self,registry:&str,id:&str)->Result<Value>{
+    pub(in crate::api) fn resource_key(&mut self,registry:&str,id:&str)->Result<Value>{
         let key=self.named(RESOURCE_KEY,&format!("ResourceKey[{registry} / {id}]"))?;
         if self.field(key,"id")==Value::Null{
             let id=self.named(IDENTIFIER,id)?;
@@ -114,7 +118,9 @@ impl Execution<'_>{
     }
 
     pub(in crate::api) fn built_in_registry(&mut self,field:Member<'_>)->Result<Value>{
-        let id=format!("minecraft:{}",field.name.to_ascii_lowercase());
+        let id=if field.class==REGISTRIES&&let Some((_,registry,_))=super::TYPES.iter().find(|(name,_,_)|*name==field.name){
+            (*registry).to_owned()
+        }else{format!("minecraft:{}",field.name.to_ascii_lowercase())};
         let class=reference_type(field.descriptor).unwrap_or(REGISTRY);
         if field.class==BUILTIN&&matches!(field.name,"REGISTRY"|"WRITABLE_REGISTRY"){return self.named(REGISTRY,"minecraft:root");}
         if field.class==GAME_EVENT&&matches!(class,HOLDER|REFERENCE)&&calcite_data::GameEvent::from_name(&id).is_some(){
@@ -168,6 +174,12 @@ impl Execution<'_>{
                 if m.name.ends_with("OrThrow")&&value==Value::Null{return Err(Fault::new("java/lang/IllegalStateException","Missing registry"));}
                 if matches!(m.name,"getOptional"|"get"){self.boxed("java/util/Optional",value)?}else{value}
             }
+            "holderByNameCodec" if entry_class(&registry).is_some()=>{
+                let codec=self.named(super::super::codecs::CODEC,&registry)?;
+                let class=self.string(entry_class(&registry).ok_or_else(||Fault::missing(&m))?)?;
+                self.put(codec,"holderClass",class)?;
+                codec
+            }
             "size"=>Value::Int(keys.len() as i32),
             "key"=>self.resource_key("minecraft:root",&registry)?,
             "listElementIds"|"registryKeySet"=>{
@@ -210,5 +222,28 @@ impl Execution<'_>{
             _=>return Ok(None),
         };
         Ok(Some(result))
+    }
+}
+
+impl Execution<'_>{
+    pub(in crate::api) fn biome_api(&mut self,m:Member<'_>,this:Value)->Result<Option<Value>>{
+        let key=self.text(this)?.to_owned();
+        let data=self.server()?.biome_properties(&key).ok_or_else(||Fault::new("java/lang/IllegalStateException","unregistered biome"))?;
+        Ok(Some(match (m.class,m.name){
+            (BIOME,"getBaseTemperature")|(CLIMATE,"temperature")=>Value::Float(data.temperature),
+            (CLIMATE,"downfall")=>Value::Float(data.downfall),
+            (BIOME,"getSpecialEffects")=>self.named(EFFECTS,&key)?,
+            (EFFECTS,"waterColor")=>Value::Int(data.water_color),
+            (EFFECTS,"grassColorOverride"|"foliageColorOverride"|"dryFoliageColorOverride")=>{
+                let color=match m.name{
+                    "grassColorOverride"=>data.grass_color,
+                    "foliageColorOverride"=>data.foliage_color,
+                    _=>data.dry_foliage_color,
+                };
+                let value=match color{Some(rgb)=>self.boxed("java/lang/Integer",Value::Int(rgb))?,None=>Value::Null};
+                self.boxed("java/util/Optional",value)?
+            }
+            _=>return Ok(None)
+        }))
     }
 }

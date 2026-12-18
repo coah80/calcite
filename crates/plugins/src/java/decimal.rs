@@ -86,6 +86,10 @@ fn number_text(n:&BigDecimal)->Result<String>{
     Ok(format!("{text}E{exponent:+}"))
 }
 
+pub(super) fn fixed_decimal(text:&str,precision:usize)->Result<String>{
+    Ok(rounded(parse(text)?,precision as i64,"HALF_UP")?.to_plain_string())
+}
+
 impl Execution<'_>{
     pub(super) fn decimal_field(&mut self,field:Member<'_>)->Result<Option<Value>>{
         let result=match (field.class,field.name){

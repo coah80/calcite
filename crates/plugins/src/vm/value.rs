@@ -268,7 +268,6 @@ pub(crate) enum Data {
     Paths(Vec<Vec<[f64;2]>>),
     Archive(Arc<calcite_archive::zip::ZipArchive>),
     File(Arc<std::fs::File>),
-    Socket(Arc<socket2::Socket>),
     Database(Arc<calcite_database::Connection>),
     Rows(Arc<calcite_database::ResultSet>),
     Values(Vec<Value>),

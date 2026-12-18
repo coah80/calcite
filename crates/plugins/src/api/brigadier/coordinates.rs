@@ -2,6 +2,7 @@ use super::{selectors::{FACTORY,RESOLVER},SYNTAX};
 use crate::{CoordinateKind,api::location::{VECTOR,LOCATION},java::arg,vm::{Data,Execution,Fault,Member,Result,Value}};
 
 pub(crate) const BLOCK_ARG:&str="net/minecraft/commands/arguments/coordinates/BlockPosArgument";
+const FLAT_ARG:&str="net/minecraft/commands/arguments/coordinates/Vec2Argument";
 pub(crate) const FINE_ARG:&str="net/minecraft/commands/arguments/coordinates/Vec3Argument";
 pub(crate) const UUID_ARG:&str="net/minecraft/commands/arguments/UuidArgument";
 const COORDS:&str="net/minecraft/commands/arguments/coordinates/Coordinates";
@@ -12,12 +13,12 @@ const BLOCK:&str="io/papermc/paper/math/BlockPosition";
 const FINE:&str="io/papermc/paper/math/FinePosition";
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,BLOCK_ARG|FINE_ARG|UUID_ARG|COORDS|BLOCK_RESOLVER|FINE_RESOLVER|POSITION|BLOCK|FINE)
+    matches!(class,BLOCK_ARG|FLAT_ARG|FINE_ARG|UUID_ARG|COORDS|BLOCK_RESOLVER|FINE_RESOLVER|POSITION|BLOCK|FINE)
 }
 
 pub(super) fn assignable(class:&str,target:&str)->bool{
     match target{
-        "com/mojang/brigadier/arguments/ArgumentType"=>matches!(class,BLOCK_ARG|FINE_ARG|UUID_ARG),
+        "com/mojang/brigadier/arguments/ArgumentType"=>matches!(class,BLOCK_ARG|FLAT_ARG|FINE_ARG|UUID_ARG),
         RESOLVER=>matches!(class,BLOCK_RESOLVER|FINE_RESOLVER),
         POSITION=>matches!(class,BLOCK|FINE|LOCATION|VECTOR),
         FINE=>matches!(class,LOCATION|VECTOR),
@@ -33,7 +34,8 @@ impl Execution<'_>{
     fn parse_coordinates(&mut self,parser:Value,reader:Value)->Result<Value>{
         let block=self.vm.heap.class(parser)?==BLOCK_ARG;
         let center=self.field(parser,"center").truth();
-        let result=self.server()?.coordinates(self.command_remaining(reader)?,kind(block,center),None)
+        let format=if self.vm.heap.class(parser)?==FLAT_ARG{CoordinateKind::Flat(center)}else{kind(block,center)};
+        let result=self.server()?.coordinates(self.command_remaining(reader)?,format,None)
             .map_err(|e|Fault::new(SYNTAX,e))?;
         let text=self.advance_command_reader(reader,result.consumed)?;
         let class=if self.field(parser,"resolver").truth(){if block{BLOCK_RESOLVER}else{FINE_RESOLVER}}else{COORDS};
@@ -89,20 +91,20 @@ impl Execution<'_>{
         let actual=self.vm.heap.class(this).unwrap_or(m.class);
         if matches!(actual,BLOCK|FINE|POSITION) || matches!(m.class,FINE|POSITION){return self.math_position(m,this,args);}
         let value=match (actual,m.name){
-            (BLOCK_ARG|FINE_ARG|UUID_ARG,"<init>")=>{
+            (BLOCK_ARG|FLAT_ARG|FINE_ARG|UUID_ARG,"<init>")=>{
                 self.put(this,"center",args.first().is_none_or(|v|v.truth()).into())?;
                 Value::Null
             }
             (UUID_ARG,"uuid")=>self.new_object(UUID_ARG)?,
-            (BLOCK_ARG|FINE_ARG|FACTORY,"blockPos"|"vec3"|"blockPosition"|"finePosition")=>{
+            (BLOCK_ARG|FLAT_ARG|FINE_ARG|FACTORY,"blockPos"|"vec2"|"vec3"|"blockPosition"|"finePosition")=>{
                 let resolver=actual==FACTORY;
-                let ty=if m.name.starts_with("block"){BLOCK_ARG}else{FINE_ARG};
+                let ty=if m.name.starts_with("block"){BLOCK_ARG}else if actual==FLAT_ARG{FLAT_ARG}else{FINE_ARG};
                 let parser=self.new_object(ty)?;
                 self.put(parser,"center",args.first().is_none_or(|v|v.truth()).into())?;
                 self.put(parser,"resolver",resolver.into())?;
                 parser
             }
-            (BLOCK_ARG|FINE_ARG,"parse")=>self.parse_coordinates(this,first()?)?,
+            (BLOCK_ARG|FLAT_ARG|FINE_ARG,"parse")=>self.parse_coordinates(this,first()?)?,
             (UUID_ARG,"parse")=>{
                 let input=self.command_remaining(first()?)?;
                 let len=input.bytes().take_while(|b|b.is_ascii_hexdigit()||*b==b'-').count();

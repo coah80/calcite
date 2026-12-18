@@ -106,7 +106,29 @@ impl Game {
                     return;
                 };
                 let level = player.level_index();
-                player.update_sign(pos, &texts, slot, now, &mut self.shared);
+                let uuid=player.uuid();
+                let slot=crate::world::block_entities::sign::TextSlot::from_id(slot);
+                let Some(mut edited)=player.sign_edit(pos,&texts,slot,now,&self.shared) else{return;};
+                let change=self.with_plugins(|plugins,game|{
+                    let lines=edited.messages.iter().map(super::plugins::message).collect();
+                    plugins.change_sign(game,uuid,level,pos,slot.id()==1,lines)
+                });
+                let world=&mut self.shared.world.levels[level];
+                let Some(sign)=world.sign_mut(pos)else{return;};
+                if sign.editor!=Some(uuid)||sign.waxed{return;}
+                sign.editor=None;
+                if !matches!(change,calcite_plugins::Change::Cancel){
+                    if let calcite_plugins::Change::Replace(lines)=change{
+                        for (i,line) in lines.into_iter().enumerate(){
+                            if let Some(component)=line.as_ref().and_then(super::plugins::rich){
+                                edited.messages[i]=component.clone();
+                                edited.filtered[i]=component;
+                            }
+                        }
+                    }
+                    world.update_sign_text(pos,slot,edited);
+                }
+                world.send_block_updated(pos);
                 self.send_level_events(level);
             }
             Awaited::Book { slot, titled } => {

@@ -28,6 +28,7 @@ const RANGE: &str = "com/mojang/brigadier/context/StringRange";
 const PARSED: &str = "com/mojang/brigadier/context/ParsedCommandNode";
 pub(super) const SYNTAX: &str = "com/mojang/brigadier/exceptions/CommandSyntaxException";
 pub(super) const EXCEPTIONS: &str = "com/mojang/brigadier/exceptions/BuiltInExceptionProvider";
+const DIMENSION:&str="net/minecraft/commands/arguments/DimensionArgument";
 const BLOCK_PREDICATE:&str="net/minecraft/commands/arguments/blocks/BlockPredicateArgument";
 const ITEM_PREDICATE:&str="net/minecraft/commands/arguments/item/ItemPredicateArgument";
 const SUGGESTION:&str="net/minecraft/commands/suggestions/ServerOnlyCustomSuggestion";
@@ -56,7 +57,7 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
         SOURCE=>name==NATIVE_SOURCE,
         COMMAND => matches!(name, LITERAL_NODE | ARGUMENT_NODE | dispatcher::ROOT_NODE),
         CUSTOM_ARGUMENT=>name==CONVERTED_ARGUMENT,
-        "com/mojang/brigadier/arguments/ArgumentType" =>matches!(name,CUSTOM_ARGUMENT|CONVERTED_ARGUMENT|ITEM_STACK|BLOCK_PREDICATE|ITEM_PREDICATE)||name.starts_with("com/mojang/brigadier/arguments/"),
+        "com/mojang/brigadier/arguments/ArgumentType" =>matches!(name,CUSTOM_ARGUMENT|CONVERTED_ARGUMENT|ITEM_STACK|DIMENSION|BLOCK_PREDICATE|ITEM_PREDICATE)||name.starts_with("com/mojang/brigadier/arguments/"),
         _ => false,
     }
 }
@@ -212,6 +213,26 @@ impl Execution<'_> {
             (class,_) if exceptions::native(class)||matches!(class,SYNTAX|SIMPLE_EXCEPTION)=>return self.brigadier_exception(m,this,args),
             ("net/minecraft/commands/arguments/SerializableArgument","toBrigadier") if self.is_instance(this,"com/mojang/brigadier/arguments/ArgumentType")?=>this,
             (selectors::FACTORY,"itemStack")=>self.new_object(ITEM_STACK)?,
+            (DIMENSION,"dimension")=>self.new_object(DIMENSION)?,
+            (_,"parse") if self.vm.heap.class(this).ok()==Some(DIMENSION)=>{
+                let reader=first()?;
+                let input=self.command_remaining(reader)?;
+                let end=input.bytes().take_while(|c|c.is_ascii_lowercase()||c.is_ascii_digit()||b".-_/:".contains(c)).count();
+                let token=&input[..end];
+                if token.is_empty()||token.matches(':').count()>1||token.ends_with(':'){
+                    return Err(Fault::new(SYNTAX,"invalid dimension identifier"));
+                }
+                let name=if token.contains(':'){token.to_owned()}else{format!("minecraft:{token}")};
+                self.advance_command_reader(reader,end)?;
+                self.named("net/minecraft/resources/Identifier",&name)?
+            }
+            (DIMENSION,"getDimension")=>{
+                let name=self.text(arg(args,1)?)?;
+                let id=self.field(first()?,&format!("arg.{name}"));
+                let world=self.find_world(id)?;
+                if world==Null{return Err(Fault::new(SYNTAX,"unknown dimension"));}
+                self.native_level(self.level_index(world)?)?
+            }
             (BLOCK_PREDICATE,"blockPredicate")|(ITEM_PREDICATE,"itemPredicate")=>self.new_object(m.class)?,
             (_,"parse") if matches!(self.vm.heap.class(this).ok(),Some(BLOCK_PREDICATE|ITEM_PREDICATE))=>{
                 let reader=first()?;

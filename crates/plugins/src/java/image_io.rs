@@ -5,6 +5,7 @@ use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 
 pub(super) const IO:&str="javax/imageio/ImageIO";
 pub(super) const IMAGE:&str="java/awt/image/BufferedImage";
+pub(super) const MODEL:&str="java/awt/image/ColorModel";
 const MAX_PIXELS:usize=4_194_304;
 
 fn bounds()->Fault{
@@ -58,7 +59,14 @@ impl Execution<'_>{
     fn set_image_size(&mut self,image:Value,width:u32,height:u32,kind:i32)->Result<()>{
         self.put(image,"width",Value::Int(width as i32))?;
         self.put(image,"height",Value::Int(height as i32))?;
+        let model=self.named(MODEL,&kind.to_string())?;
+        self.put(model,"imageType",Value::Int(kind))?;
+        self.put(image,"colorModel",model)?;
         self.put(image,"imageType",Value::Int(kind))
+    }
+
+    fn opaque_image(&self,image:Value)->bool{
+        matches!(self.field(image,"imageType"),Value::Int(1|4|5|8|9|10|11|12|13))
     }
 
     fn pixel(&mut self,image:Value,x:i32,y:i32,replace:Option<i32>)->Result<i32>{
@@ -66,7 +74,7 @@ impl Execution<'_>{
         let h=self.field(image,"height").int()?;
         if !(0..w).contains(&x)||!(0..h).contains(&y){return Err(bounds());}
         let offset=(y as usize*w as usize+x as usize)*4;
-        let no_alpha=matches!(self.field(image,"imageType"),Value::Int(1|4|5|8|9|10|11|12|13));
+        let no_alpha=self.opaque_image(image);
         let Data::Bytes(bytes)=&mut self.object_mut(image)?.data else{return Err(bounds())};
         let pixel=bytes.get_mut(offset..offset+4).ok_or_else(bounds)?;
         if let Some(value)=replace{
@@ -140,6 +148,10 @@ impl Execution<'_>{
             }
             (_,"getWidth")=>self.field(this,"width"),
             (_,"getHeight")=>self.field(this,"height"),
+            (IMAGE,"getColorModel")=>self.field(this,"colorModel"),
+            (MODEL,"hasAlpha")=>(!self.opaque_image(this)).into(),
+            (MODEL|IMAGE,"isAlphaPremultiplied")=>matches!(self.field(this,"imageType"),Int(3|7)).into(),
+            (IMAGE|MODEL,"getTransparency")=>Int(if self.opaque_image(this){1}else{3}),
             (IMAGE,"getType")=>self.field(this,"imageType"),
             (IMAGE,"getRGB"|"setRGB") if args.len()==7=>{
                 let (x,y,w,h)=(int(0)?,int(1)?,int(2)?,int(3)?);

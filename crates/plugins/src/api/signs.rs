@@ -2,6 +2,7 @@ use super::{color::DYE, location::illegal};
 use crate::{Message,Sender,TileFormat,java::arg,message::message_tag,vm::{Execution,Fault,Member,Result,Value}};
 use calcite_nbt::{Compound,Tag};
 
+pub(super) const CHANGE:&str="org/bukkit/event/block/SignChangeEvent";
 const SIGN:&str="org/bukkit/block/Sign";
 const HANGING_SIGN:&str="org/bukkit/block/HangingSign";
 const SIDE:&str="org/bukkit/block/sign/Side";
@@ -27,6 +28,28 @@ fn flag(data:&Compound,key:&str)->bool{matches!(data.get(key),Some(Tag::Byte(n))
 
 fn line_key(index:i32)->Result<&'static str>{
     LINES.get(index as usize).copied().ok_or_else(||Fault::new("java/lang/IndexOutOfBoundsException",index.to_string()))
+}
+
+impl crate::Plugins{
+    pub fn change_sign(&mut self,server:&mut dyn crate::Server,id:u128,level:usize,pos:[i32;3],front:bool,lines:Vec<Message>)->super::Change<Vec<Option<Message>>>{
+        if !self.listens(CHANGE){return super::Change::Keep;}
+        self.event(server,CHANGE,|exec,event|{
+            exec.set_block_event(event,id,level,pos)?;
+            let side=exec.enum_value(SIDE,if front{"FRONT"}else{"BACK"})?;
+            exec.put(event,"side",side)?;
+            for (key,line) in LINES.into_iter().zip(lines){
+                let value=exec.component(line)?;
+                exec.put(event,key,value)?;
+            }
+            if !exec.fire_checked(event)?||exec.cancelled(event){return Ok(None);}
+            let changed=exec.field(event,"edited").int().unwrap_or_default();
+            let mut result=Vec::new();
+            for (i,key) in LINES.iter().enumerate(){
+                result.push(if changed&(1<<i)==0{None}else{Some(exec.message(exec.field(event,key))?)});
+            }
+            Ok(Some(result))
+        }).map_or(super::Change::Cancel,super::Change::Replace)
+    }
 }
 
 impl Execution<'_>{
@@ -107,7 +130,7 @@ impl Execution<'_>{
     pub(super) fn sign_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::Null;
         let first=||arg(args,0);
-        let side=if self.vm.heap.class(this)?==SIGN_SIDE{this}else{self.field(this,FRONT)};
+        let side=if matches!(self.vm.heap.class(this)?,SIGN_SIDE|CHANGE){this}else{self.field(this,FRONT)};
         let result=match m.name{
             "isWaxed"=>self.field(this,"is_waxed"),
             "isEditable"=>(!self.field(this,"is_waxed").truth()).into(),

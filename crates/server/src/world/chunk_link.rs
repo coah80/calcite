@@ -109,6 +109,23 @@ impl Level {
         }
     }
 
+    pub(crate) fn poll_chunk(&mut self, pos: ChunkPos, generate: bool) -> Option<bool> {
+        if self.loaded_chunk(pos.0, pos.1).is_some() { return Some(true); }
+        if self.link.is_none() { return Some(false); }
+        let generate = generate && self.chunk_map.can_generate();
+        if !generate && self.chunk_map.is_read(pos) {
+            return Some(false);
+        }
+        let status = if generate { ChunkStatus::Full } else { ChunkStatus::Empty };
+        self.chunk_map.add_ticket(pos, KINDS.unknown, RULES.level_of(status));
+        if generate {
+            self.chunk_map.request_status(pos, status);
+        } else {
+            self.chunk_map.read_stored(pos);
+        }
+        None
+    }
+
     pub fn load_now(&mut self, pos: ChunkPos, status: ChunkStatus) -> bool {
         if self.link.is_none() || !self.chunk_map.can_generate() {
             return false;

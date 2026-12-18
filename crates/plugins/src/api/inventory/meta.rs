@@ -13,6 +13,8 @@ const BANNER_META:&str="org/bukkit/inventory/meta/BannerMeta";
 const BLOCK_META:&str="org/bukkit/inventory/meta/BlockStateMeta";
 const BOOK_META:&str="org/bukkit/inventory/meta/BookMeta";
 const SKULL_META:&str="org/bukkit/inventory/meta/SkullMeta";
+const INSTRUMENT_META:&str="org/bukkit/inventory/meta/MusicInstrumentMeta";
+const INSTRUMENT:&str="minecraft:instrument";
 const POTION_META:&str="org/bukkit/inventory/meta/PotionMeta";
 const LEATHER_META:&str="org/bukkit/inventory/meta/LeatherArmorMeta";
 const STORAGE_META:&str="org/bukkit/inventory/meta/EnchantmentStorageMeta";
@@ -25,7 +27,7 @@ const UNBREAKABLE:&str="minecraft:unbreakable";
 const GLINT:&str="minecraft:enchantment_glint_override";
 
 pub(super) fn is_meta(class:&str)->bool{
-    matches!(class,super::CRAFT_META|firework::ROCKET|firework::STAR|META|DAMAGEABLE|REPAIR|BLOCK_META|BANNER_META|BOOK_META|SKULL_META|POTION_META|LEATHER_META|STORAGE_META)
+    matches!(class,super::CRAFT_META|firework::ROCKET|firework::STAR|META|DAMAGEABLE|REPAIR|BLOCK_META|BANNER_META|BOOK_META|SKULL_META|POTION_META|INSTRUMENT_META|LEATHER_META|STORAGE_META)
 }
 
 fn meta_class(item:&Item)->&'static str{
@@ -38,6 +40,7 @@ fn meta_class(item:&Item)->&'static str{
         "written_book"|"writable_book"=>BOOK_META,
         "enchanted_book"=>STORAGE_META,
         "player_head"=>SKULL_META,
+        "goat_horn"=>INSTRUMENT_META,
         "potion"|"splash_potion"|"lingering_potion"|"tipped_arrow"=>POTION_META,
         name if name.starts_with("leather_")=>LEATHER_META,
         _=>META,
@@ -168,6 +171,18 @@ impl Execution<'_>{
         let mut save=false;
         let value=match m.name{
             "clone"=>self.meta_value(self.item_data(this)?.clone())?,
+            "setInstrument"=>{
+                let instrument=first()?;
+                let tag=if instrument==Null{None}else{Some(Tag::String(self.text(self.field(instrument,"registryKey"))?.to_owned()))};
+                set_tag(&mut data,INSTRUMENT,tag);
+                save=true;
+                Null
+            }
+            "getInstrument"=>match data.string(INSTRUMENT){
+                Some(key)=>self.registry_entry("org/bukkit/MusicInstrument",key)?,
+                None=>Null,
+            },
+            "hasInstrument"=>data.contains_key(INSTRUMENT).into(),
             "hasDisplayName"|"hasCustomName"=>data.contains_key(CUSTOM_NAME).into(),
             "hasItemName"=>data.contains_key(ITEM_NAME).into(),
             "hasLore"=>data.list(LORE).is_some_and(|list|!list.is_empty()).into(),
@@ -191,13 +206,7 @@ impl Execution<'_>{
                         self.list(values)?
                     }else{Null}
                 }else{
-                    let mut tags=Vec::new();
-                    if first()?!=Null{
-                        for item in self.iterable_items(first()?)?{
-                            let message=if item==Null{Message::default()}else{self.message(item)?};
-                            tags.push(message_tag(&message));
-                        }
-                    }
+                    let tags=self.lore_tags(first()?)?;
                     set_tag(&mut data,LORE,(!tags.is_empty()).then_some(Tag::List(tags)));
                     save=true;
                     Null

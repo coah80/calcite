@@ -338,6 +338,7 @@ impl Server for Game {
             CoordinateKind::Block=>CoordinateType::BlockPos,
             CoordinateKind::Fine=>CoordinateType::Vec3,
             CoordinateKind::Offset=>CoordinateType::Offset,
+            CoordinateKind::Flat(center)=>CoordinateType::Vec2(center),
         };
         let coordinates=parse(&mut reader,format).map_err(|e|e.message.translation_key().unwrap_or("argument.pos.invalid").to_owned())?;
         let position=if let Some(sender)=from{

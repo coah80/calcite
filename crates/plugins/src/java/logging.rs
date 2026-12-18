@@ -21,8 +21,12 @@ fn severity(name:&str)->i32{
 }
 
 impl Execution<'_>{
+    fn log_severity(&self,level:Value,default:&str)->i32{
+        self.field(level,"severity").int().unwrap_or_else(|_|severity(self.text(level).unwrap_or(default)))
+    }
+
     fn record_level(&self,record:Value)->Log{
-        match severity(self.text(self.field(record,"Level")).unwrap_or("INFO")){
+        match self.log_severity(self.field(record,"Level"),"INFO"){
             1000.. =>Log::Error,
             900.. =>Log::Warn,
             _=>Log::Info,
@@ -44,7 +48,7 @@ impl Execution<'_>{
         for _ in 0..32{
             let threshold=self.field(logger,"Level");
             if threshold!=Value::Null{
-                let limit=severity(self.text(threshold)?);
+                let limit=self.log_severity(threshold,"ALL");
                 return Ok(limit!=i32::MAX&&level>=limit);
             }
             logger=self.logger_parent(logger)?;
@@ -82,9 +86,21 @@ impl Execution<'_>{
         let first=||arg(args,0);
         let value=match (m.class,m.name){
             (LEVEL,"getName"|"getLocalizedName"|"toString")=>self.string(self.text(this)?.to_owned())?,
-            (LEVEL,"intValue")=>Value::Int(severity(self.text(this)?)),
+            (LEVEL,"<init>")=>{
+                self.object_mut(this)?.data=Data::Text(self.text(first()?)?.to_owned());
+                self.put(this,"severity",arg(args,1)?)?;
+                if let Some(&bundle)=args.get(2){self.put(this,"ResourceBundleName",bundle)?;}
+                Null
+            }
+            (LEVEL,"intValue")=>Value::Int(self.log_severity(this,"ALL")),
             (LEVEL,"parse")=>self.named(LEVEL,&self.text(first()?)?.to_owned())?,
+            (RECORD,"getInstant")=>self.date_value("java/time/Instant",self.field(this,"Millis").long()?)?,
+            (RECORD,"setInstant")=>{
+                self.put(this,"Millis",self.field(first()?,"millis"))?;
+                Null
+            }
             (RECORD,"<init>")=>{
+                self.put(this,"Millis",Value::Long(jiff::Timestamp::now().as_millisecond()))?;
                 self.put(this,"Level",first()?)?;
                 self.put(this,"Message",arg(args,1)?)?;
                 Null
@@ -121,8 +137,8 @@ impl Execution<'_>{
             }
             (_,"isLoggable"|"publish")=>{
                 let record=first()?;
-                let allowed=severity(self.text(self.field(record,"Level")).unwrap_or("INFO"))
-                    >=severity(self.text(self.field(this,"Level")).unwrap_or("ALL"))
+                let allowed=self.log_severity(self.field(record,"Level"),"INFO")
+                    >=self.log_severity(self.field(this,"Level"),"ALL")
                     &&self.log_filter(this,record)?;
                 if m.name=="isLoggable"{allowed.into()}
                 else{
@@ -164,7 +180,7 @@ impl Execution<'_>{
             let severity=match m.name{
                 "throwing"|"entering"|"exiting"=>Some(severity("FINER")),
                 "severe"|"warning"|"info"|"config"|"fine"|"finer"|"finest"=>Some(severity(&m.name.to_ascii_uppercase())),
-                _=>requested.map(|level|self.text(level).map(severity)).transpose()?,
+                _=>requested.map(|level|self.log_severity(level,"ALL")),
             };
             if let Some(level)=severity{
                 let enabled=self.loggable(this,level)?;
@@ -266,8 +282,12 @@ impl Execution<'_>{
                 else{text=text.replacen("{}",&value,1);}
             }
         }
+        if matches!(m.class,"org/apache/logging/log4j/Logger"|"org/slf4j/Logger")&&!self.permits_log4j(this,level,&text)?{
+            return Ok(Some(Null));
+        }
         if self.field(this,"handlers")!=Null||self.field(this,"Parent")!=Null||self.field(this,"Filter")!=Null {
             let record=self.new_object(RECORD)?;
+            self.put(record,"Millis",Value::Long(jiff::Timestamp::now().as_millisecond()))?;
             let severity=self.named(LEVEL,match level{Log::Error=>"SEVERE",Log::Warn=>"WARNING",Log::Info=>"INFO"})?;
             self.put(record,"Level",severity)?;
             let message=self.string(text.clone())?;
@@ -278,5 +298,73 @@ impl Execution<'_>{
             self.publish_record(this,record,level,&text)?;
         }else if self.field(this,"UseParentHandlers")!=Value::Int(0){self.log(level,&text);}
         Ok(Some(Value::Null))
+    }
+}
+
+const LOG_CONTEXT:&str="org/apache/logging/log4j/core/LoggerContext";
+const CONFIGURATION:&str="org/apache/logging/log4j/core/config/Configuration";
+const LOGGER_CONFIG:&str="org/apache/logging/log4j/core/config/LoggerConfig";
+const LOG_EVENT:&str="org/apache/logging/log4j/core/LogEvent";
+const LOG_LEVEL:&str="org/apache/logging/log4j/Level";
+const FILTER_RESULT:&str="org/apache/logging/log4j/core/Filter$Result";
+const ABSTRACT_FILTER:&str="org/apache/logging/log4j/core/filter/AbstractFilter";
+
+impl Execution<'_>{
+    pub(super) fn log4j(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        use Value::Null;
+        let first=||arg(args,0);
+        let value=match (m.class,m.name) {
+            ("org/apache/logging/log4j/LogManager","getContext")=>self.named(LOG_CONTEXT,&self.principal.to_string())?,
+            (LOG_CONTEXT,"getConfiguration")=>self.named(CONFIGURATION,&self.principal.to_string())?,
+            (CONFIGURATION,"getLoggerConfig"|"getRootLogger")=>self.named(LOGGER_CONFIG,&self.principal.to_string())?,
+            (LOGGER_CONFIG,"addFilter"|"removeFilter")=>{
+                let filter=first()?;
+                let mut filters=self.field(this,"filters");
+                if filters==Null{
+                    filters=self.list(Vec::new())?;
+                    self.put(this,"filters",filters)?;
+                }
+                if m.name=="addFilter"{self.add_element(filters,filter,false)?;}
+                else {self.vm.heap.values_mut(filters)?.retain(|&v|v!=filter);}
+                Null
+            }
+            (ABSTRACT_FILTER,"<init>")=>{
+                for (index,(name,default)) in [("onMatch","NEUTRAL"),("onMismatch","DENY")].into_iter().enumerate(){
+                    let value=match args.get(index){Some(&v) if v!=Null=>v,_=>self.named(FILTER_RESULT,default)?};
+                    self.put(this,name,value)?;
+                }
+                Null
+            }
+            (ABSTRACT_FILTER,"getOnMatch")=>self.field(this,"onMatch"),
+            (ABSTRACT_FILTER,"getOnMismatch")=>self.field(this,"onMismatch"),
+            (LOG_EVENT,"getLevel")=>self.field(this,"level"),
+            (LOG_EVENT,"getLoggerName")=>self.field(this,"logger"),
+            (LOG_EVENT,"getMessage")=>self.field(this,"message"),
+            ("org/apache/logging/log4j/message/Message","getFormattedMessage")=>self.string(self.text(this)?.to_owned())?,
+            (LOG_LEVEL,"intLevel")=>Value::Int(match self.text(this)?{
+                "OFF"=>0,"FATAL"=>100,"ERROR"=>200,"WARN"=>300,"INFO"=>400,"DEBUG"=>500,"TRACE"=>600,_=>i32::MAX,
+            }),
+            _=>return Ok(None)
+        };
+        Ok(Some(value))
+    }
+
+    fn permits_log4j(&mut self,logger:Value,level:Log,text:&str)->Result<bool>{
+        let key=(LOGGER_CONFIG.to_owned(),self.principal.to_string());
+        let Some(&root)=self.vm.heap.constants.get(&key) else{return Ok(true)};
+        let filters=self.field(root,"filters");
+        if filters==Value::Null{return Ok(true);}
+        let event=self.allocate(LOG_EVENT,Data::Empty)?;
+        let name=self.string(self.text(logger).unwrap_or_default().to_owned())?;
+        let level=self.named(LOG_LEVEL,match level{Log::Error=>"ERROR",Log::Warn=>"WARN",Log::Info=>"INFO"})?;
+        let message=self.allocate("org/apache/logging/log4j/message/Message",Data::Text(text.into()))?;
+        self.put(event,"level",level)?;
+        self.put(event,"logger",name)?;
+        self.put(event,"message",message)?;
+        for filter in self.vm.heap.values(filters)?.to_vec(){
+            let result=self.virtual_call(filter,"filter","(Lorg/apache/logging/log4j/core/LogEvent;)Lorg/apache/logging/log4j/core/Filter$Result;",&[event])?;
+            match self.text(result)?{"DENY"=>return Ok(false),"ACCEPT"=>break,_=>{}}
+        }
+        Ok(true)
     }
 }

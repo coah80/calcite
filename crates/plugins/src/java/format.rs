@@ -158,9 +158,28 @@ impl Execution<'_> {
             previous = i;
             let input = arg(values,i)?;
             let inner = if matches!(input,Value::Ref(_)) { self.field(input,"value") } else { input };
+            let date_spec = if matches!(spec,'t'|'T') {
+                let suffix=format.chars().next().ok_or_else(invalid)?;
+                format=&format[suffix.len_utf8()..];
+                Some(suffix)
+            }else{None};
             let mut text = match spec.to_ascii_lowercase() {
                 'b' => (input != Value::Null && (self.vm.heap.class(input).ok() != Some("java/lang/Boolean") || inner.truth())).to_string(),
                 _ if input == Value::Null => "null".into(),
+                't' => {
+                    let date=if let Value::Long(ms)=inner{self.date_value("java/util/Date",ms)?}else{input};
+                    let time=self.zoned(date,Value::Null)?;
+                    let pattern=match date_spec.ok_or_else(invalid)? {
+                        'H'=>"%H",'I'=>"%I",'k'=>"%-H",'l'=>"%-I",'M'=>"%M",'S'=>"%S",
+                        'L'=>"%3f",'N'=>"%9f",'p'=>"%P",'z'=>"%z",'Z'=>"%Z",
+                        's'=>"%s",'Q'=>"",
+                        'B'=>"%B",'b'|'h'=>"%b",'A'=>"%A",'a'=>"%a",'C'=>"%C",'Y'=>"%Y",
+                        'y'=>"%y",'j'=>"%j",'m'=>"%m",'d'=>"%d",'e'=>"%-d",
+                        'R'=>"%H:%M",'T'=>"%T",'r'=>"%I:%M:%S %p",'D'=>"%D",'F'=>"%F",
+                        'c'=>"%a %b %d %T %Z %Y",_=>return Err(invalid())
+                    };
+                    if pattern.is_empty(){time.timestamp().as_millisecond().to_string()}else{jiff::fmt::strtime::format(pattern,&time).map_err(|_|invalid())?}
+                }
                 's' => {
                     let text = self.describe(input,"")?;
                     if let Some(n) = precision { text.chars().take(n).collect() } else { text }
@@ -176,6 +195,7 @@ impl Execution<'_> {
                 'x' => match inner { Value::Long(v) => format!("{v:x}"), _ => format!("{:x}",inner.int()?) },
                 'h' => format!("{:x}", self.virtual_call(input, "hashCode", "()I", &[])?.int()?),
                 'e' => format!("{:.*e}", precision.unwrap_or(6), inner.number()?),
+                'f' if self.vm.heap.class(input).ok()==Some(super::decimal::DECIMAL)=>super::decimal::fixed_decimal(self.text(input)?,precision.unwrap_or(6))?,
                 'f' => calcite_java_core::number::format_fixed(inner.number()?, precision.unwrap_or(6)),
                 _ => return Err(invalid()),
             };

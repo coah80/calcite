@@ -29,13 +29,17 @@ fn resolve(policy: &Policy, plugin: &str, name: &str) -> Result<Vec<IpAddr>> {
 }
 
 impl Execution<'_>{
-    fn lookup_addresses(&mut self, host: Value, all: bool) -> Result<Vec<Value>> {
+    pub(super) fn lookup_addresses(&mut self, host: Value, all: bool) -> Result<Vec<Value>> {
         let name = if host == Value::Null { "" } else { self.text(host)? };
         let plugin = self.vm.plugins.get(self.principal).map_or("", |plugin| plugin.policy_name.as_str());
         let mut ips = resolve(&self.vm.network.policy, plugin, name)?;
         if !all { ips.truncate(1); }
         let hostname = if name.is_empty() || name.trim_matches(['[', ']']).parse::<IpAddr>().is_ok() { Value::Null } else { host };
-        ips.into_iter().map(|ip| self.ip_address(ip, hostname)).collect()
+        ips.into_iter().map(|ip| {
+            let address = self.ip_address(ip, hostname)?;
+            self.put(address, "resolved", true.into())?;
+            Ok(address)
+        }).collect()
     }
 
     pub(crate) fn socket_address(&mut self,addr:SocketAddr)->Result<Value>{
@@ -49,7 +53,7 @@ impl Execution<'_>{
         self.resolved_socket(object,address,addr.port())
     }
 
-    fn resolved_socket(&mut self, object: Value, address: Value, port: u16) -> Result<()> {
+    pub(super) fn resolved_socket(&mut self, object: Value, address: Value, port: u16) -> Result<()> {
         let ip: IpAddr = self.text(self.field(address, "ip"))?.parse()
             .map_err(|_| Fault::new("java/net/UnknownHostException", "invalid address"))?;
         let hostname = self.field(address, "hostname");

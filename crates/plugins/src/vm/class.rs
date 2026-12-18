@@ -233,7 +233,7 @@ impl Classes {
     }
 
     pub(crate) fn platform(name:&str)->bool{
-        if crate::java::sql::native(name) { return true; }
+        if crate::java::sql::native(name) || name.starts_with("javax/net/") || name.starts_with("com/sun/net/httpserver/") { return true; }
         matches!(name,"org/slf4j/LoggerFactory"|"org/slf4j/Logger"|"org/slf4j/ILoggerFactory")||name.starts_with('[') || name.starts_with("java/") || name.starts_with("net/minecraft/")&&calcite_data::vanilla_class(name).is_some() || name.starts_with("org/bukkit/")
             || name.starts_with("io/papermc/paper/") || name.starts_with("com/mojang/brigadier/")
             || name.starts_with("net/kyori/adventure/")&&!name.starts_with("net/kyori/adventure/nbt/") || name.starts_with("com/google/gson/") || crate::java::guava_class(name)

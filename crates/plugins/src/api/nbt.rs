@@ -248,6 +248,7 @@ impl Execution<'_>{
         use Value::{Null,Int,Long};
         let first=||arg(args,0);
         let class=self.vm.heap.class(this).unwrap_or(m.class);
+        let mutates=class==COMPOUND&&(m.name.starts_with("put")||matches!(m.name,"remove"|"clear"|"merge"));
         let result=match (class,m.name){
             (TAG_TYPE,"getName")=>self.string(self.text(this)?.to_owned())?,
             (TAG_TYPE,"getPrettyName")=>self.string(format!("TAG_{}",self.text(this)?.replace("[]","_ARRAY")))?,
@@ -377,6 +378,7 @@ impl Execution<'_>{
             (_,name) if name.starts_with("as")=>return self.native_field(this,&name[2..],m,args.first().copied().unwrap_or_default()),
             _=>return Ok(None),
         };
+        if mutates{self.update_custom_tag(this)?;}
         Ok(Some(result))
     }
 }
