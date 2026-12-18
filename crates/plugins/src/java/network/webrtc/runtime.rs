@@ -196,6 +196,9 @@ impl Plugins {
         }
         for (id, owner) in ready {
             for _ in 0..512 {
+                if self.tick_budget_exhausted() {
+                    break;
+                }
                 let Some(notice) = self
                     .network
                     .rtc

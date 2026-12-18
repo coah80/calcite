@@ -48,6 +48,9 @@ impl Plugins{
         let mut bytes=vec![0;65535];
         for (id,owner) in ids{
             for _ in 0..64{
+                if self.tick_budget_exhausted() {
+                    break;
+                }
                 let Some(channel)=self.bindings.channels.active.get(&id)else{break};
                 let Some(udp)=channel.transport.as_ref().and_then(|t|t.bound.as_ref())else{break};
                 let (len,remote)=match udp.recv_from(&mut bytes){

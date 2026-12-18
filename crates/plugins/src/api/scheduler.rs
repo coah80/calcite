@@ -80,23 +80,21 @@ impl Plugins {
     }
 
     pub(crate) fn tick_budget_exhausted(&self) -> bool {
-        self.bindings
-            .scheduler
-            .tick_deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
+        !self.stopping
+            && self
+                .bindings
+                .scheduler
+                .tick_deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
     }
 
     pub(crate) fn run_immediate(&mut self, server: &mut dyn Server) {
-        let clear_deadline = self.bindings.scheduler.tick_deadline.is_none();
-        if clear_deadline {
-            self.bindings.scheduler.tick_deadline = Some(Instant::now() + TICK_BUDGET);
+        if self.tick_budget_exhausted() {
+            return;
         }
         self.clean_references(server);
         self.poll_datagrams(server);
         self.run_ready_tasks(server);
-        if clear_deadline {
-            self.bindings.scheduler.tick_deadline = None;
-        }
     }
 
     pub(crate) fn run_ready_tasks(&mut self,server:&mut dyn Server){
@@ -126,11 +124,11 @@ impl Plugins {
         if !self.bindings.scheduler.immediate.is_empty() {
             self.run_ready_tasks(server);
         }
+        self.finish_requests(server);
         self.poll_datagrams(server);
         if !self.bindings.scheduler.immediate.is_empty() && !self.tick_budget_exhausted() {
             self.run_ready_tasks(server);
         }
-        self.finish_requests(server);
         self.finish_chunks(server);
         let scheduler = &mut self.bindings.scheduler;
         scheduler.tick = scheduler.tick.saturating_add(1);
@@ -152,7 +150,6 @@ impl Plugins {
             ran += 1;
         }
         self.poll_webrtc(server);
-        self.bindings.scheduler.tick_deadline = None;
         self.refresh_inventories(server);
         if self.heap.needs_gc() { self.collect(); }
     }

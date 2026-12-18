@@ -75,7 +75,7 @@ impl Plugins{
         let mut output=Vec::with_capacity(packets.len());
         let mut remaining=packets.iter().map(Vec::len).sum::<usize>().saturating_add(8<<20);
         for packet in packets{
-            let status=self.attempt(Some(server),owner,if inbound{"packet decode"}else{"packet encode"},|exec|{
+            let status=self.attempt_once(Some(server),owner,if inbound{"packet decode"}else{"packet encode"},|exec|{
                 exec.allow_packet_work(packet.len());
                 let buf=exec.byte_buf(packet)?;
                 let frames=exec.route_bytes(&handlers,inbound,buf)?;
