@@ -585,7 +585,7 @@ impl PlayListener {
                 followups.push(Followup::PickEntity { id, include_data });
                 Ok(Moved::Stayed)
             }
-            Serverbound::SetGameRule(entries) => {
+            Serverbound::SetGameRules(entries) => {
                 followups.push(Followup::SetGameRules(entries));
                 Ok(Moved::Stayed)
             }

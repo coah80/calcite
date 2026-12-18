@@ -64,7 +64,7 @@ impl StatCounter {
     }
 
     pub fn entries(&self) -> Vec<(StatKey, i32)> {
-        let all: Vec<(StatId, i32)> = self.values.iter().map(|(id, count)| (*id, *count)).collect();
+        let all: Vec<(StatId, i32)> = self.values.stream().map(|(id, count)| (*id, *count)).collect();
         let mut kinds: Vec<usize> = Vec::new();
         for (id, _) in &all {
             if !kinds.contains(&id.key.kind) {

@@ -80,6 +80,7 @@ pub struct NetworkState {
     pub log_ips: bool,
     pub read_timeout: Duration,
     pub rate_limit: i32,
+    pub compression_threshold: Option<usize>,
     pub sync: Arc<RegistrySync>,
     pub events: EventSender,
     pub open: Arc<AtomicUsize>,

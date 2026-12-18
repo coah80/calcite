@@ -417,7 +417,7 @@ expect Sam yes
 Sam /papi parse me damage=%statistic_damage_taken%
 expect Sam damage=30
 Sam /papi parse me version=%server_version%
-expect Sam version=26.4
+expect Sam version=26.4.1
 Sam /papi ecloud info Player
 expect Sam HelpChat
 Sam /papi reload
@@ -1682,7 +1682,7 @@ expect console Success! This version of NBT-API is compatible with your server.
 configure ViaVersion check-for-updates: false
 await console Finished mapping loading
 status
-expect status 26.4
+expect status 26.4.1
 join Sam
 console op Sam
 Sam /viaversion list
@@ -1713,7 +1713,7 @@ quit Sam
 
 [packets packetevents]
 status
-expect status 26.4
+expect status 26.4.1
 join Sam
 console op Sam
 Sam /plugins
@@ -1806,7 +1806,7 @@ quit Sam
 [grim grimac]
 configure GrimAC check-for-updates: false
 status
-expect status 26.4
+expect status 26.4.1
 join Sam
 console op Sam
 Sam /grim help

@@ -109,7 +109,7 @@ pub async fn run<S: AsyncRead + AsyncWrite + Unpin>(
         scratch: Vec::new(),
         pending_packets: Vec::new(),
         compression: None,
-        compression_threshold: None,
+        compression_threshold: state.compression_threshold,
         commands: Some(outbox.clone()),
         joined: false,
         link,

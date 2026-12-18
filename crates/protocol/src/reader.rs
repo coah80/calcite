@@ -90,7 +90,11 @@ impl<'a> Reader<'a> {
     }
 
     pub fn identifier(&mut self) -> Result<String, DecodeError> {
-        calcite_data::identifier::parse(&self.utf(MAX_STRING)?).ok_or(DecodeError::BadIdentifier)
+        self.identifier_with_limit(MAX_STRING)
+    }
+
+    pub(crate) fn identifier_with_limit(&mut self, max_chars: usize) -> Result<String, DecodeError> {
+        calcite_data::identifier::parse(&self.utf(max_chars)?).ok_or(DecodeError::BadIdentifier)
     }
 
     pub fn u16(&mut self) -> Result<u16, DecodeError> {

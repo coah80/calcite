@@ -15,6 +15,8 @@ use calcite_protocol::{Reader, login};
 
 use crate::{Client, Event};
 
+const PROTOCOL_26_4: i32 = 778;
+
 #[derive(Clone, Copy)]
 enum State {
     Login,
@@ -41,7 +43,7 @@ impl Session {
     }
 
     pub fn login_host(address:SocketAddr,name:&str,view_distance:i8,chunks_per_tick:f32,protocol:i32,host:String)->Result<Self,String>{
-        if !matches!(protocol,PROTOCOL_VERSION|v26_3::PROTOCOL){return Err(format!("unsupported client protocol {protocol}"));}
+        if !matches!(protocol,PROTOCOL_VERSION|PROTOCOL_26_4|v26_3::PROTOCOL){return Err(format!("unsupported client protocol {protocol}"));}
         let client = Client::connect(address).map_err(|error| error.to_string())?;
         let mut session = Self { client, profile: None, state: State::Login, protocol, view_distance, chunks_per_tick };
         let intention = Intention { protocol_version: protocol, host, port: address.port(), intent: Intent::Login };
@@ -98,7 +100,7 @@ impl Session {
                 self.send(&reply)?;
             }
             (State::Configuration, configuration_out::SELECT_KNOWN_PACKS) => {
-                let mut reply = if self.protocol==v26_3::PROTOCOL{vec![0,0]}else{packet.clone()};
+                let mut reply = if self.protocol!=PROTOCOL_VERSION{vec![0,0]}else{packet.clone()};
                 reply[0] = configuration_in::SELECT_KNOWN_PACKS as u8;
                 self.send(&reply)?;
             }

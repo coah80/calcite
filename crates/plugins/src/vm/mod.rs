@@ -503,9 +503,9 @@ impl<'a> Execution<'a> {
 #[cfg(test)]
 pub(crate) fn test_plugins() -> Plugins {
     let environment = crate::Environment {
-        version: "26.4",
-        protocol: 0,
-        data_version: 0,
+        version: calcite_data::VERSION_NAME,
+        protocol: calcite_data::PROTOCOL_VERSION,
+        data_version: calcite_data::WORLD_VERSION,
         dye_color: |_, _| unreachable!(),
         mix_dyes: |_, _| unreachable!(),
         entity_layout: |_| unreachable!(),

@@ -100,9 +100,13 @@ impl Vanilla {
         fs::read_dir(&self.cache)
             .unwrap_or_else(|error| panic!("cannot list {}: {error}", self.cache.display()))
             .filter_map(Result::ok)
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with("jdk-"))
-            .map(|entry| entry.path().join("bin").join(format!("java{}", std::env::consts::EXE_SUFFIX)))
-            .find(|java| java.is_file())
+            .filter_map(|entry| {
+                let major = entry.file_name().to_str()?.strip_prefix("jdk-")?.parse::<u32>().ok()?;
+                let java = entry.path().join("bin").join(format!("java{}", std::env::consts::EXE_SUFFIX));
+                java.is_file().then_some((major, java))
+            })
+            .max_by_key(|(major, _)| *major)
+            .map(|(_, java)| java)
             .unwrap_or_else(|| panic!("no JDK in {}: run tools/vanilla.sh", self.cache.display()))
     }
 }

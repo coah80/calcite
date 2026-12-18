@@ -88,7 +88,7 @@ pub fn player_info() -> Result<Vec<u8>, String> {
         .to_public_key_der()
         .map_err(|e| e.to_string())?;
     let mut info = vec![10, 0, 0];
-    for version in ["26.4", "2.2.1"] {
+    for version in [calcite_data::VERSION_NAME, "2.2.1"] {
         info.extend((version.len() as u16).to_be_bytes());
         info.extend(version.as_bytes());
     }

@@ -201,7 +201,7 @@ pub enum Serverbound {
         transaction: i32,
         entity: i32,
     },
-    SetGameRule(Vec<(String, String)>),
+    SetGameRules(Vec<(usize, String)>),
     EditBook {
         slot: i32,
         pages: Vec<String>,

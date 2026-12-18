@@ -8,6 +8,8 @@ pub(crate) const BRAND_CHANNEL: &str = "minecraft:brand";
 const MOD_LIST_CHANNEL: &str = "minecraft:mod_list";
 const MAX_SERVERBOUND_PAYLOAD: usize = 32767;
 const MAX_MOD_ENTRIES: usize = 8192;
+const MAX_MOD_ID: usize = 256;
+const MAX_PROPERTY_ID: usize = 64;
 const MAX_MOD_PROPERTIES: usize = 32;
 const MAX_PROPERTY_LENGTH: usize = 128;
 
@@ -23,8 +25,8 @@ pub enum Payload {
 pub(crate) fn read(reader: &mut Reader) -> Result<Payload, DecodeError> {
     match reader.identifier()?.as_str() {
         BRAND_CHANNEL => Ok(Payload::Brand(reader.utf(MAX_STRING)?)),
-        MOD_LIST_CHANNEL => Ok(Payload::ModList(read_map(reader, MAX_MOD_ENTRIES, |reader| {
-            read_map(reader, MAX_MOD_PROPERTIES, |reader| reader.utf(MAX_PROPERTY_LENGTH))
+        MOD_LIST_CHANNEL => Ok(Payload::ModList(read_map(reader, MAX_MOD_ENTRIES, MAX_MOD_ID, |reader| {
+            read_map(reader, MAX_MOD_PROPERTIES, MAX_PROPERTY_ID, |reader| reader.utf(MAX_PROPERTY_LENGTH))
         })?)),
         channel => {
             let bytes = reader.rest();
@@ -37,13 +39,14 @@ pub(crate) fn read(reader: &mut Reader) -> Result<Payload, DecodeError> {
 fn read_map<T>(
     reader: &mut Reader,
     max: usize,
+    max_id: usize,
     mut value: impl FnMut(&mut Reader) -> Result<T, DecodeError>,
 ) -> Result<Vec<(String, T)>, DecodeError> {
     let count = reader.length(max)?;
     let mut entries: Vec<(String, T)> = Vec::with_capacity(count);
     let mut slots: HashMap<String, usize> = HashMap::with_capacity(count);
     for _ in 0..count {
-        let key = reader.identifier()?;
+        let key = reader.identifier_with_limit(max_id)?;
         let read = value(reader)?;
         match slots.get(&key) {
             Some(&slot) => entries[slot].1 = read,

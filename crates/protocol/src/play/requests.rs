@@ -6,6 +6,8 @@ use super::interaction::unpack_block_position;
 use crate::reader::{DecodeError, MAX_STRING, Reader};
 use crate::writer::PacketWriter;
 
+const MAX_GAME_RULES: usize = 256;
+const MAX_RULE_VALUE: usize = 64;
 const DIFFICULTIES: i32 = 4;
 const RECIPE_BOOK_TYPES: i32 = 4;
 const OPENED_TAB: i32 = 0;
@@ -42,12 +44,16 @@ pub(super) fn read_entity_tag_query(reader: &mut Reader) -> Result<Serverbound, 
 }
 
 pub(super) fn read_set_game_rule(reader: &mut Reader) -> Result<Serverbound, DecodeError> {
-    let count = reader.length(i32::MAX as usize)?;
-    let mut entries = Vec::new();
+    let count = reader.length(MAX_GAME_RULES)?;
+    let mut entries = Vec::with_capacity(count);
     for _ in 0..count {
-        entries.push((reader.identifier()?, reader.utf(MAX_STRING)?));
+        let rule = reader.varint()? as usize;
+        if rule >= calcite_data::game_rules().len() {
+            return Err(DecodeError::BadEnum);
+        }
+        entries.push((rule, reader.utf(MAX_RULE_VALUE)?));
     }
-    Ok(Serverbound::SetGameRule(entries))
+    Ok(Serverbound::SetGameRules(entries))
 }
 
 const BOOK_PAGES: usize = 100;

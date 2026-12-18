@@ -338,6 +338,7 @@ java.lang.IllegalArgumentException: {error}"));
         log_ips: properties.log_ips,
         read_timeout: Duration::from_secs(config.network.read_timeout_seconds),
         rate_limit: properties.rate_limit,
+        compression_threshold: crate::messages::requested_compression(properties.network_compression_threshold),
         sync,
         events,
         open: Arc::clone(&open),

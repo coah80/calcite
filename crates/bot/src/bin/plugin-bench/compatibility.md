@@ -1,8 +1,22 @@
-# Minecraft Java 26.4 plugin checks
+# Minecraft Java 26.4.1 plugin checks
+
+## Protocol 779
+
+The benchmark pins ViaVersion 5.13.3 snapshot build 1167 and ViaBackwards 5.13.2. ViaVersion identifies the server as 26.4.1 (779). ViaBackwards translates the 26.3 client in `old-client` and Geyser's Java connection. A 26.4 client (778) joined alongside a 26.4.1 client (779) and both saw the same players in `/list`. The standalone test verified encrypted Bedrock login, player lists and chat in both directions.
+
+The other updated pins are EssentialsX and EssentialsXSpawn 2.22.1 snapshot build 34, FancyHolograms 3.0.0 snapshot 97, FancyNpcs 2.12.1+387, InvSee++ 0.31.25, AxGraves 1.34.0 and AxTrade 1.30.0. The verifier rejects older files with the same names. Use `plugin-bench fetch <fresh-directory>` for a new cache.
+
+AxGraves 1.33.0 and AxTrade 1.29.0 bundled an AxAPI version table ending at protocol 778 and rejected 779 at startup. AxGraves 1.34.0 and AxTrade 1.30.0 add 26.4.1 and download AxAPI `2.3.0-DEV-NEW-VERSION-7`, whose table maps 779 to the `v26_4` adapter.
+
+PacketEvents 2.15.1 and the copy bundled with GrimAC 2.3.75-23fdef7 warn that their version tables end at 26.4. Grim reports `Version: 26.4` for a 779 client. The `grim` scenario checks this separately from the server status, which reports 26.4.1.
+
+## InventoryRollbackPlus 1.8.6
+
+The [Modrinth versions](https://modrinth.com/plugin/inventoryrollbackplus/versions) and [upstream commits](https://github.com/TechnicallyCoded/Inventory-Rollback-Plus/commits) checked on 2026-12-18 end at 1.8.6. It looks up `v26_4_1` in its `MCVersion` enum, which ends at `v26_4`. The lookup returns null and `onEnable` calls `toBukkitVersion` on that result. The `rollback` scenario cannot run until an upstream release adds 26.4.1.
 
 ## CoreProtect Community Edition
 
-The [Modrinth versions](https://modrinth.com/plugin/coreprotect/versions) and [upstream releases](https://github.com/PlayPro/CoreProtect/releases) checked on 2026-12-17 end at 25.0. The pinned [CoreProtect-CE-25.0.jar](https://modrinth.com/plugin/coreprotect/version/PTDli43x) disables itself in both network modes with `Minecraft 26.4 is not supported.` Its SHA-512 is `b133bc0b06f267928a8ba0ce2e7ac8fea657db234b06185fa6ab620b5366f2688eaff7ba2a88d64c418d86c0fe1f7ce0211bc0cd38dd522288aa03010b17b911`.
+The [Modrinth versions](https://modrinth.com/plugin/coreprotect/versions) and [upstream releases](https://github.com/PlayPro/CoreProtect/releases) checked on 2026-12-17 end at 25.0. The pinned [CoreProtect-CE-25.0.jar](https://modrinth.com/plugin/coreprotect/version/PTDli43x) disabled itself in the offline check with `Minecraft 26.4.1 is not supported.` Its SHA-512 is `b133bc0b06f267928a8ba0ce2e7ac8fea657db234b06185fa6ab620b5366f2688eaff7ba2a88d64c418d86c0fe1f7ce0211bc0cd38dd522288aa03010b17b911`.
 
 In the jar, `net.coreprotect.CoreProtect.onEnable` calls `PluginInitializationService.initializePlugin` at instruction 9. Instruction 1 there invokes `net.coreprotect.services.VersionCheckService.performVersionChecks`. Instructions 86–106 compare the Minecraft version with `26.3` via `VersionUtils.newVersion`, check `VersionUtils.isCommunityEdition`, log `VERSION_INCOMPATIBLE` and return false. These numbers are instruction indices. The separate native DuckDB JDBC 1.4.5.0 warning precedes this check. No block logging, lookup or rollback runs on this build.
 
@@ -14,7 +28,7 @@ The earlier 6.2.1 jar rejected versions after 26.3. The manifest now pins [TAB 6
 
 The particle adapter in [nightcore 2.17.2](https://cdn.modrinth.com/data/Y4NRwMW5/versions/8a2ddltn/nightcore-2.17.2.jar) targets an older Minecraft method. In `su/nightexpress/engine/bukkit/particle/nms/NmsParticleHandles.resolve`, instructions 279–292 call `Class.getMethod` for `ParticleArgument.readParticle(StringReader, HolderLookup.Provider)`. [ExcellentCrates 7.4.0](https://cdn.modrinth.com/data/TdefKtjL/versions/GpnyVPrC/ExcellentCrates-7.4.0.jar) uses this adapter for `EffectsFeature`.
 
-The [26.4 server](https://piston-data.mojang.com/v1/objects/61082a6d523bb729ae1e775a0c3c74bdee576c27/server.jar) contains a game jar with SHA-256 `1f599a361965ad5026d7398d4109713217d0507e1b7b13acb8192a0a860279c7`. Its only `net/minecraft/commands/arguments/ParticleArgument.readParticle` descriptor is `(Lnet/minecraft/nbt/TagParser;Lcom/mojang/brigadier/StringReader;Lnet/minecraft/core/particles/ParticleType;Lnet/minecraft/core/HolderGetter$Provider;)Lnet/minecraft/core/particles/ParticleOptions;`. The [Paper 26.4 patches](https://github.com/PaperMC/Paper/tree/8e3e4c95a16a56368d7c466a7225ca67d4e40a97/paper-server/patches) contain no change to that method. This mismatch affects effects initialization even when the server enables both plugins.
+The [26.4.1 server](https://piston-data.mojang.com/v1/objects/20079a472e74225dc17f924ae69eb7710b372f58/server.jar) contains a game jar with SHA-256 `806f583879ef42ce53b9f2bc27d4af5334168e1d1a6ce39112cfa5c9421aca5f`. Its only `net/minecraft/commands/arguments/ParticleArgument.readParticle` descriptor is `(Lnet/minecraft/nbt/TagParser;Lcom/mojang/brigadier/StringReader;Lnet/minecraft/core/particles/ParticleType;Lnet/minecraft/core/HolderGetter$Provider;)Lnet/minecraft/core/particles/ParticleOptions;`. The [Paper 26.4 patches](https://github.com/PaperMC/Paper/tree/8e3e4c95a16a56368d7c466a7225ca67d4e40a97/paper-server/patches) contain no change to that method. This mismatch affects effects initialization even when the server enables both plugins.
 
 The live run reached instruction 292 and raised `NoSuchMethodException` for the two-parameter method. ExcellentCrates logged `Failed to install EffectsFeature`. The benchmark treats that as a server error.
 
@@ -59,7 +73,7 @@ The `authentication-dialog` scenario keeps AuthMe’s default Paper dialogs. On 
 
 The pinned [squaremap-paper-mc26.3-1.4.4.jar](https://cdn.modrinth.com/data/PFb7ZqK6/versions/YqUtyFYN/squaremap-paper-mc26.3-1.4.4.jar) has SHA-512 `77fe28a4d669fcfc6e2ff83655086799e599f43d031b140f58b61eca76b70040664b54282b63dda5fd457a28d3b967eadd7f7bea47f7be61118e1e6ea8d91bba`. Its manifest records commit `71aac24`, target Minecraft `26.3` and the `mojang` mappings namespace.
 
-In `xyz.jpenilla.squaremap.paper.SquaremapPaperBootstrap.onEnable`, instruction 1 calls `checkCompatibility`. Instructions 14–16 in that method check the mappings. Instructions 45–48 compare the server and target Minecraft versions. On a Mojang-mapped server the mismatch takes the warning path at 49–85 and returns true at 86–87. On Calcite 26.4 the jar printed the warning and continued to Guice initialization at instruction 18 of `onEnable`. The version check permits this combination.
+In `xyz.jpenilla.squaremap.paper.SquaremapPaperBootstrap.onEnable`, instruction 1 calls `checkCompatibility`. Instructions 14–16 in that method check the mappings. Instructions 45–48 compare the server and target Minecraft versions. On a Mojang-mapped server the mismatch takes the warning path at 49–85 and returns true at 86–87. On Calcite 26.4.1 the jar printed the warning and continued to Guice initialization at instruction 18 of `onEnable`. The version check permits this combination.
 
 The `squaremap` case fetches the homepage, the world list and the Overworld settings including spawn over HTTP. It then runs `/squaremap radiusrender minecraft:overworld 16`, which reads chunks through the Moonrise chunk scheduler and `LevelChunkSection` palettes. The render finishes all 9 chunks in 4 regions with no errors, and the zoom 3 tile `/tiles/minecraft_overworld/3/0_0.png` is served as a PNG with HTTP 200. The case binds the same port again after shutdown.
 
@@ -81,7 +95,7 @@ The `gui-shop` case opens a single Ores section with a diamond priced at $10 to 
 
 ## BlueMap 5.31
 
-The Spigot build starts on Calcite 26.4 and recommends the Paper build. The corpus contains the Spigot build only.
+The corpus pins the Spigot build. It enables on Calcite 26.4.1 and recommends the Paper build. With default paths, loading and closing the logger fail with `AccessDeniedException` because the plugin tries to access files outside its data directory.
 
 The Paper build loads and shuts down with no errors when its configuration keeps every path inside `plugins/BlueMap`: `data` and `log.file` in `core.conf`, `webroot` and `log.file` in `webserver.conf` and `webapp.conf`, and `root` in `storages/file.conf`. With `accept-download: false` it reports that the client download has not been accepted and stays unloaded.
 
@@ -99,4 +113,4 @@ ProtocolLib now gets past its Guava use: `Ticker`, `ComparisonChain`, `Ordering`
 
 ## DecentHolograms 2.10.2
 
-The plugin’s version table ends at `v26_2`. On Calcite 26.4 it logs `Unsupported server version: PAPER 26.4` and disables itself. Support needs an upstream release with a 26.4 adapter.
+The plugin’s version table ends at `v26_2`. On Calcite 26.4 it logged `Unsupported server version: PAPER 26.4` and disabled itself. This build has no 26.4.1 adapter.

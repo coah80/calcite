@@ -1,6 +1,8 @@
 use std::net::SocketAddr;
 
+use calcite_data::game_rule_ids::{KEEP_INVENTORY, RANDOM_TICK_SPEED};
 use calcite_data::packets::play::serverbound;
+use calcite_protocol::{write_utf, write_varint};
 
 use super::commands::{ASKER, run};
 use super::join::Session;
@@ -34,12 +36,6 @@ fn packet(id: i32, body: &[u8]) -> Vec<u8> {
     packet
 }
 
-fn identifier(name: &str) -> Vec<u8> {
-    let mut bytes = vec![name.len() as u8];
-    bytes.extend_from_slice(name.as_bytes());
-    bytes
-}
-
 fn change_game_mode(mode: u8) -> Vec<u8> {
     packet(serverbound::CHANGE_GAME_MODE, &[mode])
 }
@@ -53,7 +49,7 @@ fn lock_difficulty(locked: bool) -> Vec<u8> {
 }
 
 fn open_tab(tab: &str) -> Vec<u8> {
-    packet(serverbound::SEEN_ADVANCEMENTS, &[[OPENED_TAB].as_slice(), &identifier(tab)].concat())
+    packet(serverbound::SEEN_ADVANCEMENTS, &[[OPENED_TAB].as_slice(), &string(tab)].concat())
 }
 
 fn pack_block_position([x, y, z]: [i32; 3]) -> i64 {
@@ -70,11 +66,12 @@ fn string(text: &str) -> Vec<u8> {
     bytes
 }
 
-fn set_game_rules(entries: &[(&str, &str)]) -> Vec<u8> {
-    let mut body = vec![entries.len() as u8];
-    for (key, value) in entries {
-        body.extend(identifier(key));
-        body.extend(string(value));
+fn set_game_rules(entries: &[(usize, &str)]) -> Vec<u8> {
+    let mut body = Vec::new();
+    write_varint(&mut body, entries.len() as i32);
+    for &(rule, value) in entries {
+        write_varint(&mut body, rule as i32);
+        write_utf(&mut body, value, 64).unwrap();
     }
     packet(serverbound::SET_GAME_RULE, &body)
 }
@@ -101,7 +98,7 @@ fn block_position(pos: [i32; 3]) -> Vec<u8> {
 fn set_jigsaw(pos: [i32; 3], joint: &str) -> Vec<u8> {
     let mut body = block_position(pos);
     for name in ["minecraft:start", "minecraft:road_anchor", "minecraft:trail_ruins/tower"] {
-        body.extend(identifier(name));
+        body.extend(string(name));
     }
     body.extend(string("minecraft:stone"));
     body.extend(string(joint));
@@ -147,11 +144,10 @@ fn operator(session: &mut Session) {
     session.step(
         "set game rules",
         &[set_game_rules(&[
-            ("minecraft:keep_inventory", "true"),
-            ("minecraft:random_tick_speed", "fast"),
-            ("minecraft:nothing", "1"),
-            ("minecraft:random_tick_speed", "5"),
-            ("minecraft:random_tick_speed", "5 "),
+            (KEEP_INVENTORY, "true"),
+            (RANDOM_TICK_SPEED, "fast"),
+            (RANDOM_TICK_SPEED, "5"),
+            (RANDOM_TICK_SPEED, "5 "),
         ])],
         STEP,
     );
@@ -182,11 +178,11 @@ fn refused(session: &mut Session) {
     session.step("change difficulty without permission", &[change_difficulty(EASY)], STEP);
     session.step("lock without permission", &[lock_difficulty(true)], STEP);
     session.step("query without permission", &[block_entity_query(3, CHEST)], STEP);
-    session.step("set a game rule without permission", &[set_game_rules(&[("minecraft:keep_inventory", "false")])], STEP);
+    session.step("set a game rule without permission", &[set_game_rules(&[(KEEP_INVENTORY, "false")])], STEP);
     session.step("answer a ping that was never sent", &[packet(serverbound::PONG, &[0, 0, 0, 7])], STEP);
-    session.step("send a brand while playing", &[packet(serverbound::CUSTOM_PAYLOAD, &[identifier("minecraft:brand"), string("other")].concat())], STEP);
-    session.step("send an unknown payload", &[packet(serverbound::CUSTOM_PAYLOAD, &[identifier("calcite:note"), vec![1, 2, 3]].concat())], STEP);
-    session.step("click a custom action without a payload", &[packet(serverbound::CUSTOM_CLICK_ACTION, &[identifier("calcite:empty"), vec![1, 0]].concat())], STEP);
-    session.step("click a custom action with a payload", &[packet(serverbound::CUSTOM_CLICK_ACTION, &[identifier("calcite:hello"), vec![5, 8, 0, 2, b'h', b'i']].concat())], STEP);
-    session.step("send an oversized payload", &[packet(serverbound::CUSTOM_PAYLOAD, &[identifier("calcite:big"), vec![0; 32_768]].concat())], STEP);
+    session.step("send a brand while playing", &[packet(serverbound::CUSTOM_PAYLOAD, &[string("minecraft:brand"), string("other")].concat())], STEP);
+    session.step("send an unknown payload", &[packet(serverbound::CUSTOM_PAYLOAD, &[string("calcite:note"), vec![1, 2, 3]].concat())], STEP);
+    session.step("click a custom action without a payload", &[packet(serverbound::CUSTOM_CLICK_ACTION, &[string("calcite:empty"), vec![1, 0]].concat())], STEP);
+    session.step("click a custom action with a payload", &[packet(serverbound::CUSTOM_CLICK_ACTION, &[string("calcite:hello"), vec![5, 8, 0, 2, b'h', b'i']].concat())], STEP);
+    session.step("send an oversized payload", &[packet(serverbound::CUSTOM_PAYLOAD, &[string("calcite:big"), vec![0; 32_768]].concat())], STEP);
 }

@@ -2,11 +2,13 @@ use std::collections::{HashMap, HashSet};
 
 use calcite_protocol::custom_payload::{ModProperties, Payload};
 
+const MAX_PROPERTY_STORAGE: usize = 8_388_608;
 const MAX_MOD_PROPERTIES: usize = 262_144;
 
 #[derive(Default)]
 pub struct ClientDebugInfo {
     brand: Option<String>,
+    property_storage: usize,
     mod_properties: Option<HashMap<(String, String), String>>,
 }
 
@@ -37,6 +39,11 @@ impl ClientDebugInfo {
                 if properties.len() >= MAX_MOD_PROPERTIES {
                     return Err("java.lang.IllegalStateException: Max number of mod properties reached".to_owned());
                 }
+                let cost = module.len() + property.len() - 2 + value.encode_utf16().count();
+                if self.property_storage + cost > MAX_PROPERTY_STORAGE {
+                    return Err("java.lang.IllegalStateException: Max property storage quota reached".to_owned());
+                }
+                self.property_storage += cost;
                 if let Some(previous) = properties.insert((module.clone(), property.clone()), value.clone()) {
                     return Err(format!(
                         "java.lang.IllegalStateException: Duplicate mod property: {module}/{property}, old: {previous}, new: {value}"
