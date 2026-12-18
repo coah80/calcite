@@ -1,10 +1,34 @@
-use std::net::{IpAddr,SocketAddr,ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use super::Policy;
 
 use crate::java::arg;
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 
 const SOCKET:&str="java/net/InetSocketAddress";
+
+fn strip_brackets(text: &str) -> Option<&str> {
+    if text.starts_with('[') {
+        text.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+    } else {
+        Some(text)
+    }
+}
+
+fn valid_ipv6(text: &str) -> bool {
+    let Some(inner) = strip_brackets(text) else {
+        return false;
+    };
+    let addr = inner.split_once('%').map_or(inner, |(addr, _)| addr);
+    addr.parse::<Ipv6Addr>().is_ok()
+}
+
+fn socket_address_text(host: &str, port: i32) -> String {
+    if valid_ipv6(host) && !(host.starts_with('[') && host.ends_with(']')) {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
 
 fn resolve(policy: &Policy, plugin: &str, name: &str) -> Result<Vec<IpAddr>> {
     let permitted = policy.permits_lookup(plugin, name);
@@ -102,17 +126,39 @@ impl Execution<'_>{
             let input=arg(args,0)?;
             return Ok(Some(match m.name{
                 "createByteArrayFromIpAddressString"|"createInetAddressFromIpAddressString"=>{
-                    let text=self.text(input)?;
-                    let literal=text.strip_prefix('[').and_then(|v|v.strip_suffix(']')).unwrap_or(text);
-                    let Ok(ip)=literal.parse::<IpAddr>() else{return Ok(Some(Null))};
+                    if input==Null{return Ok(Some(Null));}
+                    let ip={
+                        let text=self.text(input)?;
+                        let Some(inner)=strip_brackets(text) else{return Ok(Some(Null));};
+                        let bare=inner.split_once('%').map_or(inner,|(addr,_)|addr);
+                        let Ok(ip)=bare.parse::<IpAddr>() else{return Ok(Some(Null));};
+                        ip
+                    };
                     if m.name.starts_with("createInet"){self.ip_address(ip,Null)?}else{self.ip_bytes(ip)?}
                 }
+                "isValidIpV4Address"=>{
+                    (input!=Null&&self.text(input)?.parse::<Ipv4Addr>().is_ok()).into()
+                }
+                "isValidIpV6Address"=>{
+                    (input!=Null&&valid_ipv6(self.text(input)?)).into()
+                }
+                "getHostname"=>{
+                    let host=self.field(input,"hostname");
+                    if host!=Null{host}else{self.field(self.field(input,"host"),"ip")}
+                }
                 "toAddressString"=>self.field(input,"ip"),
+                "toSocketAddressString" if args.len()==2=>{
+                    let port=arg(args,1)?.int()?;
+                    let formatted=socket_address_text(self.text(input)?,port);
+                    self.string(formatted)?
+                }
                 "toSocketAddressString"=>{
                     let address=self.field(input,"host");
                     let port=self.field(input,"port").int()?;
-                    if address==Null{self.string(format!("{}:{port}",self.text(self.field(input,"hostname"))?))?}
-                    else{
+                    if address==Null{
+                        let formatted=socket_address_text(self.text(self.field(input,"hostname"))?,port);
+                        self.string(formatted)?
+                    }else{
                         let ip=self.text(self.field(address,"ip"))?.parse().map_err(|_|invalid())?;
                         self.string(SocketAddr::new(ip,port as u16).to_string())?
                     }
