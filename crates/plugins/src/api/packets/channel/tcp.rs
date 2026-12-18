@@ -523,6 +523,9 @@ impl Execution<'_> {
         let mut received = false;
         let mut eof = false;
         for _ in 0..16 {
+            if self.vm.tick_budget_exhausted() {
+                break;
+            }
             if self.field(config, "AUTO_READ") == Value::Int(0)
                 && !self.field(socket, "readPending").truth()
             {

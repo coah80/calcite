@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::{Class,Execution,Member,Result,Value};
 
-const SLOTS:usize=4096;
+const SLOTS: usize = 32_768;
 
 #[derive(Clone,Copy,PartialEq,Eq)]
 pub(super) struct Site{

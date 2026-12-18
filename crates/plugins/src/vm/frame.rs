@@ -27,7 +27,8 @@ impl Continuation {
     }
 }
 
-struct Frame {
+#[derive(Default)]
+pub(super) struct Frame {
     locals: Vec<Value>,
     stack: Vec<Value>,
     pc: usize,
@@ -246,25 +247,29 @@ impl Execution<'_> {
             return result.map_err(|fault|fault.at(1));
         }
         let method_index=self.frames.last().ok_or_else(||Fault::invalid("missing call frame"))?.1;
-        let mut frame=if let Some((slot,index,frame))=self.resuming.frames.pop(){
-            if (slot,index)!=(class.slot,method_index){
+        let (resumed, mut frame) = if let Some((slot, index, frame)) = self.resuming.frames.pop() {
+            if (slot, index) != (class.slot, method_index) {
                 return Err(Fault::invalid("resumed call target changed"));
             }
-            frame
-        }else{
-            let mut frame = Frame {
-                locals: vec![Value::Null; usize::from(*max_locals)],
-                stack: Vec::with_capacity(usize::from(*max_stack).min(128)),
-                pc: 0,
-            };
-            let mut index = 0;
-            for argument in receiver.into_iter().chain(args.iter().copied()) {
-                frame.store(index, argument)?;
-                index += argument.slots();
-            }
-            frame
+            (true, frame)
+        } else {
+            let mut frame = self.free_frames.pop().unwrap_or_default();
+            frame.locals.clear();
+            frame.locals.resize(usize::from(*max_locals), Value::Null);
+            frame.stack.clear();
+            frame.stack.reserve(usize::from(*max_stack).min(128));
+            frame.pc = 0;
+            (false, frame)
         };
-        loop {
+        let result = (|| -> Result<Value> {
+            if !resumed {
+                let mut index = 0;
+                for argument in receiver.into_iter().chain(args.iter().copied()) {
+                    frame.store(index, argument)?;
+                    index += argument.slots();
+                }
+            }
+            loop {
             let pc = frame.pc;
             self.charge(1).map_err(|e|e.at(pc))?;
             let op = code.get(pc).ok_or_else(|| Fault::invalid("program counter outside method"))?;
@@ -307,7 +312,7 @@ impl Execution<'_> {
                     self.suspended=None;
                     return Err(Fault::invalid("cannot suspend during class initialization"));
                 }
-                suspended.frames.push((class.slot,method_index,frame));
+                suspended.frames.push((class.slot,method_index,std::mem::take(&mut frame)));
                 return Err(Fault::invalid("plugin task suspended"));
             }
             match step {
@@ -345,6 +350,18 @@ impl Execution<'_> {
                 }
             }
         }
+        })();
+        if self.suspended.is_none()
+            && self.free_frames.len() < 64
+            && (frame.locals.capacity() > 0 || frame.stack.capacity() > 0)
+            && frame.locals.capacity() <= 64
+            && frame.stack.capacity() <= 64
+        {
+            frame.locals.clear();
+            frame.stack.clear();
+            self.free_frames.push(frame);
+        }
+        result
     }
 
     fn step(&mut self, class: &Class, f: &mut Frame, op: &Instruction) -> Result<Option<Value>> {

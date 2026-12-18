@@ -62,9 +62,17 @@ impl Heap {
     }
 
     pub fn object_mut(&mut self, value: Value) -> Result<&mut Object> {
-        let id=value.index()?;
-        self.keys.remove(id);
-        self.objects.get_mut(id).and_then(Option::as_mut).ok_or_else(|| Fault::invalid("stale object"))
+        let id = value.index()?;
+        let keys = &mut self.keys;
+        let object = self
+            .objects
+            .get_mut(id)
+            .and_then(Option::as_mut)
+            .ok_or_else(|| Fault::invalid("stale object"))?;
+        if matches!(object.data, Data::Map(_) | Data::Values(_)) {
+            keys.remove(id);
+        }
+        Ok(object)
     }
 
     pub fn class(&self, value: Value) -> Result<&str> {

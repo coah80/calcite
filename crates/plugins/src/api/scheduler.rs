@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use crate::java::arg;
 use crate::vm::{Continuation,Data, Execution, Fault, Member, Result, Value};
@@ -13,6 +14,7 @@ const ENTITY: &str = "io/papermc/paper/threadedregions/scheduler/EntityScheduler
 pub(crate) const PAPER_TASK: &str = "io/papermc/paper/threadedregions/scheduler/ScheduledTask";
 const MAX_PENDING: usize = 16_384;
 const MAX_IMMEDIATE_ROUNDS: usize = 64;
+const TICK_BUDGET: Duration = Duration::from_millis(35);
 
 #[derive(Clone, Copy)]
 struct Task {
@@ -35,6 +37,7 @@ pub(super) struct Scheduler {
     tasks: BTreeMap<i32, Task>,
     suspended:BTreeMap<i32,Continuation>,
     immediate:Vec<i32>,
+    tick_deadline: Option<Instant>,
 }
 
 impl Scheduler {
@@ -76,17 +79,39 @@ impl Plugins {
         }
     }
 
+    pub(crate) fn tick_budget_exhausted(&self) -> bool {
+        self.bindings
+            .scheduler
+            .tick_deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+    }
+
     pub(crate) fn run_immediate(&mut self, server: &mut dyn Server) {
+        let clear_deadline = self.bindings.scheduler.tick_deadline.is_none();
+        if clear_deadline {
+            self.bindings.scheduler.tick_deadline = Some(Instant::now() + TICK_BUDGET);
+        }
         self.clean_references(server);
         self.poll_datagrams(server);
         self.run_ready_tasks(server);
+        if clear_deadline {
+            self.bindings.scheduler.tick_deadline = None;
+        }
     }
 
     pub(crate) fn run_ready_tasks(&mut self,server:&mut dyn Server){
         for _ in 0..MAX_IMMEDIATE_ROUNDS {
+            if self.bindings.scheduler.immediate.is_empty() || self.tick_budget_exhausted() {
+                return;
+            }
             let ready=std::mem::take(&mut self.bindings.scheduler.immediate);
-            if ready.is_empty(){return;}
-            for id in ready {
+            for (offset, &id) in ready.iter().enumerate() {
+                if self.tick_budget_exhausted() {
+                    let mut tail = ready[offset..].to_vec();
+                    tail.append(&mut self.bindings.scheduler.immediate);
+                    self.bindings.scheduler.immediate = tail;
+                    return;
+                }
                 let Some(task) = self.bindings.scheduler.tasks.get(&id).copied() else { continue };
                 self.attempt_once(Some(&mut *server),task.owner,"scheduled task",|exec|exec.run_pending(id,task));
                 self.bindings.scheduler.active=None;
@@ -95,9 +120,13 @@ impl Plugins {
     }
 
     pub fn tick(&mut self, server: &mut dyn Server) {
-        self.bindings.rates.tick(std::time::Instant::now());
+        self.bindings.rates.tick(Instant::now());
+        self.bindings.scheduler.tick_deadline = Some(Instant::now() + TICK_BUDGET);
         self.clean_references(server);
         self.poll_datagrams(server);
+        if !self.bindings.scheduler.immediate.is_empty() && !self.tick_budget_exhausted() {
+            self.run_ready_tasks(server);
+        }
         self.finish_requests(server);
         self.finish_chunks(server);
         let scheduler = &mut self.bindings.scheduler;
@@ -107,13 +136,20 @@ impl Plugins {
         self.expire_permissions(server,now);
         let pending = self.bindings.scheduler.tasks.iter().filter_map(|(&id, t)| (t.due <= now).then_some(id))
             .take(512).collect::<Vec<_>>();
+        let mut ran = 0usize;
         for id in pending {
+            if ran > 0 && self.tick_budget_exhausted() {
+                break;
+            }
             let Some(task) = self.bindings.scheduler.tasks.get(&id).copied() else { continue };
             self.attempt(Some(server),task.owner,"scheduled task",|exec|{
                 exec.run_pending(id,task)
             });
             self.bindings.scheduler.active=None;
+            ran += 1;
         }
+        self.poll_webrtc(server);
+        self.bindings.scheduler.tick_deadline = None;
         self.refresh_inventories(server);
         if self.heap.needs_gc() { self.collect(); }
     }

@@ -44,13 +44,14 @@ pub(crate) struct Execution<'a> {
     depth: u16,
     stack_start:usize,
     pub frames: Vec<(Arc<Class>, usize)>,
+    free_frames: Vec<frame::Frame>,
     remaining: usize,
     write_allowance: usize,
 }
 
 impl<'a> Execution<'a> {
     pub fn new(vm: &'a mut Plugins, server: Option<&'a mut dyn Server>, owner: usize) -> Self {
-        Self { vm, server, owner, principal:owner,bindings:Vec::new(),event_failures:0,background:false,channel_loop:Value::Null,suspended:None,chunk_slice:None,resuming:Continuation::default(), depth: 0, stack_start:0, frames: Vec::new(), remaining: MAX_INSTRUCTIONS, write_allowance: MAX_WRITTEN }
+        Self { vm, server, owner, principal:owner,bindings:Vec::new(),event_failures:0,background:false,channel_loop:Value::Null,suspended:None,chunk_slice:None,resuming:Continuation::default(), depth: 0, stack_start:0, frames: Vec::new(), free_frames: Vec::new(), remaining: MAX_INSTRUCTIONS, write_allowance: MAX_WRITTEN }
     }
 
     pub(crate) fn as_plugin<T>(&mut self,plugin:usize,run:impl FnOnce(&mut Self)->T)->T{

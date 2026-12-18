@@ -154,7 +154,7 @@ impl Entry {
 }
 
 impl Plugins {
-    pub(in crate::java::network) fn poll_webrtc(&mut self, server: &mut dyn Server) {
+    pub(crate) fn poll_webrtc(&mut self, server: &mut dyn Server) {
         let rtc = &mut self.network.rtc;
         if rtc.peers.is_empty() && rtc.monitors.is_empty() && rtc.listeners.is_empty() {
             return;
