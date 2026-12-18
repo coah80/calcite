@@ -7,8 +7,8 @@ use super::{Data, Fault, Object, Result, Value};
 const MAX_OBJECTS: usize = 8_388_608;
 const MAX_STORAGE: usize = (512 << 20) + crate::java::io::MAX_TRANSFER;
 const MAX_STRING: usize = 4 << 20;
-const OBJECT_INTERVAL: usize = 49_152;
-const STORAGE_INTERVAL: usize = 12 << 20;
+const OBJECT_INTERVAL: usize = 196_608;
+const STORAGE_INTERVAL: usize = 48 << 20;
 
 #[derive(Default)]
 pub(crate) struct Heap {
@@ -220,7 +220,7 @@ impl Heap {
     pub fn request_gc(&mut self){self.requested=true;}
 
     pub fn needs_gc(&self) -> bool {
-        self.pressure() || self.allocations >= 4096 + (self.objects.len()-self.free.len())/32 || self.since_gc>=4<<20
+        self.pressure() || self.allocations >= 16_384 + (self.objects.len() - self.free.len()) / 16 || self.since_gc >= 24 << 20
     }
 
     pub fn enqueue_reference(&mut self,reference:Value)->Result<bool>{
@@ -281,7 +281,11 @@ impl Heap {
                     self.used += size(&object.data) + object.field_bytes();
                 }
             } else {
-                if slot.is_some(){self.keys.remove(index);}
+                if let Some(object) = slot
+                    && matches!(object.data, Data::Map(_) | Data::Values(_))
+                {
+                    self.keys.remove(index);
+                }
                 *slot = None;
                 self.free.push(index);
             }

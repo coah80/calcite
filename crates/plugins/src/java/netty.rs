@@ -20,7 +20,7 @@ const COUNTED:&str="io/netty/util/ReferenceCounted";
 const COUNTS:&str="io/netty/util/ReferenceCountUtil";
 const FRIENDLY:&str="net/minecraft/network/FriendlyByteBuf";
 pub(super) const REGISTRY:&str="net/minecraft/network/RegistryFriendlyByteBuf";
-const LIMIT:usize=16<<20;
+const LIMIT:usize=64<<20;
 
 pub(super) fn native(class:&str)->bool{
     class==matcher::MATCHER||pool::native(class)||is_stream(class)||matches!(class,COMPOSITE|BUF|ALLOC|PREFERRED|POOL|UNPOOLED_ALLOC|UNPOOLED|UTIL|ABSTRACT|COUNTED|COUNTS|FRIENDLY|REGISTRY)
@@ -229,7 +229,7 @@ impl Execution<'_>{
                 if initial>max||initial>LIMIT{return Err(bounds());}
                 let array=self.allocate("[B",Data::Bytes(vec![0;initial]))?;
                 let value=self.wrap_array(array,0,max)?;
-                if let Data::Buffer(buffer)=&mut self.object_mut(value)?.data{buffer.direct=m.name=="directBuffer";}
+                if let Data::Buffer(buffer)=&mut self.object_mut(value)?.data{buffer.direct=matches!(m.name,"directBuffer"|"ioBuffer");}
                 value
             }
             "wrappedBuffer"|"copiedBuffer"|"unreleasableBuffer"|"unmodifiableBuffer"=>{

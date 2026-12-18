@@ -14,7 +14,7 @@ use calcite_protocol::crypto::Cipher;
 use calcite_protocol::legacy::{self, LegacyPing};
 use calcite_protocol::{Component, Compressor, Decompressor, MAX_UNCOMPRESSED, frame_into, frame_too_large, split_frame};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout};
 
 use crate::log;
 use crate::messages::{Command, ConnectionId, EXCEEDED_RATE, Event, Link, SharedPacket, internal_exception};
@@ -24,7 +24,9 @@ use login::LoginState;
 
 
 const RATE_PERIOD: std::time::Duration = std::time::Duration::from_secs(1);
+const CLOSE_FLUSH: std::time::Duration = std::time::Duration::from_secs(2);
 const KEPT_CAPACITY: usize = 16 * 1024;
+const MAX_OUT_BUFFER: usize = 16 << 20;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Flow {
@@ -128,10 +130,12 @@ pub async fn run<S: AsyncRead + AsyncWrite + Unpin>(
 impl Connection<'_> {
     async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         &mut self,
-        mut stream: S,
+        stream: S,
         outbox: &Outbox,
     ) -> Component {
+        let (mut reader, mut writer) = tokio::io::split(stream);
         let mut taken = Vec::new();
+        let mut out_offset = 0usize;
         let mut buffer = Vec::with_capacity(1024);
         let mut first_read = true;
         let mut deadline = Instant::now() + crate::clock::real(self.state.read_timeout);
@@ -140,7 +144,7 @@ impl Connection<'_> {
         loop {
             let unread = buffer.len();
             let flow = tokio::select! {
-                read = stream.read_buf(&mut buffer), if !self.link.channel.reads_suspended() => {
+                read = reader.read_buf(&mut buffer), if !self.link.channel.reads_suspended() => {
                     match read {
                         Ok(0) => return closed_by_client(),
                         Err(_) => return internal_exception(crate::log::connection_reset()),
@@ -154,14 +158,14 @@ impl Connection<'_> {
                         first_read = false;
                         if let Some(answer) = self.legacy_reply(&buffer) {
                             if let Some(reply) = answer {
-                                let _ = stream.write_all(&reply).await;
+                                let _ = writer.write_all(&reply).await;
                             }
                             return closed_by_client();
                         }
                     }
                     self.receive_frames(&mut buffer,deadline).await
                 }
-                () = outbox.ready() => {
+                () = outbox.ready(), if self.out.len() - out_offset < MAX_OUT_BUFFER => {
                     let suspended=self.link.channel.reads_suspended();
                     outbox.swap(&mut taken);
                     let mut flow = Flow::Continue;
@@ -175,6 +179,24 @@ impl Connection<'_> {
                         self.receive_frames(&mut buffer,deadline).await
                     } else { flow }
                 }
+                write = writer.write(&self.out[out_offset..]), if out_offset < self.out.len() => {
+                    match write {
+                        Ok(0) | Err(_) => return internal_exception(crate::log::connection_reset()),
+                        Ok(n) => {
+                            out_offset += n;
+                            if out_offset == self.out.len() {
+                                self.out.clear();
+                                out_offset = 0;
+                                self.out.shrink_to(KEPT_CAPACITY);
+                                self.scratch.shrink_to(KEPT_CAPACITY);
+                            } else if out_offset >= 65_536 && out_offset * 2 >= self.out.len() {
+                                self.out.drain(..out_offset);
+                                out_offset = 0;
+                            }
+                        }
+                    }
+                    Flow::Continue
+                }
                 () = sleep_until(deadline) => return Component::translatable("disconnect.timeout", Vec::new()),
                 _ = second.tick(), if !self.joined => {
                     if self.link.over_rate_limit(self.state.rate_limit) {
@@ -185,15 +207,10 @@ impl Connection<'_> {
                 }
             };
             if self.flush_status(deadline).await==Flow::Close||self.link.channel.closed(){return closed_by_client();}
-            if !self.out.is_empty() {
-                if stream.write_all(&self.out).await.is_err() {
-                    return internal_exception(crate::log::connection_reset());
-                }
-                self.out.clear();
-                self.out.shrink_to(KEPT_CAPACITY);
-                self.scratch.shrink_to(KEPT_CAPACITY);
-            }
             if flow == Flow::Close {
+                if out_offset < self.out.len() {
+                    let _ = timeout(CLOSE_FLUSH, writer.write_all(&self.out[out_offset..])).await;
+                }
                 return self.closed_by.take().unwrap_or_else(closed_by_client);
             }
         }

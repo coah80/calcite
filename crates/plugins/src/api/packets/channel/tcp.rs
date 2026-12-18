@@ -519,10 +519,10 @@ impl Execution<'_> {
         };
         let (socket, pipeline) = (channel.socket, channel.pipeline);
         let config = self.field(socket, "config");
-        let mut bytes = [0; 16384];
+        let mut bytes = [0; 4096];
         let mut received = false;
         let mut eof = false;
-        for _ in 0..16 {
+        for _ in 0..32 {
             if self.vm.tick_budget_exhausted() {
                 break;
             }

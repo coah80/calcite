@@ -123,6 +123,9 @@ impl Plugins {
         self.bindings.rates.tick(Instant::now());
         self.bindings.scheduler.tick_deadline = Some(Instant::now() + TICK_BUDGET);
         self.clean_references(server);
+        if !self.bindings.scheduler.immediate.is_empty() {
+            self.run_ready_tasks(server);
+        }
         self.poll_datagrams(server);
         if !self.bindings.scheduler.immediate.is_empty() && !self.tick_budget_exhausted() {
             self.run_ready_tasks(server);
@@ -179,6 +182,8 @@ impl Execution<'_> {
             self.allow_lifecycle_work();
         }else if self.vm.bindings.scheduler.active.is_none()&&self.field(task.object,"channelTask").truth(){
             self.allow_packet_work(0);
+        }else if self.vm.bindings.scheduler.active.is_none()&&!self.field(task.object,"sync").truth(){
+            self.allow_async_work();
         }
         let previous=self.vm.bindings.scheduler.active.replace(id);
         let now=self.vm.bindings.scheduler.tick;

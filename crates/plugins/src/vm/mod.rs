@@ -87,6 +87,10 @@ impl<'a> Execution<'a> {
         self.remaining=MAX_INSTRUCTIONS*12+length.saturating_mul(512).min(32_000_000);
     }
 
+    pub(crate) fn allow_async_work(&mut self) {
+        self.remaining = COMPLETION_INSTRUCTIONS;
+    }
+
     pub(crate) fn allow_lifecycle_work(&mut self) {
         self.remaining = LIFECYCLE_INSTRUCTIONS;
         self.write_allowance = 256 << 20;
