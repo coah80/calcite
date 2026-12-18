@@ -110,8 +110,9 @@ impl Channels {
         server.transport = Arc::new(transport);
         let mut client = ClientConfig::default();
         client.transport = server.transport.clone();
-        let mut endpoint = Endpoint::new(Default::default(), (!active).then(|| Arc::new(server)));
+        let mut endpoint = Endpoint::new(Default::default(), Some(Arc::new(server)));
         let association = if active {
+            endpoint.reject_new_associations();
             Some(
                 endpoint
                     .connect(now, client, remote)
@@ -137,6 +138,7 @@ impl Channels {
         {
             match event {
                 DatagramEvent::NewAssociation(a) if self.association.is_none() => {
+                    self.endpoint.reject_new_associations();
                     self.association = Some((id, a))
                 }
                 DatagramEvent::AssociationEvent(e) => {
