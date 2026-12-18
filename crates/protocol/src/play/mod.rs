@@ -227,6 +227,10 @@ pub enum Serverbound {
         action: i32,
     },
     CustomPayload(Payload),
+    CustomClickAction {
+        id: String,
+        payload: Option<calcite_nbt::Tag>,
+    },
     Ignored,
 }
 
@@ -338,9 +342,9 @@ impl Serverbound {
                 Ok(Serverbound::Ignored)
             }
             serverbound::CUSTOM_CLICK_ACTION => {
-                reader.identifier()?;
-                read_click_payload(reader)?;
-                Ok(Serverbound::Ignored)
+                let id = reader.identifier()?;
+                let payload = read_click_payload(reader)?;
+                Ok(Serverbound::CustomClickAction { id, payload })
             }
             _ => Err(DecodeError::UnknownPacket(id)),
         })

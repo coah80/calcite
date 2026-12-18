@@ -14,10 +14,27 @@ struct Slice{
 }
 
 impl Execution<'_>{
-    pub(super) fn list_view(&mut self,parent:Value,start:usize,end:usize,fixed:bool)->Result<Value>{
-        let source=self.vm.heap.values(parent)?;
-        let expected=source.len();
-        let items=source.get(start..end).ok_or_else(super::index_error)?.to_vec();
+    fn primitive_component(&self,parent:Value)->Result<Option<(&'static str,&'static str)>>{
+        let class=self.vm.heap.class(parent)?;
+        Ok(crate::java::PRIMITIVES.iter().find_map(|&(_,desc,wrapper)|{
+            (class.strip_prefix('[')==Some(desc)).then_some((desc,wrapper))
+        }))
+    }
+
+    fn slice_items(&mut self,parent:Value,start:usize,end:usize)->Result<Vec<Value>>{
+        if let Some((_,wrapper))=self.primitive_component(parent)?{
+            self.charge(end.saturating_sub(start))?;
+            return (start..end).map(|i|{
+                let value=self.object(parent)?.data.array_get(i)?;
+                self.boxed(wrapper,value)
+            }).collect();
+        }
+        Ok(self.vm.heap.values(parent)?.get(start..end).ok_or_else(super::index_error)?.to_vec())
+    }
+
+    pub(in crate::java) fn list_view(&mut self,parent:Value,start:usize,end:usize,fixed:bool)->Result<Value>{
+        let expected=self.object(parent)?.data.array_len()?;
+        let items=self.slice_items(parent,start,end)?;
         let view=self.list(items)?;
         self.put(view,"sliceParent",parent)?;
         self.put(view,"start",Value::Int(start as i32))?;
@@ -38,13 +55,13 @@ impl Execution<'_>{
             let start=self.field(view,"start").int()? as usize;
             let end=self.field(view,"end").int()? as usize;
             let expected=self.field(view,"expected").int()? as usize;
-            if self.vm.heap.values(parent)?.len()!=expected{return Err(stale());}
+            if self.object(parent)?.data.array_len()?!=expected{return Err(stale());}
             chain.push(Slice{view,parent,start,end,expected});
             view=parent;
         }
         for &Slice{view,parent,start,end,..} in chain.iter().rev(){
             self.charge(end.saturating_sub(start))?;
-            let data=self.vm.heap.values(parent)?.get(start..end).ok_or_else(stale)?.to_vec();
+            let data=self.slice_items(parent,start,end)?;
             *self.vm.heap.values_mut(view)?=data;
         }
         Ok(chain)
@@ -70,7 +87,20 @@ impl Execution<'_>{
         }
         let value=self.collection_operation(m,this,args)?;
         for Slice{view,parent,start,end,expected} in chain{
-            if self.vm.heap.values(parent)?.len()!=expected{return Err(stale());}
+            if self.object(parent)?.data.array_len()?!=expected{return Err(stale());}
+            if let Some((desc,wrapper))=self.primitive_component(parent)?{
+                let items=self.vm.heap.values(view)?.into_owned();
+                if items.len()!=end-start{return Err(stale());}
+                for &item in &items{
+                    if item==Null{return Err(Fault::null());}
+                    if self.vm.heap.class(item)?!=wrapper{return Err(Fault::new("java/lang/ClassCastException",wrapper));}
+                }
+                for (i,item) in (start..end).zip(items){
+                    let raw=self.adapt(item,desc)?;
+                    self.object_mut(parent)?.data.array_set(i,raw)?;
+                }
+                break;
+            }
             let items=self.vm.heap.values(view)?;
             if self.vm.heap.values(parent)?.get(start..end)==Some(&items){break;}
             let size=items.len();

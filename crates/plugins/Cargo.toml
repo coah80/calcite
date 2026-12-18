@@ -61,6 +61,7 @@ crc32fast.workspace = true
 sha1.workspace = true
 md-5.workspace = true
 jiff.workspace = true
+rustix.workspace = true
 calcite-java-core.workspace = true
 calcite-java.workspace = true
 calcite-brigadier.workspace = true

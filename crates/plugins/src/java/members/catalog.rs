@@ -5,6 +5,16 @@ pub(super) type Signature=(&'static str,String,u16);
 pub(super) fn methods(class:&str)->Vec<Signature>{
     let mut entries=Vec::new();
     let mut add=|name,desc:&str,flags|entries.push((name,desc.to_owned(),flags));
+    if class == super::super::variables::MEMORY {
+        add("allocateInstance", "(Ljava/lang/Class;)Ljava/lang/Object;", 257);
+    }
+    if class == "com/google/common/cache/CacheBuilder" {
+        add("build", "()Lcom/google/common/cache/Cache;", 1);
+        add("build", "(Lcom/google/common/cache/CacheLoader;)Lcom/google/common/cache/LoadingCache;", 1);
+    }
+    if matches!(class, "com/google/common/cache/Cache" | "com/google/common/cache/LoadingCache") {
+        add("asMap", "()Ljava/util/concurrent/ConcurrentMap;", 1025);
+    }
     if class == crate::api::registry::game::CRAFT_SPAWN_CATEGORY {
         add("toBukkit", "(Lnet/minecraft/world/entity/MobCategory;)Lorg/bukkit/entity/SpawnCategory;", 9);
         add("toNMS", "(Lorg/bukkit/entity/SpawnCategory;)Lnet/minecraft/world/entity/MobCategory;", 9);

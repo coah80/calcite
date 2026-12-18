@@ -20,6 +20,7 @@ pub(crate) const MAX_TRANSFER: usize = 64 << 20;
 const FILE: &str = "java/io/File";
 const PATH: &str = "java/nio/file/Path";
 const FILES: &str = "java/nio/file/Files";
+const FILE_STORE: &str = "java/nio/file/FileStore";
 
 fn create_file(path: impl AsRef<Path>) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
@@ -504,6 +505,35 @@ impl Execution<'_> {
             (FILES, "readAttributes" | "getLastModifiedTime" | "setLastModifiedTime" | "size")
                 | ("java/nio/file/attribute/BasicFileAttributes" | "java/nio/file/attribute/FileTime" | "java/nio/file/attribute/PosixFilePermissions",_) =>
                 return self.file_attributes(m, this, args),
+            (FILES, "getFileStore") => {
+                let target = self
+                    .resolve_file_path(first()?, false)
+                    .ok()
+                    .filter(|p| p.exists())
+                    .unwrap_or_else(|| self.vm.plugins[self.principal].data_dir.clone());
+                self.allocate(FILE_STORE, Data::Text(path_string(&target)))?
+            }
+            (FILE_STORE, "getTotalSpace" | "getUsableSpace" | "getUnallocatedSpace") => {
+                #[cfg(unix)]
+                let bytes = {
+                    let path = PathBuf::from(self.text(this)?);
+                    let probe = path.ancestors().find(|p| p.exists()).unwrap_or(Path::new("."));
+                    let stats = rustix::fs::statvfs(probe).map_err(std::io::Error::from)?;
+                    let frsize = stats.f_frsize as u64;
+                    let blocks = match m.name {
+                        "getTotalSpace" => stats.f_blocks as u64,
+                        "getUsableSpace" => stats.f_bavail as u64,
+                        _ => stats.f_bfree as u64,
+                    };
+                    blocks.saturating_mul(frsize).min(i64::MAX as u64) as i64
+                };
+                #[cfg(not(unix))]
+                let bytes = 0i64;
+                Value::Long(bytes)
+            }
+            (FILE_STORE, "name") => self.string("filesystem")?,
+            (FILE_STORE, "type") => self.string("unix")?,
+            (FILE_STORE, "isReadOnly") => false.into(),
             (FILE, "<init>") => {
                 let mut path = if first()? == Null && args.len() > 1 { PathBuf::new() }
                     else { self.local_path(first()?)? };

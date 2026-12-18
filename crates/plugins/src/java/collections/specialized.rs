@@ -149,12 +149,22 @@ impl Execution<'_>{
             let ty=self.object(this)?.class.clone();
             return self.copy_object(this,&ty).map(Some);
         }
+        let default_value=|exec:&Self|{
+            let mut source=this;
+            while exec.field(source,"collectionSource")!=Null{
+                source=exec.field(source,"collectionSource");
+            }
+            exec.field(source,"defaultReturnValue")
+        };
         if name=="defaultReturnValue"{
             if let Some(&value)=args.first(){
+                if self.field(this,"immutable").truth(){
+                    return Err(Fault::new("java/lang/UnsupportedOperationException","immutable map"));
+                }
                 self.put(this,"defaultReturnValue",value)?;
                 return Ok(Some(Null));
             }
-            let value=self.field(this,"defaultReturnValue");
+            let value=default_value(self);
             return Ok(Some(if value==Null{Value::zero(m.result())}else{value}));
         }
         if name.starts_with("to")&&name.ends_with("Array")&&m.result().starts_with('[')&&m.result().len()==2{
@@ -188,8 +198,8 @@ impl Execution<'_>{
         };
         let normalized=Member::new(generic(base),name,descriptor);
         let Some(mut result)=self.collections(normalized,this,&values)?else{return Ok(None)};
-        if result==Null&&base=="Map"&&matches!(name,"get"|"put"|"putIfAbsent"|"remove"|"replace"|"compute"|"computeIfPresent"){
-            result=self.field(this,"defaultReturnValue");
+        if result==Null&&base=="Map"&&matches!(name,"putAndMoveToFirst"|"putAndMoveToLast"|"getAndMoveToFirst"|"getAndMoveToLast"|"get"|"put"|"putIfAbsent"|"remove"|"replace"|"compute"|"computeIfPresent"){
+            result=default_value(self);
         }
         if m.result().len()==1&&m.result()!="V"{
             result=if result==Null{Value::zero(m.result())}else{self.adapt(result,m.result())?};

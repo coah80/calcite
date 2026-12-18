@@ -4,6 +4,8 @@ use crate::vm::{Execution,Fault,Member,Result,Value};
 use crate::{Message,Sender,Title};
 
 pub(super) const AUDIENCE:&str="net/kyori/adventure/audience/Audience";
+pub(super) const FORWARDING:&str="net/kyori/adventure/audience/ForwardingAudience";
+pub(super) const FORWARDING_SINGLE:&str="net/kyori/adventure/audience/ForwardingAudience$Single";
 pub(super) const PLAYER_SPIGOT:&str="org/bukkit/entity/Player$Spigot";
 pub(super) const SENDER_SPIGOT:&str="org/bukkit/command/CommandSender$Spigot";
 const PROVIDER:&str="net/kyori/adventure/platform/AudienceProvider";
@@ -13,8 +15,8 @@ const TITLE:&str="net/kyori/adventure/title/Title";
 const TIMES:&str="net/kyori/adventure/title/Title$Times";
 
 pub(super) fn applies(m:Member<'_>)->bool{
-    matches!(m.class,PLAYER_SPIGOT|AUDIENCE|PROVIDER|BUKKIT_AUDIENCES|BUNGEE_AUDIENCES|TITLE|TIMES)
-        ||matches!(m.name,"spigot"|"sendTitle"|"showTitle"|"clearTitle"|"resetTitle"|"sendActionBar"|"showBossBar"|"hideBossBar"|"activeBossBars"|"sendMessage"|"sendRichMessage"|"sendRawMessage"|"sendPlainMessage"|"broadcastMessage"|"broadcast")
+    matches!(m.class,PLAYER_SPIGOT|AUDIENCE|FORWARDING|FORWARDING_SINGLE|PROVIDER|BUKKIT_AUDIENCES|BUNGEE_AUDIENCES|TITLE|TIMES)
+        ||matches!(m.name,"spigot"|"sendTitle"|"showTitle"|"clearTitle"|"resetTitle"|"sendActionBar"|"showBossBar"|"hideBossBar"|"activeBossBars"|"sendMessage"|"sendRichMessage"|"sendRawMessage"|"sendPlainMessage"|"broadcastMessage"|"broadcast"|"showDialog"|"closeDialog")
 }
 
 impl Execution<'_>{
@@ -27,25 +29,53 @@ impl Execution<'_>{
     }
 
     fn audience_members(&mut self,this:Value,server:bool)->Result<Option<Vec<Sender>>>{
+        let mut result=Vec::new();
+        if self.collect_audience_members(this,server,0,&mut result)?{
+            Ok(Some(result))
+        }else{
+            Ok(None)
+        }
+    }
+
+    fn collect_audience_members(&mut self,this:Value,server:bool,depth:usize,result:&mut Vec<Sender>)->Result<bool>{
+        if depth>=16{return Ok(true);}
         let this=if matches!(self.vm.heap.class(this).ok(),Some(PLAYER_SPIGOT|SENDER_SPIGOT)){self.field(this,"sender")}else{this};
-        if let Some(sender)=self.as_sender(this){return Ok(Some(vec![sender]));}
+        if let Some(sender)=self.as_sender(this){
+            if !result.contains(&sender){result.push(sender);}
+            return Ok(true);
+        }
         let ty=self.vm.heap.class(this).unwrap_or_default();
         let world=if ty==WORLD{Some(self.level_index(this)?)}else{None};
         let (mode,filter)=if ty==AUDIENCE{
             (self.text(self.field(this,"filter"))?.to_owned(),self.field(this,"value"))
         }else if world.is_some(){("world".into(),Value::Null)}
         else if server{("all".into(),Value::Null)}
-        else{return Ok(None);};
-        let mut result=Vec::new();
+        else if self.is_instance(this,FORWARDING_SINGLE)?{
+            let target=self.virtual_call(this,"audience","()Lnet/kyori/adventure/audience/Audience;",&[])?;
+            if target!=Value::Null&&target!=this{
+                self.collect_audience_members(target,false,depth+1,result)?;
+            }
+            return Ok(true);
+        }else if self.is_instance(this,FORWARDING)?{
+            let items=self.virtual_call(this,"audiences","()Ljava/lang/Iterable;",&[])?;
+            if items!=Value::Null{
+                for target in self.iterable_items(items)?{
+                    if target!=Value::Null&&target!=this{
+                        self.collect_audience_members(target,false,depth+1,result)?;
+                    }
+                }
+            }
+            return Ok(true);
+        }else{return Ok(false);};
         match mode.as_str(){
-            "empty"=>return Ok(Some(result)),
+            "empty"=>return Ok(true),
             "group"=>{
                 for &value in self.vm.heap.values(filter)?.iter(){
                     if let Some(sender)=self.as_sender(value)&&!result.contains(&sender){result.push(sender);}
                 }
-                return Ok(Some(result));
+                return Ok(true);
             }
-            "all"=>result.push(Sender::Console),
+            "all"=>if !result.contains(&Sender::Console){result.push(Sender::Console);}
             _=>()
         }
         for id in self.server()?.online(){
@@ -60,9 +90,9 @@ impl Execution<'_>{
                 "player"=>self.id(filter)?==id,
                 _=>true
             };
-            if matches{result.push(sender);}
+            if matches&&!result.contains(&sender){result.push(sender);}
         }
-        Ok(Some(result))
+        Ok(true)
     }
 
     fn title_value(&mut self,name:&str,args:&[Value])->Result<Title>{
@@ -141,6 +171,23 @@ impl Execution<'_>{
                 let title=self.title_value(m.name,args)?;
                 for recipient in recipients{
                     if let Sender::Player(id)=recipient{self.server()?.send_title(id,&title);}
+                }
+                Null
+            }
+            (_,"showDialog")=>{
+                let Some(recipients)=self.audience_members(this,server)? else{return Ok(None);};
+                let dialog=self.dialog_to_nbt(first()?)?;
+                self.charge(recipients.len())?;
+                for recipient in recipients{
+                    if let Sender::Player(id)=recipient{self.server()?.show_dialog(id,&dialog);}
+                }
+                Null
+            }
+            (_,"closeDialog")=>{
+                let Some(recipients)=self.audience_members(this,server)? else{return Ok(None);};
+                self.charge(recipients.len())?;
+                for recipient in recipients{
+                    if let Sender::Player(id)=recipient{self.server()?.clear_dialog(id);}
                 }
                 Null
             }

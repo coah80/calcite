@@ -2,7 +2,7 @@ use crate::java::arg;
 use crate::vm::{Execution,Member,Result,Value};
 use calcite_data::{Direction, pack_block_position, unpack_block_position};
 
-pub(super) const BLOCK:&str="net/minecraft/core/BlockPos";
+pub(in crate::api) const BLOCK:&str="net/minecraft/core/BlockPos";
 const MUTABLE:&str="net/minecraft/core/BlockPos$MutableBlockPos";
 const VECTOR:&str="net/minecraft/core/Vec3i";
 const DIRECTION:&str="net/minecraft/core/Direction";
@@ -62,6 +62,18 @@ impl Execution<'_>{
             }
             "immutable" if self.vm.heap.class(this)?==MUTABLE=>self.native_block_pos(self.position_from(&[this])?)?,
             "immutable"=>this,
+            "mutable"=>{
+                let pos=self.position_from(&[this])?;
+                let mut_pos=self.new_object(MUTABLE)?;
+                self.set_coordinates(mut_pos,pos.map(f64::from))?;
+                mut_pos
+            }
+            "setY" if self.vm.heap.class(this)?==MUTABLE=>{
+                let mut pos=self.position_from(&[this])?;
+                pos[1]=first()?.int()?;
+                self.set_coordinates(this,pos.map(f64::from))?;
+                this
+            }
             "offset"|"subtract"|"relative"|"above"|"below"|"north"|"south"|"east"|"west"|"move"=>{
                 let mut pos=self.position_from(&[this])?;
                 let (delta,count)=if matches!(m.name,"offset"|"subtract")||args.len()==3 {

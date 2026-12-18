@@ -410,6 +410,19 @@ impl Player {
                     tag => format!("{label}{}\n{tag}",calcite_protocol::plain_text(&tag)),
                 });
             }
+            clientbound::SHOW_DIALOG => {
+                let id = reader.varint().map_err(|e| format!("{e:?}"))?;
+                if id == 0 {
+                    let (tag, _) = read_any_prefix(reader.rest(), &mut Accounter::new(2 << 20)).map_err(|e| format!("{e:?}"))?;
+                    match tag {
+                        Some(tag) => self.record(format!("dialog {tag}")),
+                        None => self.record("dialog empty".into()),
+                    }
+                } else {
+                    self.record(format!("dialog id {}", id - 1));
+                }
+            }
+            clientbound::CLEAR_DIALOG => self.record("dialog cleared".into()),
             clientbound::CUSTOM_PAYLOAD => {
                 let channel = reader.identifier().map_err(|e| format!("{e:?}"))?;
                 let data = reader.rest();

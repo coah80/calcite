@@ -1,10 +1,21 @@
+use std::sync::Arc;
+
 use super::location::illegal;
 use crate::java::arg;
 use crate::vm::{Data, Execution, Member, Result, Value};
+use crate::ChunkSnapshot;
 
 pub(super) const CHUNK_SNAPSHOT: &str = "org/bukkit/ChunkSnapshot";
 
 impl Execution<'_> {
+    pub(super) fn snapshot_of(&self, chunk: Value) -> Option<Arc<dyn ChunkSnapshot>> {
+        if let Data::Chunk(snap) = &self.object(chunk).ok()?.data {
+            Some(snap.clone())
+        } else {
+            None
+        }
+    }
+
     pub(super) fn chunk_snapshot(&mut self, index:usize,x:i32,z:i32,args:&[Value])->Result<Value>{
         use Value::{Int, Long};
         self.charge(8192)?;
@@ -25,8 +36,7 @@ impl Execution<'_> {
     pub(super) fn chunk_snapshot_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::Int;
         self.yield_chunk_work()?;
-        let Data::Chunk(chunk)=&self.object(this)?.data else{return Ok(None)};
-        let chunk=chunk.clone();
+        let Some(chunk)=self.snapshot_of(this) else{return Ok(None)};
         let low=self.field(this,"low").int()?;
         let high=self.field(this,"high").int()?;
         let coord=|i|->Result<i32>{

@@ -88,7 +88,7 @@ impl<'a> Execution<'a> {
     }
 
     pub(crate) fn allow_async_work(&mut self) {
-        self.remaining = COMPLETION_INSTRUCTIONS;
+        self.remaining = MAX_INSTRUCTIONS * 8;
     }
 
     pub(crate) fn allow_lifecycle_work(&mut self) {
@@ -167,7 +167,7 @@ impl<'a> Execution<'a> {
         }
         let object = self.vm.heap.object(value)?;
         if target=="java/lang/annotation/Annotation"&&object.get("annotationType").is_some(){return Ok(true);}
-        if &*object.class==crate::java::proxy::PROXY&&self.proxy_instance(value,target)?{return Ok(true);}
+        if (&*object.class==crate::java::proxy::PROXY||matches!(object.data,Data::Lambda(..)))&&self.proxy_instance(value,target)?{return Ok(true);}
         let object=self.vm.heap.object(value)?;
         self.vm.classes.is_a(object.owner, &object.class, target)
     }

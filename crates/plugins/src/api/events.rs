@@ -42,7 +42,13 @@ pub(crate) fn has_event_handlers(class:&str)->bool{
 
 pub(super) const INITIAL_SPAWN:&str="io/papermc/paper/event/player/AsyncPlayerSpawnLocationEvent";
 pub(super) const CONFIGURATION:&str="io/papermc/paper/connection/PlayerConfigurationConnection";
+pub(super) const CUSTOM_CLICK_EVENT:&str="io/papermc/paper/event/player/PlayerCustomClickEvent";
 pub(super) const OPEN_SIGN:&str="io/papermc/paper/event/player/PlayerOpenSignEvent";
+pub(super) const ADVANCEMENT_GRANT:&str="com/destroystokyo/paper/event/player/PlayerAdvancementCriterionGrantEvent";
+pub(super) const PRE_CREATURE_SPAWN:&str="com/destroystokyo/paper/event/entity/PreCreatureSpawnEvent";
+pub(super) const PLAYER_SET_SPAWN:&str="com/destroystokyo/paper/event/player/PlayerSetSpawnEvent";
+pub(super) const PLAYER_SPAWN_CHANGE:&str="org/bukkit/event/player/PlayerSpawnChangeEvent";
+pub(super) const ENTITY_PORTAL_READY:&str="io/papermc/paper/event/entity/EntityPortalReadyEvent";
 const JOIN: &str = "org/bukkit/event/player/PlayerJoinEvent";
 const QUIT: &str = "org/bukkit/event/player/PlayerQuitEvent";
 const CHAT: &str = "org/bukkit/event/player/AsyncPlayerChatEvent";
@@ -148,16 +154,16 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
         INTERACT=>matches!(name,AT|MANIPULATE),
         chat::BASE=>matches!(name,PAPER_CHAT|chat::SYNC),
         super::ping::BUKKIT=>name==super::ping::PAPER,
-        "org/bukkit/event/Event"=>name==respawn::AFTER||name==super::ping::PAPER||name.ends_with("Event") && (name.starts_with("org/bukkit/event/")||name.starts_with("io/papermc/paper/event/")),
-        "org/bukkit/event/player/PlayerEvent" => (name.starts_with("org/bukkit/event/player/") && name!=super::login::PRE) || matches!(name,OPEN_SIGN|ATTACK|PAPER_CHAT|chat::SYNC|chat::BASE|respawn::BASE|respawn::AFTER),
-        "org/bukkit/event/entity/EntityEvent" => name.starts_with("org/bukkit/event/entity/"),
+        "org/bukkit/event/Event"=>name==respawn::AFTER||name==super::ping::PAPER||name.ends_with("Event") && (name.starts_with("org/bukkit/event/")||name.starts_with("io/papermc/paper/event/")||matches!(name,ADVANCEMENT_GRANT|PRE_CREATURE_SPAWN|PLAYER_SET_SPAWN)),
+        "org/bukkit/event/player/PlayerEvent" => (name.starts_with("org/bukkit/event/player/") && name!=super::login::PRE) || matches!(name,OPEN_SIGN|ATTACK|PAPER_CHAT|chat::SYNC|chat::BASE|respawn::BASE|respawn::AFTER|ADVANCEMENT_GRANT|PLAYER_SET_SPAWN),
+        "org/bukkit/event/entity/EntityEvent" => name.starts_with("org/bukkit/event/entity/") || name==ENTITY_PORTAL_READY,
         DAMAGE=>matches!(name,BY_ENTITY|BY_BLOCK),
         DEATH=>name==PLAYER_DEATH,
         super::block_events::EXP=>name==super::block_events::BREAK,
         "org/bukkit/event/block/BlockEvent" => name.starts_with("org/bukkit/event/block/"),
         "org/bukkit/event/world/WorldEvent" =>name.starts_with("org/bukkit/event/world/"),
         "org/bukkit/event/server/ServerEvent" => name==super::ping::PAPER||name.starts_with("org/bukkit/event/server/")||name==super::commands::tab::ASYNC,
-        "org/bukkit/event/Cancellable" => matches!(name, super::signs::CHANGE|OPEN_SIGN|AT|MANIPULATE|INTERACT|ATTACK|BY_ENTITY|BY_BLOCK|DEATH|PLAYER_DEATH|KICK|TELEPORT|SPRINT|FLIGHT|HELD|super::ping::PAPER| super::commands::tab::ASYNC|super::commands::tab::COMPLETE| MOUNT | DISMOUNT | SNEAK | SWIM | FOOD | REGAIN | PLAYER_COMMAND | CHAT | PAPER_CHAT | chat::BASE | chat::SYNC | "org/bukkit/event/player/PlayerChatEvent" | SERVER_COMMAND | REMOTE_COMMAND)
+        "org/bukkit/event/Cancellable" => matches!(name, super::signs::CHANGE|OPEN_SIGN|AT|MANIPULATE|INTERACT|ATTACK|BY_ENTITY|BY_BLOCK|DEATH|PLAYER_DEATH|KICK|TELEPORT|SPRINT|FLIGHT|HELD|super::ping::PAPER| super::commands::tab::ASYNC|super::commands::tab::COMPLETE| MOUNT | DISMOUNT | SNEAK | SWIM | FOOD | REGAIN | PLAYER_COMMAND | CHAT | PAPER_CHAT | chat::BASE | chat::SYNC | "org/bukkit/event/player/PlayerChatEvent" | SERVER_COMMAND | REMOTE_COMMAND | ADVANCEMENT_GRANT | PRE_CREATURE_SPAWN | PLAYER_SET_SPAWN | PLAYER_SPAWN_CHANGE | ENTITY_PORTAL_READY)
             || name.ends_with("GameModeChangeEvent") || name.ends_with("BreakEvent") || name.ends_with("PlaceEvent") || name.ends_with("MoveEvent")
             || name.ends_with("InteractEvent") || name.ends_with("DamageEvent"),
         SERVER_COMMAND => name == REMOTE_COMMAND,
@@ -199,6 +205,8 @@ impl Plugins {
             let name=exec.string(login.name)?;
             let profile=exec.new_profile(id,name)?;
             exec.put(connection,"profile",profile)?;
+            let address=exec.socket_address(login.address)?;
+            exec.put(connection,"address",address)?;
             exec.put(event,"connection",connection)?;
             exec.put(event,"spawn",destination)?;
             exec.put(event,"new",new_player.into())?;

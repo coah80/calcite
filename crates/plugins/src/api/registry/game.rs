@@ -234,6 +234,7 @@ impl Execution<'_>{
             (CLIMATE,"downfall")=>Value::Float(data.downfall),
             (BIOME,"getSpecialEffects")=>self.named(EFFECTS,&key)?,
             (EFFECTS,"waterColor")=>Value::Int(data.water_color),
+            (EFFECTS,"grassColorModifier")=>self.enum_value(super::super::moonrise::GRASS_MODIFIER,super::super::moonrise::biome_grass_modifier(&key))?,
             (EFFECTS,"grassColorOverride"|"foliageColorOverride"|"dryFoliageColorOverride")=>{
                 let color=match m.name{
                     "grassColorOverride"=>data.grass_color,

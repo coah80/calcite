@@ -148,6 +148,10 @@ impl Game {
                     self.receive_plugin_message(id, payload);
                     if matches!(payload, calcite_protocol::custom_payload::Payload::Plugin { .. }) { return; }
                 }
+                if let Serverbound::CustomClickAction { id: action_id, payload } = &packet {
+                    self.receive_custom_click(id, action_id, payload.as_ref());
+                    return;
+                }
                 let menu = self.before_menu_packet(id, &packet);
                 if matches!(menu, calcite_plugins::MenuAction::Cancel) { return; }
                 self.sync_vehicle_movement(id);

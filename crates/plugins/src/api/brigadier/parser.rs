@@ -122,19 +122,33 @@ impl Execution<'_> {
         Ok(CommandTree { tree, nodes })
     }
 
+    fn string_range(&mut self, input: &str, range: calcite_brigadier::StringRange) -> Result<Value> {
+        let obj = self.new_object(RANGE)?;
+        let start_byte = range.start.min(input.len());
+        let end_byte = range.end.min(input.len()).max(start_byte);
+        let start = input[..start_byte].encode_utf16().count() as i32;
+        let end = start + input[start_byte..end_byte].encode_utf16().count() as i32;
+        self.put(obj, "start", Value::Int(start))?;
+        self.put(obj, "end", Value::Int(end))?;
+        Ok(obj)
+    }
+
     fn parsed_context(&mut self, tree: &CommandTree, parsed: &calcite_brigadier::ParseResults<'_, Commands>,
         input: &str, source: Value) -> Result<Value> {
         let context = self.new_object(CONTEXT)?;
         let text = self.string(input)?;
         self.put(context, "input", text)?;
         self.put(context, "source", source)?;
+        let ctx_range = if parsed.context.range.start == parsed.context.range.end && !input.is_empty() {
+            calcite_brigadier::StringRange::between(0, input.len())
+        } else {
+            parsed.context.range
+        };
+        let range = self.string_range(input, ctx_range)?;
+        self.put(context, "range", range)?;
         let mut nodes = Vec::with_capacity(parsed.context.nodes.len());
         for n in &parsed.context.nodes {
-            let range = self.new_object(RANGE)?;
-            let start = input[..n.range.start].encode_utf16().count() as i32;
-            let end = start + n.range.get(input).encode_utf16().count() as i32;
-            self.put(range, "start", Value::Int(start))?;
-            self.put(range, "end", Value::Int(end))?;
+            let range = self.string_range(input, n.range)?;
             let node = self.new_object(PARSED)?;
             self.put(node, "node", tree.nodes[n.node])?;
             self.put(node, "range", range)?;

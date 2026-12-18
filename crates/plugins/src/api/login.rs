@@ -50,6 +50,10 @@ impl Execution<'_>{
             let name=self.string(name)?;
             self.put(player,"sessionName",name)?;
         }
+        if let Some(locale)=self.server()?.language(id).map(str::to_owned){
+            let locale=self.string(locale)?;
+            self.put(player,"sessionLocale",locale)?;
+        }
         if let Some(address)=self.server()?.client_address(id){
             let address=self.socket_address(address)?;
             self.put(player,"sessionAddress",address)?;
@@ -60,6 +64,7 @@ impl Execution<'_>{
             let handle=self.field(player,"handle");
             if handle!=Value::Null{self.put(handle,"sessionLocation",location)?;}
         }
+        if let Some(state)=self.server()?.state(id){self.store_saved_state(player,&state)?;}
         self.put(player,"disconnected",true.into())
     }
 

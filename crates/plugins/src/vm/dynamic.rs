@@ -24,7 +24,33 @@ impl Execution<'_> {
                     return Err(Fault::invalid("missing lambda method type"));
                 };
                 handle.method=Some((site.name.into(),class.utf8(*index)?.into()));
-                self.allocate(interface, Data::Lambda(Arc::new(handle), args.to_vec()))
+                let lambda = self.allocate(interface, Data::Lambda(Arc::new(handle), args.to_vec()))?;
+                if method.name == "altMetafactory"
+                    && let Some(&flag_idx) = constants.get(3)
+                    && let &ristretto_classfile::Constant::Integer(flags) = class.file.constant_pool.try_get(flag_idx)?
+                {
+                    let mut extras = Vec::new();
+                    if (flags & 1) != 0 {
+                        extras.push(self.vm.heap.class_object(class.owner, "java/io/Serializable")?);
+                    }
+                    if (flags & 2) != 0
+                        && let Some(&count_idx) = constants.get(4)
+                        && let &ristretto_classfile::Constant::Integer(count) = class.file.constant_pool.try_get(count_idx)?
+                    {
+                        let end = 5usize.saturating_add(count.max(0) as usize);
+                        if let Some(slice) = constants.get(5..end) {
+                            for &idx in slice {
+                                let name = class.class_name(idx)?.to_owned();
+                                extras.push(self.vm.heap.class_object(class.owner, &name)?);
+                            }
+                        }
+                    }
+                    if !extras.is_empty() {
+                        let array = self.allocate("[Ljava/lang/Class;", Data::Values(extras))?;
+                        self.put(lambda, "interfaces", array)?;
+                    }
+                }
+                Ok(lambda)
             }
             ("java/lang/runtime/ObjectMethods","bootstrap")=>self.record_method(class,site,constants,args),
             ("java/lang/runtime/SwitchBootstraps","typeSwitch"|"enumSwitch")=>self.type_switch(class,constants,args,method.name=="enumSwitch"),

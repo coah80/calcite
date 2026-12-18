@@ -6,7 +6,19 @@ use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 pub(super) const IO:&str="javax/imageio/ImageIO";
 pub(super) const IMAGE:&str="java/awt/image/BufferedImage";
 pub(super) const MODEL:&str="java/awt/image/ColorModel";
+pub(super) const WRITER:&str="javax/imageio/ImageWriter";
+pub(super) const WRITE_PARAM:&str="javax/imageio/ImageWriteParam";
+pub(super) const IIO_IMAGE:&str="javax/imageio/IIOImage";
+pub(super) const OUT_STREAM:&str="javax/imageio/stream/ImageOutputStream";
 const MAX_PIXELS:usize=4_194_304;
+
+pub(super) fn native(class:&str)->bool{
+    matches!(class,IO|IMAGE|MODEL|WRITER|WRITE_PARAM|IIO_IMAGE|OUT_STREAM)
+}
+
+pub(super) fn assignable(name:&str,target:&str)->bool{
+    matches!((name,target),(IMAGE,"java/awt/Image"|"java/awt/image/RenderedImage")|(OUT_STREAM,"java/io/Closeable"|"java/lang/AutoCloseable"))
+}
 
 fn bounds()->Fault{
     Fault::new("java/lang/ArrayIndexOutOfBoundsException","pixel outside image")
@@ -84,6 +96,21 @@ impl Execution<'_>{
         Ok(i32::from_be_bytes([if no_alpha{255}else{pixel[3]},pixel[0],pixel[1],pixel[2]]))
     }
 
+    fn encode_buffered(&mut self,image:Value,format:ImageFormat)->Result<Vec<u8>>{
+        let width=self.field(image,"width").int()? as u32;
+        let height=self.field(image,"height").int()? as u32;
+        self.charge(pixels(width,height)?/4)?;
+        let raw=RgbaImage::from_raw(width,height,self.bytes(image)?.to_vec()).ok_or_else(bounds)?;
+        encode(raw,format)
+    }
+
+    fn write_image_bytes(&mut self,output:Value,bytes:&[u8])->Result<()>{
+        let target=if self.vm.heap.class(output).ok()==Some(OUT_STREAM){self.field(output,"target")}else{output};
+        if self.vm.heap.class(target)?=="java/io/File"{self.write_file(&self.file_path(target)?,bytes)?;}
+        else{self.stream_write(target,bytes)?;}
+        Ok(())
+    }
+
     pub(super) fn image_io(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::{Int,Null};
         let first=||arg(args,0);
@@ -92,6 +119,20 @@ impl Execution<'_>{
             (IO,"setUseCache"|"getUseCache")=>{
                 let state=self.named(IO,"options")?;
                 if m.name=="setUseCache"{self.put(state,"useCache",first()?)?;Null}else{(self.field(state,"useCache")!=Int(0)).into()}
+            }
+            (IO,"getImageWritersByFormatName")=>{
+                let name=self.text(first()?)?.to_ascii_lowercase();
+                let mut items=Vec::new();
+                if ImageFormat::from_extension(&name).filter(ImageFormat::writing_enabled).is_some(){
+                    items.push(self.allocate(WRITER,Data::Text(name))?);
+                }
+                let list=self.list(items)?;
+                self.virtual_call(list,"iterator","()Ljava/util/Iterator;",&[])?
+            }
+            (IO,"createImageOutputStream")=>{
+                let stream=self.new_object(OUT_STREAM)?;
+                self.put(stream,"target",first()?)?;
+                stream
             }
             (IO,"getReaderFileSuffixes"|"getWriterFileSuffixes"|"getReaderFormatNames"|"getWriterFormatNames"
                 |"getReaderMIMETypes"|"getWriterMIMETypes")=>{
@@ -128,15 +169,53 @@ impl Execution<'_>{
             (IO,"write")=>{
                 let image=first()?;
                 let Some(format)=ImageFormat::from_extension(self.text(arg(args,1)?)?).filter(ImageFormat::writing_enabled)else{return Ok(Some(false.into()))};
-                let width=self.field(image,"width").int()? as u32;
-                let height=self.field(image,"height").int()? as u32;
-                self.charge(pixels(width,height)?/4)?;
-                let raw=RgbaImage::from_raw(width,height,self.bytes(image)?.to_vec()).ok_or_else(bounds)?;
-                let bytes=encode(raw,format)?;
-                let output=arg(args,2)?;
-                if self.vm.heap.class(output)?=="java/io/File"{self.write_file(&self.file_path(output)?,&bytes)?;}
-                else{self.stream_write(output,&bytes)?;}
+                let bytes=self.encode_buffered(image,format)?;
+                self.write_image_bytes(arg(args,2)?,&bytes)?;
                 true.into()
+            }
+            (IIO_IMAGE,"<init>")=>{self.put(this,"image",first()?)?;Null}
+            (IIO_IMAGE,"getRenderedImage")=>self.field(this,"image"),
+            (WRITER,"setOutput")=>{self.put(this,"output",first()?)?;Null}
+            (WRITER,"getOutput")=>self.field(this,"output"),
+            (WRITER,"dispose"|"reset")=>Null,
+            (WRITER,"getDefaultWriteParam")=>{
+                let param=self.new_object(WRITE_PARAM)?;
+                self.put(param,"compressionMode",Int(1))?;
+                self.put(param,"compressionQuality",Value::Float(1.0))?;
+                let default_ty=if matches!(self.text(this)?.to_ascii_lowercase().as_str(),"jpg"|"jpeg"){"JPEG"}else{"Deflate"};
+                let ty=self.string(default_ty)?;
+                self.put(param,"compressionType",ty)?;
+                param
+            }
+            (WRITER,"write")=>{
+                let iio=if args.len()==1{first()?}else{arg(args,1)?};
+                let image=if self.vm.heap.class(iio).ok()==Some(IIO_IMAGE){self.field(iio,"image")}else{iio};
+                let format_name=self.text(this)?.to_ascii_lowercase();
+                let format=ImageFormat::from_extension(&format_name).filter(ImageFormat::writing_enabled).ok_or_else(||invalid("unsupported image format"))?;
+                let bytes=self.encode_buffered(image,format)?;
+                self.write_image_bytes(self.field(this,"output"),&bytes)?;
+                Null
+            }
+            (WRITE_PARAM,"canWriteCompressed")=>true.into(),
+            (WRITE_PARAM,"getCompressionTypes")=>{
+                let ty=match self.object(this)?.get("compressionType"){
+                    Some(v) if v!=Null=>self.text(v)?.to_owned(),
+                    _=>"Deflate".into(),
+                };
+                self.strings_array(vec![ty])?
+            }
+            (WRITE_PARAM,"getCompressionType")=>self.object(this)?.get("compressionType").unwrap_or(Null),
+            (WRITE_PARAM,"setCompressionType")=>{self.put(this,"compressionType",first()?)?;Null}
+            (WRITE_PARAM,"setCompressionMode")=>{self.put(this,"compressionMode",first()?)?;Null}
+            (WRITE_PARAM,"getCompressionMode")=>self.field(this,"compressionMode"),
+            (WRITE_PARAM,"setCompressionQuality")=>{self.put(this,"compressionQuality",first()?)?;Null}
+            (WRITE_PARAM,"getCompressionQuality")=>self.field(this,"compressionQuality"),
+            (_,"close"|"flush") if self.vm.heap.class(this).ok()==Some(OUT_STREAM)=>{
+                let target=self.field(this,"target");
+                if target!=Null&&self.vm.heap.class(target).ok()!=Some("java/io/File"){
+                    self.virtual_call(target,m.name,"()V",&[])?;
+                }
+                Null
             }
             (IMAGE,"<init>")=>{
                 let (w,h)=(int(0)? as u32,int(1)? as u32);
@@ -166,9 +245,9 @@ impl Execution<'_>{
                 for row in 0..h{
                     for col in 0..w{
                         let index=(i64::from(offset)+i64::from(row)*i64::from(stride)+i64::from(col)) as usize;
-                        let input=if set{Some(self.vm.heap.values(array)?.get(index).ok_or_else(bounds)?.int()?)}else{None};
+                        let input=if set{Some(self.object(array)?.data.array_get(index)?.int()?)}else{None};
                         let value=self.pixel(this,x.saturating_add(col),y.saturating_add(row),input)?;
-                        if !set{*self.vm.heap.values_mut(array)?.get_mut(index).ok_or_else(bounds)?=Int(value);}
+                        if !set{self.object_mut(array)?.data.array_set(index,Int(value))?;}
                     }
                 }
                 if set{Null}else{array}

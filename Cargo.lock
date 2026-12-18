@@ -843,6 +843,7 @@ dependencies = [
  "quick-xml",
  "ristretto_classfile",
  "rsa",
+ "rustix 1.1.6",
  "rustls",
  "rustls-platform-verifier",
  "serde",

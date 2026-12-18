@@ -70,6 +70,15 @@ impl Execution<'_>{
         let first=||arg(args,0);
         Ok(Some(match m.name{
             "getUnsafe"=>return Err(Fault::new("java/lang/SecurityException","Unsafe")),
+            "allocateInstance"=>{
+                let class=first()?;
+                let owner=self.object(class)?.owner;
+                let name=self.text(class)?.to_owned();
+                if self.vm.classes.find(owner,&name)?.is_none_or(|ty|ty.file.access_flags.contains(ristretto_classfile::ClassAccessFlags::ABSTRACT)){
+                    return Err(Fault::new("java/lang/InstantiationException",name));
+                }
+                self.in_loader(owner,|exec|exec.new_object(&name))?
+            }
             "arrayBaseOffset"|"arrayIndexScale"=>{
                 let width=scale(self.text(first()?)?)?;
                 Int(if m.name=="arrayBaseOffset"{ARRAY_BASE}else{width} as i32)

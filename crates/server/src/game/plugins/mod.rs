@@ -138,6 +138,14 @@ impl Game {
         });
     }
 
+    pub(super) fn receive_custom_click(&mut self, id: ConnectionId, key: &str, payload: Option<&Tag>) {
+        self.with_plugins(|plugins, game| {
+            let Some(player) = game.player(id) else { return };
+            let uuid = player.profile.id;
+            plugins.custom_click(game, uuid, key, payload);
+        });
+    }
+
     pub(super) fn plugin_login(&mut self,id:ConnectionId,joining:&mut super::Joining)->Option<calcite_protocol::Component>{
         let peer=&self.peers[&id];
         let hostname=peer.hostname.clone();
@@ -284,6 +292,18 @@ impl Server for Game {
                 if let Some(subtitle)=subtitle{send(&peer.commands,play::set_subtitle_text(&component(subtitle)));}
                 if let Some(title)=title{send(&peer.commands,play::set_title_text(&component(title)));}
             }
+        }
+    }
+
+    fn show_dialog(&self, to: u128, dialog: &Tag) {
+        if let Some(peer) = self.player_by_uuid(to).and_then(|id| self.peers.get(&id)) {
+            send(&peer.commands, calcite_protocol::play::show_inline_dialog(dialog));
+        }
+    }
+
+    fn clear_dialog(&self, to: u128) {
+        if let Some(peer) = self.player_by_uuid(to).and_then(|id| self.peers.get(&id)) {
+            send(&peer.commands, calcite_protocol::play::clear_dialog());
         }
     }
 

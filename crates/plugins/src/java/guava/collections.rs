@@ -8,7 +8,7 @@ const IMMUTABLE: &str = "com/google/common/collect/ImmutableCollection";
 
 fn delegate(kind: &str) -> Option<&'static str> {
     Some(match kind {
-        "EvictingQueue"=>"java/util/Queue",
+        "EvictingQueue"|"MinMaxPriorityQueue"=>"java/util/Queue",
         "ForwardingCollection"|"ImmutableCollection" => "java/util/Collection",
         "ForwardingList"|"ImmutableList" | "Lists" => LIST,
         "ForwardingSet"|"ImmutableSet" | "ImmutableSortedSet" | "Sets" | "Sets$SetView" => SET,
@@ -19,11 +19,28 @@ fn delegate(kind: &str) -> Option<&'static str> {
 
 pub(super) fn supported(kind: &str) -> bool {
     let kind = kind.strip_suffix("$Builder").unwrap_or(kind);
-    delegate(kind).is_some() || table::supported(kind) || multimap::supported(kind)
-        || matches!(kind,"Streams"|"Iterables" | "Iterators" | "Collections2" | "UnmodifiableIterator" | "AbstractIterator" | "MapMaker" | "Table$Cell")
+    delegate(kind).is_some()
+        || table::supported(kind)
+        || multimap::supported(kind)
+        || matches!(
+            kind,
+            "Streams"
+                | "Iterables"
+                | "Iterators"
+                | "Collections2"
+                | "UnmodifiableIterator"
+                | "AbstractIterator"
+                | "MapMaker"
+                | "Table$Cell"
+                | "ComparisonChain"
+                | "Ordering"
+        )
 }
 
 pub(super) fn assignable(kind: &str, target: &str) -> bool {
+    if kind == "Ordering" && target == "java/util/Comparator" {
+        return true;
+    }
     if table::supported(kind)&&target=="com/google/common/collect/Table"{return true;}
     if let Some(ty) = delegate(kind) {
         if kind.ends_with('s') { return false; }
@@ -49,6 +66,12 @@ impl Execution<'_> {
         if let Some(cmp)=self.object(value)?.get("comparator"){self.put(copy,"comparator",cmp)?;}
         if immutable { self.put(copy,"immutable",true.into())?; }
         Ok(copy)
+    }
+
+    fn wrap_ordering(&mut self, delegate: Value) -> Result<Value> {
+        let ordering = self.new_object(super::ORDERING)?;
+        self.put(ordering, "delegate", delegate)?;
+        Ok(ordering)
     }
 
     fn guava_insert(&mut self, target:Value, ty:&str, key:Value, value:Value) -> Result<()> {
@@ -270,6 +293,195 @@ impl Execution<'_> {
         if base=="Table$Cell"{
             return Ok(Some(self.field(this,match m.name{"getRowKey"=>"row","getColumnKey"=>"column","getValue"=>"value",_=>return Ok(None)})));
         }
+        if base == "ComparisonChain" {
+            return Ok(Some(match m.name {
+                "start" => {
+                    let chain = self.new_object(m.class)?;
+                    self.put(chain, "state", Value::Int(0))?;
+                    chain
+                }
+                "result" => self.field(this, "state"),
+                "compare" | "compareTrueFirst" | "compareFalseFirst" => {
+                    if self.field(this, "state").int()? != 0 {
+                        return Ok(Some(this));
+                    }
+                    let (a, b) = (arg(args, 0)?, arg(args, 1)?);
+                    let ord = match m.descriptor.split(')').next().unwrap_or("") {
+                        "(II" | "(JJ" | "(FF" | "(DD" => super::super::numbers::compare(a, b)
+                            .ok_or_else(|| Fault::new("java/lang/ClassCastException", "mismatched comparison operands"))?,
+                        "(ZZ" => {
+                            if m.name == "compareTrueFirst" {
+                                b.truth().cmp(&a.truth())
+                            } else {
+                                a.truth().cmp(&b.truth())
+                            }
+                        }
+                        _ if args.len() == 3 => self
+                            .virtual_call(arg(args, 2)?, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I", &[a, b])?
+                            .int()?
+                            .cmp(&0),
+                        _ => self
+                            .virtual_call(a, "compareTo", "(Ljava/lang/Object;)I", &[b])?
+                            .int()?
+                            .cmp(&0),
+                    };
+                    if ord.is_eq() {
+                        this
+                    } else {
+                        let chain = self.new_object(m.class)?;
+                        self.put(chain, "state", Value::Int(ord as i32))?;
+                        chain
+                    }
+                }
+                _ => return Ok(None),
+            }));
+        }
+        if base == "Ordering" {
+            let result = match m.name {
+                "<init>" => Null,
+                "natural" | "usingToString" | "allEqual" => {
+                    let kind = match m.name {
+                        "natural" => "naturalOrder",
+                        other => other,
+                    };
+                    let cmp = self.named("java/util/Comparator", kind)?;
+                    self.wrap_ordering(cmp)?
+                }
+                "from" => {
+                    let cmp = arg(args, 0)?;
+                    if self.vm.heap.class(cmp).ok() == Some(m.class) {
+                        cmp
+                    } else {
+                        self.wrap_ordering(cmp)?
+                    }
+                }
+                "lexicographical" => {
+                    let cmp = self.allocate("java/util/Comparator", Data::Text(m.name.into()))?;
+                    self.put(cmp, "parent", this)?;
+                    self.wrap_ordering(cmp)?
+                }
+                "nullsFirst" | "nullsLast" => {
+                    let inner = self.field(this, "delegate");
+                    let cmp = self
+                        .functions(
+                            Member::new(
+                                "java/util/Comparator",
+                                m.name,
+                                "(Ljava/util/Comparator;)Ljava/util/Comparator;",
+                            ),
+                            Null,
+                            &[inner],
+                        )?
+                        .ok_or_else(|| Fault::missing(&m))?;
+                    self.wrap_ordering(cmp)?
+                }
+                "reverse" | "reversed" => {
+                    let inner = self.field(this, "delegate");
+                    let cmp = self
+                        .functions(
+                            Member::new("java/util/Comparator", "reversed", "()Ljava/util/Comparator;"),
+                            inner,
+                            &[],
+                        )?
+                        .ok_or_else(|| Fault::missing(&m))?;
+                    self.wrap_ordering(cmp)?
+                }
+                "compound" => {
+                    let inner = self.field(this, "delegate");
+                    let cmp = self
+                        .functions(
+                            Member::new(
+                                "java/util/Comparator",
+                                "thenComparing",
+                                "(Ljava/util/Comparator;)Ljava/util/Comparator;",
+                            ),
+                            inner,
+                            &[arg(args, 0)?],
+                        )?
+                        .ok_or_else(|| Fault::missing(&m))?;
+                    self.wrap_ordering(cmp)?
+                }
+                "onResultOf" => {
+                    let inner = self.field(this, "delegate");
+                    let cmp = self
+                        .functions(
+                            Member::new(
+                                "java/util/Comparator",
+                                "comparing",
+                                "(Ljava/util/function/Function;Ljava/util/Comparator;)Ljava/util/Comparator;",
+                            ),
+                            Null,
+                            &[arg(args, 0)?, inner],
+                        )?
+                        .ok_or_else(|| Fault::missing(&m))?;
+                    self.wrap_ordering(cmp)?
+                }
+                "compare" => {
+                    let inner = self.field(this, "delegate");
+                    Value::Int(self.order(inner, arg(args, 0)?, arg(args, 1)?)? as i32)
+                }
+                "sortedCopy" | "immutableSortedCopy" => {
+                    let mut items = self.iterable_items(arg(args, 0)?)?;
+                    let inner = self.field(this, "delegate");
+                    self.sort_values(&mut items, inner)?;
+                    if m.name == "sortedCopy" {
+                        self.list(items)?
+                    } else {
+                        let list = self.allocate("com/google/common/collect/ImmutableList", Data::Values(items))?;
+                        self.put(list, "immutable", true.into())?;
+                        list
+                    }
+                }
+                "isOrdered" | "isStrictlyOrdered" => {
+                    let items = self.iterable_items(arg(args, 0)?)?;
+                    let strict = m.name == "isStrictlyOrdered";
+                    let inner = self.field(this, "delegate");
+                    let mut ok = true;
+                    for pair in items.windows(2) {
+                        let ord = self.order(inner, pair[0], pair[1])?;
+                        if ord == std::cmp::Ordering::Greater || (strict && ord == std::cmp::Ordering::Equal) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    ok.into()
+                }
+                "min" | "max" => {
+                    let want = if m.name == "min" {
+                        std::cmp::Ordering::Less
+                    } else {
+                        std::cmp::Ordering::Greater
+                    };
+                    let inner = self.field(this, "delegate");
+                    let items = match args.len() {
+                        1 => self.iterable_items(arg(args, 0)?)?,
+                        2 => vec![arg(args, 0)?, arg(args, 1)?],
+                        4 => {
+                            let mut all = vec![arg(args, 0)?, arg(args, 1)?, arg(args, 2)?];
+                            all.extend(self.vm.heap.values(arg(args, 3)?)?.iter().copied());
+                            all
+                        }
+                        _ => return Ok(None),
+                    };
+                    let Some((&first_item, rest)) = items.split_first() else {
+                        return Err(Fault::new("java/util/NoSuchElementException", "empty collection"));
+                    };
+                    let mut best = first_item;
+                    for &item in rest {
+                        if self.order(inner, item, best)? == want {
+                            best = item;
+                        }
+                    }
+                    best
+                }
+                _ if this != Null => {
+                    let inner = self.field(this, "delegate");
+                    return self.functions(Member::new("java/util/Comparator", m.name, m.descriptor), inner, args);
+                }
+                _ => return Ok(None),
+            };
+            return Ok(Some(result));
+        }
         if table::supported(base){return self.guava_table(m,this,args);}
         if multimap::supported(base) { return self.guava_multimap(m,this,args,base,builder); }
         if matches!(kind,"Iterables"|"Iterators"|"Collections2") { return self.guava_iterables(m,args); }
@@ -283,6 +495,29 @@ impl Execution<'_> {
         let first = ||arg(args,0);
         let data = ||if ty==MAP { Data::Map(Vec::new()) } else { Data::Values(Vec::new()) };
         let result = match m.name {
+            "expectedSize"|"maximumSize"|"orderedBy" if base=="MinMaxPriorityQueue"=>{
+                let target=if builder{this}else{self.new_object("com/google/common/collect/MinMaxPriorityQueue$Builder")?};
+                let value=first()?;
+                if m.name=="orderedBy"{
+                    if value==Null{return Err(Fault::null());}
+                    self.put(target,"comparator",value)?;
+                }else if value.int()? < i32::from(m.name=="maximumSize"){
+                    return Err(Fault::new("java/lang/IllegalArgumentException","invalid queue size"));
+                }else if m.name=="maximumSize"{
+                    self.put(target,"maximumSize",value)?;
+                }
+                target
+            }
+            "create" if base=="MinMaxPriorityQueue"=>{
+                let queue=self.allocate("com/google/common/collect/MinMaxPriorityQueue",data())?;
+                if builder{
+                    for key in ["comparator","maximumSize"]{self.put(queue,key,self.field(this,key))?;}
+                }
+                if let Some(&source)=args.first(){
+                    for item in self.iterable_items(source)?{self.add_element(queue,item,false)?;}
+                }
+                queue
+            }
             "create" if kind=="EvictingQueue"=>{
                 let capacity=first()?.int()?;
                 if capacity<0{return Err(Fault::new("java/lang/IllegalArgumentException","negative queue size"));}

@@ -167,9 +167,14 @@ pub struct BlockState {
 
 pub trait ChunkSnapshot: std::fmt::Debug+Send+Sync {
     fn storage_size(&self)->usize;
+    fn min_y(&self)->i32;
+    fn height(&self)->i32;
+    fn block_state_id(&self,pos:[i32;3])->u16;
     fn state(&self,pos:[i32;3])->BlockState;
     fn material(&self,pos:[i32;3])->&'static str;
     fn biome(&self,pos:[i32;3])->Option<&'static str>;
+    fn quart_biome(&self,section_index:usize,qx:usize,qy:usize,qz:usize)->Option<&'static str>;
+    fn heightmap_raw(&self,kind:&str)->Option<Vec<i64>>;
     fn highest_y(&self,x:usize,z:usize)->i32;
     fn empty(&self,section:i32)->bool;
     fn light(&self,pos:[i32;3],sky:bool)->i32;

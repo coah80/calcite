@@ -17,7 +17,7 @@ pub(super) fn kind(ty: &str) -> &str {
         "AbstractMap" | "SequencedMap" | "SortedMap" | "NavigableMap" | "Map" | "EnumMap" | "HashMap" | "LinkedHashMap" | "TreeMap" | "IdentityHashMap"
         | "ConcurrentSkipListMap" | "ConcurrentHashMap" | "ConcurrentMap" | "WeakHashMap" | "Properties" | "Hashtable" => "Map",
         "AbstractQueue" | "BlockingQueue" | "BlockingDeque" | "SynchronousQueue" | "LinkedBlockingQueue" | "LinkedBlockingDeque" | "ArrayBlockingQueue" | "ConcurrentLinkedDeque"
-        | "Queue" | "Deque" | "EvictingQueue" | "ArrayDeque" | "ConcurrentLinkedQueue" | "PriorityQueue" | "PriorityBlockingQueue" => "Queue",
+        | "Queue" | "Deque" | "EvictingQueue" | "MinMaxPriorityQueue" | "ArrayDeque" | "ConcurrentLinkedQueue" | "PriorityQueue" | "PriorityBlockingQueue" => "Queue",
         other => other,
     }
 }
@@ -381,7 +381,7 @@ impl Execution<'_> {
             let loader=self.field(collection,"libraryLoader");
             if loader!=Value::Null{self.add_class_url(self.object(loader)?.owner,loader,item)?;}
         }
-        let index=if matches!(self.vm.heap.class(collection)?,"java/util/PriorityQueue"|"java/util/concurrent/PriorityBlockingQueue"){
+        let index=if matches!(self.vm.heap.class(collection)?,"com/google/common/collect/MinMaxPriorityQueue"|"java/util/PriorityQueue"|"java/util/concurrent/PriorityBlockingQueue"){
             if item==Value::Null{return Err(Fault::null());}
             self.ordered_index(collection,item)?.unwrap_or_else(|i|i)
         }else if self.ordered(collection){
@@ -395,7 +395,10 @@ impl Execution<'_> {
             return Ok(true)
         };
         self.vm.heap.reserve(size_of::<Value>())?;
-        self.vm.heap.values_mut(collection)?.insert(index,item);
+        let maximum=self.field(collection,"maximumSize").int().unwrap_or(i32::MAX) as usize;
+        let values=self.vm.heap.values_mut(collection)?;
+        values.insert(index,item);
+        if values.len()>maximum{return Ok(values.pop()!=Some(item));}
         Ok(true)
     }
 
@@ -502,6 +505,22 @@ impl Execution<'_> {
         let map=self.pairs(this)?;
         let existing = index.map(|i| map[i].1);
         let value = match m.name {
+            "putAndMoveToFirst"|"putAndMoveToLast"|"getAndMoveToFirst"|"getAndMoveToLast"=>{
+                let pos=index.unwrap_or(map.len());
+                if m.name.starts_with("put"){
+                    self.vm.heap.put_pair(this,index,first()?,second()?)?;
+                }else if index.is_none(){
+                    return Ok(Some(Null));
+                }
+                let entries=self.pairs_mut(this)?;
+                if m.name.ends_with("First"){entries[..=pos].rotate_right(1);}else{entries[pos..].rotate_left(1);}
+                existing.unwrap_or(Null)
+            }
+            "removeFirst"|"removeLast"=>{
+                if map.is_empty(){return Err(Fault::new("java/util/NoSuchElementException","empty map"));}
+                let pos=if m.name=="removeFirst"{0}else{map.len()-1};
+                self.pairs_mut(this)?.remove(pos).1
+            }
             "firstKey"|"lastKey"|"firstEntry"|"lastEntry"|"pollFirstEntry"|"pollLastEntry"=>{
                 let first=matches!(m.name,"firstKey"|"firstEntry"|"pollFirstEntry");
                 let entry=if first{map.first()}else{map.last()};
@@ -727,7 +746,7 @@ impl Execution<'_> {
             return self.guava_iterator(m,this);
         }
         if this != Null && self.field(this,"immutable").truth()
-            && matches!(m.name,"add" | "addAll" | "set" | "clear" | "remove" | "removeAll" | "removeIf" | "put" | "putAll" | "replace" | "replaceAll" | "putIfAbsent" | "compute" | "computeIfAbsent" | "computeIfPresent" | "merge" | "retainAll") {
+            && matches!(m.name,"putAndMoveToFirst"|"putAndMoveToLast"|"getAndMoveToFirst"|"getAndMoveToLast"|"removeFirst"|"removeLast"|"add" | "addAll" | "set" | "clear" | "remove" | "removeAll" | "removeIf" | "put" | "putAll" | "replace" | "replaceAll" | "putIfAbsent" | "compute" | "computeIfAbsent" | "computeIfPresent" | "merge" | "retainAll") {
             return Err(Fault::new("java/lang/UnsupportedOperationException","immutable collection"));
         }
         if this!=Null&&let Int(mode)=self.field(this,"mapView"){

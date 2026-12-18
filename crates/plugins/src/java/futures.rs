@@ -174,20 +174,25 @@ impl Execution<'_> {
                 if let Some(&value)=args.get(1){self.put(this,"default",value)?;}
                 Null
             }
-            "run" if m.class!=ACTION=>{
-                let task=self.field(this,"callable");
-                if !done && task!=Null{
-                    self.put(this,"callable",Null)?;
-                    let result=if let Some(value)=self.object(this)?.get("default"){
-                        self.virtual_call(task,"run","()V",&[]).map(|_|value)
-                    }else{
-                        self.virtual_call(task,"call","()Ljava/lang/Object;",&[])
+            "run" if m.class != ACTION => {
+                let task = self.field(this, "callable");
+                if !done && task != Null && (!self.field(this, "running").truth() || self.resuming.is_resuming()) {
+                    self.put(this, "running", true.into())?;
+                    let result = if let Some(value) = self.object(this)?.get("default") {
+                        self.virtual_call(task, "run", "()V", &[]).map(|_| value)
+                    } else {
+                        self.virtual_call(task, "call", "()Ljava/lang/Object;", &[])
                     };
-                    match result{
-                        Ok(value)=>{self.finish_future(this,value,Null)?;}
-                        Err(e)=>{
-                            let cause=self.exception_object(e)?;
-                            self.finish_future(this,Null,cause)?;
+                    if self.suspended.is_some() {
+                        return Ok(Some(Null));
+                    }
+                    self.put(this, "callable", Null)?;
+                    self.put(this, "running", false.into())?;
+                    match result {
+                        Ok(value) => { self.finish_future(this, value, Null)?; }
+                        Err(e) => {
+                            let cause = self.exception_object(e)?;
+                            self.finish_future(this, Null, cause)?;
                         }
                     }
                 }

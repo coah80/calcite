@@ -66,6 +66,7 @@ mod xml;
 mod yaml;
 mod configurate;
 pub(crate) use yaml::parse_yaml;
+mod management;
 
 pub(crate) use regex::Patterns;
 
@@ -88,13 +89,13 @@ pub(crate) fn native_class(class: &str) -> bool {
     if class.strip_prefix("java/util/function/").and_then(functions::abstract_method).is_some(){return true;}
     if system_info::native(class)||xml::native(class)||object_stream::native(class)||concurrent::builder(class)||matches!(class,unicode_blocks::CLASS|number_format::COMPACT|"java/text/NumberFormat$Style"|"java/text/NumberFormat"|"java/text/DecimalFormat"|"java/text/DecimalFormatSymbols"){return true;}
     if class==io::matcher::MATCHER||class==loaders::URL_PATH||locks::native(class)||matches!(class,random::SPLIT|random::RANDOM|"java/util/Random"|"java/util/random/RandomGenerator"|"java/util/zip/InflaterInputStream"|io::zlib::INFLATER|io::zlib::DEFLATER|"java/util/zip/GZIPInputStream"|io::compression::GZIP|io::compression::DEFLATE)||netty::native(class)||collections::fastutil(class).is_some()||sql::native(class)||class=="java/lang/annotation/Annotation"||annotations::native(class)||class==strings::TOKENIZER||vectors::native(class)||maven::native(class)||class==maven::version::COMPARABLE||binary::element(class).is_some(){return true;}
-    matches!(class,locale::LOCALE|locale::BUILDER)||bundles::native(class)||geometry::native(class)||yaml::native(class)||configurate::native(class)||matches!(class,image_io::IO|image_io::IMAGE|image_io::MODEL| STRING | "java/lang/Object" | "java/lang/StringBuilder" | "java/lang/CharSequence"
+    matches!(class,locale::LOCALE|locale::BUILDER)||bundles::native(class)||geometry::native(class)||yaml::native(class)||configurate::native(class)||image_io::native(class)||matches!(class, STRING | "java/lang/Object" | "java/lang/StringBuilder" | "java/lang/CharSequence"
         | "java/lang/Class" | "java/lang/ClassValue" | "java/lang/ClassLoader" | "java/lang/Thread" | "java/lang/ThreadLocal" | concurrent::FAST_LOCAL | scoped::KEY | scoped::CARRIER
         | "java/lang/System" | "java/lang/Runtime" | "java/lang/Enum" | "java/lang/Throwable"
         | "java/lang/Boolean" | "java/lang/Character" | "java/lang/Void" | "java/lang/Record"
         | proxy::PROXY | "java/lang/reflect/InvocationHandler" | "java/lang/reflect/Method" | "java/lang/reflect/Constructor" | "java/lang/reflect/Field"
         | "java/lang/invoke/MethodHandles" | handles::LOOKUP | variables::VARIABLE | variables::MEMORY | "java/lang/StackWalker" | "java/io/File"
-        | "java/io/CharArrayWriter" | "java/io/CharArrayReader" | "java/io/InputStream" | "java/io/OutputStream" | "java/nio/ByteBuffer"
+        | "java/io/CharArrayWriter" | "java/io/CharArrayReader" | "java/io/InputStream" | "java/io/OutputStream" | "java/nio/ByteBuffer" | "java/nio/file/FileStore"
         | "java/util/Map" | "java/util/List" | "java/util/Set" | "java/util/UUID" | "java/util/Collection"
         | "java/util/ArrayList" | "java/util/HashMap" | "java/util/HashSet" | "java/util/Optional"
         | "java/util/concurrent/ConcurrentHashMap" | "java/util/concurrent/CompletableFuture"
@@ -108,7 +109,7 @@ pub(crate) fn native_class(class: &str) -> bool {
         | "com/google/gson/stream/JsonReader" | "com/google/gson/stream/JsonWriter" | gson::TYPES| "com/google/gson/Gson" | "com/google/gson/GsonBuilder" | "com/google/gson/JsonParser"
         | "com/google/gson/JsonElement" | "com/google/gson/JsonObject" | "com/google/gson/JsonArray"
         | "com/google/gson/JsonPrimitive" | "com/google/gson/JsonNull" | "com/google/gson/reflect/TypeToken")
-        || time::sql_date(class)||class=="java/util/Date"|| cipher::native(class)|| signature::native(class)|| network::tls::native(class)|| network::channels::native(class)|| network::http_server::native(class)|| decimal::is_numeric(class) || numbers::is_number(class) || guava_class(class)
+        || time::sql_date(class)||class=="java/util/Date"|| cipher::native(class)|| signature::native(class)|| network::tls::native(class)|| network::channels::native(class)|| network::http_server::native(class)|| decimal::is_numeric(class) || numbers::is_number(class) || guava_class(class) || management::native(class)
 }
 
 pub(crate) fn assignable(name: &str, target: &str) -> bool {
@@ -121,10 +122,10 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
     if cipher::assignable(name,target)||locks::assignable(name,target)||maven::assignable(name,target)||netty::assignable(name,target)||sql::assignable(name,target){return true;}
     if name==strings::TOKENIZER&&target=="java/util/Enumeration"{return true;}
     if vectors::native(name)&&target.strip_suffix('c')==Some(name){return true;}
+    if image_io::assignable(name,target){return true;}
     match target {
         "java/lang/annotation/Annotation"=>annotations::native(name),
         bundles::BUNDLE=>matches!(name,bundles::PROPERTIES|bundles::LIST),
-        "java/awt/Image"|"java/awt/image/RenderedImage"=>name==image_io::IMAGE,
         "java/net/CookieHandler"=>name==network::cookies::MANAGER,
         "java/net/URLConnection" => matches!(name,"java/net/HttpURLConnection"|"javax/net/ssl/HttpsURLConnection"|"java/net/JarURLConnection"),
         "java/net/HttpURLConnection" => name=="javax/net/ssl/HttpsURLConnection",
@@ -207,7 +208,7 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
         "java/lang/Number" => numbers::is_number(name)||decimal::is_numeric(name),
         "java/lang/Comparable" => matches!(name,"java/lang/Enum"|"java/lang/Boolean"|"java/lang/Character") || name==maven::version::COMPARABLE || name == STRING || decimal::is_numeric(name) || numbers::is_number(name) || name == "java/util/UUID",
         "java/io/Serializable" => name == STRING || name.starts_with("java/util/") || numbers::is_number(name),
-        _ => signature::assignable(name,target)||network::tls::assignable(name,target)||geometry::assignable(name,target) || guava::assignable(name,target) || concurrent::assignable(name, target) || gson::assignable(name, target) || collections::assignable(name, target),
+        _ => signature::assignable(name,target)||network::tls::assignable(name,target)||geometry::assignable(name,target) || guava::assignable(name,target) || concurrent::assignable(name, target) || gson::assignable(name, target) || collections::assignable(name, target) || management::assignable(name, target),
     }
 }
 
@@ -406,6 +407,12 @@ impl Execution<'_> {
                 utc
             }
             ("java/text/CharacterIterator","DONE")=>Value::Int(65535),
+            (image_io::WRITE_PARAM,"MODE_DISABLED"|"MODE_DEFAULT"|"MODE_EXPLICIT"|"MODE_COPY_FROM_METADATA")=>Value::Int(match field.name{
+                "MODE_DISABLED"=>0,
+                "MODE_DEFAULT"=>1,
+                "MODE_EXPLICIT"=>2,
+                _=>3,
+            }),
             ("java/nio/file/StandardWatchEventKinds",name)=>self.named("java/nio/file/WatchEvent$Kind",name)?,
             (unicode_blocks::CLASS,name)=>{
                 let name=self.string(name)?;
@@ -483,15 +490,23 @@ impl Execution<'_> {
         }
         if bundles::native(m.class){return self.resource_bundle(m,this,args);}
         if geometry::native(m.class) { return self.geometry(m,this,args); }
-        if matches!(m.class,image_io::IO|image_io::IMAGE|image_io::MODEL|"java/awt/Image"|"java/awt/image/RenderedImage"){
-            return self.image_io(m,this,args);
+        if image_io::native(m.class)
+            || matches!(m.class, "java/awt/Image" | "java/awt/image/RenderedImage")
+            || (matches!(m.class, "java/io/Closeable" | "java/lang/AutoCloseable")
+                && this != Null
+                && self.vm.heap.class(this).ok() == Some(image_io::OUT_STREAM))
+        {
+            return self.image_io(m, this, args);
         }
         if configurate::native(m.class){return self.configurate(m,this,args);}
         if yaml::native(m.class){return self.yaml_api(m,this,args);}
         if matches!(m.name,"get"|"apply")&&guava::native_supplier(self.vm.heap.class(this).ok(),m){
             return self.supplier_get(this,args).map(Some);
         }
-        if guava_class(m.class) && let Some(result) = self.guava(m,this,args)? { return Ok(Some(result)); }
+        let guava_member=if guava_class(m.class){Some(m)}
+            else if m.class=="java/util/Comparator"&&this!=Null&&self.vm.heap.class(this).ok()==Some(guava::ORDERING){Some(Member::new(guava::ORDERING,m.name,m.descriptor))}
+            else{None};
+        if let Some(member)=guava_member&&let Some(result)=self.guava(member,this,args)?{return Ok(Some(result));}
         if network::channels::handles(m.class) || (m.class.starts_with("java/nio/channels/") || matches!(m.class,"java/lang/AutoCloseable"|"java/io/Closeable")) && self.vm.heap.class(this).is_ok_and(network::channels::handles) {
             return self.nio_socket(m,this,args);
         }
@@ -547,6 +562,9 @@ impl Execution<'_> {
         {
             return Ok(Some(value));
         }
+        if management::native(m.class) {
+            return self.management(m, this, args);
+        }
         let result = match (m.class, name) {
             (ty, _) if ty.starts_with("com/google/gson/") => return self.gson(m, this, args),
             ("java/lang/Object" | "java/lang/Record" | "java/io/OutputStream" | "java/io/InputStream"
@@ -580,11 +598,6 @@ impl Execution<'_> {
                 let (max, allocated, free) = self.vm.heap.memory();
                 Long(match name { "maxMemory" => max, "freeMemory" => free, _ => allocated })
             }
-            ("java/lang/management/ManagementFactory", "getRuntimeMXBean") =>
-                self.named("java/lang/management/RuntimeMXBean", "Calcite")?,
-            ("java/lang/management/RuntimeMXBean", "getInputArguments") => self.list(Vec::new())?,
-            ("java/lang/management/RuntimeMXBean", "getVmName" | "getVmVendor") => self.string("Calcite")?,
-            ("java/lang/management/RuntimeMXBean", "getVmVersion" | "getSpecVersion") => self.string("25")?,
             ("java/lang/Runtime", "version") => self.named("java/lang/Runtime$Version", "25")?,
             ("java/lang/Runtime$Version", "feature" | "major") => Int(25),
             ("java/lang/Enum", "valueOf") => {

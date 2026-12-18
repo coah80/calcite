@@ -268,6 +268,7 @@ impl Execution<'_> {
             }
             "setName" => { self.put(this, "name", arg(args, 0)?)?; Null }
             "threadId" | "getId" => Value::Long(this.index()? as i64 + 1),
+            "getState" => self.enum_value("java/lang/Thread$State", "RUNNABLE")?,
             "isDaemon" => self.field(this, "daemon").truth().into(),
             "setDaemon" => { self.put(this, "daemon", arg(args, 0)?)?; Null }
             "setPriority" => { self.put(this,"priority",arg(args,0)?)?; Null }

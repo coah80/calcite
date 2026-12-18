@@ -20,8 +20,8 @@ pub(crate) fn guava_class(name: &str) -> bool {
     match kind {
         "reflect/ClassPath"|"reflect/ClassPath$ResourceInfo"|"reflect/ClassPath$ClassInfo"|
         "collect/Interners"|"collect/Interner"|"base/CaseFormat"|"base/Suppliers"|"base/Supplier"|"base/Function"|"base/Predicate"|
-        "base/CharMatcher"|"collect/Range"|"collect/BoundType"|"reflect/TypeToken"|"reflect/TypeToken$TypeSet"|"primitives/Primitives"|"primitives/Ints"|"primitives/Longs"|"primitives/Doubles"|"primitives/Floats"|"io/Files"|"io/CharSource"|"io/ByteSource"|"hash/Hashing"|"hash/HashFunction"|"hash/Hasher"|"hash/PrimitiveSink"|"hash/HashCode"|"io/CharStreams" | "io/ByteStreams" | "io/ByteArrayDataInput" | "io/ByteArrayDataOutput" | "base/Charsets" | "base/Preconditions" | "base/Verify" | "base/Throwables" | "base/Strings" | "base/Objects" | "base/MoreObjects"
-            | "base/Enums" | "base/Optional" | "base/Joiner" | "base/Joiner$MapJoiner" | "base/Splitter" | "base/Splitter$MapSplitter"
+        "base/CharMatcher"|"collect/Range"|"collect/BoundType"|"reflect/TypeToken"|"reflect/TypeToken$TypeSet"|"primitives/Primitives"|"primitives/Ints"|"primitives/Longs"|"primitives/Doubles"|"primitives/Floats"|"primitives/Shorts"|"primitives/Bytes"|"primitives/Chars"|"primitives/Booleans"|"io/Files"|"io/CharSource"|"io/ByteSource"|"hash/Hashing"|"hash/HashFunction"|"hash/Hasher"|"hash/PrimitiveSink"|"hash/HashCode"|"io/CharStreams" | "io/ByteStreams" | "io/ByteArrayDataInput" | "io/ByteArrayDataOutput" | "base/Charsets" | "base/Preconditions" | "base/Verify" | "base/Throwables" | "base/Strings" | "base/Objects" | "base/MoreObjects"
+            | "base/Enums" | "base/Optional" | "base/Ticker" | "base/Joiner" | "base/Joiner$MapJoiner" | "base/Splitter" | "base/Splitter$MapSplitter"
             |"util/concurrent/AbstractFuture"|"util/concurrent/SettableFuture"|"util/concurrent/MoreExecutors"|"util/concurrent/ListeningExecutorService"|"util/concurrent/ListeningScheduledExecutorService"|"util/concurrent/ListenableFuture"|"util/concurrent/Futures"
             | "base/Ascii" | "util/concurrent/ThreadFactoryBuilder" | "cache/CacheBuilder"
             | "cache/Cache" | "cache/RemovalCause" | "cache/RemovalNotification" | "cache/RemovalListener" | "cache/CacheStats" | "cache/LoadingCache" | "cache/CacheLoader" => true,
@@ -29,6 +29,7 @@ pub(crate) fn guava_class(name: &str) -> bool {
     }
 }
 
+pub(super) const ORDERING:&str="com/google/common/collect/Ordering";
 pub(super) const LISTENING:&str="com/google/common/util/concurrent/ListeningExecutorService";
 pub(super) const LISTENING_SCHEDULED:&str="com/google/common/util/concurrent/ListeningScheduledExecutorService";
 pub(super) const LISTENABLE:&str="com/google/common/util/concurrent/ListenableFuture";
@@ -391,6 +392,11 @@ impl Execution<'_> {
                 let name=match method{"absent"=>"empty","fromNullable"=>"ofNullable",other=>other};
                 return self.collections(Member::new(m.class,name,m.descriptor),this,args);
             }
+            (ty,"asList") if ty.starts_with("primitives/")=>{
+                let array=first()?;
+                let len=self.object(array)?.data.array_len()?;
+                self.list_view(array,0,len,true)?
+            }
             (ty,"tryParse") if ty.starts_with("primitives/")=>{
                 let class=reference_type(m.result()).ok_or_else(||Fault::missing(&m))?;
                 let text=self.text(first()?)?;
@@ -574,6 +580,9 @@ impl Execution<'_> {
             }
             ("base/Joiner" | "base/Joiner$MapJoiner" | "base/Splitter" | "base/Splitter$MapSplitter",_) =>
                 return self.guava_delimiter(m,this,args),
+            ("base/Ticker","systemTicker") => self.new_object("com/google/common/base/Ticker")?,
+            ("base/Ticker","read") => Value::Long(crate::java::monotonic_nanos()),
+            ("base/Ticker","<init>") => Null,
             (_,_) if m.class == FACTORY => return self.thread_factory(m,this,args),
             (_,_) if kind.starts_with("collect/") => return self.guava_collections(m,this,args),
             (_,_) if kind.starts_with("cache/") => return self.guava_cache(m,this,args),

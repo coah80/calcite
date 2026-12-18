@@ -35,6 +35,9 @@ impl ChunkSnapshot for Snapshot{
         size_of::<Self>()+sections+heights+light
     }
 
+    fn min_y(&self)->i32{self.0.min_y}
+    fn height(&self)->i32{(self.0.sections.len() as i32)*16}
+    fn block_state_id(&self,[x,y,z]:[i32;3])->u16{self.0.block(x as usize,y,z as usize).id()}
     fn state(&self,[x,y,z]:[i32;3])->BlockState{
         super::worlds::describe_block(self.0.block(x as usize,y,z as usize))
     }
@@ -43,6 +46,16 @@ impl ChunkSnapshot for Snapshot{
     }
     fn biome(&self,pos:[i32;3])->Option<&'static str>{
         biome_registry().get(self.0.biome(pos) as usize).copied()
+    }
+    fn quart_biome(&self,section_index:usize,qx:usize,qy:usize,qz:usize)->Option<&'static str>{
+        if section_index>=self.0.sections.len(){return None;}
+        let y=self.0.min_y+(section_index as i32)*16+(qy as i32)*4;
+        biome_registry().get(self.0.biome([(qx*4) as i32,y,(qz*4) as i32]) as usize).copied()
+    }
+    fn heightmap_raw(&self,kind:&str)->Option<Vec<i64>>{
+        let key=kind.strip_suffix("_WG").unwrap_or(kind);
+        let kind=HeightmapKind::ALL.into_iter().find(|k|k.key()==key)?;
+        Some(self.0.heightmap(kind).iter().map(|&w|w as i64).collect())
     }
     fn highest_y(&self,x:usize,z:usize)->i32{
         self.0.height(HeightmapKind::MotionBlocking,x,z)

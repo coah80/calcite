@@ -114,6 +114,21 @@ impl Execution<'_> {
         match kind.as_str() {
             "caseInsensitive"=>return Ok(calcite_java_core::character::compare_ignore_case(self.text(a)?,self.text(b)?)),
             "naturalOrder" => return self.natural_order(a, b),
+            "allEqual" => return Ok(Ordering::Equal),
+            "lexicographical" => {
+                let left = self.virtual_call(a, "iterator", "()Ljava/util/Iterator;", &[])?;
+                let right = self.virtual_call(b, "iterator", "()Ljava/util/Iterator;", &[])?;
+                loop {
+                    let more_left = self.virtual_call(left, "hasNext", "()Z", &[])?.truth();
+                    let more_right = self.virtual_call(right, "hasNext", "()Z", &[])?.truth();
+                    if !more_left || !more_right { return Ok(more_left.cmp(&more_right)); }
+                    let x = self.virtual_call(left, "next", "()Ljava/lang/Object;", &[])?;
+                    let y = self.virtual_call(right, "next", "()Ljava/lang/Object;", &[])?;
+                    let order = self.order(parent, x, y)?;
+                    if order != Ordering::Equal { return Ok(order); }
+                }
+            }
+            "usingToString" => return Ok(self.describe(a, "")?.encode_utf16().cmp(self.describe(b, "")?.encode_utf16())),
             "comparingByKey"|"comparingByValue"=>{
                 let method=if kind=="comparingByKey"{"getKey"}else{"getValue"};
                 let left=self.virtual_call(a,method,"()Ljava/lang/Object;",&[])?;
@@ -251,6 +266,7 @@ impl Execution<'_> {
             ("java/util/function/Predicate","test") if self.is_instance(this,"com/google/common/base/Predicate")?=>{
                 self.virtual_call(this,"apply","(Ljava/lang/Object;)Z",&[first()?])?
             }
+            ("java/util/function/Predicate","test") if self.vm.heap.class(this).ok()==Some(crate::api::OPAQUE_PREDICATE)=>return Ok(None),
             ("java/util/function/Predicate", "test") => {
                 let v = first()?;
                 let parent = self.field(this, "parent");

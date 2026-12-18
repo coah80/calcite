@@ -1,7 +1,7 @@
 mod equipment;
 pub(super) mod protocol;
 mod info;
-mod position;
+pub(in crate::api) mod position;
 pub(in crate::api) mod spawn;
 pub(super) mod channel;
 const CHAT:&str="net/minecraft/network/protocol/game/ClientboundSystemChatPacket";

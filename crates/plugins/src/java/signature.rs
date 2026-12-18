@@ -21,6 +21,7 @@ const PAIR: &str = "java/security/KeyPair";
 const PRIVATE: &str = "java/security/PrivateKey";
 const RSA_SPEC: &str = "java/security/spec/RSAPublicKeySpec";
 const RSA_KEY: &str = "java/security/interfaces/RSAKey";
+const RSA_PRIVATE: &str = "java/security/interfaces/RSAPrivateKey";
 const RSA_PUBLIC: &str = "java/security/interfaces/RSAPublicKey";
 const PUBLIC: &str = "java/security/PublicKey";
 const EC_SPEC: &str = "java/security/spec/ECGenParameterSpec";
@@ -49,6 +50,7 @@ pub(super) fn native(class: &str) -> bool {
                 | PAIR
                 | PUBLIC
                 | RSA_PUBLIC
+                | RSA_PRIVATE
                 | RSA_SPEC
                 | RSA_KEY
                 | PRIVATE
@@ -68,6 +70,7 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
                 | "java/security/Key"
                 | "java/io/Serializable"
         )
+        | (RSA_PRIVATE, PRIVATE | RSA_KEY | "java/security/Key" | "java/io/Serializable")
     ) || name == RSA_SPEC && target == "java/security/spec/KeySpec"
         || ec::assignable(name, target)
         || matches!(
@@ -129,7 +132,7 @@ pub(in crate::java) fn verify_signature(
 }
 
 fn invalid_key<E>(_: E) -> Fault {
-    Fault::new("java/security/InvalidKeyException", "invalid EC key")
+    Fault::new("java/security/InvalidKeyException", "invalid key")
 }
 
 impl Execution<'_> {
@@ -166,7 +169,7 @@ impl Execution<'_> {
                     SIGNATURE => SIGNATURES
                         .iter()
                         .any(|name| algorithm.eq_ignore_ascii_case(name)),
-                    FACTORY if algorithm.eq_ignore_ascii_case("RSA") => true,
+                    GENERATOR | FACTORY if algorithm.eq_ignore_ascii_case("RSA") => true,
                     AGREEMENT => algorithm.eq_ignore_ascii_case("ECDH"),
                     _ => algorithm.eq_ignore_ascii_case("EC"),
                 };
@@ -183,13 +186,26 @@ impl Execution<'_> {
             (EC_SPEC, "<init>") => self.put(this, "curve", first()?).map(|_| Null),
             (EC_SPEC, "getName") => Ok(self.field(this, "curve")),
             (GENERATOR, "initialize") => {
-                let bits = self.ec_bits(first()?)?;
+                let bits = if self.text(self.field(this, "algorithm"))?.eq_ignore_ascii_case("RSA") {
+                    let bits = first()?.int()?;
+                    if !(1024..=4096).contains(&bits) || bits % 8 != 0 {
+                        return Err(Fault::new("java/security/InvalidParameterException", "unsupported RSA key size"));
+                    }
+                    bits
+                } else {
+                    self.ec_bits(first()?)?
+                };
                 self.put(this, "bits", Value::Int(bits))?;
                 Ok(Null)
             }
             (GENERATOR, "generateKeyPair" | "genKeyPair") => {
                 self.charge(100_000)?;
-                let (private, public) = if self.field(this, "bits") == Value::Int(384) {
+                let rsa = self.text(self.field(this, "algorithm"))?.eq_ignore_ascii_case("RSA");
+                let (private, public) = if rsa {
+                    let bits = self.field(this, "bits").int().unwrap_or(2048) as usize;
+                    let key = rsa::PrivateKey::new(&mut getrandom::SysRng, bits).map_err(invalid_key)?;
+                    (key.to_pkcs8_der(), key.to_public_key().to_public_key_der())
+                } else if self.field(this, "bits") == Value::Int(384) {
                     let key = p384::ecdsa::SigningKey::try_generate().map_err(rng_error)?;
                     (key.to_pkcs8_der(), key.verifying_key().to_public_key_der())
                 } else {
@@ -198,8 +214,8 @@ impl Execution<'_> {
                 };
                 let private = private.map_err(invalid_key)?;
                 let public = public.map_err(invalid_key)?;
-                let private = self.allocate(PRIVATE, Data::Bytes(private.as_bytes().to_vec()))?;
-                let public = self.allocate(PUBLIC, Data::Bytes(public.as_bytes().to_vec()))?;
+                let private = self.allocate(if rsa { RSA_PRIVATE } else { PRIVATE }, Data::Bytes(private.as_bytes().to_vec()))?;
+                let public = self.allocate(if rsa { RSA_PUBLIC } else { PUBLIC }, Data::Bytes(public.as_bytes().to_vec()))?;
                 self.key_pair(public, private)
             }
             (PAIR, "<init>") => {
@@ -273,12 +289,12 @@ impl Execution<'_> {
                 }
                 self.allocate(class, Data::Bytes(bytes.to_owned()))
             }
-            (RSA_PUBLIC | PUBLIC | PRIVATE | PUBLIC_SPEC | PRIVATE_SPEC, "getEncoded") => {
+            (RSA_PUBLIC | RSA_PRIVATE | PUBLIC | PRIVATE | PUBLIC_SPEC | PRIVATE_SPEC, "getEncoded") => {
                 self.allocate("[B", Data::Bytes(self.bytes(this)?.to_vec()))
             }
             (RSA_PUBLIC | PUBLIC | PUBLIC_SPEC, "getFormat") => self.string("X.509"),
-            (PRIVATE | PRIVATE_SPEC, "getFormat") => self.string("PKCS#8"),
-            (RSA_PUBLIC | PUBLIC, "getAlgorithm") if self.vm.heap.class(this)? == RSA_PUBLIC => {
+            (RSA_PRIVATE | PRIVATE | PRIVATE_SPEC, "getFormat") => self.string("PKCS#8"),
+            (RSA_PUBLIC | RSA_PRIVATE | PUBLIC | PRIVATE, "getAlgorithm") if matches!(self.vm.heap.class(this)?, RSA_PUBLIC | RSA_PRIVATE) => {
                 self.string("RSA")
             }
             (PRIVATE | PUBLIC, "getAlgorithm") => self.string("EC"),
@@ -293,10 +309,7 @@ impl Execution<'_> {
                         .to_ascii_uppercase()
                         .ends_with("RSA")
                     {
-                        if m.name == "initSign" {
-                            return Err(invalid_key(()));
-                        }
-                        RSA_PUBLIC
+                        if m.name == "initSign" { RSA_PRIVATE } else { RSA_PUBLIC }
                     } else if m.name == "initSign" {
                         PRIVATE
                     } else {
@@ -341,10 +354,16 @@ impl Execution<'_> {
                     let valid = verify_signature(der, digest, &input, bytes, scheme == "RSA", p1363)?;
                     return Ok(Some(valid.into()));
                 }
-                if scheme == "RSA" {
-                    return Err(invalid_key(()));
-                }
                 let hash = super::digest::bytes(digest, &input)?;
+                if scheme == "RSA" {
+                    let key = rsa::PrivateKey::from_pkcs8_der(self.key_bytes(key, RSA_PRIVATE)?).map_err(invalid_key)?;
+                    let signature = match digest {
+                        "SHA1" => key.pkcs1v15_sign_prehash::<sha1::Sha1>(&hash),
+                        "SHA256" => key.pkcs1v15_sign_prehash::<sha2::Sha256>(&hash),
+                        _ => return Err(Fault::new(SIGN_ERROR, "unsupported RSA digest")),
+                    }.map_err(|_| Fault::new(SIGN_ERROR, "signing failed"))?;
+                    return self.allocate("[B", Data::Bytes(signature)).map(Some);
+                }
                 let der = self.key_bytes(key, PRIVATE)?;
                 macro_rules! operate {
                     ($curve:ident) => {{

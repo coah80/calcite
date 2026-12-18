@@ -298,6 +298,7 @@ impl Execution<'_> {
                 if m.name=="lockInterruptibly"||!args.is_empty(){self.check_interrupted()?;}
                 self.read_lock(this,m.name)?
             }
+            (REENTRANT,"getOwner")=>self.field(this,"owner"),
             (LOCK|REENTRANT|WRITE, "newCondition")=>{
                 let condition=self.new_object(CONDITION)?;
                 self.put(condition,"lock",this)?;

@@ -4,8 +4,8 @@ use super::super::{enums,worlds};
 use crate::java::arg;
 use crate::vm::{Execution,Fault,Member,Result,Value,reference_type};
 
-const CHUNK:&str="net/minecraft/world/level/chunk/LevelChunk";
-const SECTION:&str="net/minecraft/world/level/chunk/LevelChunkSection";
+pub(in crate::api) const CHUNK:&str="net/minecraft/world/level/chunk/LevelChunk";
+pub(in crate::api) const SECTION:&str="net/minecraft/world/level/chunk/LevelChunkSection";
 const MAPPER:&str="net/minecraft/core/IdMapper";
 const BLOCKS:&str="net/minecraft/world/level/block/Blocks";
 pub(in crate::api) const BLOCK:&str="net/minecraft/world/level/block/Block";
@@ -115,31 +115,28 @@ impl Execution<'_>{
                 if !self.server()?.has_chunk(world,x,z){return Ok(Some(Value::Null));}
                 self.chunk_handle(CHUNK,this,x,z)?
             }
-            (CHUNK,"getSections")=>{
-                let level=self.field(this,"world");
-                let world=self.server()?.world(self.level_index(level)?).ok_or_else(invalid)?;
-                let (x,z)=(self.field(this,"x").int()?,self.field(this,"z").int()?);
-                let mut sections=Vec::new();
-                for i in 0..world.height/16{
-                    let section=self.chunk_handle(SECTION,level,x,z)?;
-                    self.put(section,"y",Value::Int((world.min_y>>4)+i))?;
-                    sections.push(section);
-                }
-                self.allocate(&format!("[L{SECTION};"),crate::vm::Data::Values(sections))?
-            }
+            (CHUNK,"getSections")=>self.chunk_sections(this)?,
             (SECTION,"hasOnlyAir"|"getBlockState")=>{
-                let world=self.level_index(self.field(this,"world"))?;
+                let snap=self.snapshot_of(self.field(this,"chunk"));
                 let (x,y,z)=(self.field(this,"x").int()?,self.field(this,"y").int()?,self.field(this,"z").int()?);
                 if m.name=="hasOnlyAir"{
-                    self.server()?.section_empty(world,x,y,z).into()
+                    if let Some(snap)=snap{snap.empty(y).into()}
+                    else{self.server()?.section_empty(self.level_index(self.field(this,"world"))?,x,y,z).into()}
                 }else{
                     let local=|i|->Result<i32>{
                         let n=arg(args,i)?.int()?;
                         if !(0..16).contains(&n){return Err(invalid());}
                         Ok(n)
                     };
-                    let pos=[(x<<4)+local(0)?,(y<<4)+local(1)?,(z<<4)+local(2)?];
-                    self.native_state_at(world,pos)?
+                    let (lx,ly,lz)=(local(0)?,local(1)?,local(2)?);
+                    if let Some(snap)=snap{
+                        let id=snap.block_state_id([lx,(y<<4)+ly,lz]);
+                        let state=BlockState::from_id(id).or_else(||BlockState::from_id(0)).ok_or_else(invalid)?;
+                        self.native_state(state)?
+                    }else{
+                        let world=self.level_index(self.field(this,"world"))?;
+                        self.native_state_at(world,[(x<<4)+lx,(y<<4)+ly,(z<<4)+lz])?
+                    }
                 }
             }
             (MAPPER,"iterator")=>{
@@ -164,6 +161,10 @@ impl Execution<'_>{
             (BLOCK,"defaultBlockState")=>{
                 self.native_state(Block::from_name(self.text(this)?).ok_or_else(invalid)?.default_state())?
             }
+            (BLOCK,"defaultMapColor")=>{
+                let color=Block::from_name(self.text(this)?).ok_or_else(invalid)?.default_state().map_color();
+                self.map_color(color as usize)?
+            }
             (BLOCK,"getExpDrop")=>{
                 let state=self.state_id(first()?)?;
                 let index=self.level_index(arg(args,1)?)?;
@@ -186,6 +187,7 @@ impl Execution<'_>{
                 match method{
                     "getBlock"=>self.named(BLOCK,state.block().name())?,
                     "getMapColor"=>self.map_color(state.map_color() as usize)?,
+                    "getFluidState"=>self.fluid_state_value(state)?,
                     "isAir"=>matches!(state.block().name(),"minecraft:air"|"minecraft:cave_air"|"minecraft:void_air").into(),
                     "is" if self.vm.heap.class(first()?).ok()==Some(BLOCK)=>(self.text(first()?)?==state.block().name()).into(),
                     "getProperties"=>{

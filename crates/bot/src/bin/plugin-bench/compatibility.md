@@ -51,7 +51,9 @@ Run `CALCITE_BENCH_NETWORK=crates/bot/src/bin/plugin-bench/auction-network.yml t
 
 ## AuthMeReloaded 6.0.2-SNAPSHOT b2793
 
-The `authentication` scenario uses AuthMe’s command interface with both dialog settings disabled. It checks command restrictions before registration, after logout and after a server restart. The default post-join dialog still requires Paper’s `DialogBase.builder(Component)` API.
+The `authentication` scenario uses AuthMe’s command interface with both dialog settings disabled. It checks command restrictions before registration, after logout and after a server restart.
+
+The `authentication-dialog` scenario keeps AuthMe’s default Paper dialogs. On join the client receives a `ClientboundShowDialogPacket` carrying the `Register` multi-action dialog, with password and confirmation inputs and a `register $(password) $(confirm)` command template. Running that command registers and logs the player in, after which AuthMe closes the dialog with `ClientboundClearDialogPacket`. A player that quits keeps its last state on the disconnected `CraftPlayer`, so AuthMe’s quit handler can restore it without errors.
 
 ## squaremap 1.4.4
 
@@ -59,7 +61,7 @@ The pinned [squaremap-paper-mc26.3-1.4.4.jar](https://cdn.modrinth.com/data/PFb7
 
 In `xyz.jpenilla.squaremap.paper.SquaremapPaperBootstrap.onEnable`, instruction 1 calls `checkCompatibility`. Instructions 14–16 in that method check the mappings. Instructions 45–48 compare the server and target Minecraft versions. On a Mojang-mapped server the mismatch takes the warning path at 49–85 and returns true at 86–87. On Calcite 26.4 the jar printed the warning and continued to Guice initialization at instruction 18 of `onEnable`. The version check permits this combination.
 
-The `squaremap` case fetches the homepage, the world list and the Overworld settings including spawn over HTTP. It binds the same port again after shutdown. A separate `/squaremap radiusrender minecraft:overworld 16` run reached `PaperChunkSnapshotProvider.asyncSnapshot` and failed at instruction 2 on `ServerLevel.moonrise$getChunkTaskScheduler()`. The case covers the web server and generated settings. Terrain tiles remain unverified.
+The `squaremap` case fetches the homepage, the world list and the Overworld settings including spawn over HTTP. It then runs `/squaremap radiusrender minecraft:overworld 16`, which reads chunks through the Moonrise chunk scheduler and `LevelChunkSection` palettes. The render finishes all 9 chunks in 4 regions with no errors, and the zoom 3 tile `/tiles/minecraft_overworld/3/0_0.png` is served as a PNG with HTTP 200. The case binds the same port again after shutdown.
 
 ## Chunky and Chunksmith
 
@@ -79,6 +81,22 @@ The `gui-shop` case opens a single Ores section with a diamond priced at $10 to 
 
 ## BlueMap 5.31
 
-The Spigot build starts on Calcite 26.4 and recommends the Paper build. The temporary test used a loopback web server, plugin-local storage and an explicitly authorized download of the 26.4 client. With the Overworld configured, the server watchdog stopped three runs during resource loading after a 60-second tick. The third used one render thread with mod resource scanning disabled. No terrain tile or HTTP response was verified. The corpus contains the plugin only. The benchmark does not accept the client download terms or retain a client jar.
+The Spigot build starts on Calcite 26.4 and recommends the Paper build. The corpus contains the Spigot build only.
+
+The Paper build loads and shuts down with no errors when its configuration keeps every path inside `plugins/BlueMap`: `data` and `log.file` in `core.conf`, `webroot` and `log.file` in `webserver.conf` and `webapp.conf`, and `root` in `storages/file.conf`. With `accept-download: false` it reports that the client download has not been accepted and stays unloaded.
+
+A temporary run set `accept-download: true` and granted BlueMap only Maven Central, `GET https://piston-meta.mojang.com` and `GET https://piston-data.mojang.com`. BlueMap downloaded the 26.4 client jar into its data folder, loaded its resources, loaded the `minecraft`, `minecraft_the_nether` and `minecraft_the_end` maps and bound its web server to loopback. Resource loading ran on the server thread and held it for about 57 seconds. Each map’s region-file watch service then failed with `AccessDeniedException`, because the sandbox does not let plugins watch the live world folders. The fresh world had no region files yet, so no update task or tile render started. The suite itself never accepts the client download terms or keeps a client jar.
 
 World access for map readers is limited to directory metadata and read-only region files named `r.<x>.<z>.mca` in loaded dimensions. This does not grant permission to write to the world folder.
+
+## spark 1.10.202 (Bukkit)
+
+`spark tps` prints TPS and system and process CPU use. CPU, memory and thread figures come from the JMX management beans, which read `/proc` for CPU load and memory. Disk figures come from `Files.getFileStore`. `spark health` and `spark health --memory` read `TimingsManager.hiddenConfigs` and build the protobuf health report. Both commands then try to upload the report to `spark-usercontent.lucko.me` and open a live viewer on `spark-usersockets.lucko.me`. The benchmark’s `plugins/network.yml` grants neither host, so the upload ends with an `IOException` and spark logs one error per report. The plugin is not in the corpus, so no scenario covers it.
+
+## ProtocolLib 5.5.0-SNAPSHOT f23b365
+
+ProtocolLib now gets past its Guava use: `Ticker`, `ComparisonChain`, `Ordering` and the reflective `CacheBuilder` lookups in `SafeCacheBuilder`. Loading stops at a `NoSuchFieldError` for `ConfigurationProtocols.SERVERBOUND_TEMPLATE`. ProtocolLib builds its packet registry by reflecting over the vanilla `SimpleUnboundProtocol` templates, and Calcite does not model those internals.
+
+## DecentHolograms 2.10.2
+
+The plugin’s version table ends at `v26_2`. On Calcite 26.4 it logs `Unsupported server version: PAPER 26.4` and disables itself. Support needs an upstream release with a 26.4 adapter.

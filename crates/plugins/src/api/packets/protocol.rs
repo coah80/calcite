@@ -80,6 +80,9 @@ impl Execution<'_>{
         if m.class==PROTOCOLS&&matches!(m.name,"CLIENTBOUND_TEMPLATE"|"SERVERBOUND_TEMPLATE"){
             return self.named(TEMPLATE,flow(m.name.starts_with("CLIENT"))).map(Some);
         }
+        if m.class=="net/minecraft/network/protocol/handshake/HandshakePacketTypes"&&m.name=="CLIENT_INTENTION"{
+            return self.game_packet_type(false,"intention").map(Some);
+        }
         if m.class.starts_with("net/minecraft/network/protocol/")&&m.class.ends_with("PacketTypes")
             &&m.descriptor=="Lnet/minecraft/network/protocol/PacketType;"
             &&let Some((direction,key))=m.name.split_once('_')&&matches!(direction,"CLIENTBOUND"|"SERVERBOUND"){

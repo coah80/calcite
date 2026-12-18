@@ -108,6 +108,7 @@ impl Execution<'_>{
                 }
                 self.field(this,"body")
             }
+            "connect" if self.field(this,"DoOutput").truth()=>Null,
             "connect"|"getResponseCode"|"getResponseMessage"|"getInputStream"|"getErrorStream"|"getContentLength"
             |"getContentLengthLong"|"getHeaderField"|"getContentType"|"getContentEncoding"|"getHeaderFields"=>{
                 self.connect(this)?;

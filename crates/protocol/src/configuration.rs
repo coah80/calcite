@@ -131,7 +131,7 @@ pub(crate) fn read_resource_pack(reader: &mut Reader) -> Result<(u128, i32), Dec
     Ok((id, action))
 }
 
-pub(crate) fn read_click_payload(reader: &mut Reader) -> Result<(), DecodeError> {
+pub(crate) fn read_click_payload(reader: &mut Reader) -> Result<Option<Tag>, DecodeError> {
     let size = reader.varint()?;
     if i64::from(size) > MAX_CLICK_PAYLOAD as i64 {
         return Err(DecodeError::TooLarge);
@@ -139,8 +139,7 @@ pub(crate) fn read_click_payload(reader: &mut Reader) -> Result<(), DecodeError>
     let size = usize::try_from(size).map_err(|_| DecodeError::NegativeLength)?;
     let payload = reader.bytes(size)?;
     let mut accounter = Accounter::with_max_depth(CLICK_PAYLOAD_QUOTA, CLICK_PAYLOAD_DEPTH);
-    calcite_nbt::read_any(payload, &mut accounter).map_err(|_| DecodeError::BadNbt)?;
-    Ok(())
+    calcite_nbt::read_any(payload, &mut accounter).map_err(|_| DecodeError::BadNbt)
 }
 
 pub fn client_information(information: &ClientInformation) -> Result<Vec<u8>, EncodeError> {

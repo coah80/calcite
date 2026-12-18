@@ -468,6 +468,11 @@ impl Execution<'_> {
                 self.put(format,if m.name=="withZone"{"zone"}else{"locale"},first()?)?;
                 format
             }
+            (INSTANT,"plus"|"minus") if args.len()==1&&self.vm.heap.class(first()?)?==DURATION=>{
+                let offset=self.duration_value(first()?)?;
+                self.instant_nanos(Null,self.epoch_nanos(this)?+if m.name=="plus"{offset}else{-offset})?
+            }
+            (INSTANT,"until") if args.len()==1=>self.duration(self.epoch_nanos(first()?)?-self.epoch_nanos(this)?)?,
             (INSTANT|LOCAL|ZONED|OFFSET_DATE|DAY,method) if method.starts_with("plus")||method.starts_with("minus")=>{
                 let subtract=method.starts_with("minus");
                 let unit=&method[if subtract{5}else{4}..];

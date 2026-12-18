@@ -137,6 +137,7 @@ impl Execution<'_> {
             "getName" => self.string(world.name)?,
             "getUID" => self.uuid(world.uid)?,
             "getWorldFolder" => self.allocate("java/io/File", Data::Text(world.folder.to_string_lossy().into_owned()))?,
+            "getWorldPath" => self.allocate("java/nio/file/Path", Data::Text(world.folder.to_string_lossy().into_owned()))?,
             "getSeed" => Long(world.seed),
             "getTime" => Long(world.time.rem_euclid(24_000)),
             "getFullTime" => Long(world.time),
@@ -490,11 +491,12 @@ impl Execution<'_> {
         let class = self.vm.heap.class(this).unwrap_or(m.class);
         let class = if matches!(m.class,LOCATION|VECTOR){m.class}else if self.is_entity_class(class) { PLAYER } else { class };
         let result = match (class,m.name) {
-            (_,"getWorldContainer") if server=>{
+            (_,"getWorldContainer"|"getLevelDirectory") if server=>{
                 let container=self.server()?.world(0).and_then(|world|world.folder.parent().map(std::path::Path::to_owned))
                     .unwrap_or_default();
                 let folder=std::path::absolute(if container.as_os_str().is_empty(){std::path::Path::new(".")}else{&container})?;
-                self.allocate("java/io/File",Data::Text(folder.to_string_lossy().into_owned()))?
+                let kind=if m.name=="getLevelDirectory"{"java/nio/file/Path"}else{"java/io/File"};
+                self.allocate(kind,Data::Text(folder.to_string_lossy().into_owned()))?
             }
             (_, "getWorlds") if server => {
                 let worlds = (0..self.loaded_world_count()?).map(|i| self.world_value(i)).collect::<Result<_>>()?;

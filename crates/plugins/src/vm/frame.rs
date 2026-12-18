@@ -25,6 +25,10 @@ impl Continuation {
     pub fn slots(&self)->usize {
         self.frames.iter().map(|(_,_,frame)|frame.locals.capacity()+frame.stack.capacity()).sum()
     }
+
+    pub(crate) fn is_resuming(&self) -> bool {
+        !self.frames.is_empty()
+    }
 }
 
 #[derive(Default)]

@@ -150,8 +150,6 @@ Sam /cs world minecraft:overworld
 Sam /cs center 3200 3200
 Sam /cs radius 256
 Sam /cs start
-expect Sam To start a new task
-Sam /cs confirm
 expect Sam Task started
 Alex generating regions
 expect Sam player chat generating regions
@@ -3030,6 +3028,18 @@ Sam /login RainDrop84
 expect Sam Successful login!
 quit Sam
 
+[authentication-dialog authme]
+join Sam
+expect Sam dialog {actions:[{action:{template:"register $(password) $(confirm)",type:"minecraft:dynamic/run_command"}
+quit Sam
+join Sam
+expect Sam title:{extra:[{color:"gold",text:"Register"}]
+Sam /register RainDrop84 RainDrop84
+expect Sam Successfully registered!
+expect Sam Successful login!
+expect Sam dialog cleared
+quit Sam
+
 [auction nexusauctionhouse]
 requires-network NexusCore NexusAuctionHouse
 configure NexusCore autoupdate: false
@@ -3135,3 +3145,8 @@ wait 3200
 http +1 200 / squaremap
 http +1 200 /tiles/settings.json worlds
 http +1 200 /tiles/minecraft_overworld/settings.json spawn
+join Sam
+console squaremap radiusrender minecraft:overworld 16
+await console Finished rendering map for minecraft:overworld
+http +1 200 /tiles/minecraft_overworld/3/0_0.png PNG
+quit Sam

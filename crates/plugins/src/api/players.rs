@@ -1,5 +1,5 @@
 use super::{PLAYER,profiles::OFFLINE,inventory::material_id};
-use crate::PlayerUpdate;
+use crate::{PlayerState,PlayerTime,PlayerUpdate};
 use crate::java::arg;
 use crate::vm::{Execution,Fault,Member,Result,Value};
 
@@ -67,6 +67,138 @@ impl Execution<'_>{
         Ok(Value::Null)
     }
 
+    fn saved_state(&self,player:Value)->PlayerState{
+        let obj=self.object(player).ok();
+        let get=|name|obj.and_then(|o|o.get(name));
+        let f=|name,default|get(name).and_then(|v|v.float().ok()).unwrap_or(default);
+        let i=|name,default|get(name).and_then(|v|v.int().ok()).unwrap_or(default);
+        let b=|name,default|get(name).map_or(default,Value::truth);
+        PlayerState{
+            options:Default::default(),
+            health_scale:get("sessionHealthScale").and_then(|v|v.double().ok()).unwrap_or(20.0),
+            health_scaled:b("sessionHealthScaled",false),
+            max_air:i("sessionMaxAir",300),
+            fall_distance:f("sessionFallDistance",0.0),
+            sleeping:b("sessionSleeping",false),
+            sleeping_ignored:b("sessionSleepingIgnored",false),
+            compass:None,
+            time:PlayerTime{
+                offset:get("sessionTimeOffset").and_then(|v|v.long().ok()).unwrap_or(0),
+                relative:b("sessionTimeRelative",true),
+            },
+            rain:get("sessionRain").filter(|&v|v!=Value::Null).map(Value::truth),
+            food:i("sessionFood",20),
+            saturation:f("sessionSaturation",5.0),
+            exhaustion:f("sessionExhaustion",0.0),
+            air:i("sessionAir",300),
+            fire:i("sessionFireTicks",0),
+            frozen:i("sessionFreezeTicks",0),
+            portal_cooldown:i("sessionPortalCooldown",0),
+            invulnerable_time:i("sessionNoDamageTicks",0),
+            age:i("sessionAge",0).max(0) as u32,
+            exp:f("sessionExp",0.0),
+            level:i("sessionLevel",0),
+            total:i("sessionTotalExp",0),
+            flying:b("sessionFlying",false),
+            on_ground:b("sessionOnGround",true),
+            gliding:b("sessionGliding",false),
+            swimming:b("sessionSwimming",false),
+            in_water:false,
+            in_lava:false,
+            may_fly:b("sessionAllowFlight",false),
+            walk_speed:f("sessionWalkSpeed",0.2),
+            fly_speed:f("sessionFlySpeed",0.1),
+            invulnerable:b("sessionInvulnerable",false),
+            sprinting:b("sessionSprinting",false),
+            sneaking:b("sessionSneaking",false),
+        }
+    }
+
+    pub(super) fn store_saved_state(&mut self,player:Value,state:&PlayerState)->Result<()>{
+        for (field,val) in [
+            ("sessionWalkSpeed",Value::Float(state.walk_speed)),
+            ("sessionFlySpeed",Value::Float(state.fly_speed)),
+            ("sessionAllowFlight",state.may_fly.into()),
+            ("sessionFlying",state.flying.into()),
+            ("sessionFood",Value::Int(state.food)),
+            ("sessionSaturation",Value::Float(state.saturation)),
+            ("sessionExhaustion",Value::Float(state.exhaustion)),
+            ("sessionExp",Value::Float(state.exp)),
+            ("sessionLevel",Value::Int(state.level)),
+            ("sessionTotalExp",Value::Int(state.total)),
+            ("sessionFallDistance",Value::Float(state.fall_distance)),
+            ("sessionFireTicks",Value::Int(state.fire)),
+            ("sessionAir",Value::Int(state.air)),
+            ("sessionMaxAir",Value::Int(state.max_air)),
+            ("sessionFreezeTicks",Value::Int(state.frozen)),
+            ("sessionNoDamageTicks",Value::Int(state.invulnerable_time)),
+            ("sessionAge",Value::Int(state.age as i32)),
+            ("sessionHealthScale",Value::Double(state.health_scale)),
+            ("sessionHealthScaled",state.health_scaled.into()),
+            ("sessionInvulnerable",state.invulnerable.into()),
+            ("sessionSprinting",state.sprinting.into()),
+            ("sessionSneaking",state.sneaking.into()),
+            ("sessionSwimming",state.swimming.into()),
+            ("sessionGliding",state.gliding.into()),
+            ("sessionOnGround",state.on_ground.into()),
+            ("sessionSleeping",state.sleeping.into()),
+            ("sessionSleepingIgnored",state.sleeping_ignored.into()),
+            ("sessionPortalCooldown",Value::Int(state.portal_cooldown)),
+            ("sessionTimeOffset",Value::Long(state.time.offset)),
+            ("sessionTimeRelative",state.time.relative.into()),
+        ]{self.put(player,field,val)?;}
+        if let Some(rain)=state.rain{self.put(player,"sessionRain",rain.into())?;}
+        if let Some(compass)=state.compass{
+            let loc=self.location_object(compass,None)?;
+            self.put(player,"sessionCompass",loc)?;
+        }
+        Ok(())
+    }
+
+    fn store_offline_update(&mut self,player:Value,update:PlayerUpdate)->Result<()>{
+        let (field,value):(&str,Value)=match update{
+            PlayerUpdate::IgnoreSleep(v)=>("sessionSleepingIgnored",v.into()),
+            PlayerUpdate::FallDistance(v)=>("sessionFallDistance",Value::Float(v)),
+            PlayerUpdate::Food(v)=>("sessionFood",Value::Int(v)),
+            PlayerUpdate::Saturation(v)=>("sessionSaturation",Value::Float(v)),
+            PlayerUpdate::Exhaustion(v)=>("sessionExhaustion",Value::Float(v)),
+            PlayerUpdate::Air(v)=>("sessionAir",Value::Int(v)),
+            PlayerUpdate::MaxAir(v)=>("sessionMaxAir",Value::Int(v)),
+            PlayerUpdate::Fire(v)=>("sessionFireTicks",Value::Int(v)),
+            PlayerUpdate::Frozen(v)=>("sessionFreezeTicks",Value::Int(v)),
+            PlayerUpdate::PortalCooldown(v)=>("sessionPortalCooldown",Value::Int(v)),
+            PlayerUpdate::InvulnerabilityTicks(v)=>("sessionNoDamageTicks",Value::Int(v)),
+            PlayerUpdate::Age(v)=>("sessionAge",Value::Int(v as i32)),
+            PlayerUpdate::Progress(v)=>("sessionExp",Value::Float(v)),
+            PlayerUpdate::Level(v)=>("sessionLevel",Value::Int(v)),
+            PlayerUpdate::Total(v)=>("sessionTotalExp",Value::Int(v)),
+            PlayerUpdate::Flight(v)=>("sessionFlying",v.into()),
+            PlayerUpdate::AllowFlight(v)=>("sessionAllowFlight",v.into()),
+            PlayerUpdate::WalkingSpeed(v)=>("sessionWalkSpeed",Value::Float(v)),
+            PlayerUpdate::FlyingSpeed(v)=>("sessionFlySpeed",Value::Float(v)),
+            PlayerUpdate::Invulnerable(v)=>("sessionInvulnerable",v.into()),
+            PlayerUpdate::Sprinting(v)=>("sessionSprinting",v.into()),
+            PlayerUpdate::Swimming(v)=>("sessionSwimming",v.into()),
+            PlayerUpdate::Gliding(v)=>("sessionGliding",v.into()),
+            PlayerUpdate::Sneaking(v)=>("sessionSneaking",v.into()),
+            PlayerUpdate::HealthScale(scale,scaled)=>{
+                self.put(player,"sessionHealthScale",Value::Double(scale))?;
+                ("sessionHealthScaled",scaled.into())
+            }
+            PlayerUpdate::Time(time)=>{
+                self.put(player,"sessionTimeOffset",Value::Long(time.offset))?;
+                ("sessionTimeRelative",time.relative.into())
+            }
+            PlayerUpdate::Weather(rain)=>("sessionRain",rain.map_or(Value::Null,Value::from)),
+            PlayerUpdate::Compass(loc)=>{
+                let loc=self.location_object(loc,None)?;
+                ("sessionCompass",loc)
+            }
+            _=>return Ok(()),
+        };
+        self.put(player,field,value)
+    }
+
     pub(super) fn player_state(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::{Int,Float,Null};
         if m.class==STAT{
@@ -78,10 +210,16 @@ impl Execution<'_>{
                 _=>return Ok(None),
             }));
         }
-        if !matches!(self.vm.heap.class(this).ok(),Some(PLAYER|OFFLINE)){return Ok(None);}
+        let Ok(class)=self.vm.heap.class(this)else{return Ok(None)};
+        if !matches!(class,PLAYER|OFFLINE){return Ok(None);}
+        let disconnected=class==PLAYER&&self.field(this,"disconnected").truth();
         let id=self.id(this)?;
         let first=||arg(args,0);
-        let state=||self.server()?.state(id).ok_or_else(||Fault::new("java/lang/IllegalStateException","player is offline"));
+        let state=||if disconnected{
+            Ok(self.saved_state(this))
+        }else{
+            self.server()?.state(id).ok_or_else(||Fault::new("java/lang/IllegalStateException","player is offline"))
+        };
         let answer=match m.name{
             "kick"|"kickPlayer"=>{
                 let reason=match args.first().copied(){
@@ -94,7 +232,11 @@ impl Execution<'_>{
             }
             "getStatistic"|"incrementStatistic"|"decrementStatistic"|"setStatistic"=>self.player_statistic(id,m.name,args)?,
             "getLocale"|"locale"=>{
-                let locale=self.server()?.language(id).ok_or_else(||invalid("player is offline"))?.to_owned();
+                let locale=if disconnected{
+                    self.text(self.field(this,"sessionLocale")).unwrap_or("en_us").to_owned()
+                }else{
+                    self.server()?.language(id).ok_or_else(||invalid("player is offline"))?.to_owned()
+                };
                 let tag=self.string(locale)?;
                 if m.name=="getLocale"{tag}else{
                     self.invoke(Member::new("java/util/Locale","forLanguageTag","(Ljava/lang/String;)Ljava/util/Locale;"),None,&[tag],true)?
@@ -113,7 +255,11 @@ impl Execution<'_>{
             "isSleeping"=>state()?.sleeping.into(),
             "isSleepingIgnored"=>state()?.sleeping_ignored.into(),
             "getCompassTarget"=>{
-                let target=if let Some(target)=state()?.compass{target}else{
+                let target=if disconnected{
+                    let compass=self.field(this,"sessionCompass");
+                    if compass!=Null{self.location(compass)?}else{self.entity_location(this)?}
+                }else if let Some(target)=state()?.compass{target}
+                else{
                     let level=self.server()?.location(id).ok_or_else(||invalid("player is offline"))?.world;
                     self.server()?.world(level).ok_or_else(||invalid("missing world"))?.spawn
                 };
@@ -123,8 +269,12 @@ impl Execution<'_>{
             "isPlayerTimeRelative"=>state()?.time.relative.into(),
             "getPlayerTime"=>{
                 let server=self.server()?;
-                let world=server.location(id).and_then(|location|server.world(location.world)).ok_or_else(||invalid("unknown world"))?;
-                Value::Long(state()?.time.resolve(world.time))
+                let world_time=if disconnected{
+                    server.world(0).map_or(0,|w|w.time)
+                }else{
+                    server.location(id).and_then(|location|server.world(location.world)).ok_or_else(||invalid("unknown world"))?.time
+                };
+                Value::Long(state()?.time.resolve(world_time))
             }
             "getAddress"=>{
                 if !self.field(this,"disconnected").truth()&&let Some(address)=self.server()?.client_address(id){self.socket_address(address)?}else{self.field(this,"sessionAddress")}
@@ -210,7 +360,11 @@ impl Execution<'_>{
                     "setSneaking"=>PlayerUpdate::Sneaking(first()?.truth()),
                     _=>return Ok(None),
                 };
-                if !self.server_mut()?.update_player(id,update){return Err(invalid("invalid player state change"));}
+                if disconnected{
+                    self.store_offline_update(this,update)?;
+                }else if !self.server_mut()?.update_player(id,update){
+                    return Err(invalid("invalid player state change"));
+                }
                 Null
             }
         };

@@ -263,6 +263,14 @@ pub(crate) fn fields(class:&str)->&'static [(&'static str,&'static str,u16)]{
             ("containerId","I",17),
             ("slots","Lnet/minecraft/core/NonNullList;",17),
         ],
+        super::moonrise::CHUNK_SCHEDULER=>&[
+            ("schedulingLockArea","Lca/spottedleaf/concurrentutil/lock/ReentrantAreaLock;",18),
+            ("chunkHolderManager","Lca/spottedleaf/moonrise/patches/chunk_system/scheduling/ChunkHolderManager;",18),
+            ("loadExecutor","Lca/spottedleaf/concurrentutil/executor/thread/BalancedPrioritisedThreadPool$OrderedStreamGroup$Queue;",18),
+        ],
+        super::moonrise::CHUNK_CACHE=>&[
+            ("chunkMap","Lnet/minecraft/server/level/ChunkMap;",18),
+        ],
         _=>&[],
     }
 }

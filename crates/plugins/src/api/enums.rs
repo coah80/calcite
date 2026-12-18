@@ -39,6 +39,11 @@ fn listed_variants(ty: &str) -> Option<&'static [&'static str]> {
     Some(match ty {
         super::block_data::THICKNESS=>&["TIP_MERGE","TIP","FRUSTUM","MIDDLE","BASE"],
         "java/lang/invoke/MethodHandles$Lookup$ClassOption"=>&["NESTMATE","STRONG"],
+        "java/lang/management/MemoryType"=>&["HEAP","NON_HEAP"],
+        "java/lang/Thread$State"=>&["NEW","RUNNABLE","BLOCKED","WAITING","TIMED_WAITING","TERMINATED"],
+        super::moonrise::HEIGHTMAP_TYPES=>&["WORLD_SURFACE_WG","WORLD_SURFACE","OCEAN_FLOOR_WG","OCEAN_FLOOR","MOTION_BLOCKING","MOTION_BLOCKING_NO_LEAVES"],
+        super::moonrise::PRIORITY=>&["IDLE","LOWEST","LOW","NORMAL","HIGH","HIGHER","HIGHEST","BLOCKING","COMPLETING"],
+        super::moonrise::REGION_TYPE=>&["CHUNK_DATA","POI_DATA","ENTITY_DATA"],
         "io/papermc/paper/datacomponent/item/consumable/ItemUseAnimation"=>&["NONE","EAT","DRINK","BLOCK","BOW","TRIDENT","CROSSBOW","SPYGLASS","TOOT_HORN","BRUSH","BUNDLE","SPEAR"],
         "com/velocitypowered/proxy/network/TransportType"=>&["NIO","EPOLL","KQUEUE","IO_URING"],
         "com/velocitypowered/api/network/ListenerType"=>&["MINECRAFT","QUERY"],
@@ -205,6 +210,10 @@ fn listed_variants(ty: &str) -> Option<&'static [&'static str]> {
             "WEST_NORTH_WEST","NORTH_NORTH_WEST","NORTH_NORTH_EAST","EAST_NORTH_EAST",
             "EAST_SOUTH_EAST","SOUTH_SOUTH_EAST","SOUTH_SOUTH_WEST","WEST_SOUTH_WEST","SELF",
         ],
+        super::dialogs::AFTER_ACTION => &["CLOSE","NONE","WAIT_FOR_RESPONSE"],
+        "com/destroystokyo/paper/event/player/PlayerSetSpawnEvent$Cause" => &["BED","RESPAWN_ANCHOR","PLUGIN","COMMAND","UNKNOWN"],
+        "org/bukkit/event/player/PlayerSpawnChangeEvent$Cause" => &["BED","RESPAWN_ANCHOR","PLUGIN","COMMAND","RESET","WORLD_DEFAULT","UNKNOWN"],
+        "net/minecraft/world/level/biome/BiomeSpecialEffects$GrassColorModifier" => &["NONE","DARK_FOREST","SWAMP"],
         _ => return None,
     })
 }

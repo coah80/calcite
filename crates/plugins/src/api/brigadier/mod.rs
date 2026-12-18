@@ -311,6 +311,7 @@ impl Execution<'_> {
             (CONTEXT, "getCommand") => self.field(this,"command"),
             (CONTEXT, "getInput") => self.field(this,"input"),
             (CONTEXT, "getNodes") => self.field(this,"nodes"),
+            (CONTEXT, "getRange") => self.field(this,"range"),
             (CONTEXT, "getSource") => self.field(this,"source"),
             (CONTEXT, "getLastChild") => this,
             (CONTEXT, "getChild") => Null,

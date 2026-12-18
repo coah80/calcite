@@ -156,6 +156,8 @@ pub trait Server: Combat + Attributes + Inventory + Worlds + Profiles + Players 
     fn send(&mut self, to: Sender, text: &str);
     fn send_rich(&mut self, to: Sender, text: &Message, overlay: bool);
     fn send_title(&self,to:u128,title:&Title);
+    fn show_dialog(&self, to: u128, dialog: &calcite_nbt::Tag);
+    fn clear_dialog(&self, to: u128);
     fn ping(&self, id: u128) -> i32;
     fn default_game_mode(&self) -> &'static str;
     fn max_players(&self) -> i32;
