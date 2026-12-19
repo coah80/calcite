@@ -30,6 +30,7 @@ const ABSTRACT: &str = "java/util/concurrent/AbstractExecutorService";
 const SERVICE: &str = "java/util/concurrent/ExecutorService";
 const DELAYED: &str = "java/util/concurrent/ScheduledExecutorService";
 const EXECUTORS: &str = "java/util/concurrent/Executors";
+const ADAPTER: &str = "java/util/concurrent/Executors$RunnableAdapter";
 
 pub(super) fn assignable(name: &str, target: &str) -> bool {
     match target {
@@ -43,6 +44,7 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
         "java/lang/Runnable" if name==TIMER_TASK=>true,
         "java/lang/Runnable"|"java/util/concurrent/RunnableFuture" if matches!(name,super::futures::TASK|super::futures::SCHEDULED)=>true,
         COMPLETION=>name==EXECUTOR_COMPLETION,
+        "java/util/concurrent/Callable"=>name==ADAPTER,
         "java/util/concurrent/Future" => matches!(name, FORK_TASK|super::futures::TASK|super::futures::SCHEDULED|"java/util/concurrent/ScheduledFuture" | "java/util/concurrent/CompletableFuture"),
         super::futures::STAGE => name == super::futures::FUTURE,
         RUNNABLE => name == THREAD || name == "java/util/concurrent/CompletableFuture$Completion",
@@ -698,6 +700,13 @@ impl Execution<'_> {
                 }.to_owned();
                 self.named(UNIT,&name)?
             }
+            (UNIT,"sleep")=>{
+                let nanos=time_nanos(self.text(this)?,first()?.long()?)?.max(0);
+                let millis=Value::Long((nanos/1_000_000).min(i64::MAX.into()) as i64);
+                let rest=Value::Int((nanos%1_000_000) as i32);
+                self.thread_api(Member::new(THREAD,"sleep","(JI)V"),Value::Null,&[millis,rest])?;
+                Value::Null
+            }
             (UNIT, "convert") => convert(m, self.text(arg(args, 1)?)?, first()?.long()?, Some(self.text(this)?))?,
             (UNIT, name) if name.starts_with("to") => convert(m, self.text(this)?, first()?.long()?, None)?,
             ("java/util/concurrent/atomic/LongAccumulator",name)=>{
@@ -736,6 +745,17 @@ impl Execution<'_> {
                 let executor=self.new_object(SERVICE)?;
                 self.put(executor,"factory",factory)?;
                 executor
+            }
+            (EXECUTORS,"callable") if m.descriptor.starts_with("(Ljava/lang/Runnable;")=>{
+                self.object(first()?)?;
+                let adapter=self.new_object(ADAPTER)?;
+                self.put(adapter,"task",first()?)?;
+                self.put(adapter,"result",args.get(1).copied().unwrap_or(Null))?;
+                adapter
+            }
+            (_,"call") if self.vm.heap.class(this).ok()==Some(ADAPTER)=>{
+                self.virtual_call(self.field(this,"task"),"run","()V",&[])?;
+                self.field(this,"result")
             }
             (EXECUTORS,"unconfigurableScheduledExecutorService")=>{
                 self.object(first()?)?;

@@ -134,7 +134,7 @@ impl Execution<'_>{
                     _=>profile,
                 }
             }
-            "setOwnerProfile"|"setPlayerProfile"|"setOwningPlayer"|"setOwner"=>{
+            "setOwnerProfile"|"setPlayerProfile"|"setOwningPlayer"|"setOwner"|"setProfile"=>{
                 let owner=arg(args,0)?;
                 let tag=if owner==Null{None}else{
                     let profile=match m.name{

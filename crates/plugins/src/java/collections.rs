@@ -934,6 +934,10 @@ impl Execution<'_> {
                 self.stream_flush(first()?)?;
                 Null
             }
+            ("Map","propertyNames")=>{
+                let keys=self.pairs(this)?.iter().map(|pair|pair.0).collect();
+                self.enumeration(keys)?
+            }
             ("Map", "stringPropertyNames") => {
                 let values = self.pairs(this)?.iter().map(|(k, _)| *k).collect();
                 self.set(values)?
@@ -1443,6 +1447,21 @@ impl Execution<'_> {
                     "subSet"|"headSet"|"tailSet" if k=="Set"=>self.range_map(this,m.name,args)?,
                     "clear" => { self.vm.heap.values_mut(this)?.clear(); Null }
                     "reversed" if k=="List"=>self.reversed_list(this)?,
+                    "removeRange" if k=="List"=>{
+                        let start=first()?.int()? as usize;
+                        let end=arg(args,1)?.int()? as usize;
+                        if start>end||end>list.len(){return Err(index_error());}
+                        self.vm.heap.values_mut(this)?.drain(start..end);
+                        Null
+                    }
+                    "descendingSet" if k=="Set"=>{
+                        if self.field(this,"reversed").truth(){return Ok(Some(self.field(this,"sliceParent")));}
+                        let view=self.reversed_view(this,"java/util/TreeSet")?;
+                        let comparator=self.field(this,"comparator");
+                        let reversed=self.invoke(Member::new("java/util/Collections","reverseOrder","(Ljava/util/Comparator;)Ljava/util/Comparator;"),None,&[comparator],false)?;
+                        self.put(view,"comparator",reversed)?;
+                        view
+                    }
                     "subList" => {
                         let start=first()?.int()? as usize;
                         let end=arg(args,1)?.int()? as usize;

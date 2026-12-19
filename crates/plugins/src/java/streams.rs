@@ -176,8 +176,26 @@ impl Execution<'_> {
         Ok(collection)
     }
 
+    fn custom_collect(&mut self, collector: Value, items: Vec<Value>) -> Result<Value> {
+        let supplier=self.virtual_call(collector,"supplier","()Ljava/util/function/Supplier;",&[])?;
+        let container=self.virtual_call(supplier,"get","()Ljava/lang/Object;",&[])?;
+        let accumulator=self.virtual_call(collector,"accumulator","()Ljava/util/function/BiConsumer;",&[])?;
+        for item in items{
+            self.charge(1)?;
+            self.virtual_call(accumulator,"accept","(Ljava/lang/Object;Ljava/lang/Object;)V",&[container,item])?;
+        }
+        let characteristics=self.virtual_call(collector,"characteristics","()Ljava/util/Set;",&[])?;
+        for characteristic in self.iterable_items(characteristics)?{
+            let name=self.virtual_call(characteristic,"name","()Ljava/lang/String;",&[])?;
+            if self.text(name)?=="IDENTITY_FINISH"{return Ok(container);}
+        }
+        let finisher=self.virtual_call(collector,"finisher","()Ljava/util/function/Function;",&[])?;
+        self.apply_fn(finisher,container)
+    }
+
     fn collect_values(&mut self, collector: Value, items: Vec<Value>,depth:usize) -> Result<Value> {
         if depth>=64{return Err(Fault::invalid("collector chain too long"));}
+        if self.vm.heap.class(collector)?!=COLLECTOR{return self.custom_collect(collector,items);}
         let args = self.vm.heap.values(self.field(collector, "parameters"))?.to_vec();
         let name = self.text(collector)?.to_owned();
         match name.as_str() {

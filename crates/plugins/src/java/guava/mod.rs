@@ -12,6 +12,10 @@ mod matcher;
 mod table;
 mod multimap;
 mod cache;
+pub(super) const REMOVALS:&[&str]=&["EXPLICIT","REPLACED","COLLECTED","EXPIRED","SIZE"];
+pub(super) fn caffeine(class:&str)->bool{
+    class.rsplit_once("com/github/benmanes/caffeine/cache/").is_some_and(|(prefix,name)|(prefix.is_empty()||prefix.ends_with('/'))&&matches!(name,"Caffeine"|"Cache"|"LoadingCache"|"AsyncCache"|"AsyncLoadingCache"|"CacheLoader"|"AsyncCacheLoader"|"RemovalListener"|"RemovalCause"|"Expiry"))
+}
 mod suppliers;
 pub(super) use suppliers::native_supplier;
 
@@ -22,12 +26,13 @@ const PREFIX: &str = "com/google/common/";
 const FACTORY: &str = "com/google/common/util/concurrent/ThreadFactoryBuilder";
 
 pub(crate) fn guava_class(name: &str) -> bool {
+    if caffeine(name){return true;}
     let Some(kind) = name.strip_prefix(PREFIX) else { return false };
     if matches!(name,ATOMIC|STRIPED|LIMITED|multiset::LINKED|"com/google/common/collect/Multiset")||suppliers::native(name){return true;}
     match kind {
         "reflect/ClassPath"|"reflect/ClassPath$ResourceInfo"|"reflect/ClassPath$ClassInfo"|
         "collect/Interners"|"collect/Interner"|"base/CaseFormat"|"base/Suppliers"|"base/Supplier"|"base/Function"|"base/Predicate"|
-        "base/Stopwatch"|"io/BaseEncoding"|"collect/ObjectArrays"|"collect/TreeRangeMap"|"collect/RangeMap"|"base/CharMatcher"|"collect/Range"|"collect/BoundType"|"reflect/TypeToken"|"reflect/TypeToken$TypeSet"|"primitives/Primitives"|"primitives/Ints"|"primitives/Longs"|"primitives/Doubles"|"primitives/Floats"|"primitives/Shorts"|"primitives/Bytes"|"primitives/Chars"|"primitives/Booleans"|"io/Files"|"io/CharSink"|"io/CharSource"|"io/ByteSource"|"hash/Hashing"|"hash/HashFunction"|"hash/Hasher"|"hash/PrimitiveSink"|"hash/HashCode"|"io/CharStreams" | "io/ByteStreams" | "io/ByteArrayDataInput" | "io/ByteArrayDataOutput" | "base/Charsets" | "base/Preconditions" | "base/Verify" | "base/Throwables" | "base/Strings" | "base/Objects" | "base/MoreObjects"
+        "base/Stopwatch"|"io/BaseEncoding"|"collect/ObjectArrays"|"io/Resources"|"collect/ImmutableRangeMap"|"collect/ImmutableRangeMap$Builder"|"collect/TreeRangeMap"|"collect/RangeMap"|"base/CharMatcher"|"collect/Range"|"collect/BoundType"|"reflect/TypeToken"|"reflect/TypeToken$TypeSet"|"primitives/Primitives"|"primitives/Ints"|"primitives/Longs"|"primitives/Doubles"|"primitives/Floats"|"primitives/Shorts"|"primitives/Bytes"|"primitives/Chars"|"primitives/Booleans"|"io/Files"|"io/CharSink"|"io/CharSource"|"io/ByteSource"|"hash/Hashing"|"hash/HashFunction"|"hash/Hasher"|"hash/PrimitiveSink"|"hash/HashCode"|"io/CharStreams" | "io/ByteStreams" | "io/ByteArrayDataInput" | "io/ByteArrayDataOutput" | "base/Charsets" | "base/Preconditions" | "base/Verify" | "base/Throwables" | "base/Strings" | "base/Objects" | "base/MoreObjects"
             | "base/Enums" | "base/Optional" | "base/Ticker" | "base/Joiner" | "base/Joiner$MapJoiner" | "base/Splitter" | "base/Splitter$MapSplitter"
             |"util/concurrent/AbstractFuture"|"util/concurrent/SettableFuture"|"util/concurrent/MoreExecutors"|"util/concurrent/ListeningExecutorService"|"util/concurrent/ListeningScheduledExecutorService"|"util/concurrent/ListenableFuture"|"util/concurrent/Futures"
             | "base/Ascii" | "util/concurrent/ThreadFactoryBuilder" | "cache/CacheBuilder"
@@ -50,7 +55,7 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
         return matches!(target,"java/util/Set"|"java/util/Collection"|"java/lang/Iterable");
     }
     if let Some(kind) = name.strip_prefix("com/google/common/collect/") {
-        return kind=="TreeRangeMap"&&target=="com/google/common/collect/RangeMap"||collections::assignable(kind, target);
+        return matches!(kind,"TreeRangeMap"|"ImmutableRangeMap")&&target=="com/google/common/collect/RangeMap"||collections::assignable(kind, target);
     }
     matches!((name,target),
         ("com/google/common/util/concurrent/AbstractFuture"|"com/google/common/util/concurrent/SettableFuture",LISTENABLE|"java/util/concurrent/Future")
@@ -286,6 +291,7 @@ impl Execution<'_> {
 
     pub(super) fn guava(&mut self,m: Member<'_>,this: Value,args: &[Value]) -> Result<Option<Value>> {
         use Value::Null;
+        if caffeine(m.class){return self.guava_cache(m,this,args);}
         let Some(kind) = m.class.strip_prefix(PREFIX) else { return Ok(None) };
         if matches!(kind,"reflect/ClassPath"|"reflect/ClassPath$ResourceInfo"|"reflect/ClassPath$ClassInfo"){
             return self.class_path(m,this,args);
@@ -398,7 +404,34 @@ impl Execution<'_> {
             }
             ("base/CharMatcher",_)=>return self.char_matcher(m,this,args),
             ("base/Stopwatch",_)=>return self.stopwatch(m,this,args),
-            ("collect/RangeMap"|"collect/TreeRangeMap",_)=>return self.tree_ranges(m,this,args),
+            ("io/Resources","getResource")=>{
+                let url=if args.len()==2{
+                    self.virtual_call(first()?,"getResource","(Ljava/lang/String;)Ljava/net/URL;",&[args[1]])?
+                }else{
+                    let loader=self.loader_object(self.owner)?;
+                    self.virtual_call(loader,"getResource","(Ljava/lang/String;)Ljava/net/URL;",&[first()?])?
+                };
+                if url==Null{return Err(Fault::new("java/lang/IllegalArgumentException","resource not found"));}
+                url
+            }
+            ("io/Resources","toByteArray"|"toString"|"readLines"|"copy")=>{
+                let stream=self.virtual_call(first()?,"openStream","()Ljava/io/InputStream;",&[])?;
+                let result=self.remaining_bytes(stream);
+                self.virtual_call(stream,"close","()V",&[])?;
+                let bytes=result?;
+                match m.name{
+                    "toByteArray"=>self.allocate("[B",Data::Bytes(bytes))?,
+                    "copy"=>{self.stream_write(arg(args,1)?,&bytes)?;Null}
+                    _=>{
+                        let text=crate::java::charset::decode(&bytes,self.text(arg(args,1)?)?)?;
+                        if m.name=="readLines"{
+                            let lines=text.lines().map(|line|self.string(line)).collect::<Result<_>>()?;
+                            self.list(lines)?
+                        }else{self.string(text)?}
+                    }
+                }
+            }
+            ("collect/ImmutableRangeMap"|"collect/ImmutableRangeMap$Builder"|"collect/RangeMap"|"collect/TreeRangeMap",_)=>return self.tree_ranges(m,this,args),
             ("io/BaseEncoding","base16"|"upperCase"|"lowerCase")=>self.named(m.class,if m.name=="lowerCase"{"lower"}else{"upper"})?,
             ("io/BaseEncoding","encode")=>{
                 let mut text=super::digest::hex(self.digest_slice(args)?);

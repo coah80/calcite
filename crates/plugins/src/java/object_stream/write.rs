@@ -1,5 +1,4 @@
 use super::{schema::*, *};
-use ristretto_classfile::FieldAccessFlags;
 use calcite_java_core::mutf8;
 
 impl State{
@@ -64,34 +63,36 @@ impl State{
         Ok(())
     }
 
-    fn write_custom(&mut self,exec:&mut Execution<'_>,value:Value,class:&Class,name:&str)->Result<()>{
-        self.data.push(OBJECT);
+    fn plugin_descriptor(&mut self,exec:&mut Execution<'_>,class:&Class,parents:&[Arc<Class>],flags:u8)->Result<()>{
+        let name=class.name.replace('/',".");
         if let Some((&handle,_))=self.descriptors.iter().find(|(_,n)|n.as_str()==name){
             self.write_reference(handle);
         }else{
-            let declared=class.file.fields.iter().any(|f|f.access_flags.contains(FieldAccessFlags::STATIC)
-                &&class.utf8(f.name_index).ok()==Some("serialVersionUID")&&class.utf8(f.descriptor_index).ok()==Some("J"));
-            let uid=if declared{exec.static_field(Member::new(&class.name,"serialVersionUID","J"),None)?.long()?}else{0};
-            let mut fields=Vec::new();
-            for field in &class.file.fields{
-                if field.access_flags.intersects(FieldAccessFlags::STATIC|FieldAccessFlags::TRANSIENT){continue;}
-                fields.push((class.utf8(field.descriptor_index)?,class.utf8(field.name_index)?));
-            }
-            fields.sort_by_key(|&(ty,key)|(scalar(ty).is_none(),key));
+            let uid=if serial_uid_declared(class)&&flags!=0x12{exec.static_field(Member::new(&class.name,"serialVersionUID","J"),None)?.long()?}else{0};
+            let fields=serial_fields(class)?;
             self.data.push(CLASS);
-            self.utf(name)?;
+            self.utf(&name)?;
             self.data.extend(uid.to_be_bytes());
             let handle=self.handle(Value::Null)?;
             self.descriptors.insert(handle,name.into());
-            self.data.push(3);
+            self.data.push(flags);
             self.data.extend((fields.len() as u16).to_be_bytes());
-            for (ty,key) in fields{
+            for (key,ty) in fields{
                 self.data.push(ty.as_bytes()[0]);
                 self.utf(key)?;
                 if scalar(ty).is_none(){self.write_string(ty,Value::Null)?;}
             }
-            self.data.extend([END,NULL]);
+            self.data.push(END);
+            if let Some((parent,rest))=parents.split_first(){self.plugin_descriptor(exec,parent,rest,2)?;}
+            else if flags==0x12{self.write_descriptor("java.lang.Enum")?;}
+            else{self.data.push(NULL);}
         }
+        Ok(())
+    }
+
+    fn write_custom(&mut self,exec:&mut Execution<'_>,value:Value,class:&Class)->Result<()>{
+        self.data.push(OBJECT);
+        self.plugin_descriptor(exec,class,&[],3)?;
         self.handle(value)?;
         let target=exec.field(self.stream,"objectTarget");
         exec.stream_write(target,&self.data)?;
@@ -160,7 +161,7 @@ impl State{
         }
         let owner=exec.object(value)?.owner;
         if let Some(custom)=custom_class(exec,owner,&class,"writeObject",WRITE_METHOD)?{
-            return self.write_custom(exec,value,&custom,&name);
+            return self.write_custom(exec,value,&custom);
         }
         match name.as_str(){
             UUID=>{
@@ -191,6 +192,22 @@ impl State{
                     self.write_object(exec,item,depth+1)?;
                 }
                 self.data.push(END);
+            }
+            _ if layout(&name).is_err()=>{
+                let hierarchy=serial_hierarchy(exec,owner,&class)?;
+                let Some((head,parents))=hierarchy.split_first() else{return Err(Fault::new("java/io/NotSerializableException",name))};
+                let enumeration=head.file.access_flags.contains(ristretto_classfile::ClassAccessFlags::ENUM);
+                self.data.push(if enumeration{ENUM}else{OBJECT});
+                self.plugin_descriptor(exec,head,parents,if enumeration{0x12}else{2})?;
+                self.handle(value)?;
+                if enumeration{return self.write_object(exec,exec.field(value,"name"),depth+1);}
+                for class in hierarchy.iter().rev(){
+                    for (key,ty) in serial_fields(class)?{
+                        let field=exec.object(value)?.get(&format!("{}.{key}",class.name)).unwrap_or_else(||Value::zero(ty));
+                        if let Some(kind)=scalar(ty){self.data.extend(binary::encode_number(kind,field)?);}
+                        else{self.write_object(exec,field,depth+1)?;}
+                    }
+                }
             }
             _=>{
                 let kind=layout(&name).ok().and_then(|l|l.fields.first()).and_then(|(field,ty)|(*field=="value").then(||scalar(ty)).flatten())

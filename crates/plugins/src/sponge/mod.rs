@@ -3,6 +3,7 @@ mod lifecycle;
 mod commands;
 mod players;
 mod scheduler;
+mod registry;
 
 pub(crate) use players::{assignable,player,connection};
 pub(crate) use scheduler::SCHEDULED;
@@ -39,6 +40,7 @@ const COMPONENT:&str="org/spongepowered/api/Platform$Component";
 const METRICS:&str="org/spongepowered/api/util/metric/MetricsConfigManager";
 
 pub(crate) fn field(exec:&mut Execution<'_>,m:Member<'_>)->Result<Option<Value>>{
+    if let Some(value)=registry::field(exec,m)?{return Ok(Some(value));}
     let ty=match (m.class,m.name){
         (COMPONENT,"IMPLEMENTATION"|"API"|"GAME"|"LAUNCHER")|(TRI,"TRUE"|"FALSE"|"UNDEFINED")=>m.class,
         ("org/spongepowered/api/text/serializer/TextSerializers","JSON"|"FORMATTING_CODE")=>reference_type(m.descriptor).ok_or_else(Fault::null)?,
@@ -50,6 +52,7 @@ pub(crate) fn field(exec:&mut Execution<'_>,m:Member<'_>)->Result<Option<Value>>
 pub(crate) fn dispatch(exec:&mut Execution<'_>,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
     use Value::Null;
     if !native(m.class){return Ok(None);}
+    if let Some(value)=registry::dispatch(exec,m,this,args)?{return Ok(Some(value));}
     if let Some(value)=scheduler::dispatch(exec,m,this,args)?{return Ok(Some(value));}
     if let Some(value)=exec.sponge_channels(m,this,args)?{return Ok(Some(value));}
     if let Some(value)=players::dispatch(exec,m,this,args)?{return Ok(Some(value));}
@@ -139,6 +142,19 @@ pub(crate) fn dispatch(exec:&mut Execution<'_>,m:Member<'_>,this:Value,args:&[Va
             let mut found=Null;
             for value in values{if exec.is_instance(value,&ty)?{found=value;break;}}
             exec.boxed("java/util/Optional",found)?
+        }
+        (lifecycle::PROVIDE,"suggest")=>{
+            exec.object(first()?)?;
+            exec.put(this,"supplier",first()?)?;
+            Null
+        }
+        (SERVER,"serviceProvider")=>exec.named("org/spongepowered/api/service/ServiceProvider$ServerScoped","Calcite")?,
+        ("org/spongepowered/api/service/ServiceProvider$ServerScoped"|"org/spongepowered/api/service/ServiceProvider","provide"|"economyService")=>{
+            let name=if m.name=="economyService"{"org/spongepowered/api/service/economy/EconomyService"}else{exec.text(first()?)?};
+            let key=format!("service.{name}");
+            let value=exec.vm.plugins.iter().filter(|p|p.enabled&&p.info.platform==crate::Platform::Sponge)
+                .map(|p|exec.field(p.context,&key)).find(|&value|value!=Null).unwrap_or(Null);
+            exec.boxed("java/util/Optional",value)?
         }
         (EVENTS,"registerListeners")=>{
             if first()?!=exec.vm.plugins[exec.owner].context&&first()?!=exec.vm.plugins[exec.owner].instance{return Err(Fault::invalid("foreign Sponge listener"));}

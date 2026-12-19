@@ -7,6 +7,7 @@ const REFLECTOR:&str="io/leangen/geantyref/GenericTypeReflector";
 pub(super) const TOKEN:&str="io/leangen/geantyref/TypeToken";
 const GEYSER_YAML:&str="org/geysermc/configurate/yaml/YamlConfigurationLoader";
 const GEYSER_BUILDER:&str="org/geysermc/configurate/yaml/YamlConfigurationLoader$Builder";
+pub(super) const HEADER:&str="org/spongepowered/configurate/loader/HeaderMode";
 const ABSTRACT:&str="org/spongepowered/configurate/loader/AbstractConfigurationLoader";
 const ABSTRACT_BUILDER:&str="org/spongepowered/configurate/loader/AbstractConfigurationLoader$Builder";
 const HOCON:&str="org/spongepowered/configurate/hocon/HoconConfigurationLoader";
@@ -18,6 +19,9 @@ const YAML: &str = "org/spongepowered/configurate/yaml/YamlConfigurationLoader";
 const BUILDER: &str = "org/spongepowered/configurate/yaml/YamlConfigurationLoader$Builder";
 const OPTIONS: &str = "org/spongepowered/configurate/ConfigurationOptions";
 const NODE: &str = "org/spongepowered/configurate/ConfigurationNode";
+const MAPPER:&str="org/spongepowered/configurate/objectmapping/ObjectMapper";
+const MAPPER_FACTORY:&str="org/spongepowered/configurate/objectmapping/ObjectMapper$Factory";
+const MAPPER_BUILDER:&str="org/spongepowered/configurate/objectmapping/ObjectMapper$Factory$Builder";
 const SERIALIZERS: &str =
     "org/spongepowered/configurate/serialize/TypeSerializerCollection$Builder";
 pub(super) const STYLE: &str = "org/spongepowered/configurate/yaml/NodeStyle";
@@ -27,7 +31,7 @@ pub(super) fn assignable(class:&str,target:&str)->bool{
 }
 
 pub(super) fn native(class: &str) -> bool {
-    matches!(class, HOCON|HOCON_BUILDER|COMMENTED|SCOPED|LOADER|TYPE_MAP | COMPONENT_SERIALIZER | GEYSER_YAML | GEYSER_BUILDER | ABSTRACT | ABSTRACT_BUILDER | REFLECTOR | TOKEN | YAML | BUILDER | OPTIONS | NODE | SERIALIZERS | STYLE)
+    matches!(class, MAPPER|MAPPER_FACTORY|MAPPER_BUILDER|HOCON|HOCON_BUILDER|COMMENTED|SCOPED|LOADER|TYPE_MAP | COMPONENT_SERIALIZER | GEYSER_YAML | GEYSER_BUILDER | ABSTRACT | ABSTRACT_BUILDER | REFLECTOR | TOKEN | YAML | BUILDER | OPTIONS | NODE | SERIALIZERS | STYLE)
 }
 
 impl Execution<'_> {
@@ -36,6 +40,22 @@ impl Execution<'_> {
         self.put(node, "data", data)?;
         self.put(node, "options", self.field(parent, "options"))?;
         Ok(node)
+    }
+
+    fn copy_node_data(&mut self,data:Value,depth:usize)->Result<Value>{
+        if depth>128{return Err(Fault::invalid("configuration nesting too deep"));}
+        self.charge(1)?;
+        if let Ok(entries)=self.pairs(data){
+            let mut entries=entries.to_vec();
+            for (_,value) in &mut entries{*value=self.copy_node_data(*value,depth+1)?;}
+            return self.allocate("java/util/LinkedHashMap",Data::Map(entries));
+        }
+        if let Ok(items)=self.vm.heap.values(data){
+            let mut items=items.into_owned();
+            for value in &mut items{*value=self.copy_node_data(*value,depth+1)?;}
+            return self.list(items);
+        }
+        Ok(data)
     }
 
     fn set_node_data(&mut self,mut node:Value,mut value:Value)->Result<()>{
@@ -56,6 +76,21 @@ impl Execution<'_> {
             node=parent;
             value=data;
         }
+    }
+
+    fn config_enum(&mut self, class: Value, data: Value) -> Result<Option<Value>> {
+        if self.vm.heap.class(data)? != "java/lang/String" || !self.virtual_call(class, "isEnum", "()Z", &[])?.truth() {
+            return Ok(None);
+        }
+        let text = self.text(data)?.to_owned();
+        let lookup = Member::new("java/lang/Enum", "valueOf", "(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/Enum;");
+        for name in [text.clone(), text.to_ascii_uppercase().replace(['-', ' '], "_")] {
+            let name = self.string(name)?;
+            if let Ok(Some(value)) = self.library(lookup, Value::Null, &[class, name]) {
+                return Ok(Some(value));
+            }
+        }
+        Ok(None)
     }
 
     fn node_value(&mut self, node: Value, ty: Value) -> Result<Value> {
@@ -92,6 +127,9 @@ impl Execution<'_> {
         if class == "java/lang/String" {
             let text = self.describe(data, "")?;
             return self.string(text);
+        }
+        if let Some(value) = self.config_enum(raw, data)? {
+            return Ok(value);
         }
         Err(Fault::new(
             "org/spongepowered/configurate/serialize/SerializationException",
@@ -192,7 +230,7 @@ impl Execution<'_> {
                 self.put(this,"path",first()?)?;
                 this
             }
-            (BUILDER, "source" | "sink" | "prettyPrinting" | "emitComments" | "indent" | "nodeStyle") => {
+            (BUILDER, "source" | "sink" | "headerMode" | "prettyPrinting" | "emitComments" | "indent" | "nodeStyle") => {
                 self.put(this, m.name, first()?)?;
                 this
             }
@@ -223,6 +261,31 @@ impl Execution<'_> {
                 self.put(this, "serializers", builder)?;
                 this
             }
+            (MAPPER,"factoryBuilder")=>self.new_object(MAPPER_BUILDER)?,
+            (MAPPER,"factory")=>self.new_object(MAPPER_FACTORY)?,
+            (MAPPER_BUILDER,"addDiscoverer")=>{
+                let mut list=self.field(this,"discoverers");
+                if list==Null{list=self.list(Vec::new())?;self.put(this,"discoverers",list)?;}
+                self.add_element(list,first()?,false)?;
+                this
+            }
+            (MAPPER_BUILDER,"build")=>self.copy_object(this,MAPPER_FACTORY)?,
+            (MAPPER_FACTORY,"get")=>{
+                let mapper=self.new_object(MAPPER)?;
+                self.put(mapper,"mappedType",first()?)?;
+                mapper
+            }
+            (MAPPER,"load")=>self.node_value(first()?,self.field(this,"mappedType"))?,
+            (MAPPER,"save")=>{
+                let json=self.encode_data(first()?)?;
+                let data=self.decode_data(json,"java/util/LinkedHashMap")?;
+                self.set_node_data(arg(args,1)?,data)?;
+                Null
+            }
+            (SERIALIZERS,"registerAnnotatedObjects")=>{
+                self.put(this,"objectMapper",first()?)?;
+                this
+            }
             (SERIALIZERS,"registerAll")=>{
                 let entries=self.object(first()?)?.fields.clone();
                 for (name,value) in entries{self.put(this,&name,value)?;}
@@ -240,7 +303,7 @@ impl Execution<'_> {
                 if json.is_null(){json=serde_json::json!({});}
                 let mut output=String::new();
                 let header=self.field(self.field(node,"options"),"header");
-                if header!=Null && self.field(this,"emitComments")!=Int(0){
+                if self.text(self.field(this,"headerMode")).ok()!=Some("NONE") && header!=Null && self.field(this,"emitComments")!=Int(0){
                     for line in self.text(header)?.lines(){output.push_str("# ");output.push_str(line);output.push('\n');}
                 }
                 if self.field(this,"prettyPrinting")==Int(0){output.push_str(&json.to_string());}
@@ -284,6 +347,23 @@ impl Execution<'_> {
             (NODE,"set"|"raw") if !args.is_empty()=>{
                 self.set_node_data(this,*args.last().ok_or_else(Fault::null)?)?;
                 this
+            }
+            (NODE,"from")=>{
+                let source=first()?;
+                if source==Null{return Err(Fault::null());}
+                let copy=self.copy_node_data(self.field(source,"data"),0)?;
+                self.set_node_data(this,copy)?;
+                this
+            }
+            (NODE,"rawScalar")=>if self.pairs(data).is_ok()||self.vm.heap.values(data).is_ok(){Null}else{data},
+            (NODE,"removeChild")=>{
+                let key=first()?;
+                if self.pairs(data).is_ok(){
+                    (self.virtual_call(data,"remove","(Ljava/lang/Object;)Ljava/lang/Object;",&[key])?!=Null).into()
+                }else if let Ok(values)=self.vm.heap.values(data)&&let Ok(index)=self.field(key,"value").int()&&(index as usize)<values.len(){
+                    self.virtual_call(data,"remove","(I)Ljava/lang/Object;",&[Int(index)])?;
+                    true.into()
+                }else{false.into()}
             }
             (NODE,"raw")=>data,
             (NODE,"key"|"parent"|"options")=>self.field(this,m.name),
@@ -337,7 +417,7 @@ impl Execution<'_> {
             }
             (NODE, "getList") => {
                 if data == Null {
-                    return Ok(Some(Null));
+                    return Ok(Some(args.get(1).copied().unwrap_or(Null)));
                 }
                 let mut values = Vec::new();
                 let items = match &self.object(data)?.data {

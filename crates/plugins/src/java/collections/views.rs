@@ -33,9 +33,13 @@ impl Execution<'_>{
     }
 
     pub(in crate::java) fn list_view(&mut self,parent:Value,start:usize,end:usize,fixed:bool)->Result<Value>{
+        self.sequence_view(parent,start,end,fixed,"java/util/ArrayList")
+    }
+
+    fn sequence_view(&mut self,parent:Value,start:usize,end:usize,fixed:bool,kind:&str)->Result<Value>{
         let expected=self.object(parent)?.data.array_len()?;
         let items=self.slice_items(parent,start,end)?;
-        let view=self.list(items)?;
+        let view=self.allocate(kind,crate::vm::Data::Values(items))?;
         self.put(view,"sliceParent",parent)?;
         self.put(view,"start",Value::Int(start as i32))?;
         self.put(view,"end",Value::Int(end as i32))?;
@@ -47,9 +51,13 @@ impl Execution<'_>{
 
     pub(in crate::java) fn reversed_list(&mut self,list:Value)->Result<Value>{
         if self.field(list,"reversed").truth(){return Ok(self.field(list,"sliceParent"));}
+        self.reversed_view(list,"java/util/ArrayList")
+    }
+
+    pub(super) fn reversed_view(&mut self,list:Value,kind:&str)->Result<Value>{
         self.refresh_list(list)?;
         let size=self.vm.heap.values(list)?.len();
-        let view=self.list_view(list,0,size,false)?;
+        let view=self.sequence_view(list,0,size,false,kind)?;
         self.vm.heap.values_mut(view)?.reverse();
         self.put(view,"reversed",true.into())?;
         Ok(view)
@@ -105,7 +113,7 @@ impl Execution<'_>{
         }
         if source==Null||self.field(source,"sliceParent")==Null{return self.collection_operation(m,this,args);}
         let chain=self.list_chain(source)?;
-        if self.field(source,"fixedSize").truth()&&matches!(m.name,"add"|"addAll"|"clear"|"remove"|"removeIf"|"removeAll"|"retainAll"|"addFirst"|"addLast"|"removeFirst"|"removeLast"){
+        if self.field(source,"fixedSize").truth()&&matches!(m.name,"add"|"addAll"|"clear"|"remove"|"removeRange"|"removeIf"|"removeAll"|"retainAll"|"addFirst"|"addLast"|"removeFirst"|"removeLast"){
             return Err(Fault::new("java/lang/UnsupportedOperationException","fixed size list"));
         }
         let value=self.collection_operation(m,this,args)?;

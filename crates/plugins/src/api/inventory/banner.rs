@@ -9,7 +9,9 @@ pub(super) const PATTERN:&str="org/bukkit/block/banner/Pattern";
 const PATTERN_TYPE:&str="org/bukkit/block/banner/PatternType";
 use super::super::color::DYE;
 const BASE:&str="minecraft:base_color";
-const PATTERNS:&str="minecraft:banner_patterns";
+pub(super) const PATTERNS:&str="minecraft:banner_patterns";
+pub(super) const LAYERS:&str="io/papermc/paper/datacomponent/item/BannerPatternLayers";
+pub(super) const LAYERS_BUILDER:&str="io/papermc/paper/datacomponent/item/BannerPatternLayers$Builder";
 
 pub(super) fn pattern_method(name:&str)->bool{
     matches!(name,"getPatterns"|"numberOfPatterns"|"setPatterns"|"addPattern"|"getPattern"|"setPattern"|"removePattern")
@@ -49,6 +51,54 @@ impl Execution<'_>{
         self.put(value,"color",color)?;
         self.put(value,"pattern",kind)?;
         Ok(value)
+    }
+
+    fn pattern_layers(&mut self,patterns:Vec<Value>)->Result<Value>{
+        if patterns.contains(&Value::Null){return Err(bad_pattern());}
+        let patterns=self.list(patterns)?;
+        let layers=self.new_object(LAYERS)?;
+        self.put(layers,"patterns",patterns)?;
+        Ok(layers)
+    }
+
+    pub(super) fn pattern_layers_value(&mut self,tag:&Tag)->Result<Value>{
+        let Tag::List(entries)=tag else{return Err(bad_pattern());};
+        let patterns=entries.iter().map(|entry|self.pattern_object(entry)).collect::<Result<Vec<_>>>()?;
+        self.pattern_layers(patterns)
+    }
+
+    pub(super) fn pattern_layers_tag(&mut self,layers:Value)->Result<Tag>{
+        let patterns=self.iterable_items(self.field(layers,"patterns"))?;
+        Ok(Tag::List(patterns.into_iter().map(|pattern|self.pattern_tag(pattern)).collect::<Result<_>>()?))
+    }
+
+    pub(super) fn pattern_layers_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        let class=self.vm.heap.class(this).unwrap_or(m.class);
+        Ok(Some(match (class,m.name){
+            (LAYERS,"bannerPatternLayers") if args.len()==1=>{
+                let patterns=self.iterable_items(arg(args,0)?)?;
+                self.pattern_layers(patterns)?
+            }
+            (LAYERS,"bannerPatternLayers")=>{
+                let patterns=self.list(Vec::new())?;
+                let builder=self.new_object(LAYERS_BUILDER)?;
+                self.put(builder,"patterns",patterns)?;
+                builder
+            }
+            (LAYERS,"patterns")=>self.copy_object(self.field(this,"patterns"),"java/util/ArrayList")?,
+            (LAYERS_BUILDER,"add"|"addAll")=>{
+                let added=if m.name=="add"{vec![arg(args,0)?]}else{self.iterable_items(arg(args,0)?)?};
+                if added.contains(&Value::Null){return Err(bad_pattern());}
+                let patterns=self.field(this,"patterns");
+                for pattern in added{self.vm.heap.append_element(patterns,pattern)?;}
+                this
+            }
+            (LAYERS_BUILDER,"build")=>{
+                let patterns=self.iterable_items(self.field(this,"patterns"))?;
+                self.pattern_layers(patterns)?
+            }
+            _=>return Ok(None),
+        }))
     }
 
     pub(super) fn banner(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{

@@ -120,11 +120,29 @@ impl Execution<'_>{
 impl Execution<'_>{
     pub(super) fn tree_ranges(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::Null;
+        const IMMUTABLE:&str="com/google/common/collect/ImmutableRangeMap";
+        const BUILDER:&str="com/google/common/collect/ImmutableRangeMap$Builder";
         let map=self.field(this,"ranges");
+        let kind=self.vm.heap.class(this).ok();
+        if kind==Some(IMMUTABLE)&&matches!(m.name,"put"|"remove"|"clear"|"putAll"){
+            return Err(Fault::new("java/lang/UnsupportedOperationException","immutable range map"));
+        }
+        let builder=kind==Some(BUILDER);
         let result=match m.name{
-            "create"=>{
-                let ranges=self.allocate("java/util/LinkedHashMap",crate::vm::Data::Map(Vec::new()))?;
-                let value=self.new_object(m.class)?;
+            "builder"|"of"|"create"|"<init>"=>{
+                let ranges=self.allocate(if m.name=="of"{"com/google/common/collect/ImmutableMap"}else{"java/util/LinkedHashMap"},crate::vm::Data::Map(Vec::new()))?;
+                let value=match m.name{"<init>"=>this,"builder"=>self.new_object(BUILDER)?,_=>self.new_object(m.class)?};
+                self.put(value,"ranges",ranges)?;
+                if m.name=="of"{self.put(ranges,"immutable",true.into())?;}
+                if args.len()==2{self.pairs_mut(ranges)?.push((arg(args,0)?,arg(args,1)?));}
+                if m.name=="<init>"{Null}else{value}
+            }
+            "build"|"copyOf"=>{
+                let source=if m.name=="build"{map}else{self.field(arg(args,0)?,"ranges")};
+                let entries=self.pairs(source)?.to_vec();
+                let ranges=self.allocate("com/google/common/collect/ImmutableMap",crate::vm::Data::Map(entries))?;
+                self.put(ranges,"immutable",true.into())?;
+                let value=self.new_object(IMMUTABLE)?;
                 self.put(value,"ranges",ranges)?;
                 value
             }
@@ -144,7 +162,10 @@ impl Execution<'_>{
                 let range=arg(args,0)?;
                 if range==Null{return Err(Fault::null());}
                 let (lo,hi)=self.cuts(range);
-                if lo.cmp(hi,self)?.is_eq(){return Ok(Some(Null));}
+                if lo.cmp(hi,self)?.is_eq(){
+                    if builder{return Err(Fault::new("java/lang/IllegalArgumentException","empty range"));}
+                    return Ok(Some(Null));
+                }
                 let mut insert=m.name=="put";
                 let value=if insert{arg(args,1)?}else{Null};
                 if insert&&value==Null{return Err(Fault::null());}
@@ -153,6 +174,7 @@ impl Execution<'_>{
                     self.charge(1)?;
                     let (a,b)=self.cuts(old);
                     if b.cmp(lo,self)?.is_le(){out.push((old,item));continue;}
+                    if builder&&a.cmp(hi,self)?.is_lt(){return Err(Fault::new("java/lang/IllegalArgumentException","overlapping ranges"));}
                     if a.cmp(lo,self)?.is_lt(){out.push((self.range_value(a,lo)?,item));}
                     if insert{out.push((range,value));insert=false;}
                     if a.cmp(hi,self)?.is_ge(){out.push((old,item));}
@@ -161,7 +183,7 @@ impl Execution<'_>{
                 if insert{out.push((range,value));}
                 self.vm.heap.reserve(out.len().saturating_sub(self.pairs(map)?.len())*size_of::<(Value,Value)>())?;
                 *self.pairs_mut(map)?=out;
-                Null
+                if builder{this}else{Null}
             }
             _=>return Ok(None)
         };

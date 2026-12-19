@@ -76,6 +76,11 @@ fn convert(pattern: &str, flags: i32) -> String {
                 result.push_str(&fancy_regex::escape(text));
                 after
             }
+            None if escaped.starts_with('u')&&escaped.get(5..6)==Some("-")
+                &&escaped.get(1..5).is_some_and(|digits|matches!(u16::from_str_radix(digits,16),Ok(0xd800..=0xdfff)))=>{
+                result.push('\u{e000}');
+                &escaped[5..]
+            }
             None if !unicode && escaped.starts_with(['d','D','w','W','s','S'])=>{
                 let (code,tail)=escaped.split_at(1);
                 result.push_str(match code{
@@ -99,6 +104,8 @@ fn convert(pattern: &str, flags: i32) -> String {
     }
     result.push_str(rest);
     result.replace("(?U)", "(?u)").replace("(?iu)", "(?i)")
+        .replace(r"\p{javaJavaIdentifierStart}",r"[\p{L}\p{Nl}\p{Sc}\p{Pc}]")
+        .replace(r"\p{javaJavaIdentifierPart}",r"[\p{L}\p{Nl}\p{Sc}\p{Pc}\p{Nd}\p{Mn}\p{Mc}\p{Cf}\x00-\x08\x0E-\x1B\x7F-\x9F]")
         .replace(r"\p{javaLetterOrDigit}", r"[\p{L}\p{Nd}]").replace(r"\p{javaLetter}", r"\p{L}")
         .replace(r"\p{javaLowerCase}", r"\p{Lowercase}").replace(r"\p{javaUpperCase}", r"\p{Uppercase}")
         .replace(r"\p{Digit}",r"[0-9]").replace(r"\p{XDigit}",r"[0-9a-fA-F]")
@@ -130,11 +137,13 @@ impl Patterns {
             Mode::Full => format!(r"\A(?:{input})\z"),
         };
         let unicode=anchored.contains(r"\p{")||anchored.contains(r"\P{");
-        let limit=if unicode{UNICODE_LIMIT}else{LIMIT};
+        let nested_repeat=anchored.contains("){")&&anchored.matches('{').count()>1;
+        let limit=if nested_repeat{16<<20}else if unicode{UNICODE_LIMIT}else{LIMIT};
         let regex = RegexBuilder::new(&anchored).ignore_numbered_groups_when_named_groups_exist(false).backtrack_limit(100_000)
             .delegate_size_limit(limit).delegate_dfa_size_limit(LIMIT).build().map_err(regex_error)?;
         if regex.captures_len() > MAX_CAPTURES { return Err(error("too many capture groups")); }
         let regex = Arc::new(regex);
+        if nested_repeat{return Ok(regex);}
         self.0.push_front(Pattern { source: source.to_owned(), flags, mode, regex: Arc::clone(&regex) });
         self.0.truncate(CACHE_SIZE);
         Ok(regex)
@@ -488,6 +497,14 @@ impl Execution<'_> {
                 self.reset_matcher(this, input, Some((first()?.int()?, arg(args, 1)?.int()?)))?;
                 this
             }
+            (_, "useAnchoringBounds" | "useTransparentBounds") => {
+                self.put(this, &m.name[3..], first()?)?;
+                this
+            }
+            (_, "hasAnchoringBounds" | "hasTransparentBounds") => match self.field(this, &m.name[3..]) {
+                Null => (m.name == "hasAnchoringBounds").into(),
+                value => value,
+            },
             (_, "appendReplacement" | "appendTail") => {
                 let re = self.compile_regex(pattern, Mode::Find)?;
                 let start = self.field(this, "append").int()? as usize;

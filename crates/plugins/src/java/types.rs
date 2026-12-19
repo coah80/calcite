@@ -31,7 +31,7 @@ impl Execution<'_>{
                 "java/lang/Enum" => "<E:Ljava/lang/Enum<TE;>;>",
                 "java/lang/Class"|"java/lang/Comparable"|"java/lang/Iterable"|"java/util/Optional"|"java/util/stream/Stream"=>"<T:Ljava/lang/Object;>",
                 ty if ty.starts_with("java/util/") && matches!(super::collections::kind(ty),"Map"|"Map$Entry")=>"<K:Ljava/lang/Object;V:Ljava/lang/Object;>",
-                ty if ty.starts_with("com/google/common/collect/") && ty.ends_with("Multimap")=>"<K:Ljava/lang/Object;V:Ljava/lang/Object;>",
+                ty if ty.starts_with("com/google/common/collect/") && (ty.ends_with("Multimap")||ty.ends_with("ImmutableMap"))=>"<K:Ljava/lang/Object;V:Ljava/lang/Object;>",
                 ty if ty.starts_with("java/util/") && matches!(super::collections::kind(ty),"List"|"Set"|"Collection"|"Queue")=>"<E:Ljava/lang/Object;>",
                 _=>"",
             }
@@ -150,6 +150,7 @@ impl Execution<'_>{
                 ty if ty.starts_with('[')=>&["java/lang/Cloneable","java/io/Serializable"],
                 "java/util/ArrayList"|"java/util/Vector"|"java/util/concurrent/CopyOnWriteArrayList"=>&["java/util/List<TE;>","java/util/RandomAccess","java/lang/Cloneable","java/io/Serializable"],
                 "java/util/LinkedList"=>&["java/util/List<TE;>","java/util/Deque<TE;>","java/lang/Cloneable","java/io/Serializable"],
+                "com/google/common/collect/ImmutableMap"=>&["java/util/Map<TK;TV;>","java/io/Serializable"],
                 "java/util/HashMap"=>&["java/util/Map<TK;TV;>","java/lang/Cloneable","java/io/Serializable"],
                 "java/util/LinkedHashMap"=>&["java/util/SequencedMap<TK;TV;>"],
                 "java/util/AbstractMap"|"java/util/SequencedMap"|"java/util/concurrent/ConcurrentMap"=>&["java/util/Map<TK;TV;>"],
@@ -186,15 +187,18 @@ impl Execution<'_>{
                 return self.declared_base(&info,parent,generic);
             }
         }
-        if crate::api::enum_class(&name) {
+        if !super::enum_constants(&name).is_empty()||crate::api::enum_class(&name) {
             return self.native_base(class, &format!("java/lang/Enum<L{name};>"), generic);
         }
         if crate::api::internals::interface(&name) || self.vm.classes.entities.contains(&name) {
             return Ok(Value::Null);
         }
         if let Some(parent)=self.vm.classes.entities.craft_parent(&name){return self.vm.heap.class_object(0,parent);}
+        if let Some(parent)=crate::api::internals::superclass(&name){return self.native_base(class,parent,generic);}
         let base=match name.as_str(){
             "java/lang/Object"|"void"|"int"|"long"|"byte"|"double"|"char"|"float"|"short"|"boolean"=>return Ok(Value::Null),
+            "java/security/Provider"=>"java/util/Properties",
+            "java/util/Properties"=>"java/util/Hashtable<Ljava/lang/Object;Ljava/lang/Object;>",
             "java/util/LinkedHashMap"=>"java/util/HashMap<TK;TV;>",
             "java/util/HashMap"|"java/util/TreeMap"|"java/util/concurrent/ConcurrentHashMap"=>"java/util/AbstractMap<TK;TV;>",
             "java/util/LinkedHashSet"=>"java/util/HashSet<TE;>",

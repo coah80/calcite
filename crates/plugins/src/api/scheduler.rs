@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use crate::java::arg;
-use crate::vm::{Continuation,Data, Execution, Fault, Member, Result, Value};
+use crate::vm::{Continuation,Data, Execution, Fault, Handle, Member, Result, Value};
 use crate::{Plugins, Server};
 
 pub(crate) const TASK: &str = "org/bukkit/scheduler/BukkitTask";
@@ -11,6 +11,7 @@ pub(crate) const RUNNABLE: &str = "org/bukkit/scheduler/BukkitRunnable";
 pub(crate) const SCHEDULER: &str = "org/bukkit/scheduler/BukkitScheduler";
 const REGION: &str = "io/papermc/paper/threadedregions/scheduler/";
 const ENTITY: &str = "io/papermc/paper/threadedregions/scheduler/EntityScheduler";
+pub(super) const GLOBAL_REGION:&str="io/papermc/paper/threadedregions/scheduler/FoliaGlobalRegionScheduler";
 pub(crate) const PAPER_TASK: &str = "io/papermc/paper/threadedregions/scheduler/ScheduledTask";
 const MAX_PENDING: usize = 16_384;
 const MAX_IMMEDIATE_ROUNDS: usize = 64;
@@ -527,6 +528,16 @@ impl Execution<'_> {
                 self.list(workers)?
             }
             "getThread" if m.class==WORKER=>self.field(this,"thread"),
+            "getMainThreadExecutor" if m.class==SCHEDULER=>{
+                let target=Handle{
+                    method:Some(("execute".into(),"(Ljava/lang/Runnable;)V".into())),
+                    kind:ristretto_classfile::ReferenceKind::InvokeInterface,
+                    class:SCHEDULER.into(),
+                    name:"runTask".into(),
+                    descriptor:"(Lorg/bukkit/plugin/Plugin;Ljava/lang/Runnable;)Lorg/bukkit/scheduler/BukkitTask;".into(),
+                };
+                self.allocate("java/util/concurrent/Executor",Data::Lambda(target.into(),vec![this,first()?]))?
+            }
             "getPendingTasks" => self.list(self.vm.bindings.scheduler.tasks.values().map(|t| t.object).collect())?,
             _ => return Ok(None),
         };

@@ -191,7 +191,7 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
     if spark::assignable(name,target)||conversations::assignable(name,target)||providers::assignable(name,target)||adventure::translator::assignable(name,target){return true;}
     if profiles::auth::assignable(name,target){return true;}
     if registry::blocks::assignable(name,target)||packets::assignable(name,target)||nbt::assignable(name,target)||internals::assignable(name,target){return true;}
-    if worldedit::assignable(name,target)||bans::assignable(name,target){return true;}
+    if worldedit::assignable(name,target)||bans::assignable(name,target)||adventure::json::assignable(name,target){return true;}
     match target {
         "com/google/common/collect/Multimap"=>name==profiles::auth::PROPERTY_MAP,
         "org/slf4j/Logger"=>name=="net/kyori/adventure/text/logger/slf4j/ComponentLogger",
@@ -231,10 +231,13 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
         audience::FORWARDING=>name==audience::FORWARDING_SINGLE,
         "org/bukkit/command/Command" => matches!(name,commands::FORMATTED|commands::PLUGIN_COMMAND|"org/bukkit/command/defaults/BukkitCommand"),
         MANAGER=>name==SIMPLE_MANAGER,
-        "org/bukkit/command/CommandMap"=>name=="org/bukkit/command/SimpleCommandMap",
+        messaging::MESSENGER=>name==messaging::STANDARD,
+        "org/bukkit/command/CommandMap"=>matches!(name,"org/bukkit/command/SimpleCommandMap"|commands::CRAFT_MAP),
         "org/bukkit/command/PluginIdentifiableCommand"=>name==commands::PLUGIN_COMMAND,
         adventure::OBJECT_CONTENTS=>name==adventure::SPRITE,
         adventure::CLICK_PAYLOAD=>name==adventure::CLICK_TEXT,
+        "net/kyori/adventure/resource/ResourcePackInfoLike"=>name==adventure::PACK_INFO,
+        "net/kyori/adventure/resource/ResourcePackRequestLike"=>name==adventure::PACK_REQUEST,
         "net/kyori/adventure/text/ComponentBuilder"=>name.starts_with("net/kyori/adventure/text/")&&name.ends_with("Component$Builder"),
         "net/kyori/adventure/text/ComponentLike" if name=="net/kyori/adventure/text/TranslationArgument"=>true,
         "net/kyori/adventure/text/ComponentLike"|"net/kyori/adventure/text/ComponentBuilderApplicable" if name.starts_with("net/kyori/adventure/text/")&&name.ends_with("Component$Builder")=>true,
@@ -251,19 +254,23 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
 
 impl Execution<'_> {
     pub(crate) fn native_class(&self, class: &str) -> bool {
-        crate::sponge::visible(self,class)||bans::native(class)||class.starts_with("net/minecraft/")&&calcite_data::vanilla_class(class).is_some()||fonts::native(class)||maps::native(class)||spark::native(class)||conversations::native(class)||moonrise::native(class)||dialogs::native(class)||config::configuration_class(class)||effects::particles::native(class)||lifecycle::native(class)||block_data::native(class)||signs::native(class)||rays::native(class)||damage::native(class)||matches!(class,adventure::DECORATION_STATE|adventure::CLICK_PAYLOAD|adventure::CLICK_TEXT)||adventure::pointers::native(class)||events::chat::native(class)||codecs::native(class)||inventory::vanilla::native(class)||adventure::json::native(class)||ping::native(class)||proxy::native(class)||attributes::native(class)||matches!(class,angle::ANGLE|transformation::TRANSFORMATION)||matches!(class,bounds::BOX|bounds::SHAPE|features::FLAG|features::HOLDER|features::DEPENDENT)||matches!(class,scheduler::TASK|scheduler::PAPER_TASK|scheduler::WORKER|scheduler::RUNNABLE|scheduler::SCHEDULER)||bossbars::native(class)||scoreboards::native(class)||profiles::auth::native(class)||registry::blocks::native(class)||packets::native(class)||!self.data_accessors(class).is_empty()||nbt::native(class)||registry::game::native(class)||self.is_entity_class(class) || internals::superclass(class).is_some() || crate::java::native_class(class) || brigadier::native(class) || registry::entry_type(class) || registry::tags::native(class) || recipes::native(class) || inventory::native(class) || enums::variants(class).is_some() || matches!(class, worldedit::ADAPTER | CRAFT_SERVER | MINECRAFT_SERVER | SERVER | BUKKIT | PLAYER | PLAYER_API | permissions::BASE | "org/bukkit/permissions/Permissible" | "org/bukkit/permissions/ServerOperator" | profiles::storage::LIST | profiles::storage::STORAGE | rules::RULE | rules::RULES | profiles::TEXTURES | profiles::PROFILE | profiles::API_PROFILE | profiles::PROPERTY | profiles::OFFLINE | profiles::OFFLINE_API | JAVA_PLUGIN | PLUGIN | COMPONENT | audience::AUDIENCE | audience::FORWARDING | audience::FORWARDING_SINGLE | MANAGER | SIMPLE_MANAGER
+        if proxy::hidden(self,class){return false;}
+        crate::sponge::visible(self,class)||bans::native(class)||class.starts_with("net/minecraft/")&&calcite_data::vanilla_class(class).is_some()||fonts::native(class)||maps::native(class)||spark::native(class)||conversations::native(class)||moonrise::native(class)||dialogs::native(class)||config::configuration_class(class)||effects::particles::native(class)||lifecycle::native(class)||block_data::native(class)||signs::native(class)||rays::native(class)||damage::native(class)||matches!(class,adventure::DECORATION_STATE|adventure::CLICK_PAYLOAD|adventure::CLICK_TEXT)||adventure::pointers::native(class)||events::chat::native(class)||codecs::native(class)||inventory::vanilla::native(class)||adventure::json::native(class)||ping::native(class)||proxy::native(class)||attributes::native(class)||matches!(class,angle::ANGLE|transformation::TRANSFORMATION)||matches!(class,bounds::BOX|bounds::SHAPE|features::FLAG|features::HOLDER|features::DEPENDENT)||matches!(class,scheduler::TASK|scheduler::PAPER_TASK|scheduler::WORKER|scheduler::RUNNABLE|scheduler::SCHEDULER|scheduler::GLOBAL_REGION)||bossbars::native(class)||scoreboards::native(class)||profiles::auth::native(class)||registry::blocks::native(class)||packets::native(class)||!self.data_accessors(class).is_empty()||nbt::native(class)||registry::game::native(class)||self.is_entity_class(class) || internals::superclass(class).is_some() || crate::java::native_class(class) || brigadier::native(class) || registry::entry_type(class) || registry::tags::native(class) || recipes::native(class) || inventory::native(class) || enums::variants(class).is_some() || matches!(class, worldedit::ADAPTER | CRAFT_SERVER | MINECRAFT_SERVER | SERVER | BUKKIT | PLAYER | PLAYER_API | permissions::BASE | "org/bukkit/permissions/Permissible" | "org/bukkit/permissions/ServerOperator" | profiles::storage::LIST | profiles::storage::STORAGE | rules::RULE | rules::RULES | profiles::TEXTURES | profiles::PROFILE | profiles::API_PROFILE | profiles::PROPERTY | profiles::OFFLINE | profiles::OFFLINE_API | JAVA_PLUGIN | PLUGIN | COMPONENT | audience::AUDIENCE | audience::FORWARDING | audience::FORWARDING_SINGLE | MANAGER | SIMPLE_MANAGER
             | enums::BUNGEE_COLOR | commands::tab::STRING_UTIL | commands::tab::ASYNC | commands::tab::COMPLETE | commands::tab::ENTRY | events::PAPER_CHAT | events::INITIAL_SPAWN | events::CONFIGURATION | events::OPEN_SIGN | events::ADVANCEMENT_GRANT | events::PRE_CREATURE_SPAWN | events::PLAYER_SET_SPAWN | events::PLAYER_SPAWN_CHANGE | events::ENTITY_PORTAL_READY | audience::PLAYER_SPIGOT | audience::SENDER_SPIGOT | settings::GLOBAL | settings::PROXIES | settings::BUNGEE_CONFIG | settings::VELOCITY_CONFIG | settings::EXTENSIONS | settings::PAPER | settings::SPIGOT | events::MOUNT | events::DISMOUNT | events::SNEAK | events::SWIM | events::HANDLERS | events::REGISTERED | interact::EVENT | events::FOOD | events::REGAIN | potions::EFFECT | potions::MOB_EFFECT | potions::EFFECTS | potions::INSTANCE | tags::TAG | tags::SET_TAG | "org/bukkit/UnsafeValues" | color::AWT | color::COLOR | effects::SOUND_GROUP | location::BLOCK | location::CRAFT_BLOCK | worlds::ACCESSOR | worlds::WORLD_API | worlds::WORLD | worlds::LEVEL | worlds::LEVEL_DATA | worlds::RESPAWN_DATA | worlds::PALETTES | worlds::STRATEGY | "org/bukkit/Material" | "org/bukkit/Location" | "org/bukkit/ChatColor"
             | "org/bukkit/command/Command" | commands::FORMATTED | commands::PLUGIN_COMMAND | "org/bukkit/command/SimpleCommandMap"
             | help::MAP | help::SIMPLE | "org/bukkit/help/HelpTopic" | "org/bukkit/help/HelpTopicFactory" | "org/bukkit/Keyed" | "org/bukkit/event/Listener" | "org/bukkit/event/server/ServerLoadEvent"
             | registry::KEY | registry::TAG | registry::TYPED | registry::ACCESS | registry::REGISTRY | registry::SOUND | keys::CRAFT_KEY | keys::KEY | keys::ADVENTURE_KEY
             | "io/papermc/paper/event/packet/PlayerChunkLoadEvent"
+            | "com/destroystokyo/paper/event/entity/EntityAddToWorldEvent" | "com/destroystokyo/paper/event/entity/EntityRemoveFromWorldEvent"
+            | "com/destroystokyo/paper/event/brigadier/CommandRegisteredEvent" | "org/bukkit/craftbukkit/command/BukkitCommandWrapper"
+            | "net/kyori/adventure/Adventure"
             | "com/destroystokyo/paper/event/server/ServerTickEndEvent"
             | "io/papermc/paper/configuration/PaperConfigurations" | "io/papermc/paper/configuration/Configuration"
             | "io/papermc/paper/threadedregions/scheduler/RegionScheduler"
             | adventure::MINI | adventure::PLAIN | adventure::PLAIN_BUILDER | adventure::PACK_INFO
-            | "org/bukkit/generator/ChunkGenerator" | "org/bukkit/generator/BlockPopulator" | mth::CONVERSIONS
+            | "org/bukkit/generator/ChunkGenerator" | "org/bukkit/generator/BlockPopulator" | "org/bukkit/generator/BiomeProvider" | mth::CONVERSIONS
             | "org/bukkit/plugin/PluginLoader" | structures::MANAGER | structures::STRUCTURE
-            | CONFIGURATION | keys::BUILD_INFO | PAPER_META | messaging::MESSENGER | "org/bukkit/command/CommandMap" | "co/aikar/timings/TimingsManager"
+            | CONFIGURATION | keys::BUILD_INFO | PAPER_META | messaging::MESSENGER | messaging::STANDARD | "org/bukkit/command/CommandMap" | "co/aikar/timings/TimingsManager"
             | entities::FACTORY | entities::SNAPSHOT | "org/bukkit/event/Event" | "org/bukkit/entity/Entity" | "org/bukkit/entity/LivingEntity")
     }
 
@@ -666,6 +673,8 @@ impl Execution<'_> {
             ("net/minecraft/world/level/storage/DataVersion","series"|"getSeries")=>self.string("main")?,
             (MINECRAFT_SERVER,"getConnection")=>self.server_listener()?,
             (MINECRAFT_SERVER,"isDedicatedServer")=>true.into(),
+            (MINECRAFT_SERVER|DEDICATED_SERVER,"getServerVersion")=>self.string(self.vm.environment.version.to_owned())?,
+            (MINECRAFT_SERVER|DEDICATED_SERVER,"getServerModName")=>self.string("Paper")?,
             (MINECRAFT_SERVER,"isRunning")=>(!self.vm.stopping).into(),
             (MINECRAFT_SERVER|DEDICATED_SERVER,"getTickCount")=>self.current_tick(),
             (MINECRAFT_SERVER|DEDICATED_SERVER,"getAverageTickTimeNanos")=>Value::Long((self.server()?.average_tick_ms()*1e6) as i64),
@@ -689,7 +698,9 @@ impl Execution<'_> {
             (_, "getPluginManager") if server => self.named(SIMPLE_MANAGER, "plugins")?,
             (_, "getStructureManager" | "getServicesManager" | "getScheduler" | "getGlobalRegionScheduler" | "getRegionScheduler"
                 | "getAsyncScheduler" | "getMessenger") if server => {
-                let class = reference_type(m.result()).ok_or_else(|| Fault::missing(&m))?;
+                let class = if m.name=="getGlobalRegionScheduler"{scheduler::GLOBAL_REGION}
+                    else if m.name=="getMessenger"{messaging::STANDARD}
+                    else{reference_type(m.result()).ok_or_else(|| Fault::missing(&m))?};
                 self.named(class, m.name)?
             }
             (_, "getCurrentTick") if server => self.current_tick(),
@@ -710,7 +721,7 @@ impl Execution<'_> {
                 self.put(sender,"consumer",first()?)?;
                 sender
             }
-            ("org/bukkit/generator/ChunkGenerator"|"org/bukkit/generator/BlockPopulator","<init>")=>Null,
+            ("org/bukkit/generator/ChunkGenerator"|"org/bukkit/generator/BlockPopulator"|"org/bukkit/generator/BiomeProvider","<init>")=>Null,
             (conversations::CONVERSABLE|PLAYER_API|CONSOLE|REMOTE,"isConversing")=>(self.field(this,"conversation")!=Null).into(),
             (_, "getConsoleSender") if server => self.sender(Sender::Console)?,
             (_, "getOnlinePlayers") if server => {
@@ -723,7 +734,7 @@ impl Execution<'_> {
                 let command = self.text(arg(args, 1)?)?.to_owned();
                 self.dispatch_as(sender,&command,Some(first()?))?.into()
             }
-            (PLAYER,"addChannel"|"removeChannel")|(messaging::MESSENGER | messaging::REGISTRATION, _) | (_, "sendPluginMessage" | "getListeningPluginChannels") =>
+            (PLAYER,"addChannel"|"removeChannel")|(messaging::MESSENGER | messaging::STANDARD | messaging::REGISTRATION, _) | (_, "sendPluginMessage" | "getListeningPluginChannels") =>
                 return self.messaging(m, this, args),
             (MANAGER, "isPluginEnabled" | "getPlugin") => {
                 let input = first()?;

@@ -26,7 +26,7 @@ impl Execution<'_>{
                 if let Int(ms)=self.field(connection,name)&&ms>0 {timeout=timeout.min(Duration::from_millis(ms as u64));}
             }
             let follow=self.field(connection,"InstanceFollowRedirects").int().unwrap_or(1)!=0;
-            let response=self.outbound(connection,timeout,follow)?.send().map_err(|e|Fault::new(IO,e))?;
+            let response=self.outbound(connection,timeout,follow)?.send_connection().map_err(|e|Fault::new(IO,e))?;
             let headers=self.response_headers(response.headers())?;
             self.put(connection,"responseHeaders",headers)?;
             self.put(connection,"responseCode",Int(i32::from(response.status().as_u16())))?;
@@ -117,15 +117,18 @@ impl Execution<'_>{
             }
             "connect" if self.field(this,"DoOutput").truth()=>Null,
             "connect"|"getResponseCode"|"getResponseMessage"|"getInputStream"|"getErrorStream"|"getContentLength"
-            |"getHeaderFieldInt"|"getContentLengthLong"|"getHeaderField"|"getContentType"|"getContentEncoding"|"getHeaderFields"=>{
+            |"getHeaderFieldLong"|"getHeaderFieldInt"|"getContentLengthLong"|"getHeaderField"|"getContentType"|"getContentEncoding"|"getHeaderFields"=>{
                 self.connect(this)?;
                 let status=self.field(this,"responseCode").int().unwrap_or(200);
                 let input=self.field(this,"input");
                 match m.name{
-                    "getHeaderFieldInt"=>{
+                    "getHeaderFieldInt"|"getHeaderFieldLong"=>{
                         let map=self.field(this,"responseHeaders");
                         let list=if map==Null{Null}else{self.response_header(map,first()?)?};
-                        self.vm.heap.values(list).ok().and_then(|v|v.last().copied()).and_then(|v|self.text(v).ok()?.trim().parse().ok()).map(Int).unwrap_or(arg(args,1)?)
+                        self.vm.heap.values(list).ok().and_then(|v|v.last().copied()).and_then(|v|{
+                            let text=self.text(v).ok()?.trim();
+                            if m.name=="getHeaderFieldLong"{text.parse().ok().map(Value::Long)}else{text.parse().ok().map(Int)}
+                        }).unwrap_or(arg(args,1)?)
                     }
                     "getResponseCode"=>Int(status),
                     "getResponseMessage"=>self.field(this,"responseMessage"),

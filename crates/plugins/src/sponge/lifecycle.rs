@@ -4,6 +4,7 @@ use ristretto_classfile::attributes::{Annotation,AnnotationElement};
 
 const CONSTRUCT:&str="org/spongepowered/api/event/lifecycle/ConstructPluginEvent";
 const STARTING:&str="org/spongepowered/api/event/lifecycle/StartingEngineEvent";
+pub(super) const PROVIDE:&str="org/spongepowered/api/event/lifecycle/ProvideServiceEvent$EngineScoped";
 const STARTED:&str="org/spongepowered/api/event/lifecycle/StartedEngineEvent";
 const STOPPING:&str="org/spongepowered/api/event/lifecycle/StoppingEngineEvent";
 pub(super) const REGISTER:&str="org/spongepowered/api/event/lifecycle/RegisterCommandEvent";
@@ -82,6 +83,11 @@ pub(super) fn register(exec:&mut Execution<'_>,listener:Value)->Result<()>{
             exec.put(handler,"descriptor",desc)?;
             exec.put(handler,"target",listener)?;
             exec.put(handler,"order",Value::Int(order))?;
+            if event==PROVIDE&&let Some(service)=class.generic_signature(&method.attributes)
+                .and_then(|s|s.split_once("<L")).and_then(|(_,s)|s.split_once(';')).map(|(s,_)|s){
+                let ty=exec.vm.heap.class_object(exec.owner,service)?;
+                exec.put(handler,"service",ty)?;
+            }
             exec.virtual_call(handlers,"add","(Ljava/lang/Object;)Z",&[handler])?;
         }
         source=match &class.parent{
@@ -106,6 +112,8 @@ pub(super) fn fire(exec:&mut Execution<'_>,event:Value,local:bool)->Result<()>{
             let handlers=exec.field(plugin.context,ty);
             if handlers==Value::Null{continue;}
             for &handler in exec.vm.heap.values(handlers)?.iter(){
+                let service=exec.field(handler,"service");
+                if service!=Value::Null&&service!=exec.field(event,"service"){continue;}
                 calls.push((exec.field(handler,"order").int()?,owner,handler));
             }
         }
@@ -135,9 +143,31 @@ pub(crate) fn lifecycle(exec:&mut Execution<'_>,enabled:bool)->Result<()>{
             LEGACY_START,"org/spongepowered/api/event/game/state/GameStartedServerEvent"
         ],
         (true,false)=>&[LEGACY_STOP,"org/spongepowered/api/event/game/state/GameStoppedServerEvent","org/spongepowered/api/event/game/state/GameStoppedEvent"],
-        (false,true)=>&[CONSTRUCT,STARTING,REGISTER,STARTED],(false,false)=>&[STOPPING,"org/spongepowered/api/event/lifecycle/StoppedEngineEvent"]
+        (false,true)=>&[CONSTRUCT,PROVIDE,STARTING,REGISTER,STARTED],(false,false)=>&[STOPPING,"org/spongepowered/api/event/lifecycle/StoppedEngineEvent"]
     };
     for &class in events{
+        if class==PROVIDE{
+            let handlers=exec.field(container,PROVIDE);
+            if handlers==Value::Null{continue;}
+            let mut seen=Vec::new();
+            for handler in exec.iterable_items(handlers)?{
+                let service=exec.field(handler,"service");
+                if service==Value::Null||seen.contains(&service){continue;}
+                seen.push(service);
+                let event=exec.new_object(PROVIDE)?;
+                exec.put(event,"plugin",container)?;
+                exec.put(event,"service",service)?;
+                fire(exec,event,true)?;
+                let supplier=exec.field(event,"supplier");
+                if supplier!=Value::Null{
+                    let value=exec.virtual_call(supplier,"get","()Ljava/lang/Object;",&[])?;
+                    let name=exec.text(service)?.to_owned();
+                    if !exec.is_instance(value,&name)?{return Err(Fault::invalid("invalid Sponge service implementation"));}
+                    exec.put(container,&format!("service.{name}"),value)?;
+                }
+            }
+            continue;
+        }
         let event=exec.new_object(class)?;
         exec.put(event,"plugin",container)?;
         fire(exec,event,true)?;

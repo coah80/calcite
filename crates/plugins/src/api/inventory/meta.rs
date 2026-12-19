@@ -239,6 +239,10 @@ impl Execution<'_>{
         let mut save=false;
         let value=match m.name{
             "clone"=>self.meta_value(self.item_data(this)?.clone())?,
+            "equalsCommon"=>{
+                let other=first()?;
+                (other!=Null&&self.item_data(other)?.components()?==data).into()
+            }
             "setInstrument"=>{
                 let instrument=first()?;
                 let tag=if instrument==Null{None}else{Some(Tag::String(self.text(self.field(instrument,"registryKey"))?.to_owned()))};

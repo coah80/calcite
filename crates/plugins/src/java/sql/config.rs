@@ -129,11 +129,11 @@ impl Execution<'_>{
         }))
     }
 
-    pub(super) fn database_settings(&self,properties:Value)->Result<Vec<(String,String)>>{
+    pub(super) fn database_settings(&mut self,properties:Value)->Result<Vec<(String,String)>>{
         if properties==Value::Null{return Ok(Vec::new());}
         let mut settings=Vec::new();
-        for &(key,value) in self.pairs(properties)?{
-            settings.push((self.text(key)?.to_owned(),self.text(value)?.to_owned()));
+        for (key,value) in self.pairs(properties)?.to_vec(){
+            settings.push((self.describe(key,"")?,self.describe(value,"")?));
         }
         Ok(settings)
     }

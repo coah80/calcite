@@ -136,6 +136,24 @@ impl Execution<'_> {
                 self.put(this, m.name, first()?)?;
                 this
             }
+            (ENCODER, "averageBytesPerChar" | "maxBytesPerChar") => {
+                let (average, max) = match canonical(self.text(this)?)? {
+                    "UTF-8" => (1.1, 3.0),
+                    "UTF-16" => (2.0, 4.0),
+                    "UTF-16BE" | "UTF-16LE" => (2.0, 2.0),
+                    "UTF-32" | "UTF-32BE" | "UTF-32LE" => (4.0, 4.0),
+                    _ => (1.0, 1.0),
+                };
+                Value::Float(if m.name == "maxBytesPerChar" { max } else { average })
+            }
+            (DECODER, "averageCharsPerByte" | "maxCharsPerByte") => {
+                let average = match canonical(self.text(this)?)? {
+                    "UTF-16" | "UTF-16BE" | "UTF-16LE" => 0.5,
+                    "UTF-32" | "UTF-32BE" | "UTF-32LE" => 0.25,
+                    _ => 1.0,
+                };
+                Value::Float(if m.name == "maxCharsPerByte" { 1.0 } else { average })
+            }
             (ENCODER, "canEncode") => {
                 let input = first()?;
                 let text = self.describe(input, if matches!(input, Value::Int(_)) { "C" } else { "" })?;

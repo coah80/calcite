@@ -359,6 +359,7 @@ impl Plugins {
             for owner in self.activation_order.clone(){
                 self.attempt(Some(server),owner,"command reload",|exec|exec.reload_registrar(owner));
             }
+            self.sponge_refresh(server);
         }
         self.event(server, "org/bukkit/event/server/ServerLoadEvent", |exec, event| {
             let class = "org/bukkit/event/server/ServerLoadEvent$LoadType";

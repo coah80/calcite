@@ -169,7 +169,7 @@ impl Execution<'_> {
         self.bind(object, &name, &aliases)?;
         if m.result() == "V" { return Ok(Null); }
         names.push(label);
-        let namespace = self.vm.plugins[self.owner].info.name.to_ascii_lowercase();
+        let namespace = super::commands::command_namespace(&self.vm.plugins[self.owner].info.name);
         for alias in std::iter::once(&name).chain(aliases.iter()) {
             names.push(self.string(format!("{namespace}:{alias}"))?);
         }
@@ -242,7 +242,7 @@ impl Execution<'_> {
             "createBuilder" => self.builder_from_node(this)?,
             "getName" | "getLiteral" => self.field(this,"name"),
             "getCommand" => self.field(this,"executes"),
-            "getRequirement" => self.field(this,"requires"),
+            "getRequirement" => self.node_requirement(this)?,
             "getRedirect" => self.field(this,"redirect"),
             "getRedirectModifier" => self.field(this,"modifier"),
             "isFork" => self.field(this,"fork").truth().into(),
@@ -279,6 +279,12 @@ impl Execution<'_> {
             (super::MINECRAFT_SERVER,"getCommands")=>self.named(NMS_COMMANDS,"server")?,
             (class,name) if m.descriptor.starts_with("()")&&SINGLETON_ARGUMENTS.contains(&(class,name))=>self.named(class,"INSTANCE")?,
             ("net/minecraft/commands/Commands","hasPermission")=>self.boxed(PERMISSION_PREDICATE,self.field(first()?,"value"))?,
+            (PERMISSION_PREDICATE,"<init>")=>{
+                let level=self.field(first()?,"value");
+                self.put(this,"value",if level==Null{Int(0)}else{level})?;
+                Null
+            }
+            (PERMISSION_PREDICATE,"test") if self.field(this,"value").int()?<=0=>true.into(),
             (PERMISSION_PREDICATE,"test")=>{
                 let sender=self.as_sender(self.field(first()?,"sender")).ok_or_else(Fault::null)?;
                 let level=match sender{
@@ -429,6 +435,7 @@ impl Execution<'_> {
             (ty,_) if selectors::native(ty)||selectors::native(self.vm.heap.class(this).unwrap_or_default())=>return self.selector_argument(m,this,args),
             (dispatcher::DISPATCHER|dispatcher::RESULTS,_)=>return self.command_dispatcher(m,this,args),
             (LITERAL_NODE|ARGUMENT_NODE|COMMAND,"<init>")=>self.init_node(m,this,args)?,
+            (LITERAL|REQUIRED|BUILDER,"<init>")=>self.init_builder(m,this,args)?,
             (dispatcher::MIRROR_ROOT,"getDispatcher")=>self.field(this,"dispatcher"),
             (dispatcher::ROOT_NODE,"<init>")=>{
                 self.object_mut(this)?.data=Data::Values(Vec::new());

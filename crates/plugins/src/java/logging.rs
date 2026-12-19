@@ -8,15 +8,15 @@ const LOGGER:&str="java/util/logging/Logger";
 const RECORD:&str="java/util/logging/LogRecord";
 const LEVEL:&str="java/util/logging/Level";
 
-fn severity(name:&str)->i32{
+pub(super) fn severity(name:&str)->i32{
     match name{
         "OFF"=>i32::MAX,
         "SEVERE"|"ERROR"=>1000,
         "WARNING"|"WARN"=>900,
         "INFO"=>800,
         "CONFIG"=>700,
-        "FINE"=>500,
-        "FINER"=>400,
+        "FINE"|"DEBUG"=>500,
+        "FINER"|"TRACE"=>400,
         "FINEST"=>300,
         _=>i32::MIN,
     }
@@ -355,7 +355,7 @@ impl Execution<'_>{
                 else{text=text.replacen("{}",&value,1);}
             }
         }
-        if matches!(m.class,CORE_LOGGER|LOGGER_API|"org/slf4j/Logger")&&!self.permits_log4j(this,level,&text)?{
+        if matches!(m.class,CORE_LOGGER|LOGGER_API|"org/slf4j/Logger")&&!self.permits_log4j(this,match m.name{"debug"=>"DEBUG","trace"=>"TRACE","fatal"=>"FATAL",_=>match level{Log::Error=>"ERROR",Log::Warn=>"WARN",Log::Info=>"INFO"}},&text)?{
             return Ok(Some(Null));
         }
         if self.field(this,"handlers")!=Null||self.field(this,"Parent")!=Null||self.field(this,"Filter")!=Null {
@@ -376,6 +376,23 @@ impl Execution<'_>{
 
 pub(super) const CORE_LOGGER:&str="org/apache/logging/log4j/core/Logger";
 pub(super) const LOGGER_API:&str="org/apache/logging/log4j/Logger";
+const FILE:&str="org/apache/logging/log4j/core/appender/FileAppender";
+const FILE_BUILDER:&str="org/apache/logging/log4j/core/appender/FileAppender$Builder";
+const BASE_BUILDER:&str="org/apache/logging/log4j/core/appender/AbstractAppender$Builder";
+const STREAM_BUILDER:&str="org/apache/logging/log4j/core/appender/AbstractOutputStreamAppender$Builder";
+const PATTERN:&str="org/apache/logging/log4j/core/layout/PatternLayout";
+const PATTERN_BUILDER:&str="org/apache/logging/log4j/core/layout/PatternLayout$Builder";
+const MATCH:&str="org/apache/logging/log4j/core/filter/LevelMatchFilter";
+const MATCH_BUILDER:&str="org/apache/logging/log4j/core/filter/LevelMatchFilter$Builder";
+const FILTER_BUILDER:&str="org/apache/logging/log4j/core/filter/AbstractFilter$AbstractFilterBuilder";
+const COMPOSITE:&str="org/apache/logging/log4j/core/filter/CompositeFilter";
+const APPENDER_API:&str="org/apache/logging/log4j/core/Appender";
+const LIFECYCLE:&str="org/apache/logging/log4j/core/LifeCycle";
+
+pub(super) fn native(name:&str)->bool{
+    matches!(name,FILE|FILE_BUILDER|BASE_BUILDER|STREAM_BUILDER|PATTERN|PATTERN_BUILDER|MATCH|MATCH_BUILDER|FILTER_BUILDER|COMPOSITE|APPENDER_API|LIFECYCLE|LOGGER_CONFIG|CONFIGURATION|"org/apache/logging/log4j/core/config/AppenderRef"|"org/apache/logging/log4j/core/config/Property"|"org/apache/logging/log4j/core/Filter"|"org/apache/logging/log4j/core/Layout")
+}
+
 pub(super) const APPENDER:&str="org/apache/logging/log4j/core/appender/AbstractAppender";
 pub(super) const STANDARD:&str="org/apache/logging/log4j/spi/StandardLevel";
 pub(super) const LEVELS:&[&str]=&["OFF","FATAL","ERROR","WARN","INFO","DEBUG","TRACE","ALL"];
@@ -389,7 +406,7 @@ const ABSTRACT_FILTER:&str="org/apache/logging/log4j/core/filter/AbstractFilter"
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
     matches!((name,target),(LOG_CONTEXT,"org/apache/logging/log4j/spi/LoggerContext")|(FILE_HANDLER|"java/util/logging/ConsoleHandler","java/util/logging/StreamHandler"|"java/util/logging/Handler")
-        |("java/util/logging/StreamHandler","java/util/logging/Handler")|(CORE_LOGGER,LOGGER_API)|(APPENDER,"org/apache/logging/log4j/core/Appender"|"org/apache/logging/log4j/core/LifeCycle")|(ABSTRACT_FILTER,"org/apache/logging/log4j/core/Filter"))
+        |("java/util/logging/StreamHandler","java/util/logging/Handler")|(CORE_LOGGER,LOGGER_API)|(APPENDER|FILE,APPENDER_API|LIFECYCLE)|(FILE,APPENDER)|(FILE_BUILDER,BASE_BUILDER|STREAM_BUILDER)|(PATTERN,"org/apache/logging/log4j/core/Layout")|(MATCH_BUILDER,FILTER_BUILDER)|(ABSTRACT_FILTER|MATCH|COMPOSITE,"org/apache/logging/log4j/core/Filter"))
 }
 
 fn log4j_level(level:&str)->i32{
@@ -424,6 +441,34 @@ impl Execution<'_>{
                 else if m.name=="valueOf"{return Err(Fault::new("java/lang/IllegalArgumentException",name));}
                 else if m.name=="getLevel"{Null}else if args.len()==2{args[1]}else{self.named(LOG_LEVEL,"DEBUG")?}
             }
+            (FILE|PATTERN|MATCH,"newBuilder")=>self.new_object(match m.class{FILE=>FILE_BUILDER,MATCH=>MATCH_BUILDER,_=>PATTERN_BUILDER})?,
+            (FILE_BUILDER|BASE_BUILDER|STREAM_BUILDER|PATTERN_BUILDER|MATCH_BUILDER|FILTER_BUILDER,"build")=>{
+                let kind=match self.vm.heap.class(this)?{FILE_BUILDER=>FILE,MATCH_BUILDER=>MATCH,_=>PATTERN};
+                self.copy_object(this,kind)?
+            }
+            (FILE_BUILDER|BASE_BUILDER|STREAM_BUILDER|PATTERN_BUILDER|MATCH_BUILDER|FILTER_BUILDER,name) if name.starts_with("set")||name.starts_with("with")=>{
+                let property=name.strip_prefix("set").or_else(||name.strip_prefix("with")).unwrap_or_default();
+                let key=match property{"Name"=>"name","Layout"=>"layout","Filter"=>"filter",_=>property};
+                self.put(this,key,first()?)?;
+                this
+            }
+            (COMPOSITE,"createFilters")=>{
+                let value=self.new_object(COMPOSITE)?;
+                self.put(value,"filters",first()?)?;
+                value
+            }
+            (LOGGER_CONFIG,"createLogger")=>{
+                let config=self.new_object(LOGGER_CONFIG)?;
+                self.put(config,"additive",first()?)?;
+                self.put(config,"logLevel",arg(args,1)?)?;
+                self.put(config,"name",arg(args,2)?)?;
+                config
+            }
+            (CONFIGURATION,"getAppender"|"getLoggerConfig")=>{
+                let map=self.field(this,if m.name=="getAppender"{"appenders"}else{"loggers"});
+                let item=if map==Null{Null}else{self.virtual_call(map,"get","(Ljava/lang/Object;)Ljava/lang/Object;",&[first()?])?};
+                if item==Null&&m.name=="getLoggerConfig"{self.named(LOGGER_CONFIG,&self.principal.to_string())?}else{item}
+            }
             (LOG_CONTEXT,"getConfiguration")=>self.named(CONFIGURATION,&self.principal.to_string())?,
             (CONFIGURATION,"getLoggers"|"addLogger"|"removeLogger")|(CONFIGURATION|LOGGER_CONFIG|CORE_LOGGER,"getAppenders"|"addAppender"|"removeAppender")=>{
                 let loggers=m.name.ends_with("Logger")||m.name=="getLoggers";
@@ -436,6 +481,14 @@ impl Execution<'_>{
                 if m.name.starts_with("get"){map}else{
                     if m.name.starts_with("add"){
                         let (name,value)=if loggers{(first()?,arg(args,1)?)}else{(self.virtual_call(first()?,"getName","()Ljava/lang/String;",&[])?,first()?)};
+                        if loggers{
+                            let logger=self.log4j_logger(&self.text(name)?.to_owned())?;
+                            self.put(logger,"config",value)?;
+                            self.put(logger,"logLevel",self.field(value,"logLevel"))?;
+                        }else if m.class==LOGGER_CONFIG{
+                            self.put(value,"threshold",arg(args,1)?)?;
+                            self.put(value,"filter",arg(args,2)?)?;
+                        }
                         self.map_put(map,name,value)?;
                     }else{
                         let key=if m.class==CORE_LOGGER{self.virtual_call(first()?,"getName","()Ljava/lang/String;",&[])?}else{first()?};
@@ -448,12 +501,24 @@ impl Execution<'_>{
                 for (key,&value) in ["name","filter","layout","ignoreExceptions","properties"].into_iter().zip(args){self.put(this,key,value)?;}
                 Null
             }
-            (APPENDER|"org/apache/logging/log4j/core/Appender","getName"|"getLayout"|"getFilter")=>self.field(this,match m.name{"getName"=>"name","getFilter"=>"filter",_=>"layout"}),
-            (APPENDER|"org/apache/logging/log4j/core/LifeCycle","start"|"stop")=>{
+            (APPENDER|FILE|APPENDER_API,"getName"|"getLayout"|"getFilter")=>self.field(this,match m.name{"getName"=>"name","getFilter"=>"filter",_=>"layout"}),
+            (APPENDER|FILE|APPENDER_API|LIFECYCLE,"start"|"stop")=>{
+                if self.vm.heap.class(this)?==FILE&&self.field(this,"started").truth()!=(m.name=="start"){
+                    if m.name=="start"{
+                        let path=self.private_path(self.principal,&self.file_path(self.field(this,"FileName"))?)?;
+                        let file=self.string(path.to_string_lossy().into_owned())?;
+                        let stream=self.new_object("java/io/FileOutputStream")?;
+                        let append=self.field(this,"Append")!=Value::Int(0);
+                        self.virtual_call(stream,"<init>","(Ljava/lang/String;Z)V",&[file,append.into()])?;
+                        self.put(this,"OutputStream",stream)?;
+                    }else{
+                        self.virtual_call(self.field(this,"OutputStream"),"close","()V",&[])?;
+                    }
+                }
                 self.put(this,"started",(m.name=="start").into())?;
                 if m.result()=="Z"{true.into()}else{Null}
             }
-            (APPENDER|"org/apache/logging/log4j/core/LifeCycle","isStarted")=>self.field(this,"started").truth().into(),
+            (APPENDER|APPENDER_API|FILE|LIFECYCLE,"isStarted")=>self.field(this,"started").truth().into(),
             (LOGGER_CONFIG|CORE_LOGGER,"setLevel")=>{
                 self.put(this,"logLevel",first()?)?;
                 Null
@@ -464,7 +529,7 @@ impl Execution<'_>{
                 self.put(root,"logLevel",self.field(config,"logLevel"))?;
                 Null
             }
-            (CONFIGURATION,"getLoggerConfig"|"getRootLogger")=>self.named(LOGGER_CONFIG,&self.principal.to_string())?,
+            (CONFIGURATION,"getRootLogger")=>self.named(LOGGER_CONFIG,&self.principal.to_string())?,
             ("org/apache/logging/log4j/message/ParameterizedMessage","format")=>{
                 let params=arg(args,1)?;
                 if first()?==Null||params==Null{return Ok(Some(first()?));}
@@ -533,19 +598,22 @@ impl Execution<'_>{
         Ok(Some(value))
     }
 
-    fn permits_log4j(&mut self,logger:Value,level:Log,text:&str)->Result<bool>{
+    fn permits_log4j(&mut self,logger:Value,severity:&str,text:&str)->Result<bool>{
         let key=(LOGGER_CONFIG.to_owned(),self.principal.to_string());
         let root=self.vm.heap.constants.get(&key).copied().unwrap_or_default();
         let mut filters=Vec::new();
         let mut appenders=Vec::new();
-        for target in [logger,root]{
+        let config=self.field(logger,"config");
+        let additive=config==Value::Null||self.field(config,"additive").truth();
+        for target in [logger,config,root]{
+            if target==Value::Null||target==root&&!additive{continue;}
             if let Ok(entries)=self.pairs(self.field(target,"appenders")){appenders.extend(entries.iter().map(|p|p.1));}
             if let Ok(items)=self.vm.heap.values(self.field(target,"filters")){filters.extend_from_slice(&items);}
         }
-        if filters.is_empty()&&appenders.is_empty(){return Ok(true);}
+        if filters.is_empty()&&appenders.is_empty(){return Ok(additive);}
         let event=self.allocate(LOG_EVENT,Data::Empty)?;
         let name=self.string(self.text(logger).unwrap_or_default().to_owned())?;
-        let level=self.named(LOG_LEVEL,match level{Log::Error=>"ERROR",Log::Warn=>"WARN",Log::Info=>"INFO"})?;
+        let level=self.named(LOG_LEVEL,severity)?;
         let message=self.allocate("org/apache/logging/log4j/message/Message",Data::Text(text.into()))?;
         self.put(event,"level",level)?;
         self.put(event,"logger",name)?;
@@ -555,8 +623,58 @@ impl Execution<'_>{
             match self.text(result)?{"DENY"=>return Ok(false),"ACCEPT"=>break,_=>{}}
         }
         for appender in appenders{
-            if self.field(appender,"started").truth(){self.virtual_call(appender,"append","(Lorg/apache/logging/log4j/core/LogEvent;)V",&[event])?;}
+            if !self.field(appender,"started").truth(){continue;}
+            let threshold=self.text(self.field(appender,"threshold")).unwrap_or("ALL");
+            if log4j_level(severity)>log4j_level(threshold){continue;}
+            if self.vm.heap.class(appender)?==FILE{
+                let filter=self.field(appender,"filter");
+                if filter!=Value::Null{
+                    let filters=self.vm.heap.values(self.field(filter,"filters")).map_or_else(|_|vec![filter],|values|values.into_owned());
+                    let mut denied=false;
+                    for match_filter in filters{
+                        let key=if self.field(match_filter,"Level")==level{"OnMatch"}else{"OnMismatch"};
+                        match self.text(self.field(match_filter,key)).unwrap_or("NEUTRAL"){
+                            "ACCEPT"=>{denied=false;break;}
+                            "DENY"=>denied=true,
+                            _=>{}
+                        }
+                    }
+                    if denied{continue;}
+                }
+                let layout=self.field(appender,"layout");
+                let pattern=self.text(self.field(layout,"Pattern")).unwrap_or("%m%n");
+                let line=format_log(pattern,severity,self.text(logger).unwrap_or_default(),text);
+                let bytes=super::charset::encode(&line,self.text(self.field(layout,"Charset")).unwrap_or("UTF-8"))?;
+                self.stream_write(self.field(appender,"OutputStream"),&bytes)?;
+            }else{self.virtual_call(appender,"append","(Lorg/apache/logging/log4j/core/LogEvent;)V",&[event])?;}
         }
-        Ok(true)
+        Ok(additive)
     }
+}
+
+fn format_log(mut pattern:&str,level:&str,logger:&str,message:&str)->String{
+    let mut output=String::new();
+    while let Some((before,tail))=pattern.split_once('%'){
+        output.push_str(before);
+        let Some(code)=tail.chars().next()else{output.push('%');return output};
+        pattern=&tail[code.len_utf8()..];
+        match code{
+            'd'=>{
+                let spec=if let Some((spec,rest))=pattern.strip_prefix('{').and_then(|s|s.split_once('}')){
+                    pattern=rest;
+                    super::time::pattern(spec).unwrap_or_else(|_|"%F %T".into())
+                }else{"%F %T".into()};
+                if let Ok(stamp)=jiff::fmt::strtime::format(spec,&jiff::Zoned::now()){output.push_str(&stamp);}
+            }
+            'm'=>{pattern=pattern.strip_prefix("sg").or_else(||pattern.strip_prefix("essage")).unwrap_or(pattern);output.push_str(message);}
+            'n'=>output.push('\n'),
+            'p'=>output.push_str(level),
+            'c'=>output.push_str(logger),
+            't'=>output.push_str(std::thread::current().name().unwrap_or("main")),
+            '%'=>output.push('%'),
+            _=>{output.push('%');output.push(code);}
+        }
+    }
+    output.push_str(pattern);
+    output
 }

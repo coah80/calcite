@@ -304,7 +304,10 @@ impl Execution<'_> {
         let sig = signature.trim_start_matches(['+', '-']);
         let name = sig.strip_prefix('L').and_then(|s| s.strip_suffix(';')).unwrap_or(sig);
         let (ty, params) = name.split_once('<').unwrap_or((name, ""));
-        let mut adapter=custom.unwrap_or_else(||self.field(gson,&format!("adapter:{ty}")));
+        let mut adapter=custom.unwrap_or_else(||{
+            let exact=self.field(gson,&format!("adapter:{sig}"));
+            if exact!=Value::Null{exact}else{self.field(gson,&format!("adapter:{ty}"))}
+        });
         if custom.is_none()&&adapter==Value::Null&&!sig.starts_with('[')&&ty.contains('/')&&let Some(class)=self.vm.classes.find(self.owner,ty)?
             &&let (Some(name),null_safe)=json_adapter(&class,&class.file.attributes)?{
             if null_safe&&data.is_null(){return Ok(Value::Null);}

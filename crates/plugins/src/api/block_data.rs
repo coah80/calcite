@@ -126,6 +126,7 @@ impl Execution<'_>{
                 }
                 "getMaterial"=>{let state=self.resolve_block(self.text(this)?)?;self.material(state.kind)?}
                 "getAsString"=>self.string(self.text(this)?.to_owned())?,
+                "getSoundGroup"=>{let id=self.state_id(this)?;self.sound_group(id)?}
                 "getLightEmission"=>self.field(this,"light"),
                 "getMapColor"=>{
                     let state=calcite_data::BlockState::from_id(self.state_id(this)?).ok_or_else(||illegal("invalid block state"))?;

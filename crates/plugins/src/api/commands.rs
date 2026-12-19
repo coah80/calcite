@@ -2,6 +2,7 @@ mod alias;
 mod completion;
 pub(super) mod tab;
 mod registry;
+pub(super) use registry::{CRAFT_MAP,command_namespace};
 
 use super::{CONSOLE, PLAYER, REMOTE};
 use crate::java::arg;
@@ -178,7 +179,7 @@ impl Execution<'_> {
             }
             "getCommand" | "getPluginCommand" if plugin || server => {
                 let mut name = self.text(first()?)?.to_ascii_lowercase();
-                if plugin { name = format!("{}:{name}", self.vm.plugins[self.module(this)].info.name.to_ascii_lowercase()); }
+                if plugin { name = format!("{}:{name}", command_namespace(&self.vm.plugins[self.module(this)].info.name)); }
                 self.vm.bindings.commands.get(&name).map_or(Null, |cmd| cmd.object)
             }
             _ => {

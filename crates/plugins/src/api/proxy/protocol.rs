@@ -3,20 +3,25 @@ use crate::java::arg;
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 
 pub(super) const SERVER:&str="com/velocitypowered/proxy/VelocityServer";
+const REGISTERED:&str="com/velocitypowered/proxy/server/VelocityRegisteredServer";
 const PLAYER:&str="com/velocitypowered/proxy/connection/client/ConnectedPlayer";
 const BACKEND:&str="com/velocitypowered/proxy/connection/backend/VelocityServerConnection";
 const PHASES:&str="com/velocitypowered/proxy/connection/backend/BackendConnectionPhases";
 const PHASE:&str="com/velocitypowered/proxy/connection/backend/BackendConnectionPhase";
 const CLIENT_PHASE:&str="com/velocitypowered/proxy/connection/client/ClientConnectionPhase";
 pub(super) const STATE:&str="com/velocitypowered/proxy/protocol/StateRegistry";
+const PACKETS:&str="com/velocitypowered/proxy/protocol/StateRegistry$PacketRegistry";
 const REGISTRY:&str="com/velocitypowered/proxy/protocol/StateRegistry$PacketRegistry$ProtocolRegistry";
 const DIRECTION:&str="com/velocitypowered/proxy/protocol/ProtocolUtils$Direction";
 const INTENT:&str="com/velocitypowered/api/network/HandshakeIntent";
-const BUFFER:&str="com/velocitypowered/natives/util/BufferPreference";
+pub(super) const BUFFER:&str="com/velocitypowered/natives/util/BufferPreference";
 const DECODER:&str="com/velocitypowered/proxy/protocol/netty/MinecraftDecoder";
 const LIMITERS:&str="com/velocitypowered/proxy/util/ratelimit/Ratelimiters";
 const LIMITER:&str="com/velocitypowered/proxy/util/ratelimit/Ratelimiter";
 const ENCODER:&str="com/velocitypowered/proxy/protocol/netty/MinecraftCompressorAndLengthEncoder";
+pub(super) const STATUS_REQUEST:&str="com/velocitypowered/proxy/protocol/packet/StatusRequestPacket";
+pub(super) const STATUS_RESPONSE:&str="com/velocitypowered/proxy/protocol/packet/StatusResponsePacket";
+pub(super) const STATUS_PING:&str="com/velocitypowered/proxy/protocol/packet/StatusPingPacket";
 const DISCONNECT:&str="com/velocitypowered/proxy/protocol/packet/DisconnectPacket";
 pub(super) const TRISTATE:&str="com/velocitypowered/api/permission/Tristate";
 pub(super) const LOGIN_STATUS:&str="com/velocitypowered/api/event/connection/DisconnectEvent$LoginStatus";
@@ -47,6 +52,7 @@ fn constants(class:&str)->Option<&'static [&'static str]>{
         LOGIN_STATUS=>&["SUCCESSFUL_LOGIN","CONFLICTING_LOGIN","CANCELLED_BY_USER_BEFORE_COMPLETE","PRE_SERVER_JOIN","CANCELLED_BY_PROXY"],
         STATUS=>&["SUCCESS","ALREADY_CONNECTED","CONNECTION_IN_PROGRESS","CONNECTION_CANCELLED","SERVER_DISCONNECTED"],
         STATE=>&["HANDSHAKE","STATUS","LOGIN","CONFIG","PLAY"],
+        super::network::FORWARDING=>&["NONE","LEGACY","BUNGEEGUARD","MODERN"],
         DIRECTION=>&["SERVERBOUND","CLIENTBOUND"],
         INTENT=>&["STATUS","LOGIN","TRANSFER"],
         BUFFER=>&["HEAP_PREFERRED","HEAP_REQUIRED","DIRECT_PREFERRED","DIRECT_REQUIRED"],
@@ -56,17 +62,18 @@ fn constants(class:&str)->Option<&'static [&'static str]>{
 }
 
 pub(super) fn native(class:&str)->bool{
-    constants(class).is_some()||matches!(class,SERVER|PLAYER|BACKEND|PHASES|PHASE|CLIENT_PHASE|REGISTRY|DECODER|ENCODER|DISCONNECT|LIMITERS|LIMITER|
+    constants(class).is_some()||matches!(class,SERVER|REGISTERED|PLAYER|BACKEND|PHASES|PHASE|CLIENT_PHASE|PACKETS|REGISTRY|DECODER|ENCODER|DISCONNECT|STATUS_REQUEST|STATUS_RESPONSE|STATUS_PING|LIMITERS|LIMITER|
         "com/velocitypowered/proxy/connection/MinecraftSessionHandler"|"com/velocitypowered/proxy/protocol/MinecraftPacket")
 }
 
 pub(super) fn interface(class:&str)->&str{
-    match class{SERVER=>V_SERVER,PLAYER=>V_PLAYER,BACKEND=>V_LINK,_=>class}
+    match class{SERVER=>V_SERVER,REGISTERED=>super::network::V_REGISTERED,PLAYER=>V_PLAYER,BACKEND=>V_LINK,_=>class}
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
-    matches!((name,target),(V_SERVER,SERVER)|(V_PLAYER,PLAYER)|(V_LINK,BACKEND)|
-        (DISCONNECT|channels::V_HANDSHAKE|channels::V_HELLO,"com/velocitypowered/proxy/protocol/MinecraftPacket")|
+    matches!((name,target),(V_SERVER,SERVER)|(V_PLAYER,PLAYER)|(V_LINK,BACKEND)|(super::network::V_REGISTERED,REGISTERED)|
+        (super::codecs::MESSAGE|super::codecs::LOGIN_MESSAGE,"io/netty/buffer/ByteBufHolder"|"io/netty/util/ReferenceCounted")|
+        (DISCONNECT|STATUS_REQUEST|STATUS_RESPONSE|STATUS_PING|channels::V_HANDSHAKE|channels::V_HELLO|super::codecs::MESSAGE|super::codecs::LOGIN_MESSAGE,"com/velocitypowered/proxy/protocol/MinecraftPacket")|
         (DECODER|channels::V_CONNECTION,"io/netty/channel/ChannelInboundHandler"|"io/netty/channel/ChannelHandler"|"io/netty/channel/SimpleChannelInboundHandler")|
         (ENCODER,"io/netty/channel/ChannelOutboundHandler"|"io/netty/channel/ChannelHandler"|"io/netty/handler/codec/MessageToByteEncoder"))
         ||constants(name).is_some()&&matches!(target,"java/lang/Enum"|"java/lang/Comparable")
@@ -76,8 +83,27 @@ impl Execution<'_>{
     pub(super) fn velocity_constant(&mut self,class:&str,name:&str)->Result<Value>{
         let index=constants(class).and_then(|names|names.iter().position(|&s|s==name))
             .ok_or_else(||Fault::new("java/lang/IllegalArgumentException",format!("no constant {class}.{name}")))?;
+        if class==V_PROTOCOL{
+            let label=name.trim_start_matches("MINECRAFT_").replace('_',".");
+            let value=self.named(class,&label)?;
+            if self.field(value,"ordinal")==Value::Null{
+                let symbol=self.string(name)?;
+                self.put(value,"symbol",symbol)?;
+                self.put(value,"ordinal",Value::Int(index as i32))?;
+            }
+            return Ok(value);
+        }
         let value=self.named(class,name)?;
         self.set_enum_identity(value,name,index)?;
+        if class==STATE&&self.field(value,"clientbound")==Value::Null{
+            for side in ["clientbound","serverbound"]{
+                let packets=self.new_object(PACKETS)?;
+                let direction=self.velocity_constant(DIRECTION,&side.to_ascii_uppercase())?;
+                self.put(packets,"direction",direction)?;
+                self.put(packets,"state",value)?;
+                self.put(value,side,packets)?;
+            }
+        }
         Ok(value)
     }
 
@@ -87,19 +113,39 @@ impl Execution<'_>{
 
     pub(in crate::api) fn proxy_field(&mut self,field:Member<'_>)->Result<Option<Value>>{
         if crate::sponge::visible(self,field.class){return crate::sponge::field(self,field);}
+        if let Some(value)=self.proxy_codec_field(field)?{return Ok(Some(value));}
         let value=match (field.class,field.name){
             (V_PROTOCOL,"MAXIMUM_VERSION")=>self.velocity_version(self.vm.environment.protocol)?,
             (V_PROTOCOL,"MINIMUM_VERSION")=>self.velocity_version(4)?,
             (V_PROTOCOL,"SUPPORTED_VERSIONS")=>{
+                let class=self.vm.heap.class_object(self.owner,V_PROTOCOL)?;
+                let cached=self.field(class,field.name);
+                if cached!=Value::Null{return Ok(Some(cached));}
                 let mut versions=Vec::new();
-                for id in self.proxy_protocols()?{versions.push(self.velocity_version(id)?);}
-                self.set(versions)?
+                for &id in &IDS[2..]{
+                    if id<=self.vm.environment.protocol{versions.push(self.velocity_version(id)?);}
+                }
+                let values=self.set(versions)?;
+                self.put(values,"immutable",true.into())?;
+                self.put(class,field.name,values)?;
+                values
             }
             (PHASES,"UNKNOWN"|"VANILLA")=>self.named(PHASE,field.name)?,
             (class,name) if constants(class).is_some_and(|names|names.contains(&name))=>self.velocity_constant(class,name)?,
             _=>return Ok(None)
         };
         Ok(Some(value))
+    }
+
+    fn packet_types(&self,registry:Value)->Result<&'static [&'static str]>{
+        Ok(match (self.text(self.field(registry,"state"))?,self.text(self.field(registry,"direction"))?){
+            ("HANDSHAKE","SERVERBOUND")=>&[channels::V_HANDSHAKE],
+            ("STATUS","SERVERBOUND")=>&[STATUS_REQUEST,STATUS_PING],
+            ("STATUS","CLIENTBOUND")=>&[STATUS_RESPONSE,STATUS_PING],
+            ("LOGIN","SERVERBOUND")=>&[channels::V_HELLO],
+            ("LOGIN","CLIENTBOUND")=>&[DISCONNECT],
+            _=>&[]
+        })
     }
 
     fn decode_velocity_frame(&mut self,decoder:Value,input:Value)->Result<Value>{
@@ -118,6 +164,17 @@ impl Execution<'_>{
                 self.put(packet,"port",Value::Int(i32::from(frame.port)))?;
                 self.put(packet,"next",Value::Int(match frame.intent{Intent::Status=>1,Intent::Login=>2,Intent::Transfer=>3}))?;
                 Ok(packet)
+            }
+            "STATUS"=>{
+                use calcite_protocol::status::Serverbound;
+                match Serverbound::decode(bytes).map_err(|_|Fault::new("io/netty/handler/codec/DecoderException","invalid status packet"))?{
+                    Serverbound::StatusRequest=>self.new_object(STATUS_REQUEST),
+                    Serverbound::PingRequest(time)=>{
+                        let packet=self.new_object(STATUS_PING)?;
+                        self.put(packet,"time",Value::Long(time))?;
+                        Ok(packet)
+                    }
+                }
             }
             "LOGIN"=>{
                 use calcite_protocol::login::Serverbound;
@@ -143,6 +200,7 @@ impl Execution<'_>{
                     return self.allocate(m.result(),Data::Values(values)).map(Some);
                 }
                 "valueOf"=>return self.velocity_constant(m.class,&self.text(first()?)?.to_owned()).map(Some),
+                "name" if m.class==V_PROTOCOL=>return Ok(Some(self.field(this,"symbol"))),
                 "name"|"ordinal"=>return Ok(Some(self.field(this,m.name))),
                 "compareTo"|"lessThan"|"greaterThan"|"noGreaterThan"|"noLessThan"=>{
                     let diff=self.field(this,"ordinal").int()?-self.field(first()?,"ordinal").int()?;
@@ -160,12 +218,11 @@ impl Execution<'_>{
             (V_PROTOCOL,"getProtocol")=>Int(*IDS.get(self.field(this,"ordinal").int()? as usize).ok_or_else(||Fault::invalid("bad protocol"))?),
             (V_PROTOCOL,"isUnknown"|"isLegacy")=>(self.text(this)?==if m.name=="isUnknown"{"UNKNOWN"}else{"LEGACY"}).into(),
             (V_PROTOCOL,"isSupported")=>{
-                let id=match first()?{Int(id)=>id,version=>self.virtual_call(version,"getProtocol","()I",&[])?.int()?};
-                self.proxy_protocols()?.contains(&id).into()
+                let id=match args.first().copied().unwrap_or(this){Int(id)=>id,version=>self.virtual_call(version,"getProtocol","()I",&[])?.int()?};
+                (id<=self.vm.environment.protocol&&IDS[2..].contains(&id)).into()
             }
             (V_PROTOCOL,"getVersionIntroducedIn"|"getMostRecentSupportedVersion"|"toString")=>{
-                let version=self.text(this)?.trim_start_matches("MINECRAFT_").replace('_',".");
-                self.string(version)?
+                self.string(self.text(this)?.to_owned())?
             }
             (V_PLAYER|PLAYER|INBOUND|channels::V_HANDSHAKE|channels::V_CONNECTION,"getProtocolVersion")=>{
                 let object=if matches!(m.class,V_PLAYER|PLAYER){
@@ -185,37 +242,76 @@ impl Execution<'_>{
                 }
                 connection
             }
+            (PLAYER,"getConnectedServer")=>self.proxy_link(this,V_LINK)?,
+            (BACKEND,"isActive")=>(!self.field(this,"disconnected").truth()&&self.server()?.player_name(self.id(this)?).is_some()).into(),
+            (BACKEND,"disconnect")=>{
+                self.put(this,"disconnected",true.into())?;
+                self.put(self.field(this,"player"),V_LINK,Null)?;
+                Null
+            }
             (PLAYER,"setPhase")|(BACKEND,"setConnectionPhase")=>{self.put(this,"phase",first()?)?;Null}
             (PLAYER|BACKEND,"getPhase")=>{
                 let phase=self.field(this,"phase");
                 if phase!=Null{phase}else if m.class==PLAYER{self.named(CLIENT_PHASE,"VANILLA")?}else{self.named(PHASE,"UNKNOWN")?}
             }
             (CLIENT_PHASE|PHASE,"consideredComplete")=>(self.text(this)?=="VANILLA").into(),
-            (STATE,"getProtocolRegistry")=>{
-                if self.vm.heap.class(first()?)?!=DIRECTION||self.vm.heap.class(arg(args,1)?)?!=V_PROTOCOL{return Err(Fault::invalid("invalid protocol registry key"));}
-                let key=format!("{}:{}:{}",self.text(this)?,self.text(first()?)?,self.text(arg(args,1)?)?);
+            (STATE|PACKETS,"getProtocolRegistry")=>{
+                let (state,direction,version)=if m.class==STATE{(this,first()?,arg(args,1)?)}else{
+                    (self.field(this,"state"),self.field(this,"direction"),first()?)
+                };
+                if self.vm.heap.class(direction)?!=DIRECTION||self.vm.heap.class(version)?!=V_PROTOCOL{return Err(Fault::invalid("invalid protocol registry key"));}
+                let key=format!("{}:{}:{}",self.text(state)?,self.text(direction)?,self.text(version)?);
                 let registry=self.named(REGISTRY,&key)?;
-                self.put(registry,"state",this)?;
-                self.put(registry,"direction",first()?)?;
-                self.put(registry,"version",arg(args,1)?)?;
+                if self.field(registry,"packetClassToId")==Null{
+                    self.put(registry,"state",state)?;
+                    self.put(registry,"direction",direction)?;
+                    self.put(registry,"version",version)?;
+                    let mut ids=Vec::new();
+                    for (id,&class) in self.packet_types(registry)?.iter().enumerate(){
+                        ids.push((self.vm.heap.class_object(self.owner,class)?,self.boxed("java/lang/Integer",Int(id as i32))?));
+                    }
+                    let map=self.allocate("it/unimi/dsi/fastutil/objects/Object2IntOpenHashMap",Data::Map(ids))?;
+                    self.put(map,"defaultReturnValue",Int(i32::MIN))?;
+                    self.put(registry,"packetClassToId",map)?;
+                }
                 registry
             }
             (REGISTRY,"createPacket"|"getPacketId")=>{
-                let kind=match (self.text(self.field(this,"state"))?,self.text(self.field(this,"direction"))?){
-                    ("HANDSHAKE","SERVERBOUND")=>Some(channels::V_HANDSHAKE),
-                    ("LOGIN","SERVERBOUND")=>Some(channels::V_HELLO),
-                    ("LOGIN","CLIENTBOUND")=>Some(DISCONNECT),
-                    _=>None
-                };
                 if m.name=="createPacket"{
-                    if let Some(class)=kind.filter(|_|args.first()==Some(&Int(0))){self.new_object(class)?}else{Null}
-                }else if Some(self.vm.heap.class(first()?)?)==kind{Int(0)}
-                else{return Err(Fault::new("java/lang/IllegalArgumentException","unregistered packet"));}
+                    if let Some(&class)=self.packet_types(this)?.get(first()?.int()? as usize){self.new_object(class)?}else{Null}
+                }else{
+                    let class=self.vm.heap.class(first()?)?.to_owned();
+                    let mirror=self.vm.heap.class_object(self.owner,&class)?;
+                    let id=self.virtual_call(self.field(this,"packetClassToId"),"getInt","(Ljava/lang/Object;)I",&[mirror])?;
+                    if id.int()?<0{return Err(Fault::new("java/lang/IllegalArgumentException","unregistered packet"));}
+                    id
+                }
             }
+            (STATUS_REQUEST|STATUS_RESPONSE|STATUS_PING,"<init>")=>{
+                if let Some(&value)=args.first(){self.put(this,if m.class==STATUS_PING{"time"}else{"status"},value)?;}
+                Null
+            }
+            (STATUS_PING,"getTime")=>self.field(this,"time"),
+            (STATUS_RESPONSE,"getStatus")=>self.field(this,"status"),
             (DISCONNECT,"create")=>{
                 let packet=self.new_object(DISCONNECT)?;
                 for (key,&value) in ["reason","version","state"].iter().zip(args){self.put(packet,key,value)?;}
                 packet
+            }
+            (DISCONNECT|STATUS_REQUEST|STATUS_RESPONSE|STATUS_PING|"com/velocitypowered/proxy/protocol/MinecraftPacket","encode")=>{
+                let mut bytes=Vec::new();
+                match self.vm.heap.class(this)?{
+                    STATUS_REQUEST=>{},
+                    STATUS_PING=>bytes.extend(self.field(this,"time").long()?.to_be_bytes()),
+                    STATUS_RESPONSE=>calcite_protocol::write_utf(&mut bytes,self.text(self.field(this,"status"))?,32767).map_err(|_|Fault::invalid("oversized status response"))?,
+                    DISCONNECT=>{
+                        let json=self.message(self.field(this,"reason"))?.json();
+                        calcite_protocol::write_utf(&mut bytes,&json,262144).map_err(|_|Fault::invalid("oversized disconnect reason"))?;
+                    }
+                    _=>return Ok(None)
+                }
+                self.write_packet_bytes(first()?,&bytes)?;
+                Null
             }
             (DISCONNECT,"getReason")=>self.field(this,"reason"),
             (LIMITERS,"createWithMilliseconds")=>{

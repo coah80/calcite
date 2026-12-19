@@ -7,6 +7,7 @@ pub(super) const REPORT: &str = "ca/spottedleaf/moonrise/common/time/TickData$Ti
 pub(super) const AVERAGE: &str = "ca/spottedleaf/moonrise/common/time/TickData$SegmentedAverage";
 const DESCRIPTOR: &str = "Lca/spottedleaf/moonrise/common/time/TickData;";
 pub(super) const FIELDS: &[(&str, &str, u16)] = &[
+    ("fuelValues","Lnet/minecraft/world/level/block/entity/FuelValues;",2),
     ("tickTimes5s", DESCRIPTOR, 17),
     ("tickTimes10s", DESCRIPTOR, 17),
     ("tickTimes1m", DESCRIPTOR, 17),

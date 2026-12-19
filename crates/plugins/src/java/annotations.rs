@@ -171,27 +171,46 @@ impl Execution<'_> {
                     _=>None
                 }).unwrap_or_default()
             }else{class.annotations(attrs)};
-            for annotation in annotations {
-                if let Some(name) = &filter && reference_type(class.utf8(annotation.type_index)?) != Some(name.as_str()) {
-                    continue;
+            let original=&class;
+            let mut source=class.clone();
+            let mut annotations=annotations;
+            let mut seen=std::collections::HashSet::new();
+            let inherit=self.vm.heap.class(this)?=="java/lang/Class"&&!m.name.contains("Declared");
+            let mut parents=std::collections::HashSet::new();
+            loop {
+                let class=&source;
+                for annotation in annotations {
+                    let Some(kind)=reference_type(class.utf8(annotation.type_index)?) else{continue};
+                    if filter.as_deref().is_some_and(|wanted|wanted!=kind)||!seen.insert(kind.to_owned()){continue;}
+                    if !Arc::ptr_eq(class,original){
+                        let Some(meta)=self.vm.classes.metadata(class.owner,kind)? else{continue};
+                        if !meta.annotations(&meta.file.attributes).iter().any(|a|meta.utf8(a.type_index).ok()==Some("Ljava/lang/annotation/Inherited;")){continue;}
+                    }
+                    if m.name == "isAnnotationPresent" { return Ok(true.into()); }
+                    let declaring = self.vm.heap.class_object(class.owner, &class.name)?;
+                    let descriptor = class.utf8(annotation.type_index)?;
+                    let key = if self.vm.heap.class(this)? == "java/lang/Class" {
+                        format!("annotation:{descriptor}")
+                    } else {
+                        let name = self.text(self.field(method, "name"))?;
+                        let signature = self.text(method)?;
+                        let parameter = if method == this { -1 } else { self.field(this, "index").int()? };
+                        format!("annotation:{name}:{signature}:{parameter}:{descriptor}")
+                    };
+                    let mut proxy = self.field(declaring, &key);
+                    if proxy == Value::Null {
+                        proxy = self.annotation_proxy(class, annotation, 0)?;
+                        self.put(declaring, &key, proxy)?;
+                    }
+                    results.push(proxy);
                 }
-                if m.name == "isAnnotationPresent" { return Ok(true.into()); }
-                let declaring = self.vm.heap.class_object(class.owner, &class.name)?;
-                let descriptor = class.utf8(annotation.type_index)?;
-                let key = if self.vm.heap.class(this)? == "java/lang/Class" {
-                    format!("annotation:{descriptor}")
-                } else {
-                    let name = self.text(self.field(method, "name"))?;
-                    let signature = self.text(method)?;
-                    let parameter = if method == this { -1 } else { self.field(this, "index").int()? };
-                    format!("annotation:{name}:{signature}:{parameter}:{descriptor}")
-                };
-                let mut proxy = self.field(declaring, &key);
-                if proxy == Value::Null {
-                    proxy = self.annotation_proxy(&class, annotation, 0)?;
-                    self.put(declaring, &key, proxy)?;
-                }
-                results.push(proxy);
+                if !inherit||filter.is_some()&&!results.is_empty(){break;}
+                let Some(parent)=source.parent.as_deref() else{break};
+                if !parents.insert((source.owner,parent.to_owned())){return Err(Fault::invalid("cyclic annotation hierarchy"));}
+                self.charge(1)?;
+                let Some(next)=self.vm.classes.metadata(source.owner,parent)? else{break};
+                source=next;
+                annotations=source.annotations(&source.file.attributes);
             }
         }
         if m.name == "isAnnotationPresent" { return Ok((!results.is_empty()).into()); }

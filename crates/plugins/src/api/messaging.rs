@@ -6,6 +6,7 @@ use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 use crate::{Plugins, Sender, Server};
 
 pub(super) const MESSENGER: &str = "org/bukkit/plugin/messaging/Messenger";
+pub(super) const STANDARD: &str = "org/bukkit/plugin/messaging/StandardMessenger";
 pub(super) const REGISTRATION: &str = "org/bukkit/plugin/messaging/PluginMessageListenerRegistration";
 const REGISTER: &str = "minecraft:register";
 const UNREGISTER: &str = "minecraft:unregister";
@@ -148,11 +149,17 @@ impl Execution<'_> {
             (REGISTRATION, "getChannel") => self.field(this, "channel"),
             (REGISTRATION, "getPlugin") => self.field(this, "plugin"),
             (REGISTRATION, "getListener") => self.field(this, "listener"),
-            (REGISTRATION, "isValid") | (MESSENGER, "isRegistrationValid") => {
-                let reg = if m.class == MESSENGER { first()? } else { this };
+            (REGISTRATION, "isValid") | (MESSENGER | STANDARD, "isRegistrationValid") => {
+                let reg = if m.class == REGISTRATION { this } else { first()? };
                 self.vm.bindings.messaging.incoming.iter().any(|r| r.object == reg).into()
             }
             (_, "isReservedChannel") => reserved(self.text(first()?)?).into(),
+            (STANDARD, "addToOutgoing") => {
+                let owner = self.module(first()?);
+                let name = logical(self.text(arg(args, 1)?)?).to_owned();
+                self.vm.bindings.messaging.outgoing.insert((owner, name));
+                Null
+            }
             (_, "registerOutgoingPluginChannel" | "registerIncomingPluginChannel") => {
                 let owner = self.module(first()?);
                 let name = logical(self.text(arg(args, 1)?)?).to_owned();

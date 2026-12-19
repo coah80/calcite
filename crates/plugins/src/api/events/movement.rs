@@ -64,7 +64,8 @@ impl Plugins{
 
     pub fn changed_world(&mut self,server:&mut dyn Server,id:u128,old:usize){
         self.bindings.events.positions.remove(&id);
-        self.event(server,CHANGED,|exec,event|exec.world_change(event,id,old))
+        self.event(server,CHANGED,|exec,event|exec.world_change(event,id,old));
+        self.sponge_changed_world(server,id,old);
     }
 }
 

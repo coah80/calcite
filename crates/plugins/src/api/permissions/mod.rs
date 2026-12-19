@@ -158,6 +158,19 @@ impl Execution<'_>{
         self.put(object,"children",children)
     }
 
+    fn permission_children(&mut self,object:Value)->Result<Vec<(Value,Value)>> {
+        let map=self.field(object,"children");
+        if let Ok(pairs)=self.pairs(map){return Ok(pairs.to_vec());}
+        let entries=self.virtual_call(map,"entrySet","()Ljava/util/Set;",&[])?;
+        let mut children=Vec::new();
+        for entry in self.iterable_items(entries)?{
+            let key=self.virtual_call(entry,"getKey","()Ljava/lang/Object;",&[])?;
+            let value=self.virtual_call(entry,"getValue","()Ljava/lang/Object;",&[])?;
+            children.push((key,value));
+        }
+        Ok(children)
+    }
+
     fn insert_permission(&mut self,object:Value,update:bool)->Result<()> {
         let name=self.text(object)?.to_ascii_lowercase();
         let permissions=&self.vm.bindings.permissions;
@@ -167,7 +180,7 @@ impl Execution<'_>{
             rule.owner
         }else if update {return Ok(())}else{self.principal};
         let policy=Policy::parse(self.text(self.field(object,"default"))?).ok_or_else(||Fault::invalid("invalid permission default"))?;
-        let children=self.pairs(self.field(object,"children"))?.iter().map(|&(key,enabled)| {
+        let children=self.permission_children(object)?.into_iter().map(|(key,enabled)| {
             Ok((self.text(key)?.to_ascii_lowercase(),self.field(enabled,"value").truth()))
         }).collect::<Result<_>>()?;
         self.vm.bindings.permissions.rules.insert(name.clone(),Rule{owner,object,policy,children});

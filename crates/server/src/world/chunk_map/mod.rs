@@ -198,6 +198,10 @@ impl ChunkMap {
         self.staged_throttle.extend(events);
     }
 
+    pub fn distances(&self) -> super::Distances {
+        super::Distances { view: self.players.view_distance(), simulation: self.players.simulation_distance() }
+    }
+
     pub fn set_view_distance(&mut self, distance: i32) -> bool {
         let distance = RULES.clamp_view_distance(distance);
         if distance == self.players.view_distance() {

@@ -35,6 +35,7 @@ pub struct Source {
     pub dimension: String,
     pub generator: String,
     pub reporter: ChunkReporter,
+    pub seed: i64,
 }
 
 pub struct Finished {
@@ -45,11 +46,11 @@ pub struct Finished {
     pub structures: (Vec<StructureStart>, References),
 }
 
-pub fn finish(read: Read, source: &Source, seed: i64) -> Finished {
+pub fn finish(read: Read, source: &Source) -> Finished {
     let Request { level, x, z } = read.request;
     let nbt = read.nbt.map(|nbt| nbt.map(|nbt| calcite_datafix::upgrade_chunk(nbt, &source.dimension, Some(&source.generator))));
     let structures = match &nbt {
-        Ok(Some(nbt)) => nbt.compound("structures").map(|saved| read_structures(saved, [x, z], seed)),
+        Ok(Some(nbt)) => nbt.compound("structures").map(|saved| read_structures(saved, [x, z], source.seed)),
         _ => None,
     };
     let outcome = load(nbt, source, x, z);

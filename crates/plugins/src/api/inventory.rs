@@ -290,6 +290,16 @@ impl Execution<'_> {
             "org/bukkit/inventory/ItemType"|"org/bukkit/inventory/ItemType$Typed" if matches!(m.name,"getMaxStackSize"|"getMaxDurability"|"isEdible")=>{
                 return Ok(Some(item_property(self.text(self.field(this,"registryKey"))?.to_owned(),m.name)));
             }
+            "org/bukkit/block/BlockType"|"org/bukkit/block/BlockType$Typed" if matches!(m.name,"hasItemType"|"getItemType")=>{
+                let key=self.text(self.field(this,"registryKey"))?;
+                let item=calcite_data::Block::from_name(key).map_or(0,|block|block.item());
+                let name=calcite_data::registry(ITEMS).and_then(|items|items.name_of(item as usize)).filter(|_|item!=0);
+                return Ok(Some(match (m.name,name){
+                    ("hasItemType",name)=>name.is_some().into(),
+                    (_,Some(name))=>self.registry_entry("org/bukkit/inventory/ItemType",name)?,
+                    (_,None)=>return Err(Fault::new("java/lang/IllegalStateException","The block type has no item type")),
+                }));
+            }
             "org/bukkit/inventory/ItemType"|"org/bukkit/inventory/ItemType$Typed" if m.name=="createItemStack"=>{
                 let amount=args.first().copied().unwrap_or(Int(1)).int()?;
                 let kind=self.text(self.field(this,"registryKey"))?.to_owned();
@@ -315,6 +325,7 @@ impl Execution<'_> {
             equippable::COMPONENT=>return self.equippable_api(m,this,args),
             firework::BUILDER|firework::EFFECT=>return self.firework(m,this,args),
             banner::BANNER|banner::PATTERN=>return self.banner(m,this,args),
+            banner::LAYERS|banner::LAYERS_BUILDER=>return self.pattern_layers_api(m,this,args),
             PLAYER if matches!(m.name, "getInventory" | "getEquipment" | "getEnderChest") => {
                 let uuid = self.id(this)?;
                 let ender = m.name == "getEnderChest";

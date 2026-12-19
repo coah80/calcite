@@ -41,6 +41,9 @@ impl Execution<'_>{
         self.put(info,"statusCode",status)?;
         self.put(info,"headers",headers)?;
         let subscriber=self.virtual_call(handler,"apply","(Ljava/net/http/HttpResponse$ResponseInfo;)Ljava/net/http/HttpResponse$BodySubscriber;",&[info])?;
+        if self.vm.heap.class(subscriber)?=="java/net/http/HttpResponse$BodySubscriber"&&self.text(subscriber).ok()==Some("ofInputStream"){
+            return self.allocate("java/io/ByteArrayInputStream",Data::Bytes(bytes));
+        }
         let subscription=self.new_object(SUBSCRIPTION)?;
         self.virtual_call(subscriber,"onSubscribe","(Ljava/util/concurrent/Flow$Subscription;)V",&[subscription])?;
         let body=self.virtual_call(subscriber,"getBody","()Ljava/util/concurrent/CompletionStage;",&[])?;
@@ -245,6 +248,7 @@ impl Execution<'_>{
                 }
                 handler
             }
+            ("java/net/http/HttpResponse$BodySubscribers","ofInputStream")=>self.allocate("java/net/http/HttpResponse$BodySubscriber",Data::Text(m.name.into()))?,
             (HANDLERS,"ofString"|"ofLines"|"ofInputStream"|"discarding"|"replacing"|"ofByteArray")=>{
                 let handler=self.allocate("java/net/http/HttpResponse$BodyHandler",Data::Text(m.name.into()))?;
                 if let Some(&value)=args.first(){self.put(handler,if m.name=="replacing"{"replacement"}else{"charset"},value)?;}

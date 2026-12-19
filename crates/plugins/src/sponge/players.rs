@@ -6,6 +6,14 @@ use super::{SERVER,SPONGE,lifecycle};
 const PLAYER:&str="org/spongepowered/api/entity/living/player/server/ServerPlayer";
 const LEGACY:&str="org/spongepowered/api/entity/living/player/Player";
 const CONNECTION:&str="org/spongepowered/api/network/ServerPlayerConnection";
+const SIDE:&str="org/spongepowered/api/network/ServerSideConnection";
+const PLAY:&str="org/spongepowered/api/network/ServerConnectionState$Game";
+const MUTABLE:&str="org/spongepowered/api/data/value/Value$Mutable";
+const USER:&str="org/spongepowered/api/entity/living/player/User";
+const PROPERTY:&str="org/spongepowered/api/profile/property/ProfileProperty";
+const CHANGE_WORLD:&str="org/spongepowered/api/event/entity/ChangeEntityWorldEvent";
+const PROPERTIES:&str="org/spongepowered/api/world/server/storage/ServerWorldProperties";
+const SUBJECT_PROXY:&str="org/spongepowered/api/service/permission/SubjectProxy";
 const PROFILE:&str="org/spongepowered/api/profile/GameProfile";
 const WORLD:&str="org/spongepowered/api/world/server/ServerWorld";
 const LOCATION:&str="org/spongepowered/api/world/server/ServerLocation";
@@ -20,10 +28,11 @@ const NETWORK:&str="org/spongepowered/api/event/network/";
 pub(crate) fn assignable(name:&str,target:&str)->bool{
     matches!((name,target),
         (PLAYER,LEGACY|"org/spongepowered/api/entity/Entity")|
-        (PLAYER|SYSTEM,NAMEABLE|SUBJECT|"net/kyori/adventure/audience/Audience")|
+        (PLAYER|USER|SYSTEM,NAMEABLE|SUBJECT|SUBJECT_PROXY)|
+        (PLAYER|SYSTEM,"net/kyori/adventure/audience/Audience")|
         (LEGACY|CONSOLE,SOURCE)|(TEXT,"org/spongepowered/api/text/TextRepresentable")|
         (WORLD,"org/spongepowered/api/world/World")|(SERVER,"org/spongepowered/api/Engine")|
-        (CONNECTION,"org/spongepowered/api/network/EngineConnection"|"org/spongepowered/api/network/ServerSideConnection"))
+        (CONNECTION,"org/spongepowered/api/network/EngineConnection"|SIDE)|(PLAY,"org/spongepowered/api/network/ServerConnectionState"))
 }
 
 pub(super) fn console(exec:&mut Execution<'_>,sender:Sender,legacy:bool)->Result<Value>{
@@ -64,7 +73,61 @@ fn world(exec:&mut Execution<'_>,index:usize)->Result<Value>{
     Ok(value)
 }
 
+fn player_data(exec:&mut Execution<'_>,player:Value,key:&str)->Result<Value>{
+    let id=exec.id(player)?;
+    Ok(match key{
+        "sponge:display_name"=>exec.virtual_call(exec.field(player,"sender"),"displayName","()Lnet/kyori/adventure/text/Component;",&[])?,
+        "sponge:health"=>{
+            let Some(health)=exec.server()?.health(id)else{return Ok(Value::Null)};
+            exec.boxed("java/lang/Double",Value::Double(f64::from(health.current)))?
+        }
+        "sponge:game_mode"=>{
+            let Some(mode)=exec.server()?.game_mode(id,false)else{return Ok(Value::Null)};
+            exec.named("org/spongepowered/api/entity/living/player/gamemode/GameMode",mode)?
+        }
+        "sponge:experience"|"sponge:experience_level"=>{
+            let Some(state)=exec.server()?.state(id)else{return Ok(Value::Null)};
+            exec.boxed("java/lang/Integer",Value::Int(if key=="sponge:experience"{state.total}else{state.level}))?
+        }
+        "sponge:statistics"=>{
+            let mut values=Vec::new();
+            for &stat in (exec.vm.environment.registry)("minecraft:custom_stat"){
+                if let Some(count)=exec.server_mut()?.statistic(id,"minecraft:custom",stat,None){
+                    let key=exec.named(super::registry::STAT,stat)?;
+                    let value=exec.boxed("java/lang/Long",Value::Long(i64::from(count)))?;
+                    values.push((key,value));
+                }
+            }
+            exec.allocate("java/util/LinkedHashMap",Data::Map(values))?
+        }
+        _=>Value::Null
+    })
+}
+
 impl Plugins{
+    pub fn sponge_refresh(&mut self,server:&mut dyn Server){
+        let class="org/spongepowered/api/event/lifecycle/RefreshGameEvent";
+        let Some(owner)=self.sponge_listener(class)else{return};
+        self.attempt(Some(server),owner,class,|exec|{
+            let event=exec.new_object(class)?;
+            lifecycle::fire(exec,event,false)
+        });
+    }
+
+    pub fn sponge_changed_world(&mut self,server:&mut dyn Server,id:u128,old:usize){
+        let Some(owner)=self.sponge_listener(CHANGE_WORLD)else{return};
+        self.attempt(Some(server),owner,CHANGE_WORLD,|exec|{
+            let event=exec.new_object(CHANGE_WORLD)?;
+            let entity=player(exec,id,false)?;
+            let from=world(exec,old)?;
+            let to=world(exec,exec.server()?.location(id).ok_or_else(Fault::null)?.world)?;
+            exec.put(event,"entity",entity)?;
+            exec.put(event,"originalWorld",from)?;
+            exec.put(event,"destinationWorld",to)?;
+            lifecycle::fire(exec,event,false)
+        });
+    }
+
     pub(crate) fn sponge_notice(&mut self,server:&mut dyn Server,id:u128,join:bool){
         let types:&[(&str,bool)]=if join{&[("ClientConnectionEvent$Join",true),("ServerSideConnectionEvent$Join",false)]}
             else{&[("ClientConnectionEvent$Disconnect",true),("ServerSideConnectionEvent$Leave",false),("ServerSideConnectionEvent$Disconnect",false)]};
@@ -135,6 +198,18 @@ pub(super) fn dispatch(exec:&mut Execution<'_>,m:Member<'_>,this:Value,args:&[Va
             let values=(0..exec.server()?.world_count()).map(|i|world(exec,i)).collect::<Result<_>>()?;
             exec.list(values)?
         }
+        ("org/spongepowered/api/world/server/WorldManager","world")=>{
+            let key=exec.text(first()?)?;
+            let index=(0..exec.server()?.world_count()).find(|&i|exec.server.as_deref().and_then(|s|s.world(i)).is_some_and(|w|w.key==key));
+            let value=index.map(|i|world(exec,i)).transpose()?.unwrap_or(Null);
+            exec.boxed("java/util/Optional",value)?
+        }
+        (WORLD,"properties")=>exec.copy_object(this,PROPERTIES)?,
+        (PROPERTIES,"name")=>{
+            let index=exec.field(this,"index").int()? as usize;
+            exec.string(exec.server()?.world(index).ok_or_else(Fault::null)?.name)?
+        }
+        (CHANGE_WORLD,"entity"|"originalWorld"|"destinationWorld")=>exec.field(this,m.name),
         (WORLD,"key")=>exec.named("org/spongepowered/api/ResourceKey",&exec.text(this)?.to_owned())?,
         (PLAYER,"world"|"serverLocation"|"location")=>{
             let loc=exec.server()?.location(exec.id(this)?).ok_or_else(Fault::null)?;
@@ -149,12 +224,61 @@ pub(super) fn dispatch(exec:&mut Execution<'_>,m:Member<'_>,this:Value,args:&[Va
         (LOCATION,"world"|"x"|"y"|"z")=>exec.field(this,m.name),
         (PLAYER,"connection")=>connection(exec,this)?,
         (CONNECTION,"player")=>exec.field(this,"player"),
-        (CONNECTION,"latency")=>Int(exec.server()?.ping(exec.id(exec.field(this,"player"))?)),
+        (SIDE|CONNECTION,"state")=>{
+            let player=exec.field(this,"player");
+            let state=if exec.server()?.player_name(exec.id(player)?).is_some(){
+                let state=exec.new_object(PLAY)?;
+                exec.put(state,"player",player)?;
+                state
+            }else{Null};
+            exec.boxed("java/util/Optional",state)?
+        }
+        (PLAYER,"user")=>exec.copy_object(this,USER)?,
+        (USER,"player")=>{
+            let id=exec.id(this)?;
+            let value=if exec.server()?.player_name(id).is_some(){player(exec,id,false)?}else{Null};
+            exec.boxed("java/util/Optional",value)?
+        }
+        (PLAYER,"get")=>{
+            let key=exec.text(first()?)?.to_owned();
+            let value=player_data(exec,this,&key)?;
+            exec.boxed("java/util/Optional",value)?
+        }
+        (PLAYER,"displayName"|"health"|"gameMode")=>{
+            let key=match m.name{"displayName"=>"sponge:display_name","health"=>"sponge:health",_=>"sponge:game_mode"};
+            let value=player_data(exec,this,key)?;
+            exec.boxed(MUTABLE,value)?
+        }
+        (MUTABLE,"get")=>exec.field(this,"value"),
+        (PROFILE,"of")=>{
+            let profile=exec.allocate(PROFILE,Data::Id(exec.id(first()?)?))?;
+            exec.put(profile,"name",arg(args,1)?)?;
+            profile
+        }
+        (PROFILE,"properties"|"withProperty")=>{
+            let properties=exec.field(this,"properties");
+            let mut entries=if properties==Null{Vec::new()}else{exec.iterable_items(properties)?};
+            if m.name=="properties"{exec.list(entries)?}else{
+                entries.push(first()?);
+                let profile=exec.copy_object(this,PROFILE)?;
+                let list=exec.list(entries)?;
+                exec.put(profile,"properties",list)?;
+                profile
+            }
+        }
+        (PROPERTY,"of")=>{
+            let property=exec.new_object(PROPERTY)?;
+            for (&value,key) in args.iter().zip(["name","value","signature"]){exec.put(property,key,value)?;}
+            property
+        }
+        (PROPERTY,"name"|"value")=>exec.field(this,m.name),
+        (PROPERTY,"signature")=>exec.boxed("java/util/Optional",exec.field(this,"signature"))?,
+        (PLAY|CONNECTION,"latency")=>Int(exec.server()?.ping(exec.id(exec.field(this,"player"))?)),
         (PROFILE,"name"|"getName")=>exec.boxed("java/util/Optional",exec.field(this,"name"))?,
-        (PROFILE,"uuid"|"getUniqueId")|(PLAYER|LEGACY,"uniqueId"|"getUniqueId")=>exec.uuid(exec.id(this)?)?,
-        (PLAYER|LEGACY,"isOnline")=>exec.server()?.player_name(exec.id(this)?).is_some().into(),
+        (PROFILE,"uuid"|"getUniqueId")|(PLAYER|USER|LEGACY,"uniqueId"|"getUniqueId")=>exec.uuid(exec.id(this)?)?,
+        (PLAYER|USER|LEGACY,"isOnline")=>exec.server()?.player_name(exec.id(this)?).is_some().into(),
         (PLAYER|LEGACY,"hasPlayedBefore")=>exec.server()?.has_played_before(exec.id(this)?).into(),
-        (PLAYER|LEGACY|NAMEABLE|SYSTEM|CONSOLE|SUBJECT,"name"|"getName"|"displayName"|"hasPermission"|"sendMessage"|"locale")=>{
+        (PLAYER|USER|LEGACY|NAMEABLE|SYSTEM|CONSOLE|SUBJECT|SUBJECT_PROXY,"name"|"getName"|"displayName"|"hasPermission"|"sendMessage"|"locale")=>{
             let name=if m.name=="name"{"getName"}else{m.name};
             exec.virtual_call(exec.field(this,"sender"),name,m.descriptor,args)?
         }

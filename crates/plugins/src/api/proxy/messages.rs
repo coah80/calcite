@@ -8,17 +8,19 @@ use crate::{Platform,Plugins,Sender,Server};
 const V_MESSAGE:&str="com/velocitypowered/api/event/connection/PluginMessageEvent";
 const V_SOURCE:&str="com/velocitypowered/api/proxy/messages/ChannelMessageSource";
 const V_RESULT:&str="com/velocitypowered/api/event/connection/PluginMessageEvent$ForwardResult";
+const PING:&str="com/velocitypowered/api/event/proxy/ProxyPingEvent";
+const GENERIC:&str="com/velocitypowered/api/event/ResultedEvent$GenericResult";
 const RESULTED:&str="com/velocitypowered/api/event/ResultedEvent";
 const RESULT:&str="com/velocitypowered/api/event/ResultedEvent$Result";
 const B_MESSAGE:&str="net/md_5/bungee/api/event/PluginMessageEvent";
 const CANCELLABLE:&str="net/md_5/bungee/api/plugin/Cancellable";
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,V_MESSAGE|V_SOURCE|V_RESULT|RESULTED|RESULT|B_MESSAGE|CANCELLABLE)
+    matches!(class,GENERIC|V_MESSAGE|V_SOURCE|V_RESULT|RESULTED|RESULT|B_MESSAGE|CANCELLABLE)
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
-    matches!((name,target),(V_PLAYER|V_LINK,V_SOURCE)|(V_MESSAGE,RESULTED)|(V_RESULT,RESULT)|(B_MESSAGE,CANCELLABLE)|(B_LINK,CONNECTION))
+    matches!((name,target),(V_PLAYER|V_LINK,V_SOURCE)|(V_MESSAGE|PING,RESULTED)|(V_RESULT|GENERIC,RESULT)|(B_MESSAGE,CANCELLABLE)|(B_LINK,CONNECTION))
 }
 
 impl Plugins{
@@ -65,6 +67,17 @@ impl Execution<'_>{
     pub(super) fn proxy_message_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::Null;
         let value=match (m.class,m.name){
+            (GENERIC,"allowed"|"denied")=>self.named(GENERIC,m.name)?,
+            (GENERIC|RESULT,"isAllowed") if self.vm.heap.class(this)?==GENERIC=>(self.text(this)?=="allowed").into(),
+            (PING|RESULTED,"getResult") if self.vm.heap.class(this)?==PING=>{
+                self.named(GENERIC,if self.cancelled(this){"denied"}else{"allowed"})?
+            }
+            (PING|RESULTED,"setResult") if self.vm.heap.class(this)?==PING=>{
+                let result=arg(args,0)?;
+                if self.vm.heap.class(result)?!=GENERIC{return Err(Fault::invalid("invalid ping result"));}
+                self.put(this,"cancelled",(self.text(result)?=="denied").into())?;
+                Null
+            }
             (V_RESULT,"handled"|"forward")=>self.forwarding_result(m.name=="forward")?,
             (V_RESULT|RESULT,"isAllowed") if self.vm.heap.class(this)?==V_RESULT=>(self.text(this)?=="forward").into(),
             (V_MESSAGE|RESULTED,"getResult") if self.vm.heap.class(this)?==V_MESSAGE=>self.field(this,"result"),

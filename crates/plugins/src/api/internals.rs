@@ -67,10 +67,14 @@ pub(crate) fn superclass(class:&str)->Option<&'static str>{
     Some(match class{
         "org/bukkit/configuration/file/YamlConstructor"=>"org/yaml/snakeyaml/constructor/SafeConstructor",
         "org/yaml/snakeyaml/constructor/SafeConstructor"=>"org/yaml/snakeyaml/constructor/BaseConstructor",
+        REPRESENTER=>SAFE_REPRESENTER,
+        SAFE_REPRESENTER=>BASE_REPRESENTER,
         "java/io/FilterReader"=>"java/io/Reader",
         "java/security/DigestInputStream"=>"java/io/FilterInputStream",
         "java/io/FilterInputStream"=>"java/io/InputStream",
         "java/io/FilterWriter"=>"java/io/Writer",
+        "java/io/PrintStream"|"java/io/BufferedOutputStream"|"java/io/DataOutputStream"=>"java/io/FilterOutputStream",
+        "java/io/FilterOutputStream"=>"java/io/OutputStream",
         super::worlds::LEVEL=>super::packets::spawn::BASE_LEVEL,
         super::packets::spawn::CLOUD|super::packets::spawn::MARKER=>super::packets::entity::ENTITY,
         super::packets::spawn::ARMOR_STAND|super::packets::spawn::SHULKER=>super::packets::entity::LIVING,
@@ -82,6 +86,7 @@ pub(crate) fn superclass(class:&str)->Option<&'static str>{
         super::packets::entity::LIVING=>super::packets::entity::ENTITY,
         super::packets::entity::ENTITY=>"java/lang/Object",
         storage::DEDICATED=>storage::LIST,
+        super::commands::CRAFT_MAP=>COMMAND_MAP,
         brigadier::LITERAL_NODE|brigadier::ARGUMENT_NODE=>brigadier::COMMAND,
         super::PLAYER=>HUMAN,
         HUMAN=>LIVING,
@@ -104,6 +109,9 @@ pub(super) fn assignable(mut name:&str,target:&str)->bool{
 }
 
 const COMMAND_MAP:&str="org/bukkit/command/SimpleCommandMap";
+const REPRESENTER:&str="org/yaml/snakeyaml/representer/Representer";
+const SAFE_REPRESENTER:&str="org/yaml/snakeyaml/representer/SafeRepresenter";
+const BASE_REPRESENTER:&str="org/yaml/snakeyaml/representer/BaseRepresenter";
 
 pub(crate) fn nested(class:&str)->&'static [&'static str]{
     match class{
@@ -166,9 +174,13 @@ pub(crate) fn fields(class:&str)->&'static [(&'static str,&'static str,u16)]{
         ],
         "sun/misc/Unsafe"=>&[("theUnsafe","Lsun/misc/Unsafe;",26)],
         "org/yaml/snakeyaml/constructor/BaseConstructor"=>&[("yamlConstructors","Ljava/util/Map;",20)],
+        BASE_REPRESENTER=>&[("representers","Ljava/util/Map;",20),("multiRepresenters","Ljava/util/Map;",20),
+            ("nullRepresenter","Lorg/yaml/snakeyaml/representer/Represent;",4),("representedObjects","Ljava/util/Map;",20)],
+        SAFE_REPRESENTER=>&[("classTags","Ljava/util/Map;",4)],
         "java/io/FilterReader"=>&[("in","Ljava/io/Reader;",4)],
         "java/io/FilterInputStream"=>&[("in","Ljava/io/InputStream;",68)],
         "java/io/FilterWriter"=>&[("out","Ljava/io/Writer;",4)],
+        "java/io/FilterOutputStream"=>&[("out","Ljava/io/OutputStream;",4)],
         "java/io/Reader"|"java/io/Writer"=>&[("lock","Ljava/lang/Object;",4)],
         super::worlds::LEVEL=>&[("entityManager","Lnet/minecraft/world/level/entity/PersistentEntitySectionManager;",18)],
         super::packets::entity::ENTITY=>&[("vehicle","Lnet/minecraft/world/entity/Entity;",2),("passengers","Lcom/google/common/collect/ImmutableList;",1),("persist","Z",1),("yRotO","F",1),("xRotO","F",1)],
@@ -318,6 +330,15 @@ impl Execution<'_>{
                 self.put(this,m.name,map)?;
                 map
             }
+            (BASE_REPRESENTER|SAFE_REPRESENTER,_)=>{
+                if self.vm.classes.find(self.owner,m.class)?.is_some(){return Ok(None);}
+                if let Some(value)=write{self.put(this,m.name,value)?;return Ok(Some(value));}
+                let value=self.field(this,m.name);
+                if value!=Value::Null||m.name=="nullRepresenter"{return Ok(Some(value));}
+                let map=self.allocate("java/util/LinkedHashMap",crate::vm::Data::Map(Vec::new()))?;
+                self.put(this,m.name,map)?;
+                map
+            }
             ("org/bukkit/inventory/meta/SkullMeta","profile")=>{
                 if let Some(value)=write{
                     self.item_meta(Member::new(m.class,"setOwnerProfile","(Lorg/bukkit/profile/PlayerProfile;)V"),this,&[value])?;
@@ -355,6 +376,11 @@ impl Execution<'_>{
             |("java/io/FilterReader"|"java/io/FilterInputStream","in")|("java/io/FilterWriter","out")|("java/io/Reader"|"java/io/Writer","lock")=>{
                 if let Some(value)=write{self.put(this,m.name,value)?;}
                 self.field(this,m.name)
+            }
+            ("java/io/FilterOutputStream","out")=>{
+                let field=if self.field(this,"out")==Value::Null&&self.field(this,"destination")!=Value::Null{"destination"}else{"out"};
+                if let Some(value)=write{self.put(this,field,value)?;}
+                self.field(this,field)
             }
             (super::codecs::CUSTOM_DATA,"tag")=>{
                 if write.is_some(){return Err(readonly());}
@@ -551,6 +577,7 @@ impl Execution<'_>{
                 if write.is_some(){return Err(readonly());}
                 self.string(self.text(this)?.to_owned())?
             }
+            (brigadier::COMMAND,"requirement") if write.is_none()=>self.node_requirement(this)?,
             (brigadier::COMMAND,"children"|"literals"|"arguments")=>{
                 if let Some(map)=write{self.put(this,m.name,map)?;}
                 self.node_map(this,m.name)?

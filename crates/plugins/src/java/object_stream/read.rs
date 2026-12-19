@@ -56,7 +56,7 @@ impl State{
     }
 
     fn descriptor(&mut self,exec:&mut Execution<'_>,depth:usize)->Result<String>{
-        if depth>2{return Err(invalid("invalid serializable class hierarchy"));}
+        if depth>32{return Err(invalid("invalid serializable class hierarchy"));}
         let tag=self.byte()?;
         if tag==REF{
             let handle=self.u32()?;
@@ -66,7 +66,7 @@ impl State{
         let name=self.text(false)?;
         let class=match layout(&name){
             Ok(class)=>class,
-            Err(error)=>return self.custom_descriptor(exec,name,error)
+            Err(error)=>return self.custom_descriptor(exec,name,error,depth)
         };
         if i64::from_be_bytes(self.read()?)!=class.uid&&!name.starts_with('['){
             return Err(Fault::new("java/io/InvalidClassException",format!("{name}: incorrect serialVersionUID")));
@@ -94,8 +94,35 @@ impl State{
         Ok(name)
     }
 
-    fn custom_descriptor(&mut self,exec:&mut Execution<'_>,name:String,error:Fault)->Result<String>{
-        if custom_class(exec,exec.owner,&name.replace('.',"/"),"readObject",READ_METHOD)?.is_none(){return Err(error);}
+    fn custom_descriptor(&mut self,exec:&mut Execution<'_>,name:String,error:Fault,depth:usize)->Result<String>{
+        let internal=name.replace('.',"/");
+        self.admit(&name,None,depth+1)?;
+        if custom_class(exec,exec.owner,&internal,"readObject",READ_METHOD)?.is_none(){
+            let hierarchy=serial_hierarchy(exec,exec.owner,&internal)?;
+            let Some(class)=hierarchy.first()else{return Err(error)};
+            let enumeration=class.file.access_flags.contains(ristretto_classfile::ClassAccessFlags::ENUM);
+            let uid=if enumeration{0}else{exec.static_field(Member::new(&internal,"serialVersionUID","J"),None)?.long()?};
+            if i64::from_be_bytes(self.read()?)!=uid{return Err(Fault::new("java/io/InvalidClassException","serialVersionUID mismatch"));}
+            let handle=self.handle(Value::Null)?;
+            self.expect(if enumeration{0x12}else{2})?;
+            let fields=serial_fields(class)?;
+            if u16::from_be_bytes(self.read()?) as usize!=fields.len(){return Err(invalid("unexpected field count"));}
+            for (key,ty) in fields{
+                self.expect(ty.as_bytes()[0])?;
+                if self.text(false)?!=key{return Err(invalid("unexpected field name"));}
+                if scalar(ty).is_none(){
+                    let signature=match self.byte()?{STRING=>self.string(exec,false)?,REF=>self.reference()?,_=>return Err(invalid("expected field signature"))};
+                    if exec.text(signature)?!=ty{return Err(invalid("unexpected field signature"));}
+                }
+            }
+            self.expect(END)?;
+            let parent=if enumeration{Some("java.lang.Enum".to_owned())}else{hierarchy.get(1).map(|p|p.name.replace('/',"."))};
+            if let Some(parent)=parent{
+                if self.descriptor(exec,depth+1)?!=parent{return Err(invalid("incorrect parent descriptor"));}
+            }else{self.expect(NULL)?;}
+            self.descriptors.insert(handle,name.clone());
+            return Ok(name);
+        }
         self.take(8)?;
         let handle=self.handle(Value::Null)?;
         if self.byte()?&2==0{return Err(Fault::new("java/io/InvalidClassException",format!("{name}: not serializable")));}
@@ -232,7 +259,26 @@ impl State{
                 self.expect(END)?;
                 exec.date_value("java/util/Date",millis)?
             }
-            _ if layout(name).is_err()=>self.read_custom(exec,name,reference)?,
+            _ if layout(name).is_err()=>{
+                let internal=name.replace('.',"/");
+                let hierarchy=serial_hierarchy(exec,exec.owner,&internal)?;
+                if hierarchy.is_empty(){return self.read_custom(exec,name,reference);}
+                if hierarchy[0].file.access_flags.contains(ristretto_classfile::ClassAccessFlags::ENUM){return Err(invalid("unexpected enum descriptor"));}
+                let object=exec.new_object(&internal)?;
+                self.refs[reference]=object;
+                for class in hierarchy.iter().rev(){
+                    for (key,ty) in serial_fields(class)?{
+                        let value=if let Some(kind)=scalar(ty){self.read_scalar(kind)?}else{
+                            let value=self.read_object(exec,depth+1)?;
+                            let expected=crate::vm::reference_type(ty).unwrap_or(ty);
+                            if value!=Value::Null&&!exec.is_instance(value,expected)?{return Err(invalid("incorrect field type"));}
+                            value
+                        };
+                        exec.put(object,&format!("{}.{key}",class.name),value)?;
+                    }
+                }
+                object
+            }
             _=>{
                 let kind=layout(name)?.fields.first().and_then(|(field,ty)|(*field=="value").then(||scalar(ty)).flatten())
                     .ok_or_else(||invalid("not a serialized scalar"))?;
@@ -253,6 +299,20 @@ impl State{
                 REF=>self.reference(),
                 STRING=>self.string(exec,false),
                 LONG_STRING=>self.string(exec,true),
+                ENUM=>{
+                    let class=self.descriptor(exec,0)?;
+                    self.admit(&class,None,depth+1)?;
+                    let internal=class.replace('.',"/");
+                    let info=exec.vm.classes.required(exec.owner,&internal)?;
+                    if !info.file.access_flags.contains(ristretto_classfile::ClassAccessFlags::ENUM){return Err(invalid("expected enum class"));}
+                    let reference=(self.handle(Value::Null)?-BASE) as usize;
+                    let name=match self.byte()?{STRING=>self.string(exec,false)?,REF=>self.reference()?,_=>return Err(invalid("expected enum name"))};
+                    let name=exec.text(name)?.to_owned();
+                    if !info.file.fields.iter().any(|field|field.access_flags.contains(ristretto_classfile::FieldAccessFlags::ENUM)&&info.utf8(field.name_index).ok()==Some(&name)){return Err(invalid("unknown enum constant"));}
+                    let value=exec.static_field(Member::new(&internal,&name,&format!("L{internal};")),None)?;
+                    self.refs[reference]=value;
+                    Ok(value)
+                }
                 OBJECT=>{
                     let class=self.descriptor(exec,0)?;
                     self.admit(&class,None,depth+1)?;

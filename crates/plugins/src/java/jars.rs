@@ -6,6 +6,7 @@ use crate::archive::{Archive,MAX_ENTRY,attributes};
 use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 use super::arg;
 
+pub(super) const JAR_OUTPUT:&str="java/util/jar/JarOutputStream";
 pub(super) const JAR_STREAM:&str="java/util/jar/JarInputStream";
 pub(super) const ZIP_STREAM:&str="java/util/zip/ZipInputStream";
 pub(super) const JAR: &str = "java/util/jar/JarFile";

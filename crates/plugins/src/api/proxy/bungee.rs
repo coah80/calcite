@@ -103,6 +103,34 @@ impl Execution<'_>{
 pub(super) const BOSS_BAR:&str="net/md_5/bungee/protocol/packet/BossBar";
 
 impl Execution<'_>{
+    pub(super) fn bungee_component(&mut self,m:Member<'_>,builder:Value,input:Value)->Result<Value>{
+        let mut current=self.field(builder,"current");
+        if m.name=="append"{
+            let style=self.message(if current==Value::Null{builder}else{current})?.appearance();
+            let previous=self.message(builder)?;
+            let prefix=self.component(previous)?;
+            self.put(builder,"prefix",prefix)?;
+            let mut next=Message::default();
+            next.append(&self.message(input)?,&style);
+            current=self.component(next)?;
+            self.put(builder,"current",current)?;
+        }else{
+            let name=format!("set{}{}",m.name[..1].to_ascii_uppercase(),&m.name[1..]);
+            let (descriptor,value)=if m.name=="color"{("(Lnet/md_5/bungee/api/ChatColor;)V",input)}
+                else{("(Ljava/lang/Boolean;)V",self.boxed("java/lang/Boolean",input)?)};
+            let target=if current==Value::Null{builder}else{current};
+            self.component_codec(Member::new("net/md_5/bungee/api/chat/BaseComponent",&name,descriptor),target,&[value])?;
+        }
+        if current!=Value::Null{
+            let mut message=self.message(self.field(builder,"prefix"))?;
+            message.append(&self.message(current)?,&crate::Style::default());
+            let extra=message.size().saturating_sub(self.message(builder)?.size());
+            self.vm.heap.reserve(extra)?;
+            self.object_mut(builder)?.data=Data::Rich(Box::new(message));
+        }
+        Ok(builder)
+    }
+
     pub(super) fn bungee_boss_bar(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         if m.name=="<init>"{
             for (key,&value) in ["Uuid","Action"].iter().zip(args){self.put(this,key,value)?;}

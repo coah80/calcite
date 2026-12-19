@@ -8,9 +8,16 @@ use calcite_archive::{Jar, Stored, zip::ZipArchive};
 const MAX_ARCHIVE: usize = 256 << 20;
 pub(crate) const MAX_ENTRY: usize = 32 << 20;
 
+const MAX_DIRECTORY_ENTRIES: usize = 65_536;
+
+enum Source {
+    Jar(Jar),
+    Directory,
+}
+
 pub(crate) struct Archive {
     pub path: PathBuf,
-    file: Jar,
+    source: Source,
     pub attributes: HashMap<String,String>,
     entries: HashMap<Box<str>, Stored>,
 }
@@ -21,8 +28,49 @@ pub(crate) fn attributes(bytes:&[u8])->HashMap<String,String>{
         .map(|(key,value)|(key.to_ascii_lowercase(),value.to_owned())).collect()
 }
 
+fn walk(root: &Path, relative: &str, depth: usize, entries: &mut HashMap<Box<str>, Stored>) -> Result<(), String> {
+    if depth > 32 {
+        return Err("plugin class path directory is too deep".into());
+    }
+    let mut children = std::fs::read_dir(root.join(relative)).map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+    children.sort_by_key(std::fs::DirEntry::file_name);
+    for child in children {
+        let Some(name) = child.file_name().to_str().map(str::to_owned) else { continue };
+        let kind = child.file_type().map_err(|e| e.to_string())?;
+        let name = if relative.is_empty() { name } else { format!("{relative}/{name}") };
+        if kind.is_dir() {
+            walk(root, &name, depth + 1, entries)?;
+        } else if kind.is_file() {
+            if entries.len() >= MAX_DIRECTORY_ENTRIES {
+                return Err("plugin class path directory has too many files".into());
+            }
+            let length = child.metadata().map_err(|e| e.to_string())?.len().min(u64::from(u32::MAX)) as u32;
+            entries.insert(name.into(), Stored { offset: entries.len() as u64, length, deflated: false });
+        }
+    }
+    Ok(())
+}
+
 impl Archive {
+    fn directory(path: &Path) -> Result<Self, String> {
+        let mut entries = HashMap::new();
+        walk(path, "", 0, &mut entries)?;
+        let mut archive = Self { path: path.to_owned(), source: Source::Directory, attributes: HashMap::new(), entries };
+        if let Some(bytes) = archive.read("META-INF/MANIFEST.MF")? {
+            archive.attributes = attributes(&bytes);
+        }
+        Ok(archive)
+    }
+
+    pub fn is_directory(&self) -> bool {
+        matches!(self.source, Source::Directory)
+    }
+
     pub fn open(path: &Path) -> Result<Self, String> {
+        if std::fs::metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
+            return Self::directory(path);
+        }
         let mut file = File::open(path).map_err(|e| e.to_string())?;
         let mut bytes = Vec::new();
         (&mut file)
@@ -44,7 +92,7 @@ impl Archive {
         }
         let mut archive = Self {
             path: path.to_owned(),
-            file: Jar::new(file),
+            source: Source::Jar(Jar::new(file)),
             attributes: HashMap::new(),
             entries,
         };
@@ -95,8 +143,18 @@ impl Archive {
     }
 
     pub fn read(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
-        self.entries.get(name)
-            .map(|stored| self.file.read_limited(*stored, MAX_ENTRY).map_err(|e| format!("{name}: {e}")))
-            .transpose()
+        let Some(&stored) = self.entries.get(name) else { return Ok(None) };
+        let bytes = match &self.source {
+            Source::Jar(file) => file.read_limited(stored, MAX_ENTRY),
+            Source::Directory => {
+                let path = self.path.join(name);
+                let mut file = File::open(&path).map_err(|e| format!("{name}: {e}"))?;
+                let mut bytes = Vec::new();
+                (&mut file).take(MAX_ENTRY as u64 + 1).read_to_end(&mut bytes).map_err(|e| format!("{name}: {e}"))?;
+                if bytes.len() > MAX_ENTRY { return Err(format!("{name}: entry exceeds size limit")); }
+                Ok(bytes)
+            }
+        };
+        bytes.map(Some).map_err(|e| format!("{name}: {e}"))
     }
 }

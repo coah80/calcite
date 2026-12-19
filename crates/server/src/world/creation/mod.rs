@@ -2,7 +2,7 @@ mod flat_settings;
 mod presets;
 mod seed;
 
-pub use presets::baked;
+pub use presets::{baked, preset_dimension};
 
 use std::path::Path;
 

@@ -72,6 +72,18 @@ pub(crate) fn entry_type(ty: &str) -> bool {
 fn legacy_symbol(registry:&str,name:&str)->Option<&'static str>{
     Some(match (registry,name){
         ("minecraft:entity_type","DROPPED_ITEM")=>"ITEM",
+        ("minecraft:entity_type","PIG_ZOMBIE"|"ZOMBIE_PIGMAN")=>"ZOMBIFIED_PIGLIN",
+        ("minecraft:entity_type","POTION")=>"SPLASH_POTION",
+        ("minecraft:entity_type","XP_ORB")=>"EXPERIENCE_ORB",
+        ("minecraft:entity_type","EYE_OF_ENDER_SIGNAL")=>"EYE_OF_ENDER",
+        ("minecraft:entity_type","XP_BOTTLE")=>"EXPERIENCE_BOTTLE",
+        ("minecraft:entity_type","FIREWORKS_ROCKET")=>"FIREWORK_ROCKET",
+        ("minecraft:entity_type","EVOCATION_FANGS")=>"EVOKER_FANGS",
+        ("minecraft:entity_type","EVOCATION_ILLAGER")=>"EVOKER",
+        ("minecraft:entity_type","VINDICATION_ILLAGER")=>"VINDICATOR",
+        ("minecraft:entity_type","ILLUSION_ILLAGER")=>"ILLUSIONER",
+        ("minecraft:entity_type","COMMANDBLOCK_MINECART")=>"COMMAND_BLOCK_MINECART",
+        ("minecraft:entity_type","VILLAGER_GOLEM")=>"IRON_GOLEM",
         ("minecraft:entity_type","LEASH_HITCH")=>"LEASH_KNOT",
         ("minecraft:entity_type","ENDER_SIGNAL")=>"EYE_OF_ENDER",
         ("minecraft:entity_type","THROWN_EXP_BOTTLE")=>"EXPERIENCE_BOTTLE",
@@ -120,6 +132,13 @@ fn legacy_symbol(registry:&str,name:&str)->Option<&'static str>{
         ("minecraft:particle_type","MOB_APPEARANCE")=>"ELDER_GUARDIAN",
         ("minecraft:particle_type","TOTEM")=>"TOTEM_OF_UNDYING",
         ("minecraft:particle_type","GUST_EMITTER")=>"GUST_EMITTER_LARGE",
+        ("minecraft:banner_pattern","STRIPE_SMALL")=>"SMALL_STRIPES",
+        ("minecraft:banner_pattern","DIAGONAL_LEFT_MIRROR")=>"DIAGONAL_UP_LEFT",
+        ("minecraft:banner_pattern","DIAGONAL_RIGHT_MIRROR")=>"DIAGONAL_RIGHT",
+        ("minecraft:banner_pattern","CIRCLE_MIDDLE")=>"CIRCLE",
+        ("minecraft:banner_pattern","RHOMBUS_MIDDLE")=>"RHOMBUS",
+        ("minecraft:banner_pattern","HALF_VERTICAL_MIRROR")=>"HALF_VERTICAL_RIGHT",
+        ("minecraft:banner_pattern","HALF_HORIZONTAL_MIRROR")=>"HALF_HORIZONTAL_BOTTOM",
         _=>return None,
     })
 }
@@ -145,6 +164,7 @@ fn enchantment_symbol(name:&str)->&str{
         "WATER_WORKER"=>"AQUA_AFFINITY",
         "OXYGEN"=>"RESPIRATION",
         "LUCK"=>"LUCK_OF_THE_SEA",
+        "SWEEPING"=>"SWEEPING_EDGE",
         _=>name,
     }
 }
@@ -234,7 +254,7 @@ impl Execution<'_> {
         let id = TYPES.iter().find(|t| t.2 == class).ok_or_else(|| Fault::invalid("unknown registry type"))?.1;
         let name = match id {
             "minecraft:enchantment" => enchantment_symbol(name),
-            "minecraft:attribute" => ["GENERIC_", "PLAYER_", "ZOMBIE_"].iter()
+            "minecraft:attribute" => ["GENERIC_", "PLAYER_", "ZOMBIE_", "HORSE_"].iter()
                 .find_map(|prefix| name.strip_prefix(prefix)).unwrap_or(name),
             _ => name,
         };

@@ -44,6 +44,8 @@ const LEGACY: &str = "net/kyori/adventure/text/serializer/legacy/LegacyComponent
 const LEGACY_BUILDER: &str = "net/kyori/adventure/text/serializer/legacy/LegacyComponentSerializer$Builder";
 pub(super) const PACK_INFO:&str="net/kyori/adventure/resource/ResourcePackInfo";
 const PACK_BUILDER:&str="net/kyori/adventure/resource/ResourcePackInfo$Builder";
+pub(super) const PACK_REQUEST:&str="net/kyori/adventure/resource/ResourcePackRequest";
+const REQUEST_BUILDER:&str="net/kyori/adventure/resource/ResourcePackRequest$Builder";
 const ANSI:&str="net/kyori/adventure/text/serializer/ansi/ANSIComponentSerializer";
 pub(super) const PLAIN_BUILDER:&str="net/kyori/adventure/text/serializer/plain/PlainTextComponentSerializer$Builder";
 pub(super) const PLAIN: &str = "net/kyori/adventure/text/serializer/plain/PlainTextComponentSerializer";
@@ -204,6 +206,27 @@ impl Execution<'_> {
             result.push(&text[start..],style);
         }
         Ok(result)
+    }
+
+    fn pack_infos(&mut self,args:&[Value])->Result<Value>{
+        let mut inputs=Vec::new();
+        match args{
+            [iterable]=>inputs=self.iterable_items(*iterable)?,
+            [first,rest]=>{
+                inputs.push(*first);
+                inputs.extend(self.vm.heap.values(*rest).unwrap_or_default().iter().copied());
+            }
+            _=>{}
+        }
+        let mut packs=Vec::with_capacity(inputs.len());
+        for input in inputs{
+            if input==Value::Null{return Err(Fault::null());}
+            let pack=if self.vm.heap.class(input)?==PACK_INFO{input}else{
+                self.virtual_call(input,"asResourcePackInfo","()Lnet/kyori/adventure/resource/ResourcePackInfo;",&[])?
+            };
+            packs.push(pack);
+        }
+        self.list(packs)
     }
 
     fn legacy_marker(&self,value:Value)->char{
@@ -578,6 +601,47 @@ impl Execution<'_> {
                 }
                 self.copy_object(this,PACK_INFO)?
             }
+            ("net/kyori/adventure/util/UTF8ResourceBundleControl","get")=>{
+                let format=self.string("java.properties")?;
+                let formats=self.list(vec![format])?;
+                let control=self.new_object("java/util/ResourceBundle$Control")?;
+                self.put(control,"formats",formats)?;
+                self.put(control,"fallback",true.into())?;
+                control
+            }
+            (PACK_INFO,"asResourcePackInfo")|(PACK_REQUEST,"asResourcePackRequest")=>this,
+            (PACK_REQUEST,"resourcePackRequest") if args.is_empty()=>{
+                let builder=self.new_object(REQUEST_BUILDER)?;
+                let packs=self.list(Vec::new())?;
+                self.put(builder,"packs",packs)?;
+                self.put(builder,"replace",true.into())?;
+                builder
+            }
+            (PACK_REQUEST,"resourcePackRequest")=>self.copy_object(first()?,REQUEST_BUILDER)?,
+            (PACK_REQUEST,"addingRequest")=>{
+                let request=self.new_object(PACK_REQUEST)?;
+                let packs=self.pack_infos(args)?;
+                self.put(request,"packs",packs)?;
+                request
+            }
+            (REQUEST_BUILDER,"packs")=>{
+                let packs=self.pack_infos(args)?;
+                self.put(this,"packs",packs)?;
+                this
+            }
+            (REQUEST_BUILDER,"callback"|"replace"|"required"|"prompt")=>{
+                self.put(this,m.name,first()?)?;
+                this
+            }
+            (REQUEST_BUILDER,"build")=>self.copy_object(this,PACK_REQUEST)?,
+            (PACK_REQUEST,"packs"|"callback"|"prompt") if args.is_empty()=>self.field(this,m.name),
+            (PACK_REQUEST,"replace"|"required") if args.is_empty()=>self.field(this,m.name).truth().into(),
+            (PACK_REQUEST,"packs"|"callback"|"replace")=>{
+                let request=self.copy_object(this,PACK_REQUEST)?;
+                let value=if m.name=="packs"{self.pack_infos(args)?}else{first()?};
+                self.put(request,m.name,value)?;
+                request
+            }
             (ANSI,"ansi")=>self.named(ANSI,"ansi")?,
             (ANSI,"serialize")=>{
                 let message=self.message(first()?)?;
@@ -835,7 +899,12 @@ impl Execution<'_> {
             }
             (ARGUMENT,_)| (TRANSLATION|TRANSLATION_BUILDER,"key"|"fallback"|"arguments"|"args"|"toBuilder")=>return self.translation_api(m,this,args),
             (COMPONENT, "keybind" | "selector" | "score" | "translatable") if !args.is_empty() => {
-                let key = self.text(first()?)?.to_owned();
+                let key = if m.descriptor.starts_with("(Lnet/kyori/adventure/translation/Translatable;") {
+                    let source = first()?;
+                    if source == Null { return Err(Fault::null()); }
+                    let key = self.virtual_call(source, "translationKey", "()Ljava/lang/String;", &[])?;
+                    self.text(key)?.to_owned()
+                } else { self.text(first()?)?.to_owned() };
                 let mut styles = Vec::new();
                 let content = match m.name {
                     "keybind" => { styles.extend_from_slice(&args[1..]); Content::Keybind(key) }

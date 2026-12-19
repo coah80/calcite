@@ -93,6 +93,10 @@ impl Execution<'_>{
             if path==std::path::absolute(&self.vm.plugins[self.principal].data_dir)?{
                 return Err(invalid("expected a database file inside the plugin folder"));
             }
+            let requested=std::path::absolute(name)?;
+            if let Some(parent)=path.parent()&&requested!=path&&requested.parent().is_some_and(Path::is_dir)&&!parent.exists(){
+                super::io::create_directory(parent,true)?;
+            }
             Some(path)
         };
         let database=self.vm.databases.open(self.principal,path.as_deref())?;

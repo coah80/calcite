@@ -1,6 +1,7 @@
 use super::{ENV, WORLD, WORLD_API};
 use crate::java::arg;
-use crate::vm::{Execution, Fault, Member, Result, Value};
+use crate::{WorldCreation, WorldEnvironment, WorldType};
+use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 
 pub(in crate::api) const CREATOR:&str="org/bukkit/WorldCreator";
 const TYPE:&str="org/bukkit/WorldType";
@@ -45,8 +46,44 @@ impl Execution<'_>{
         let key=self.field(creator,"key");
         let found=self.find_world(key)?;
         if found!=Value::Null{return Ok(found);}
-        let label=self.text(name)?.to_owned();
-        Err(Fault::new("java/lang/UnsupportedOperationException",format!("Calcite cannot create world {label} while running; only loaded worlds can be returned")))
+        let environment=match self.creator_choice(creator,"environment")?.as_str(){
+            "NETHER"=>WorldEnvironment::Nether,
+            "THE_END"=>WorldEnvironment::End,
+            _=>WorldEnvironment::Normal,
+        };
+        let world_type=match self.creator_choice(creator,"type")?.as_str(){
+            "FLAT"=>WorldType::Flat,
+            "AMPLIFIED"=>WorldType::Amplified,
+            "LARGE_BIOMES"=>WorldType::LargeBiomes,
+            _=>WorldType::Normal,
+        };
+        let seed=self.field(creator,"seed");
+        let creation=WorldCreation{
+            name:self.text(name)?.to_owned(),
+            key:self.text(key)?.to_owned(),
+            environment,
+            world_type,
+            seed:if seed==Value::Null{0}else{seed.long()?},
+            generate_structures:self.field(creator,"generateStructures").truth(),
+            hardcore:self.field(creator,"hardcore").truth(),
+        };
+        let existing=self.server()?.world_count();
+        let index=self.server_mut()?.create_world(&creation).map_err(|error|Fault::new("java/lang/IllegalStateException",error))?;
+        let world=self.world_value(index)?;
+        if index>=existing{
+            for class in ["org/bukkit/event/world/WorldInitEvent","org/bukkit/event/world/WorldLoadEvent"]{
+                let event=self.allocate(class,Data::Empty)?;
+                self.put(event,"world",world)?;
+                self.fire(event)?;
+            }
+        }
+        Ok(world)
+    }
+
+    fn creator_choice(&mut self,creator:Value,field:&str)->Result<String>{
+        let value=self.field(creator,field);
+        if value==Value::Null{return Ok(String::new());}
+        Ok(self.text(self.field(value,"name"))?.to_owned())
     }
 
     pub(in crate::api) fn world_creator(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{

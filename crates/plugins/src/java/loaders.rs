@@ -49,7 +49,7 @@ impl Execution<'_> {
         Ok(names)
     }
 
-    fn scanned_subclasses(&mut self,scan:Value,base:Value,interfaces:bool)->Result<Vec<Value>>{
+    fn scanned_subclasses(&mut self,scan:Value,base:Value,mode:&str)->Result<Vec<Value>>{
         let owner=self.object(scan)?.owner;
         let target=self.text(base)?.replace('.',"/");
         let packages=self.field(scan,"packages");
@@ -61,6 +61,7 @@ impl Execution<'_> {
                 filters.push(format!("{}/",package.trim_end_matches("/*")));
             }
         }
+        let mut matches=Vec::new();
         let mut children=std::collections::HashMap::<String,Vec<(usize,String)>>::new();
         let mut total=0usize;
         for (id,path) in self.classpath_entries(owner)?{
@@ -70,10 +71,18 @@ impl Execution<'_> {
             total=total.saturating_add(bytes.len());
             if total>128<<20{return Err(Fault::invalid("class graph exceeds 128 MiB"));}
             self.charge(16+bytes.len()/32)?;
-            for parent in class_parents(&bytes,interfaces).unwrap_or_default(){children.entry(parent).or_default().push((id,name.to_owned()));}
+            if mode=="getClassesWithAnnotation"{
+                if !filters.is_empty()&&!filters.iter().any(|prefix|name.starts_with(prefix)){continue;}
+                let class=self.vm.heap.class_object(id,name)?;
+                let annotation=self.vm.heap.class_object(owner,&target)?;
+                if self.annotations_api(Member::new("java/lang/Class","isAnnotationPresent","(Ljava/lang/Class;)Z"),class,&[annotation])?.truth(){
+                    matches.push((name.to_owned(),id));
+                }
+                continue;
+            }
+            for parent in class_parents(&bytes,mode=="getClassesImplementing").unwrap_or_default(){children.entry(parent).or_default().push((id,name.to_owned()));}
         }
         let mut pending=vec![target.clone()];
-        let mut matches=Vec::new();
         while let Some(parent)=pending.pop(){
             for (id,name) in children.remove(&parent).unwrap_or_default(){
                 if name!=target&&(filters.is_empty()||filters.iter().any(|prefix|name.starts_with(prefix))){
@@ -90,15 +99,15 @@ impl Execution<'_> {
     pub(super) fn classgraph_call(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         let result=match m.name{
             "<init>"=>Value::Null,
-            "enableAllInfo"|"enableClassInfo"=>this,
+            "enableAllInfo"|"enableClassInfo"|"enableAnnotationInfo"=>this,
             "acceptPackages"=>{
                 self.put(this,"packages",arg(args,0)?)?;
                 this
             }
             "scan"=>self.copy_object(this,crate::vm::reference_type(m.result()).ok_or_else(||Fault::missing(&m))?)?,
-            "getSubclasses"|"getClassesImplementing"=>{
+            "getSubclasses"|"getClassesImplementing"|"getClassesWithAnnotation"=>{
                 if self.field(this,"closed").truth(){return Err(Fault::new("java/lang/IllegalArgumentException","scan result is closed"));}
-                let classes=self.scanned_subclasses(this,arg(args,0)?,m.name=="getClassesImplementing")?;
+                let classes=self.scanned_subclasses(this,arg(args,0)?,m.name)?;
                 self.allocate(crate::vm::reference_type(m.result()).ok_or_else(||Fault::missing(&m))?,Data::Values(classes))?
             }
             "loadClasses"=>{
@@ -159,7 +168,6 @@ impl Execution<'_> {
     }
 
     pub(super) fn resolve_class(&mut self,owner:usize,name:&str,initialize:bool,parents:bool)->Result<Value>{
-        if std::env::var_os("CALCITE_TRACE_JAR").is_some()&&name.starts_with("org/mvplugins/multiverse/")&&name.contains("InventoriesConfig"){eprintln!("TRACE_CLASS {name} owner={owner} source={} requesting={}",self.owner,self.principal);}
         if name.starts_with("<hidden>/"){return Err(Fault::new("java/lang/ClassNotFoundException",name));}
         let name=if name==SPIGOT_CONNECTION{crate::api::ACCEPTOR}else{name};
         let owner=if let Some(class)=self.vm.classes.find(owner,name)?{
@@ -197,6 +205,26 @@ impl Execution<'_> {
         self.put(package,"sourceClass",source)?;
         self.put(loader,&format!("package.{name}"),package)?;
         Ok(package)
+    }
+
+    pub(super) fn loader_resource(&self,owner:usize,path:&str,local:bool)->Result<(usize,String)>{
+        let loaders=&self.vm.classes.loaders;
+        let sources=std::iter::once(owner).chain(loaders[owner].imports.iter().copied().filter(|_|!local));
+        for id in sources.clone(){
+            if loaders[id].archives().any(|jar|jar.contains_resource(path)){return Ok((id,path.to_owned()));}
+        }
+        if path.ends_with(".kotlin_builtins")&&!path.contains(".."){
+            let canonical=path.rsplit_once("/kotlin/").map_or_else(||path.to_owned(),|(_,tail)|format!("kotlin/{tail}"));
+            let suffix=format!("/{canonical}");
+            for id in sources{
+                for jar in loaders[id].archives(){
+                    if let Some(name)=jar.names().into_iter().find(|name|*name==canonical||name.ends_with(&suffix)){
+                        return Ok((id,name.to_owned()));
+                    }
+                }
+            }
+        }
+        Ok((owner,path.to_owned()))
     }
 
     pub(super) fn loaders(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
@@ -336,7 +364,8 @@ impl Execution<'_> {
             (_, "getResource" | "getResourceAsStream" | "findResource" | "getSystemResource" | "getSystemResourceAsStream") => {
                 let path = self.text(first()?)?.to_owned();
                 if self.field(this,"closed").truth() { return Ok(Some(Null)); }
-                if m.name.ends_with("AsStream") { self.resource(owner,&path)? } else { self.resource_url(owner,&path)? }
+                let (source,path)=self.loader_resource(owner,&path,m.name=="findResource")?;
+                if m.name.ends_with("AsStream") { self.resource(source,&path)? } else { self.resource_url(source,&path)? }
             }
             (_, "getResources" | "getSystemResources" | "findResources") => {
                 let path = self.text(first()?)?.to_owned();

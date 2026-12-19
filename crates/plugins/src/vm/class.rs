@@ -271,6 +271,11 @@ pub(crate) struct Classes {
     bytes: usize,
 }
 
+fn bundled_adventure(name:&str)->bool{
+    ["net/kyori/adventure/nbt/","net/kyori/adventure/text/feature/","net/kyori/adventure/text/serializer/bungeecord/"]
+        .iter().any(|module|name.starts_with(module))
+}
+
 impl Classes {
     pub fn add_library(&mut self, owner: usize, path: &std::path::Path, loader: Value) -> Result<()> {
         self.loaders[owner].add_library(path, loader)?;
@@ -300,7 +305,7 @@ impl Classes {
         if crate::java::sql::native(name) || crate::java::loaders::classgraph(name) || name.starts_with("javax/net/") || name.starts_with("com/sun/net/httpserver/") { return true; }
         matches!(name,"org/slf4j/LoggerFactory"|"org/slf4j/Logger"|"org/slf4j/ILoggerFactory")||name.starts_with('[') || name.starts_with("java/") || name.starts_with("net/minecraft/")&&calcite_data::vanilla_class(name).is_some() || name.starts_with("org/bukkit/")
             || name.starts_with("io/papermc/paper/") || name.starts_with("com/mojang/brigadier/")
-            || name.starts_with("net/kyori/adventure/")&&!name.starts_with("net/kyori/adventure/nbt/") || name.starts_with("com/google/gson/") || crate::java::guava_class(name)
+            || name.starts_with("net/kyori/adventure/")&&!bundled_adventure(name) || name.starts_with("com/google/gson/") || crate::java::guava_class(name)
     }
 
     fn source(&self,owner:usize,name:&str,entry:&str)->Option<usize>{

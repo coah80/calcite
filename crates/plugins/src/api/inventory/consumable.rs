@@ -49,7 +49,13 @@ impl Execution<'_>{
         let animation=self.text(self.field(self.field(consumable,"animation"),"name"))?.to_ascii_lowercase();
         fields.insert("animation".into(),Tag::String(animation.into()));
         let sound=self.virtual_call(self.field(consumable,"sound"),"asString","()Ljava/lang/String;",&[])?;
-        fields.insert("sound".into(),Tag::String(self.text(sound)?.into()));
+        let sound=self.text(sound)?.to_owned();
+        let sound=if (self.vm.environment.entry_id)("minecraft:sound_event",&sound).is_some(){Tag::String(sound.into())}else{
+            let mut inline=Compound::new();
+            inline.insert("sound_id".into(),Tag::String(sound.into()));
+            Tag::Compound(inline)
+        };
+        fields.insert("sound".into(),sound);
         fields.insert("has_consume_particles".into(),Tag::Byte(i8::from(self.field(consumable,PARTICLES).truth())));
         fields.insert("on_consume_effects".into(),Tag::List(effects));
         Ok(Tag::Compound(fields))

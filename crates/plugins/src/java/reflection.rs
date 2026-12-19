@@ -15,6 +15,13 @@ fn native_members(class:&str)->&'static [&'static str]{
 }
 
 impl Execution<'_> {
+    pub(super) fn named_module(&mut self,module:&str)->Result<Value>{
+        let value=self.named("java/lang/Module",module)?;
+        let name=self.vm.heap.intern(module)?;
+        self.put(value,"name",name)?;
+        Ok(value)
+    }
+
     pub(super) fn class_value(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         if m.name=="<init>"{self.object_mut(this)?.data=Data::Map(Vec::new());return Ok(Some(Value::Null));}
         let ty=arg(args,0)?;
@@ -126,10 +133,7 @@ impl Execution<'_> {
                         s if s.starts_with("javax/xml/")=>"java.xml",
                         _=>"java.base",
                     };
-                    let value=self.named("java/lang/Module",module)?;
-                    let name=self.vm.heap.intern(module)?;
-                    self.put(value,"name",name)?;
-                    value
+                    self.named_module(module)?
                 }else{
                     let loader=self.virtual_call(this,"getClassLoader","()Ljava/lang/ClassLoader;",&[])?;
                     self.unnamed_module(loader)?
@@ -277,7 +281,7 @@ impl Execution<'_> {
                     });
                     i32::from(inner.unwrap_or(info.file.access_flags.bits()) & !0x20)
                 }else if class.starts_with('[')||super::members::PRIMITIVES.iter().any(|(name,_,_)|class==*name){0x411}
-                else if class==super::unicode_blocks::SCRIPT||crate::api::enum_class(&class){0x4011}
+                else if class==super::unicode_blocks::SCRIPT||!super::enum_constants(&class).is_empty()||crate::api::enum_class(&class){0x4011}
                 else if super::annotations::native(&class){0x2601}
                 else if crate::api::internals::interface(&class)||self.vm.classes.entities.contains(&class)||class.starts_with("java/util/function/")||matches!(class.as_str(),
                     "java/lang/annotation/Annotation"|"java/lang/CharSequence"|"java/lang/Iterable"|"java/lang/Comparable"|"java/lang/AutoCloseable"|"java/lang/Cloneable"|
@@ -314,6 +318,7 @@ impl Execution<'_> {
                     None => class.rsplit_once('/').map_or_else(|| resource.to_owned(),
                         |(parent, _)| format!("{parent}/{resource}")),
                 };
+                let (owner,path)=self.loader_resource(owner,&path,false)?;
                 if m.name == "getResource" { self.resource_url(owner, &path)? } else { self.resource(owner, &path)? }
             }
             _ => return Ok(None),
@@ -374,7 +379,8 @@ impl Execution<'_> {
         let Some(jar) = self.vm.classes.loaders[owner].archives().find(|jar| jar.contains_resource(path)) else {
             return Ok(Value::Null);
         };
-        let url = format!("jar:{}!/{path}", super::uri::file_url(&jar.path)?);
+        let url = if jar.is_directory() { super::uri::file_url(&jar.path.join(path))? }
+            else { format!("jar:{}!/{path}", super::uri::file_url(&jar.path)?) };
         let object = self.vm.heap.allocate(owner, "java/net/URL", Data::Text(url))?;
         let path = self.string(path)?;
         self.put(object, "resource", path)?;

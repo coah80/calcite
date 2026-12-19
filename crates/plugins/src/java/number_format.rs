@@ -240,12 +240,20 @@ impl Execution<'_>{
                 self.number_pattern(output,"0")?;
                 output
             }
-            (_,"getInstance"|"getIntegerInstance"|"getNumberInstance"|"getPercentInstance")=>{
+            (_,"getInstance"|"getIntegerInstance"|"getCurrencyInstance"|"getNumberInstance"|"getPercentInstance")=>{
                 let output=self.new_object(FORMAT)?;
                 let symbols=self.format_symbols(args.first().copied())?;
                 self.put(output,"symbols",symbols)?;
                 self.put(output,"ParseIntegerOnly",(m.name=="getIntegerInstance").into())?;
-                self.number_pattern(output,match m.name{"getIntegerInstance"=>"#,##0","getPercentInstance"=>"#,##0%",_=>STANDARD})?;
+                let locale=args.first().and_then(|&v|self.text(v).ok()).unwrap_or("en_US").replace('-',"_");
+                self.number_pattern(output,match m.name{
+                    "getCurrencyInstance"=>match locale.rsplit('_').next().unwrap_or_default(){
+                        "GB"=>"£#,##0.00","JP"=>"￥#,##0","CN"=>"¥#,##0.00","KR"=>"₩#,##0",
+                        "IN"=>"₹#,##0.00","BR"=>"R$ #,##0.00","DE"|"FR"|"IT"|"ES"|"PT"|"AT"|"FI"=>"#,##0.00 €",
+                        "NL"=>"€ #,##0.00","IE"=>"€#,##0.00","RU"=>"#,##0.00 ₽","PL"=>"#,##0.00 zł",
+                        "US"|"CA"|"AU"|"NZ"=>"$#,##0.00",_=>"¤ #,##0.00"
+                    },
+                    "getIntegerInstance"=>"#,##0","getPercentInstance"=>"#,##0%",_=>STANDARD})?;
                 output
             }
             (FORMAT,"<init>"|"applyPattern")=>{

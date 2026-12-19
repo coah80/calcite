@@ -361,6 +361,13 @@ impl Execution<'_> {
         let class = self.vm.heap.class(this).unwrap_or(m.class).to_owned();
         self.vm.network.channels.check_owner(this, self.principal)?;
         if class == SERVER_SOCKET {
+            if m.name=="<init>"&&args.is_empty(){
+                let channel=self.new_object(SERVER)?;
+                self.put(channel,"blocking",true.into())?;
+                self.put(this,"channel",channel)?;
+                self.put(this,"standalone",true.into())?;
+                return Ok(Some(Null));
+            }
             let channel = self.field(this, "channel");
             if channel == Null {
                 return Ok(None);
@@ -377,7 +384,12 @@ impl Execution<'_> {
                 }
                 "isBound" => (local != Null).into(),
                 "isClosed" => self.field(channel, "closed").truth().into(),
-                "getChannel" => channel,
+                "getChannel" => if self.field(this,"standalone").truth(){Null}else{channel},
+                "accept"=>{
+                    let stream=self.accept_tcp(channel)?;
+                    if stream==Null{return Err(Fault::new("java/net/SocketTimeoutException","accept timed out"));}
+                    return self.nio_socket(Member::new(STREAM,"socket","()Ljava/net/Socket;"),stream,&[]);
+                }
                 "getLocalSocketAddress" => local,
                 "getLocalPort" => {
                     if local == Null {

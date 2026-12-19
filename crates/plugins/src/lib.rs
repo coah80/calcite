@@ -30,7 +30,7 @@ use vm::{Classes, Heap, Value};
 pub use api::{Respawn,Motion,ChatInput,ChatOutput,PingQuery,PingReply,SampleEntry,BlockHit,Interact,Interaction,Use,InventoryClick,InventoryInput,MenuAction,Login,BlockDrops,BlockHooks,Change,Placement};
 pub use players::{ClientOptions,PotionEffect,PlayerState,PlayerTime,PlayerUpdate,Players};
 pub use calcite_physics::{Aabb,BlockHitResult,ClipBlock,ClipFluid};
-pub use world::{Biome,DataHolder,TileFormat,Weather,GameRule,ChunkSnapshot,BlockEntity,BlockInventory,BlockSpec,BlockState,EntitySpawn, EntityFlag, Entity, Projectile, ProjectileChange, World, Worlds, Border, Location, Sound};
+pub use world::{Biome,DataHolder,TileFormat,Weather,GameRule,ChunkSnapshot,BlockEntity,BlockInventory,BlockSpec,BlockState,EntitySpawn, EntityFlag, Entity, Projectile, ProjectileChange, World, WorldCreation, WorldEnvironment, WorldType, Worlds, Border, Location, Sound};
 pub use items::{Inventory, Item, MenuSlot};
 pub use manifest::{has_plugins,Platform};
 pub use calcite_java_core::ProfileProperty;

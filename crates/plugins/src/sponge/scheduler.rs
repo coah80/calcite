@@ -6,6 +6,8 @@ const TASK:&str="org/spongepowered/api/scheduler/Task";
 const BUILDER:&str="org/spongepowered/api/scheduler/Task$Builder";
 const SCHEDULER:&str="org/spongepowered/api/scheduler/Scheduler";
 pub(crate) const SCHEDULED:&str="org/spongepowered/api/scheduler/ScheduledTask";
+const EXECUTOR:&str="org/spongepowered/api/scheduler/TaskExecutorService";
+const FUTURE:&str="org/spongepowered/api/scheduler/ScheduledTaskFuture";
 const TICKS:&str="org/spongepowered/api/util/Ticks";
 
 fn owner(exec:&Execution<'_>,value:Value)->Result<()>{
@@ -80,6 +82,33 @@ pub(super) fn dispatch(exec:&mut Execution<'_>,m:Member<'_>,this:Value,args:&[Va
             exec.put(scheduled,"name",name)?;
             scheduled
         }
+        (SCHEDULER,"executor")=>{
+            owner(exec,first()?)?;
+            let executor=exec.new_object(EXECUTOR)?;
+            exec.put(executor,"scheduler",this)?;
+            exec.put(executor,"plugin",first()?)?;
+            executor
+        }
+        (EXECUTOR,"schedule"|"scheduleAtFixedRate") if m.descriptor.starts_with("(Ljava/lang/Runnable;")=>{
+            let scheduler=exec.field(this,"scheduler");
+            let task=exec.new_object(TASK)?;
+            let unit=arg(args,args.len()-1)?;
+            let delay=ticks(exec,&[arg(args,1)?,unit])?;
+            exec.put(task,"plugin",exec.field(this,"plugin"))?;
+            exec.put(task,"action",first()?)?;
+            exec.put(task,"delay",Long(delay))?;
+            if m.name=="scheduleAtFixedRate"{
+                let period=ticks(exec,&[arg(args,2)?,unit])?;
+                if period==0{return Err(Fault::new("java/lang/IllegalArgumentException","zero task period"));}
+                exec.put(task,"interval",Long(period))?;
+            }
+            let scheduled=exec.virtual_call(scheduler,"submit","(Lorg/spongepowered/api/scheduler/Task;)Lorg/spongepowered/api/scheduler/ScheduledTask;",&[task])?;
+            let future=exec.new_object(FUTURE)?;
+            exec.put(future,"task",scheduled)?;
+            future
+        }
+        (FUTURE,"task")=>exec.field(this,"task"),
+        (FUTURE,"cancel"|"isCancelled")=>exec.virtual_call(exec.field(this,"task"),m.name,"()Z",&[])?,
         (SCHEDULER,"tasks")=>{
             if let Some(&plugin)=args.first(){owner(exec,plugin)?;}
             exec.set(exec.sponge_tasks(exec.principal,exec.text(this)?!="async"))?

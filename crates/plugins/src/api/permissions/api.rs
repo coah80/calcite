@@ -38,7 +38,7 @@ impl Execution<'_>{
             (PERMISSION,"setDescription")=>{self.put(this,"description",first()?)?;Null}
             (PERMISSION,"addParent")=>{
                 let input=first()?;
-                let parent=if self.vm.heap.class(input)?==PERMISSION {input}else{
+                let parent=if self.is_instance(input,PERMISSION)? {input}else{
                     let name=self.text(input)?.to_owned();
                     let parent=self.get_permission(&name);
                     if parent!=Null{parent}else{
@@ -50,7 +50,7 @@ impl Execution<'_>{
                 };
                 let key=self.string(self.text(this)?.to_owned())?;
                 let value=self.boxed("java/lang/Boolean",arg(args,1)?)?;
-                self.map_put(self.field(parent,"children"),key,value)?;
+                self.virtual_call(self.field(parent,"children"),"put","(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",&[key,value])?;
                 self.insert_permission(parent,true)?;
                 self.recalculate_permissions();
                 if m.result()=="V"{Null}else{parent}

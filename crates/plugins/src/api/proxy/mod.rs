@@ -5,6 +5,7 @@ mod lifecycle;
 pub(super) mod login;
 mod network;
 mod protocol;
+mod codecs;
 mod tab;
 mod requests;
 mod messages;
@@ -39,7 +40,19 @@ pub(super) fn native(class:&str)->bool{
     matches!(class,CAFFEINE|CACHE|V_SERVER|V_MANAGER|V_INFO|V_VERSION|V_PLUGIN|B_SERVER|B_MANAGER|B_INFO|PROXY_PLUGIN|
         EVENT_TASK|EVENTS|CHANNELS|config::B_CONFIG|config::B_YAML|config::B_PROVIDER|config::B_JSON|lifecycle::INITIALIZE|lifecycle::SHUTDOWN|"com/velocitypowered/api/plugin/Plugin"|
         "com/velocitypowered/api/event/Subscribe"|"net/md_5/bungee/event/EventHandler"|"net/md_5/bungee/api/plugin/Listener")
-        ||protocol::native(class)||requests::native(class)||tab::native(class)||class==bungee::BOSS_BAR||login::native(class)||channels::native(class)||lifecycle::native(class)||scheduler::native(class)||network::native(class)||messages::native(class)||commands::native(class)||players::native(class)
+        ||codecs::native(class)||protocol::native(class)||requests::native(class)||tab::native(class)||class==bungee::BOSS_BAR||login::native(class)||channels::native(class)||lifecycle::native(class)||scheduler::native(class)||network::native(class)||messages::native(class)||commands::native(class)||players::native(class)
+}
+
+pub(super) fn hidden(exec:&Execution<'_>,class:&str)->bool{
+    let platform=if class.starts_with("com/velocitypowered/")&&!class.starts_with("com/velocitypowered/natives/"){Platform::Velocity}
+        else if class.starts_with("net/md_5/bungee/")&&!spigot_chat(class){Platform::Waterfall}
+        else{return false};
+    exec.vm.plugins.get(exec.owner).is_some_and(|plugin|plugin.info.platform!=platform)
+}
+
+fn spigot_chat(class:&str)->bool{
+    class.starts_with("net/md_5/bungee/api/chat/")||class.starts_with("net/md_5/bungee/chat/")
+        ||matches!(class,"net/md_5/bungee/api/ChatColor"|"net/md_5/bungee/api/ChatMessageType")
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
@@ -48,7 +61,7 @@ pub(super) fn assignable(name:&str,target:&str)->bool{
         |("net/md_5/bungee/connection/InitialHandler",players::PENDING|players::CONNECTION)
         |("com/velocitypowered/proxy/connection/client/InitialInboundConnection",players::INBOUND))
         ||(name=="net/md_5/bungee/api/chat/TextComponent"&&target=="net/md_5/bungee/api/chat/BaseComponent")||players::assignable(name,target)||commands::assignable(name,target)||network::assignable(name,target)||messages::assignable(name,target)
-        ||protocol::assignable(name,target)||requests::assignable(name,target)||tab::assignable(name,target)
+        ||channels::assignable(name,target)||protocol::assignable(name,target)||requests::assignable(name,target)||tab::assignable(name,target)
         ||target==audience::AUDIENCE&&name==V_SERVER
         ||target=="net/md_5/bungee/api/plugin/Event"&&name.starts_with("net/md_5/bungee/api/event/")&&name.ends_with("Event")
 }
@@ -90,6 +103,17 @@ impl Execution<'_>{
         let velocity=m.class==V_MANAGER;
         let kind=if velocity{Platform::Velocity}else{Platform::Waterfall};
         let value=match m.name{
+            "addToClasspath" if velocity=>{
+                let plugin=arg(args,0)?;
+                if plugin==Null||plugin!=self.vm.plugins[self.owner].instance||self.owner!=self.principal{
+                    return Err(Fault::new("java/lang/IllegalArgumentException","invalid plugin instance"));
+                }
+                let loader=self.loader_object(self.owner)?;
+                let uri=self.virtual_call(arg(args,1)?,"toUri","()Ljava/net/URI;",&[])?;
+                let url=self.virtual_call(uri,"toURL","()Ljava/net/URL;",&[])?;
+                self.virtual_call(loader,"addURL","(Ljava/net/URL;)V",&[url])?;
+                Null
+            }
             "getPlugin"|"isLoaded"|"fromInstance"=>{
                 let target=arg(args,0)?;
                 let id=if m.name=="fromInstance"{Some(self.module(target)).filter(|&i|self.vm.plugins[i].instance==target)}
@@ -159,6 +183,7 @@ impl Execution<'_>{
             }
         }
         if m.class.starts_with("com/google/inject/"){return self.injector_api(m,this,args);}
+        if let Some(value)=self.proxy_codec(m,this,args)?{return Ok(Some(value));}
         if let Some(value)=self.velocity_protocol(m,this,args)?{return Ok(Some(value));}
         let m=Member::new(protocol::interface(m.class),m.name,m.descriptor);
         if let Some(value)=self.velocity_request(m,this,args)?{return Ok(Some(value));}
@@ -207,6 +232,8 @@ impl Execution<'_>{
             (V_VERSION,"getVendor")=>self.string("Calcite")?,
             (V_SERVER|B_SERVER,"broadcast"|"sendMessage")=>return self.audience_api(m,this,args,true),
             (PROXY_PLUGIN,"getResourceAsStream")=>self.resource(self.module(this),&self.text(first()?)?.to_owned())?,
+            (B_SERVER,"getLogger")=>self.named("java/util/logging/Logger","Calcite")?,
+            ("net/md_5/bungee/api/chat/ComponentBuilder","append"|"color"|"bold"|"italic"|"underlined"|"strikethrough"|"obfuscated")=>self.bungee_component(m,this,first()?)?,
             (B_SERVER,"getPluginManager")=>self.named(B_MANAGER,"Calcite")?,
             (EVENTS,"register") if args.len()>=3=>{
                 if self.module(first()?)!=self.owner{return Err(Fault::invalid("cannot register for another plugin"));}

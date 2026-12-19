@@ -54,6 +54,8 @@ impl Execution<'_>{
     pub(super) fn add_child(&mut self,parent:Value,mut child:Value)->Result<()>{
         if matches!(self.vm.heap.class(child)?,LITERAL|REQUIRED){
             child=self.build_node(child)?;
+        }else if self.is_instance(child,super::BUILDER)?{
+            child=self.virtual_call(child,"build","()Lcom/mojang/brigadier/tree/CommandNode;",&[])?;
         }
         self.insert_children(vec![(parent,child)])
     }
@@ -106,6 +108,20 @@ impl Execution<'_>{
             if value!=Value::Null{self.put(node,key,value)?;}
         }
         Ok(node)
+    }
+
+    pub(in crate::api) fn node_requirement(&mut self,node:Value)->Result<Value>{
+        let requirement=self.field(node,"requires");
+        if requirement!=Value::Null{return Ok(requirement);}
+        self.boxed(super::PERMISSION_PREDICATE,Value::Int(0))
+    }
+
+    pub(super) fn init_builder(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Value>{
+        let names:&[_]=match m.class{LITERAL=>&["name"],REQUIRED=>&["name","parser"],_=>&[]};
+        if args.len()!=names.len(){return Err(Fault::missing(&m));}
+        self.object_mut(this)?.data=Data::Values(Vec::new());
+        for (key,&v) in names.iter().zip(args){self.put(this,key,v)?;}
+        Ok(Value::Null)
     }
 
     pub(super) fn init_node(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Value>{

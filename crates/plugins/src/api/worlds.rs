@@ -477,7 +477,7 @@ impl Execution<'_> {
                 let level = self.server()?.chunk_load_level(index, x, z);
                 self.enum_value("org/bukkit/Chunk$LoadLevel", level)?
             }
-            "isLoaded" => self.server()?.has_chunk(index, x, z).into(),
+            "isLoaded" | "isEntitiesLoaded" => self.server()?.has_chunk(index, x, z).into(),
             "load" => {
                 self.charge(32_768)?;
                 self.server_mut()?.load_chunk(index, x, z, args.first().is_none_or(|v| v.truth())).into()

@@ -97,7 +97,7 @@ impl Execution<'_>{
     }
 
     pub(super) fn resolve_artifacts(&mut self,dependencies:Vec<Artifact>,repositories:Vec<String>)->Result<()>{
-        let repositories=repositories.iter().map(|url|repository(url)).collect::<Result<Vec<_>>>()?;
+        let repositories=repositories.iter().filter(|url|!url.starts_with("file:")).map(|url|repository(url)).collect::<Result<Vec<_>>>()?;
         self.walk_artifacts(dependencies,Repositories(repositories),true).map(drop)
     }
 

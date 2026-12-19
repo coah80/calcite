@@ -375,13 +375,31 @@ impl Game {
             usage: crate::usage_stats::UsageStats::start(),
         };
         game.shared.world.rules.set_features(&game.packs.features.names());
-        let redstone_experiments = game.packs.features.intersects(packs::Features::from_names([crate::world::redstone::EXPERIMENT]).0);
+        let redstone_experiments = game.redstone_experiments();
         for level in &mut game.shared.world.levels {
             level.set_redstone_experiments(redstone_experiments);
         }
         game.install_resources(resources);
         game.prepare_world();
         Ok(game)
+    }
+
+    fn redstone_experiments(&self) -> bool {
+        self.packs.features.intersects(packs::Features::from_names([crate::world::redstone::EXPERIMENT]).0)
+    }
+
+    pub(crate) fn create_level(&mut self, request: &crate::world::created_levels::LevelRequest<'_>) -> Result<usize, String> {
+        let index = self.shared.world.create_level(request)?;
+        let count = self.shared.world.levels.len();
+        if self.sights.len() < count {
+            let experiments = self.redstone_experiments();
+            self.shared.world.levels[index].set_redstone_experiments(experiments);
+            self.sights.resize_with(count, Sightlines::new);
+            self.sleep_status.resize_with(count, sleepers::SleepStatus::default);
+            self.entities.resize_with(count, entities::Entities::sectioned);
+            self.plugin_spawns.resize(count, None);
+        }
+        Ok(index)
     }
 
     pub fn run(mut self, reports: &crate::crash_report::CrashReports) -> Stop {

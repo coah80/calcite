@@ -21,6 +21,7 @@ pub(super) const PATH_SEPARATOR:&str=if cfg!(windows){";"}else{":"};
 const FILE: &str = "java/io/File";
 const PATH: &str = "java/nio/file/Path";
 const FILES: &str = "java/nio/file/Files";
+const FILTER_OUTPUT: &str = "java/io/FilterOutputStream";
 const FILE_STORE: &str = "java/nio/file/FileStore";
 
 fn create_file(path: impl AsRef<Path>) -> std::io::Result<File> {
@@ -85,6 +86,15 @@ fn world_relative<'a>(path:&'a Path,level:Option<&Path>,folder:&Path,name:&str)-
         }
     }
     None
+}
+
+fn move_children(source:&Path,target:&Path,kept:&std::ffi::OsStr)->std::io::Result<()>{
+    create_directory(target,true)?;
+    for entry in fs::read_dir(source)?{
+        let name=entry?.file_name();
+        if name!=kept{fs::rename(source.join(&name),target.join(&name))?;}
+    }
+    Ok(())
 }
 
 fn region_name(path:&Path)->bool{
@@ -189,7 +199,7 @@ impl Execution<'_> {
         let Some(server)=self.server.as_deref() else{return Ok(None)};
         let level=absolute(server.world_directory())?;
         if !path.starts_with(&level){return Ok(None);}
-        for i in 0..self.loaded_world_count()?{
+        for i in 0..server.world_count(){
             let Some(world)=server.world(i) else{continue};
             let folder=absolute(world.folder)?;
             if let Some(relative)=world_relative(path,(i==0).then_some(&level),&folder,&world.name){
@@ -810,8 +820,20 @@ impl Execution<'_> {
                     return Ok(Some(Long(data.len() as i64)));
                 }
                 let path = self.file_path(to)?;
+                if !guava && self.vm.heap.class(from)? == PATH
+                    && self.file_path(from).ok().and_then(|source|fs::canonicalize(source).ok()).is_some_and(|source|fs::canonicalize(&path).is_ok_and(|target|target==source)) {
+                    return Ok(Some(to));
+                }
                 if path.exists() && !replace { return Err(Fault::new("java/nio/file/FileAlreadyExistsException",path_string(&path))); }
-                if m.name == "move" { fs::rename(self.file_path(from)?,&path)?; if guava{Null}else{to} }
+                if m.name == "move" {
+                    let source=self.file_path(from)?;
+                    let nested=absolute(self.text(to)?)?.starts_with(absolute(self.text(from)?)?);
+                    match path.strip_prefix(&source).ok().and_then(|inner|inner.components().next()) {
+                        Some(Component::Normal(aliased)) if !nested => move_children(&source,&path,aliased)?,
+                        _ => fs::rename(&source,&path)?,
+                    }
+                    if guava{Null}else{to}
+                }
                 else {
                     let source_path = guava||self.vm.heap.class(from)? == PATH;
                     let bytes = if source_path { self.read_path(from)? } else { self.remaining_bytes(from)? };
@@ -1096,6 +1118,40 @@ impl Execution<'_> {
             }
             ("java/io/FilterWriter","flush"|"close"|"write")=>{
                 self.virtual_call(self.field(this,"out"),m.name,m.descriptor,args)?
+            }
+            (FILTER_OUTPUT,"<init>")=>{
+                let output=first()?;
+                self.object(output)?;
+                self.put(this,"out",output)?;
+                Null
+            }
+            (FILTER_OUTPUT,"write") if matches!(first()?,Int(_))=>{
+                self.virtual_call(self.field(this,"out"),m.name,m.descriptor,args)?
+            }
+            (FILTER_OUTPUT,"write") if args.len()==1=>{
+                let length=Int(self.bytes(first()?)?.len() as i32);
+                self.virtual_call(this,"write","([BII)V",&[first()?,Int(0),length])?
+            }
+            (FILTER_OUTPUT,"write")=>{
+                let (start,length)=(arg(args,1)?.int()?,arg(args,2)?.int()?);
+                let size=self.bytes(first()?)?.len();
+                let end=usize::try_from(start).ok().zip(usize::try_from(length).ok())
+                    .and_then(|(start,length)|start.checked_add(length)).filter(|&end|end<=size).ok_or_else(index_error)?;
+                for index in start as usize..end{
+                    let byte=self.bytes(first()?)?[index] as i8;
+                    self.virtual_call(this,"write","(I)V",&[Int(byte.into())])?;
+                }
+                Null
+            }
+            (FILTER_OUTPUT,"flush")=>self.virtual_call(self.field(this,"out"),m.name,m.descriptor,args)?,
+            (FILTER_OUTPUT,"close")=>{
+                if !self.field(this,"filterClosed").truth(){
+                    self.put(this,"filterClosed",true.into())?;
+                    let flushed=self.virtual_call(this,"flush","()V",&[]);
+                    self.virtual_call(self.field(this,"out"),"close","()V",&[])?;
+                    flushed?;
+                }
+                Null
             }
             ("java/io/StringWriter","getBuffer")=>self.field(this,"stringBuffer"),
             ("java/io/StringWriter","<init>")=>{

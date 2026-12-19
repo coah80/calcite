@@ -185,7 +185,16 @@ impl Download{
 }
 
 impl Outbound {
-    pub(super) fn send(mut self)->Reply{
+    pub(super) fn send(self)->Reply{
+        self.send_bounded(crate::java::io::MAX_TRANSFER)
+    }
+
+    pub(super) fn send_connection(self)->Reply{
+        let limit=if self.open&&self.req.method()==Method::GET{128<<20}else{crate::java::io::MAX_TRANSFER};
+        self.send_bounded(limit)
+    }
+
+    fn send_bounded(mut self,max:usize)->Reply{
         if let Some(download)=&self.download&&let Some(root)=&download.mirror{return download.read(root);}
         let deadline=Instant::now()+self.timeout;
         for _ in 0..6 {
@@ -216,7 +225,9 @@ impl Outbound {
                 continue;
             }
             let (parts,body)=response.into_parts();
-            let limit=if self.download.is_some(){LIMIT}else{crate::java::io::MAX_TRANSFER};
+            let limit=if self.download.is_some(){LIMIT}
+                else if parts.status.is_success()&&parts.headers.get(CONTENT_LENGTH).and_then(|h|h.to_str().ok()?.parse::<usize>().ok()).is_some_and(|n|n<=max){max}
+                else{crate::java::io::MAX_TRANSFER};
             let bytes=body.into_with_config().limit(limit as u64).read_to_vec()
                 .map_err(|error|format!("cannot read HTTP response ({} MiB limit): {error}",limit>>20))?;
             if let Some(download)=&self.download{

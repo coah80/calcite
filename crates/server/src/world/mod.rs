@@ -29,6 +29,7 @@ pub mod brushing;
 pub mod blocks;
 pub mod reshaped;
 mod chunk_io;
+pub mod created_levels;
 pub mod chunk_report;
 mod chunk_lifecycle;
 mod chunk_link;
@@ -233,6 +234,7 @@ pub enum ChunkState<'a> {
 
 pub struct Level {
     pub name: String,
+    pub runtime: Option<created_levels::RuntimeLevel>,
     pub plugin_data: plugin_data::WorldData,
     reporter: ChunkReporter,
     pub dimension_type: &'static DimensionType,
@@ -335,8 +337,7 @@ pub struct World {
     io: ChunkIo,
     pub reporter: ChunkReporter,
     loaded_entities: Vec<LoadedEntities>,
-    spawn_original: generation::SpawnOriginal,
-    spawn_debug: generation::SpawnDebug,
+    hooks: GenerationHooks,
     pub created: bool,
     unsaved_settings: Option<WorldGenSettings>,
     pub bonus_chest: bool,
@@ -364,6 +365,92 @@ fn level_type(dimension: &Dimension) -> Option<&'static DimensionType> {
 pub struct Distances {
     pub view: i32,
     pub simulation: i32,
+}
+
+struct LevelParts<'a> {
+    dir: &'a Path,
+    weather: &'a Weather,
+    sequences: &'a SharedSequences,
+    loot: &'a loot_world::LootWorld,
+    follow_ups: &'a follow_ups::FollowUps,
+    maps: &'a maps::SharedMaps,
+    templates: &'a templates::SharedTemplates,
+    reporter: &'a ChunkReporter,
+    hooks: &'a GenerationHooks,
+    distances: Distances,
+}
+
+struct OpenedLevel {
+    level: Level,
+    files: LevelFiles,
+    source: Source,
+    tickets: chunk_map::SavedTickets,
+}
+
+fn open_level(parts: &LevelParts<'_>, dimension: &Dimension, seed: i64, generate_structures: bool) -> Result<OpenedLevel, String> {
+    let dimension_type = level_type(dimension).ok_or_else(|| format!("{} has an unknown dimension type", dimension.name))?;
+    let level_height = [dimension_type.min_y, dimension_type.height];
+    let generator = Generator::new(seed, dimension, level_height, generate_structures, parts.hooks)
+        .map_err(|error| format!("{}: {error}", dimension.name))?;
+    generator.start_structure_rings().map_err(|error| format!("Failed to start the structure rings thread: {error}"))?;
+    let folder = dimension_folder(parts.dir, &dimension.name);
+    let level_data = folder.join("data");
+    let level_tickets = load_saved(SERVER_THREAD, &level_data, chunk_map::TICKETS_FILE, chunk_map::load_tickets);
+    let raids = load_saved(SERVER_THREAD, &level_data, raids::RAIDS_FILE, raids::Raids::load);
+    let dragon_fight = dimension_type
+        .has_ender_dragon_fight
+        .then(|| load_saved(SERVER_THREAD, &level_data, dragon_fight::SAVED_FIGHT, |saved| dragon_fight::DragonFight::load(saved, seed)));
+    let border = load_saved(SERVER_THREAD, &level_data, WORLD_BORDER_FILE, WorldBorder::load);
+    let sea_level = match dimension.generator.as_str() {
+        FLAT => FLAT_SEA_LEVEL,
+        DEBUG => DEBUG_SEA_LEVEL,
+        NOISE => generation::noise_settings(dimension)
+            .map(|settings| settings.sea_level)
+            .ok_or_else(|| format!("{} uses unknown noise settings", dimension.name))?,
+        other => return Err(format!("{} uses unknown generator {other}", dimension.name)),
+    };
+    let files = LevelFiles {
+        regions: folder.join("region"),
+        entities: folder.join("entities"),
+        dimension_type,
+        reporter: parts.reporter.for_dimension(&dimension.name),
+    };
+    let source = Source {
+        dimension_type,
+        dimension: dimension.name.clone(),
+        generator: dimension.generator.clone(),
+        reporter: files.reporter.clone(),
+        seed,
+    };
+    let mut chunk_map = ChunkMap::new(parts.distances.view, parts.distances.simulation, generator.is_supported());
+    if level_tickets.is_none() {
+        chunk_map.mark_tickets_dirty();
+    }
+    let mut level = Level::new(LevelSetup {
+        name: dimension.name.clone(),
+        dimension_type,
+        type_id: match &dimension.dimension_type {
+            Some(name) => Some(registry_id(DIMENSION_TYPES, name).ok_or("dimension types are synchronized")?),
+            None => None,
+        },
+        sea_level,
+        border,
+        weather: LevelWeather::new(&dimension.name, dimension_type, parts.weather),
+        sequences: parts.sequences.clone(),
+        loot: parts.loot.clone(),
+        follow_ups: parts.follow_ups.clone(),
+        maps: parts.maps.clone(),
+        templates: parts.templates.clone(),
+        world_seed: seed,
+        chunk_map,
+        generator,
+        poi_folder: folder.join("poi"),
+        reporter: parts.reporter.for_dimension(&dimension.name),
+        dragon_fight,
+        raids,
+    });
+    level.plugin_data = plugin_data::WorldData::read(&level_data);
+    Ok(OpenedLevel { level, files, source, tickets: level_tickets.unwrap_or_default() })
 }
 
 impl World {
@@ -410,86 +497,34 @@ impl World {
         let reporter = ChunkReporter::new(dir);
         let mut levels = Vec::new();
         let mut files = Vec::new();
-        let mut level_sources = Vec::new();
+        let mut sources = Vec::new();
         let mut saved_tickets = Vec::new();
+        let parts = LevelParts {
+            dir,
+            weather: &weather,
+            sequences: &random_sequences,
+            loot: &loot,
+            follow_ups: &follow_ups,
+            maps: &maps,
+            templates: &templates,
+            reporter: &reporter,
+            hooks: &hooks,
+            distances,
+        };
         for dimension in dimensions {
-            let dimension_type = level_type(dimension).ok_or_else(|| format!("{} has an unknown dimension type", dimension.name))?;
-            let level_height = [dimension_type.min_y, dimension_type.height];
-            let generator = Generator::new(settings.seed, dimension, level_height, settings.generate_structures, &hooks)
-                .map_err(|error| format!("{}: {error}", dimension.name))?;
-            generator.start_structure_rings().map_err(|error| format!("Failed to start the structure rings thread: {error}"))?;
-            let folder = dimension_folder(dir, &dimension.name);
-            let level_data = folder.join("data");
-            let level_tickets = load_saved(SERVER_THREAD, &level_data, chunk_map::TICKETS_FILE, chunk_map::load_tickets);
-            let raids = load_saved(SERVER_THREAD, &level_data, raids::RAIDS_FILE, raids::Raids::load);
-            let seed = settings.seed;
-            let dragon_fight = dimension_type
-                .has_ender_dragon_fight
-                .then(|| load_saved(SERVER_THREAD, &level_data, dragon_fight::SAVED_FIGHT, |saved| dragon_fight::DragonFight::load(saved, seed)));
-            let border = load_saved(SERVER_THREAD, &level_data, WORLD_BORDER_FILE, WorldBorder::load);
-            let sea_level = match dimension.generator.as_str() {
-                FLAT => FLAT_SEA_LEVEL,
-                DEBUG => DEBUG_SEA_LEVEL,
-                NOISE => generation::noise_settings(dimension)
-                    .map(|settings| settings.sea_level)
-                    .ok_or_else(|| format!("{} uses unknown noise settings", dimension.name))?,
-                other => return Err(format!("{} uses unknown generator {other}", dimension.name)),
-            };
-            level_sources.push((dimension.name.clone(), dimension.generator.clone()));
-            files.push(LevelFiles {
-                regions: folder.join("region"),
-                entities: folder.join("entities"),
-                dimension_type,
-                reporter: reporter.for_dimension(&dimension.name),
-            });
-            let mut chunk_map = ChunkMap::new(distances.view, distances.simulation, generator.is_supported());
-            if level_tickets.is_none() {
-                chunk_map.mark_tickets_dirty();
-            }
-            saved_tickets.push(level_tickets.unwrap_or_default());
-            let mut level=Level::new(LevelSetup {
-                name: dimension.name.clone(),
-                dimension_type,
-                type_id: match &dimension.dimension_type {
-                    Some(name) => Some(registry_id(DIMENSION_TYPES, name).ok_or("dimension types are synchronized")?),
-                    None => None,
-                },
-                sea_level,
-                border,
-                weather: LevelWeather::new(&dimension.name, dimension_type, &weather),
-                sequences: random_sequences.clone(),
-                loot: loot.clone(),
-                follow_ups: follow_ups.clone(),
-                maps: maps.clone(),
-                templates: templates.clone(),
-                world_seed: settings.seed,
-                chunk_map,
-                generator,
-                poi_folder: folder.join("poi"),
-                reporter: reporter.for_dimension(&dimension.name),
-                dragon_fight,
-                raids,
-            });
-            level.plugin_data=plugin_data::WorldData::read(&level_data);
-            levels.push(level);
+            let opened = open_level(&parts, dimension, settings.seed, settings.generate_structures)?;
+            levels.push(opened.level);
+            files.push(opened.files);
+            sources.push(opened.source);
+            saved_tickets.push(opened.tickets);
         }
         let threads = match loader_threads {
             0 => std::thread::available_parallelism()
                 .map_or(1, |cores| cores.get().saturating_sub(1).max(1)),
             threads => threads,
         };
-        let dimensions = files
-            .iter()
-            .zip(&level_sources)
-            .map(|(files, (dimension, generator))| Source {
-                dimension_type: files.dimension_type,
-                dimension: dimension.clone(),
-                generator: generator.clone(),
-                reporter: files.reporter.clone(),
-            })
-            .collect();
         let workers =
-            Workers::start(dimensions, settings.seed, threads, wake, Arc::clone(&performance)).map_err(|error| format!("Failed to start the worker threads: {error}"))?;
+            Workers::start(sources, threads, wake, Arc::clone(&performance)).map_err(|error| format!("Failed to start the worker threads: {error}"))?;
         let io = ChunkIo::start(files, workers.sender(), performance).map_err(|error| format!("Failed to start the chunk IO: {error}"))?;
         let data_spawn = data.spawn.clone();
         let mut world = World {
@@ -516,8 +551,7 @@ impl World {
             io,
             reporter,
             loaded_entities: Vec::new(),
-            spawn_original: hooks.spawn_original,
-            spawn_debug: hooks.spawn_debug,
+            hooks,
             created: is_created,
             bonus_chest: settings.bonus_chest,
             saved_tickets,
@@ -652,6 +686,7 @@ impl Level {
         let dragon_fight = setup.dragon_fight.map(|fight| fight.with_bar(&mut random));
         Level {
             name: setup.name,
+            runtime: None,
             plugin_data: plugin_data::WorldData::default(),
             reporter: setup.reporter,
             dimension_type: setup.dimension_type,

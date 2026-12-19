@@ -5,6 +5,8 @@ const TRANSPORT: &str = "com/velocitypowered/proxy/network/TransportType";
 const CM:&str="com/velocitypowered/proxy/network/ConnectionManager";
 const FRONT:&str="com/velocitypowered/proxy/network/ServerChannelInitializerHolder";
 const BACK:&str="com/velocitypowered/proxy/network/BackendChannelInitializerHolder";
+const SERVER_INIT:&str="com/velocitypowered/proxy/network/ServerChannelInitializer";
+const BACKEND_INIT:&str="com/velocitypowered/proxy/network/BackendChannelInitializer";
 const INIT:&str="io/netty/channel/ChannelInitializer";
 const B_ACCESS:&str="net/md_5/bungee/api/ProxyServer$Unsafe";
 const B_INIT:&str="net/md_5/bungee/protocol/channel/BungeeChannelInitializer";
@@ -18,8 +20,12 @@ pub(super) const V_LOGIN:&str="com/velocitypowered/proxy/connection/client/Initi
 pub(super) const V_HANDSHAKE:&str="com/velocitypowered/proxy/protocol/packet/HandshakePacket";
 pub(super) const V_HELLO:&str="com/velocitypowered/proxy/protocol/packet/ServerLoginPacket";
 
+pub(super) fn assignable(name:&str,target:&str)->bool{
+    matches!(name,SERVER_INIT|BACKEND_INIT)&&matches!(target,INIT|"io/netty/channel/ChannelInboundHandlerAdapter"|"io/netty/channel/ChannelInboundHandler"|"io/netty/channel/ChannelHandler")
+}
+
 pub(super) fn native(class:&str)->bool{
-    matches!(class,TRANSPORT|"net/md_5/bungee/netty/PipelineUtils"|CM|FRONT|BACK|B_ACCESS|B_INIT|B_ACCEPT|B_BOSS|B_PENDING|B_WRAPPER|B_PACKET|B_HANDSHAKE|B_HELLO|V_CONNECTION|V_INITIAL|V_LOGIN|V_HANDSHAKE|V_HELLO)
+    matches!(class,SERVER_INIT|BACKEND_INIT|TRANSPORT|"net/md_5/bungee/netty/PipelineUtils"|CM|FRONT|BACK|B_ACCESS|B_INIT|B_ACCEPT|B_BOSS|B_PENDING|B_WRAPPER|B_PACKET|B_HANDSHAKE|B_HELLO|V_CONNECTION|V_INITIAL|V_LOGIN|V_HANDSHAKE|V_HELLO)
 }
 
 impl Execution<'_>{
@@ -98,6 +104,15 @@ impl Execution<'_>{
         use Value::Null;
         let first=||arg(args,0);
         Ok(Some(match (m.class,m.name){
+            (SERVER_INIT|BACKEND_INIT,"<init>")=>{
+                self.put(this,"server",first()?)?;
+                self.put(this,"proxy",true.into())?;
+                Null
+            }
+            (SERVER_INIT|BACKEND_INIT,"initChannel")=>{
+                self.attach_proxy_pipeline(first()?,true)?;
+                Null
+            }
             (TRANSPORT,"bestType")=>self.enum_value(TRANSPORT,"NIO")?,
             (CM,"getServerChannelInitializer"|"getBackendChannelInitializer")=>{
                 let field=if m.name=="getServerChannelInitializer"{"serverChannelInitializer"}else{"backendChannelInitializer"};
@@ -152,13 +167,21 @@ impl Execution<'_>{
                 let packet=arg(args,1)?;
                 let handler=self.field(this,"session");
                 let descriptor=format!("(L{};)Z",self.vm.heap.class(packet)?);
-                if handler==Null||!self.override_call(handler,"handle",&descriptor,&[packet])?.is_some_and(Value::truth){
-                    self.virtual_call(first()?,"fireChannelRead","(Ljava/lang/Object;)Lio/netty/channel/ChannelHandlerContext;",&[packet])?;
+                if handler!=Null{
+                    if self.is_instance(packet,"com/velocitypowered/proxy/protocol/MinecraftPacket")?{
+                        if self.override_call(handler,"handle",&descriptor,&[packet])?.is_some_and(Value::truth)
+                            ||self.override_call(handler,"handleGeneric","(Lcom/velocitypowered/proxy/protocol/MinecraftPacket;)V",&[packet])?.is_some(){
+                            return Ok(Some(Null));
+                        }
+                    }else if self.is_instance(packet,"io/netty/buffer/ByteBuf")?&&self.override_call(handler,"handleUnknown","(Lio/netty/buffer/ByteBuf;)V",&[packet])?.is_some(){
+                        return Ok(Some(Null));
+                    }
                 }
+                self.virtual_call(first()?,"fireChannelRead","(Ljava/lang/Object;)Lio/netty/channel/ChannelHandlerContext;",&[packet])?;
                 Null
             }
             (V_HANDSHAKE|V_HELLO,"<init>")=>Null,
-            (V_HANDSHAKE|V_HELLO,"handle")=>{
+            (V_HANDSHAKE|V_HELLO|super::protocol::STATUS_REQUEST|super::protocol::STATUS_RESPONSE|super::protocol::STATUS_PING|super::codecs::MESSAGE|super::codecs::LOGIN_MESSAGE,"handle")=>{
                 let descriptor=format!("(L{};)Z",m.class);
                 self.override_call(first()?,"handle",&descriptor,&[this])?.unwrap_or(false.into())
             }

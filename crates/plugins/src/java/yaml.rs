@@ -7,7 +7,7 @@ const BASE:&str="org/yaml/snakeyaml/";
 
 pub(super) fn native(class:&str)->bool{
     class.strip_prefix(BASE).is_some_and(|kind|matches!(kind,
-        "comments/CommentType"|"external/biz/base64Coder/Base64Coder"|"representer/SafeRepresenter$RepresentMap"|"Yaml"|"nodes/Node"|"nodes/ScalarNode"|"nodes/MappingNode"|"nodes/SequenceNode"|"nodes/NodeTuple"|"constructor/SafeConstructor$ConstructYamlMap"|"reader/UnicodeReader"|"DumperOptions$LineBreak"|"DumperOptions"|"LoaderOptions"|"DumperOptions$FlowStyle"|"DumperOptions$ScalarStyle"
+        "comments/CommentLine"|"comments/CommentType"|"external/biz/base64Coder/Base64Coder"|"representer/SafeRepresenter$RepresentMap"|"Yaml"|"nodes/Node"|"nodes/ScalarNode"|"nodes/MappingNode"|"nodes/SequenceNode"|"nodes/NodeTuple"|"constructor/SafeConstructor$ConstructYamlMap"|"reader/UnicodeReader"|"DumperOptions$LineBreak"|"DumperOptions"|"LoaderOptions"|"DumperOptions$FlowStyle"|"DumperOptions$ScalarStyle"
         |"representer/Representer"|"representer/BaseRepresenter"|"representer/SafeRepresenter"
         |"constructor/Construct"|"constructor/SafeConstructor"|"constructor/BaseConstructor"|"constructor/Constructor"
         |"inspector/TagInspector"|"resolver/Resolver"|"nodes/Tag"|"error/YAMLException"))
@@ -48,6 +48,34 @@ impl<'de> serde::Deserialize<'de> for Document{
     }
 }
 
+fn escape_unpaired_units(line:&str)->Option<String>{
+    let code=|s:&str|s.strip_prefix("\\u").and_then(|s|s.get(..4)).and_then(|s|u16::from_str_radix(s,16).ok());
+    let mut result=String::new();
+    let mut rest=line;
+    while let Some((head,tail))=rest.split_once('\\'){
+        result.push_str(head);
+        rest=&rest[head.len()..];
+        if let Some(value @ 0xd800..=0xdfff)=code(rest){
+            if value<0xdc00&&matches!(code(&rest[6..]),Some(0xdc00..=0xdfff)){
+                result.push_str(&rest[..12]);
+                rest=&rest[12..];
+            }else{
+                result.push('\\');
+                result.push_str(&rest[..6]);
+                rest=&rest[6..];
+            }
+        }else if let Some(next)=tail.strip_prefix('\\'){
+            result.push_str("\\\\");
+            rest=next;
+        }else{
+            result.push('\\');
+            rest=tail;
+        }
+    }
+    result.push_str(rest);
+    (result!=line).then_some(result)
+}
+
 pub(crate) fn parse_yaml(bytes:&[u8])->std::result::Result<Json,String>{
     let text=std::str::from_utf8(bytes).map_err(|e|e.to_string())?.trim_start_matches('\u{feff}');
     if text.trim().is_empty(){Ok(Json::Null)}
@@ -61,9 +89,18 @@ pub(crate) fn parse_yaml(bytes:&[u8])->std::result::Result<Json,String>{
                 Err(error)=>error,
             };
             let message=error.to_string();
-            if repairs>=16||!message.contains("comments must be separated from other tokens by whitespace"){return Err(message);}
+            if repairs>=16{return Err(message);}
             let Some(location)=error.location()else{return Err(message)};
             let offset=source.split_inclusive('\n').take(location.line().saturating_sub(1) as usize).map(str::len).sum::<usize>();
+            if message.contains("surrogate"){
+                let line=source[offset..].split('\n').next().unwrap_or_default();
+                let Some(repaired)=escape_unpaired_units(line)else{return Err(message)};
+                let end=offset+line.len();
+                source.to_mut().replace_range(offset..end,&repaired);
+                repairs+=1;
+                continue;
+            }
+            if !message.contains("comments must be separated from other tokens by whitespace"){return Err(message);}
             let Some((column,'#'))=source[offset..].char_indices().nth(location.column().saturating_sub(1) as usize)else{return Err(message)};
             let index=offset+column;
             if !source[..index].ends_with(['\'','"']){return Err(message);}
@@ -223,7 +260,17 @@ impl Execution<'_>{
                 self.object_mut(this)?.data=crate::vm::Data::Text(tag);
                 Null
             }
+            "<init>" if m.class.ends_with("/comments/CommentLine")=>{
+                for (key,&value) in ["StartMark","EndMark","Value","CommentType"].iter().zip(args){self.put(this,key,value)?;}
+                Null
+            }
             "<init>"=>{
+                if m.class.ends_with("Representer"){
+                    for key in ["representers","multiRepresenters","representedObjects"]{
+                        let map=self.allocate("java/util/LinkedHashMap",crate::vm::Data::Map(Vec::new()))?;
+                        self.put(this,key,map)?;
+                    }
+                }
                 for &arg in args{
                     if let Ok(class)=self.vm.heap.class(arg)&&let Some(key)=class.strip_prefix(BASE){
                         let key=key.to_owned();

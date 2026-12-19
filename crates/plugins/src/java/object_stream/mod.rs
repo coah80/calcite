@@ -26,6 +26,7 @@ const END:u8=0x78;
 const RESET:u8=0x79;
 const LONG_BLOCK:u8=0x7a;
 const LONG_STRING:u8=0x7c;
+const ENUM:u8=0x7e;
 const MAX_BYTES:usize=16<<20;
 const MAX_HANDLES:usize=1<<17;
 const SERIALIZABLE:&str="java/io/Serializable";
@@ -53,6 +54,46 @@ fn invalid(reason:&str)->Fault{
 
 fn eof()->Fault{
     Fault::new("java/io/EOFException","unexpected end of object stream")
+}
+
+fn serial_uid_declared(class:&Class)->bool{
+    class.file.fields.iter().any(|field|field.access_flags.contains(ristretto_classfile::FieldAccessFlags::STATIC)
+        &&class.utf8(field.name_index).ok()==Some("serialVersionUID")&&class.utf8(field.descriptor_index).ok()==Some("J"))
+}
+
+fn serial_hierarchy(exec:&mut Execution<'_>,owner:usize,name:&str)->Result<Vec<Arc<Class>>>{
+    let mut result=Vec::new();
+    let mut next=exec.vm.classes.find(owner,name)?;
+    while let Some(class)=next{
+        if result.len()>=32{return Err(invalid("serializable hierarchy too deep"));}
+        let enumeration=class.file.access_flags.contains(ristretto_classfile::ClassAccessFlags::ENUM);
+        if !enumeration&&!exec.vm.classes.is_a(class.owner,&class.name,SERIALIZABLE)?{break;}
+        if class.method("writeObject",WRITE_METHOD).is_some()||class.method("readObject",READ_METHOD).is_some(){
+            return Ok(Vec::new());
+        }
+        if !enumeration&&!serial_uid_declared(&class){
+            return Ok(Vec::new());
+        }
+        next=match class.parent.as_deref(){
+            Some(parent) if !enumeration&&parent!="java/lang/Object"=>exec.vm.classes.find(class.owner,parent)?,
+            _=>None
+        };
+        result.push(class);
+    }
+    Ok(result)
+}
+
+fn serial_fields(class:&Class)->Result<Vec<(&str,&str)>>{
+    use ristretto_classfile::FieldAccessFlags;
+    let mut fields=Vec::new();
+    if !class.file.access_flags.contains(ristretto_classfile::ClassAccessFlags::ENUM){
+        for field in &class.file.fields{
+            if field.access_flags.intersects(FieldAccessFlags::STATIC|FieldAccessFlags::TRANSIENT){continue;}
+            fields.push((class.utf8(field.name_index)?,class.utf8(field.descriptor_index)?));
+        }
+        fields.sort_by_key(|&(key,ty)|(schema::scalar(ty).is_none(),key));
+    }
+    Ok(fields)
 }
 
 fn custom_class(exec:&mut Execution<'_>,owner:usize,name:&str,method:&str,desc:&str)->Result<Option<Arc<Class>>>{

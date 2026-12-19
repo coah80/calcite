@@ -44,6 +44,7 @@ enum Message {
     SaveEntities(usize, (i32, i32), Option<Compound>),
     Flush(Sender<()>),
     Scan(usize, (i32, i32), Sender<Scanned>),
+    AddLevel(LevelFiles),
     Stop,
 }
 
@@ -83,7 +84,7 @@ impl ChunkIo {
         let (entities, entity_reads) = channel();
         let thread = thread::Builder::new()
             .name("Chunk IO".to_owned())
-            .spawn(move || work(&waiting, &levels, (&reads, &entities), &performance))?;
+            .spawn(move || work(&waiting, levels, (&reads, &entities), &performance))?;
         Ok(ChunkIo {
             jobs: Some(jobs),
             entity_reads,
@@ -98,6 +99,12 @@ impl ChunkIo {
     pub fn save(&self, job: SaveJob) {
         if let Some(jobs) = &self.jobs {
             let _ = jobs.send(Message::Save(job));
+        }
+    }
+
+    pub fn add_level(&self, files: LevelFiles) {
+        if let Some(jobs) = &self.jobs {
+            let _ = jobs.send(Message::AddLevel(files));
         }
     }
 
@@ -141,7 +148,7 @@ impl ChunkIo {
     }
 }
 
-fn work(waiting: &Receiver<Message>, levels: &[LevelFiles], (reads, entity_reads): (&Dispatch, &Sender<EntityRead>), performance: &Performance) {
+fn work(waiting: &Receiver<Message>, levels: Vec<LevelFiles>, (reads, entity_reads): (&Dispatch, &Sender<EntityRead>), performance: &Performance) {
     let mut io = Io { levels, reads, entity_reads, performance, storages: HashMap::new(), entity_storages: HashMap::new() };
     let mut pacing = Pacing::new();
     loop {
@@ -190,7 +197,7 @@ impl Message {
 }
 
 struct Io<'a> {
-    levels: &'a [LevelFiles],
+    levels: Vec<LevelFiles>,
     reads: &'a Dispatch,
     entity_reads: &'a Sender<EntityRead>,
     performance: &'a Performance,
@@ -206,7 +213,7 @@ impl Io<'_> {
     }
 
     fn handle(&mut self, message: Message) -> bool {
-        let levels = self.levels;
+        let levels = &self.levels;
         match message {
             Message::Read(request) => {
                 let files = &levels[request.level];
@@ -259,6 +266,7 @@ impl Io<'_> {
                 let storage = self.storages.entry(level).or_insert_with(|| ChunkStorage::reporting(levels[level].regions.clone()));
                 let _ = reply.send(read(storage, (x, z)));
             }
+            Message::AddLevel(files) => self.levels.push(files),
             Message::Stop => return false,
         }
         true

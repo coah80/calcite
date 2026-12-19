@@ -160,7 +160,8 @@ impl Connection {
                 return self.inner.prepare(&format!("PRAGMA busy_timeout = {timeout}"));
             }
             Stmt::Pragma { name, body: Some(_) } if matches!(name.name.as_str().to_ascii_lowercase().as_str(),
-                "temp_store" | "mmap_size" | "locking_mode" | "count_changes" | "auto_vacuum" | "page_size") => {
+                "temp_store" | "mmap_size" | "locking_mode" | "count_changes" | "auto_vacuum" | "page_size" | "journal_size_limit"
+                | "wal_autocheckpoint" | "cache_spill" | "threads") => {
                 return self.inner.prepare("PRAGMA temp_store = MEMORY");
             }
             Stmt::Pragma { name, body: Some(_) } => matches!(name.name.as_str().to_ascii_lowercase().as_str(),

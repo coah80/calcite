@@ -144,6 +144,21 @@ impl Execution<'_>{
             (EFFECT,"hasIcon")|(INSTANCE,"showIcon")=>self.field(this,"icon"),
             (EFFECT,"hasParticles")|(INSTANCE,"isVisible")=>self.field(this,"particles"),
             (EFFECT|INSTANCE,"isInfinite")=>(self.field(this,"duration")==Value::Int(-1)).into(),
+            (EFFECT,"withType"|"withDuration"|"withAmplifier"|"withAmbient"|"withParticles"|"withIcon")=>{
+                let field=match m.name{
+                    "withType"=>"effect",
+                    "withDuration"=>"duration",
+                    "withAmplifier"=>"amplifier",
+                    "withAmbient"=>"ambient",
+                    "withParticles"=>"particles",
+                    _=>"icon",
+                };
+                let value=first()?;
+                if field=="effect"&&value==Value::Null{return Err(Fault::null());}
+                let copy=self.copy_object(this,EFFECT)?;
+                self.put(copy,field,value)?;
+                copy
+            }
             (EFFECT,"apply")|(PLAYER,"addPotionEffect")|(super::inventory::NMS_PLAYER,"addEffect")=>{
                 let (target,effect)=if class==EFFECT{(first()?,this)}else{(this,first()?)};
                 let id=self.id(target)?;

@@ -149,6 +149,9 @@ impl Execution<'_>{
             let ty=self.object(this)?.class.clone();
             return self.copy_object(this,&ty).map(Some);
         }
+        if m.name=="trim"&&args.len()<=1{
+            return Ok(Some(if m.result()=="Z"{true.into()}else{Null}));
+        }
         let default_value=|exec:&Self|{
             let mut source=this;
             while exec.field(source,"collectionSource")!=Null{

@@ -209,6 +209,12 @@ impl Execution<'_>{
         Ok(server.set_block(level,pos,id,neighbors,nbt.as_deref()).into())
     }
 
+    fn edit_default(&mut self,this:Value,m:Member<'_>,args:&[Value])->Result<Option<Value>>{
+        let member=Member::new(ADAPTER_API,m.name,m.descriptor);
+        let Some((class,index))=self.vm.classes.resolve(self.module(this),ADAPTER_API,member)? else{return Ok(None)};
+        self.execute(&class,index,this,args).map(Some)
+    }
+
     pub(super) fn worldedit_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::Null;
         let first=||arg(args,0);
@@ -268,6 +274,7 @@ impl Execution<'_>{
             (ACCESS,"setBlock"|"applySideEffects")=>self.edit_change(this,args,m.name=="applySideEffects")?,
             (ACCESS,"setCurrentSideEffectSet")=>{self.put(this,"effects",first()?)?;Null}
             (MATERIAL,_)=>return self.edit_material(this,m.name),
+            (ADAPTER,_)=>return self.edit_default(this,m,args),
             _=>return Ok(None),
         };
         Ok(Some(result))

@@ -36,6 +36,32 @@ pub struct World {
     pub border: Border,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorldEnvironment {
+    Normal,
+    Nether,
+    End,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorldType {
+    Normal,
+    Flat,
+    Amplified,
+    LargeBiomes,
+}
+
+#[derive(Clone, Debug)]
+pub struct WorldCreation {
+    pub name: String,
+    pub key: String,
+    pub environment: WorldEnvironment,
+    pub world_type: WorldType,
+    pub seed: i64,
+    pub generate_structures: bool,
+    pub hardcore: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Border {
     pub center: [f64; 2],
@@ -259,6 +285,9 @@ pub trait Worlds {
     fn set_time(&mut self,index:usize,ticks:i64)->bool;
     fn world_count(&self) -> usize;
     fn world(&self, index: usize) -> Option<World>;
+    fn create_world(&mut self, _creation: &WorldCreation) -> Result<usize, String> {
+        Err("this server cannot create worlds while running".into())
+    }
     fn location(&self, player: u128) -> Option<Location>;
     fn teleport(&mut self, player: u128, location: Location,relative_flags:i32) -> bool;
     fn chunk_load_level(&self, index: usize, x: i32, z: i32) -> &'static str;

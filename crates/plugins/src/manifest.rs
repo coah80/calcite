@@ -108,7 +108,8 @@ impl Manifest {
                 serde_json::from_slice(&bytes).map_err(|e| format!("{file}: {e}"))?
             } else {
                 let yaml = std::str::from_utf8(&bytes).map_err(|e| format!("{file}: {e}"))?;
-                serde_saphyr::from_str(yaml).map_err(|e| format!("{file}: {e}"))?
+                serde_saphyr::from_str_with_options(yaml, serde_saphyr::options! { duplicate_keys: serde_saphyr::DuplicateKeyPolicy::LastWins })
+                    .map_err(|e| format!("{file}: {e}"))?
             };
             let mut manifest = Self::new(platform, metadata).map_err(|e| format!("{file}: {e}"))?;
             if !archive.has(&format!("{}.class", manifest.main)) {

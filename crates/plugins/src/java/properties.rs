@@ -38,6 +38,7 @@ const DEFAULTS:&[(&str,&str)]=&[
     ("java.vm.name","Calcite"),
     ("os.name",std::env::consts::OS),
     ("os.arch",std::env::consts::ARCH),
+    ("sun.arch.data.model","64"),
 ];
 
 impl Execution<'_>{

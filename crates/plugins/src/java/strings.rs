@@ -215,6 +215,19 @@ impl Execution<'_> {
         self.put(object,"capacity",Value::Int(capacity))
     }
 
+    fn builder_push(&mut self,this:Value,suffix:&str)->Result<()>{
+        let current=self.field(this,"unitCount").int().unwrap_or_else(|_|self.text(this).map_or(0,|s|s.encode_utf16().count() as i32));
+        let required=current.saturating_add(suffix.encode_utf16().count() as i32);
+        self.grow_builder(this,required)?;
+        self.put(this,"unitCount",Value::Int(required))?;
+        self.vm.heap.reserve(suffix.len())?;
+        let Data::Text(s) = &mut self.object_mut(this)?.data else {
+            return Err(Fault::invalid("uninitialized string builder"));
+        };
+        s.push_str(suffix);
+        Ok(())
+    }
+
     pub(super) fn strings(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
         use Value::{Int, Null};
         let first = || arg(args, 0);
@@ -307,15 +320,17 @@ impl Execution<'_> {
                 } else {
                     self.describe(first()?, m.arguments().next().unwrap_or_default())?
                 };
-                let current=self.field(this,"unitCount").int().unwrap_or_else(|_|self.text(this).map_or(0,|s|s.encode_utf16().count() as i32));
-                let required=current.saturating_add(suffix.encode_utf16().count() as i32);
-                self.grow_builder(this,required)?;
-                self.put(this,"unitCount",Int(required))?;
-                self.vm.heap.reserve(suffix.len())?;
-                let Data::Text(s) = &mut self.object_mut(this)?.data else {
-                    return Err(Fault::invalid("uninitialized string builder"));
-                };
-                s.push_str(&suffix);
+                self.builder_push(this,&suffix)?;
+                this
+            }
+            "repeat" if m.class!="java/lang/String" => {
+                let count=arg(args,1)?.int()?;
+                if count<0{return Err(Fault::new("java/lang/IllegalArgumentException",format!("count is negative: {count}")));}
+                let unit=if m.descriptor.starts_with("(I"){
+                    char::from_u32(first()?.int()? as u32).ok_or_else(||Fault::new("java/lang/IllegalArgumentException","invalid code point"))?.to_string()
+                }else{self.describe(first()?,"")?};
+                if unit.len().saturating_mul(count as usize)>MAX_STRING{return Err(Fault::invalid("string repetition exceeds 32 MiB"));}
+                self.builder_push(this,&unit.repeat(count as usize))?;
                 this
             }
             "join" => {

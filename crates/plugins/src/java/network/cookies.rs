@@ -15,6 +15,9 @@ impl Execution<'_>{
         let uri=arg(args,0)?;
         let headers=arg(args,1)?;
         if uri==Null||headers==Null{return Err(Fault::new("java/lang/IllegalArgumentException","missing cookie URI or headers"));}
+        if self.text(uri)?.is_empty(){
+            return if method=="put"{Ok(Null)}else{self.empty_collection("Ljava/util/Map;")};
+        }
         let parsed=self.text(uri)?.parse::<ureq::http::Uri>().map_err(|_|Fault::new("java/lang/IllegalArgumentException","invalid cookie URI"))?;
         let host=parsed.host().unwrap_or_default().to_ascii_lowercase();
         let path=parsed.path();

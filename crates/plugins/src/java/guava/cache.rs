@@ -44,7 +44,28 @@ impl Execution<'_>{
     fn cache_load(&mut self,cache:Value,key:Value,previous:Value,callable:Value,operation:&str)->Result<Value>{
         let start=monotonic_nanos();
         let loader=self.field(cache,"loader");
+        let caffeine=super::caffeine(self.vm.heap.class(cache)?);
+        let asynchronous=self.vm.heap.class(cache)?.contains("/Async");
         let result=(||{
+            if caffeine{
+                let task=if callable==Value::Null{loader}else{callable};
+                if asynchronous&&(operation=="getAsync"||self.field(cache,"asyncLoader").truth()&&callable==Value::Null){
+                    let executor=match self.field(cache,"executor"){
+                        Value::Null=>self.invoke(Member::new("java/util/concurrent/ForkJoinPool","commonPool","()Ljava/util/concurrent/ForkJoinPool;"),None,&[],false)?,
+                        executor=>executor
+                    };
+                    let (name,descriptor)=if callable==Value::Null{
+                        ("asyncLoad","(Ljava/lang/Object;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;")
+                    }else{("apply","(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;")};
+                    return self.virtual_call(task,name,descriptor,&[key,executor]);
+                }
+                let item=if callable==Value::Null{
+                    self.virtual_call(task,"load","(Ljava/lang/Object;)Ljava/lang/Object;",&[key])?
+                }else{self.apply_fn(task,key)?};
+                return if asynchronous{
+                    self.invoke(Member::new("java/util/concurrent/CompletableFuture","completedFuture","(Ljava/lang/Object;)Ljava/util/concurrent/CompletableFuture;"),None,&[item],false)
+                }else{Ok(item)};
+            }
             let value=if callable!=Value::Null {
                 self.virtual_call(callable,"call","()Ljava/lang/Object;",&[])?
             }else if previous!=Value::Null&&let Some(future)=self.override_call(loader,"reload","(Ljava/lang/Object;Ljava/lang/Object;)Lcom/google/common/util/concurrent/ListenableFuture;",&[key,previous])?{
@@ -60,6 +81,7 @@ impl Execution<'_>{
         self.cache_record(cache,if result.is_ok(){"loadSuccessCount"}else{"loadExceptionCount"},1)?;
         let loaded=match result{
             Ok(item)=>item,
+            Err(e) if caffeine=>return Err(e),
             Err(e) if e.class.is_empty()=>return Err(e),
             Err(_) if operation=="refresh"||previous!=Value::Null=>return Ok(previous),
             Err(e) if e.class=="com/google/common/cache/CacheLoader$InvalidCacheLoadException"=>return Err(e),
@@ -73,13 +95,23 @@ impl Execution<'_>{
                 return Err(self.caused_by(class,cause)?);
             }
         };
-        self.cache_insert(cache,key,loaded,now)?;
+        if loaded!=Value::Null{self.cache_insert(cache,key,loaded,now)?;}
         Ok(loaded)
     }
 
     fn removed_entry(&mut self,cache:Value,key:Value,entry:Value,cause:i32)->Result<()>{
         let listener=self.field(cache,"removalListener");
         if listener==Value::Null{return Ok(());}
+        let class=self.vm.heap.class(cache)?;
+        if super::caffeine(class){
+            let package=class.rsplit_once('/').ok_or_else(||Fault::invalid("cache package"))?.0;
+            let ty=format!("{package}/RemovalCause");
+            let name=super::REMOVALS.get(cause as usize).ok_or_else(||Fault::invalid("invalid removal cause"))?;
+            let reason=self.library_enum(&ty,name,super::REMOVALS)?;
+            let descriptor=format!("(Ljava/lang/Object;Ljava/lang/Object;L{ty};)V");
+            self.virtual_call(listener,"onRemoval",&descriptor,&[key,self.cached_value(entry),reason])?;
+            return Ok(());
+        }
         let notification=self.new_object("com/google/common/cache/RemovalNotification")?;
         self.put(notification,"key",key)?;
         self.put(notification,"value",self.cached_value(entry))?;
@@ -98,12 +130,12 @@ impl Execution<'_>{
         let write=self.field(cache,"expireAfterWrite").long().unwrap_or(i64::MAX);
         let max=self.field(cache,"maximumSize").long().unwrap_or(i64::MAX);
         let size=self.pairs(cache)?.len();
-        if !self.field(cache,"weakEntries").truth()&&!self.field(cache,"softEntries").truth()&&access==i64::MAX && write==i64::MAX && size as i64<=max {return Ok(());}
+        if self.field(cache,"expireAfter")==Value::Null&&!self.field(cache,"weakEntries").truth()&&!self.field(cache,"softEntries").truth()&&access==i64::MAX && write==i64::MAX && size as i64<=max {return Ok(());}
         self.charge(size)?;
         let mut keep=Vec::with_capacity(size);
         let mut removed=Vec::new();
         for &(key,entry) in self.pairs(cache)? {
-            if self.cached_value(entry)!=Value::Null && now-self.field(entry,"accessed").long()?<access && now-self.field(entry,"written").long()?<write {
+            if self.cached_value(entry)!=Value::Null && self.field(entry,"deadline").long().unwrap_or(i64::MAX)>now && now-self.field(entry,"accessed").long()?<access && now-self.field(entry,"written").long()?<write {
                 keep.push((key,entry));
             }else{
                 removed.push((key,entry,if self.cached_value(entry)==Value::Null{2}else{3}));
@@ -117,6 +149,20 @@ impl Execution<'_>{
         Ok(())
     }
 
+    fn cache_expiry(&mut self,cache:Value,key:Value,entry:Value,previous:Value,now:i64)->Result<()>{
+        let expiry=self.field(cache,"expireAfter");
+        if expiry==Value::Null{return Ok(());}
+        let value=self.cached_value(entry);
+        let duration=if previous==Value::Null{
+            self.virtual_call(expiry,"expireAfterCreate","(Ljava/lang/Object;Ljava/lang/Object;J)J",&[key,value,Value::Long(now)])?
+        }else{
+            let remaining=self.field(previous,"deadline").long()?.saturating_sub(now).max(0);
+            let method=if entry==previous{"expireAfterRead"}else{"expireAfterUpdate"};
+            self.virtual_call(expiry,method,"(Ljava/lang/Object;Ljava/lang/Object;JJ)J",&[key,value,Value::Long(now),Value::Long(remaining)])?
+        };
+        self.put(entry,"deadline",Value::Long(now.saturating_add(duration.long()?.max(0))))
+    }
+
     fn cache_insert(&mut self,cache:Value,key:Value,item:Value,now:i64)->Result<()> {
         if key==Value::Null || item==Value::Null {return Err(Fault::null());}
         let entry=self.new_object("java/lang/Object")?;
@@ -126,6 +172,10 @@ impl Execution<'_>{
         }else{self.put(entry,"value",item)?;}
         self.put(entry,"written",Value::Long(now))?;
         self.put(entry,"accessed",Value::Long(now))?;
+        if self.field(cache,"expireAfter")!=Value::Null{
+            let previous=if let Some(index)=self.collection_index(cache,key)?{self.pairs(cache)?[index].1}else{Value::Null};
+            self.cache_expiry(cache,key,entry,previous,now)?;
+        }
         let old=if let Some(index)=self.collection_index(cache,key)?{
             Some(self.pairs_mut(cache)?.remove(index))
         }else{None};
@@ -174,7 +224,7 @@ impl Execution<'_>{
             return self.cache_stats(this,m.name);
         }
         let result=match m.name {
-            "removalListener"=>{self.put(this,"removalListener",first()?)?;this}
+            "removalListener"|"expireAfter"|"executor"=>{self.put(this,m.name,first()?)?;this}
             "getCause"=>self.field(this,"cause"),
             "getKey"=>self.field(this,"key"),
             "getValue"=>self.field(this,"value"),
@@ -216,15 +266,18 @@ impl Execution<'_>{
                 self.put(this,m.name,Long(n))?;
                 this
             }
-            "build"=>{
+            "build"|"buildAsync"=>{
                 if args.is_empty()&&self.field(this,"refreshAfterWrite")!=Null{return Err(Fault::new("java/lang/IllegalStateException","a refresh policy requires a cache loader"));}
-                let kind=if args.is_empty(){CACHE}else{LOADING};
+                let kind=if super::caffeine(m.class){crate::vm::reference_type(m.result()).ok_or_else(||Fault::missing(&m))?}else if args.is_empty(){CACHE}else{LOADING};
                 let cache=self.allocate(kind,Data::Map(Vec::new()))?;
                 self.object_mut(cache)?.fields=self.object(this)?.fields.clone();
-                if let Some(&loader)=args.first(){self.put(cache,"loader",loader)?;}
+                if let Some(&loader)=args.first(){
+                    self.put(cache,"loader",loader)?;
+                    self.put(cache,"asyncLoader",m.descriptor.contains("/AsyncCacheLoader;").into())?;
+                }
                 cache
             }
-            _ if !matches!(m.class,CACHE|LOADING)=>return Ok(None),
+            _ if !matches!(m.class,CACHE|LOADING)&&!super::caffeine(m.class)=>return Ok(None),
             _=>{
                 let now=monotonic_nanos();
                 self.cache_prune(this,now)?;
@@ -236,6 +289,7 @@ impl Execution<'_>{
                             let entry=self.pairs_mut(this)?.remove(i);
                             self.put(entry.1,"accessed",Long(now))?;
                             self.pairs_mut(this)?.push(entry);
+                            self.cache_expiry(this,key,entry.1,entry.1,now)?;
                             if m.name!="refresh"{self.cache_record(this,"hitCount",1)?;}
                             let item=self.cached_value(entry.1);
                             if m.name=="refresh"||now-self.field(entry.1,"written").long()?>self.field(this,"refreshAfterWrite").long().unwrap_or(i64::MAX){
@@ -245,7 +299,8 @@ impl Execution<'_>{
                         }else{
                             if m.name!="refresh"{self.cache_record(this,"missCount",1)?;}
                             if m.name=="getIfPresent"{Null}else{
-                                let value=self.cache_load(this,key,Null,args.get(1).copied().unwrap_or_default(),m.name)?;
+                                let operation=if m.descriptor.contains("/BiFunction;"){"getAsync"}else{m.name};
+                                let value=self.cache_load(this,key,Null,args.get(1).copied().unwrap_or_default(),operation)?;
                                 if m.name=="refresh"{Null}else{value}
                             }
                         }
@@ -268,7 +323,7 @@ impl Execution<'_>{
                     "cleanUp"=>Null,
                     "put"=>{self.cache_insert(this,first()?,second()?,now)?;Null}
                     "putAll"=>{for (key,item) in self.pairs(first()?)?.to_vec(){self.cache_insert(this,key,item,now)?;}Null}
-                    "size"=>Long(self.pairs(this)?.len() as i64),
+                    "size"|"estimatedSize"=>Long(self.pairs(this)?.len() as i64),
                     "asMap"=>{
                         let items=self.pairs(this)?.iter().map(|&(key,entry)|(key,self.cached_value(entry))).collect();
                         let map=self.allocate("java/util/concurrent/ConcurrentHashMap",Data::Map(items))?;

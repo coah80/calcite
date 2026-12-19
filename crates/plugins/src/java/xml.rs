@@ -3,6 +3,8 @@ use quick_xml::{Reader, XmlVersion, events::Event};
 use super::arg;
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 
+const OUTPUT:&str="javax/xml/stream/XMLOutputFactory";
+const STREAM_WRITER:&str="javax/xml/stream/XMLStreamWriter";
 const INPUT:&str="javax/xml/stream/XMLInputFactory";
 const STREAM:&str="javax/xml/stream/XMLStreamReader";
 const DATATYPE:&str="javax/xml/datatype/DatatypeFactory";
@@ -24,7 +26,7 @@ const SAX:&str="org/xml/sax/SAXException";
 const PARSE:&str="org/xml/sax/SAXParseException";
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,INPUT|STREAM|QNAME|CONSTANTS|DATATYPE|XPATH_FACTORY|XPATH|FACTORY|BUILDER|DOCUMENT|ELEMENT|NODE|LIST|TEXT|CDATA|COMMENT|SAX|PARSE|"javax/xml/parsers/ParserConfigurationException")
+    matches!(class,OUTPUT|STREAM_WRITER|INPUT|STREAM|QNAME|CONSTANTS|DATATYPE|XPATH_FACTORY|XPATH|FACTORY|BUILDER|DOCUMENT|ELEMENT|NODE|LIST|TEXT|CDATA|COMMENT|SAX|PARSE|"javax/xml/parsers/ParserConfigurationException")
 }
 
 pub(super) fn assignable(class:&str,target:&str)->bool{
@@ -242,12 +244,74 @@ impl Execution<'_>{
         Ok(Value::Int(kind))
     }
 
+    fn xml_write(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        let out=self.field(this,"out");
+        let stack=self.field(this,"elements");
+        let mut text=String::new();
+        let attribute=matches!(m.name,"writeAttribute"|"writeNamespace"|"writeDefaultNamespace");
+        if self.field(this,"pending").truth()&&!attribute{
+            text.push_str(if self.field(this,"empty").truth(){"/>"}else{">"});
+            self.put(this,"pending",false.into())?;
+        }
+        let last=||args.last().copied().ok_or_else(Fault::null);
+        match m.name{
+            "writeStartDocument"=>{
+                let version=if args.is_empty(){"1.0"}else{self.text(last()?)?};
+                let encoding=if args.len()>1{self.text(args[0])?}else{"UTF-8"};
+                text.push_str(&format!("<?xml version=\"{}\" encoding=\"{}\"?>",quick_xml::escape::escape(version),quick_xml::escape::escape(encoding)));
+            }
+            "writeStartElement"|"writeEmptyElement"=>{
+                let mut name=self.text(arg(args,usize::from(args.len()>1))?)?.to_owned();
+                if args.len()==3&&!self.text(args[0])?.is_empty(){name=format!("{}:{name}",self.text(args[0])?);}
+                text.push('<');
+                text.push_str(&name);
+                let empty=m.name=="writeEmptyElement";
+                if !empty{
+                    let element=self.string(name)?;
+                    self.add_element(stack,element,false)?;
+                }
+                self.put(this,"pending",true.into())?;
+                self.put(this,"empty",empty.into())?;
+            }
+            "writeEndElement"|"writeEndDocument"=>{
+                loop{
+                    let Some(name)=self.vm.heap.values_mut(stack)?.pop() else{
+                        if m.name=="writeEndElement"{return Err(malformed("no open element"));}
+                        break;
+                    };
+                    text.push_str(&format!("</{}>",self.text(name)?));
+                    if m.name=="writeEndElement"{break;}
+                }
+            }
+            "writeCharacters"=>{
+                let value=if args.len()==3{self.char_array_text(args)?}else{self.text(last()?)?.to_owned()};
+                text.push_str(&quick_xml::escape::escape(value));
+            }
+            _ if attribute=>{
+                if !self.field(this,"pending").truth(){return Err(malformed("no open start tag"));}
+                let key=match m.name{
+                    "writeDefaultNamespace"=>"xmlns".to_owned(),
+                    "writeNamespace"=>format!("xmlns:{}",self.text(arg(args,0)?)?),
+                    _ if args.len()==4=>format!("{}:{}",self.text(args[0])?,self.text(args[2])?),
+                    _=>self.text(arg(args,args.len().saturating_sub(2))?)?.to_owned()
+                };
+                text.push_str(&format!(" {key}=\"{}\"",quick_xml::escape::escape(self.text(last()?)?)));
+            }
+            "flush"|"close"=>{},
+            _=>return Ok(None)
+        }
+        let encoding=self.text(self.field(this,"encoding")).unwrap_or("UTF-8");
+        self.stream_write(out,&super::charset::encode(&text,encoding)?)?;
+        if matches!(m.name,"flush"|"close"){self.stream_flush(out)?;}
+        Ok(Some(Value::Null))
+    }
+
     pub(super) fn xml_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::{Null,Int};
         let first=||arg(args,0);
         let result=match (m.class,m.name){
-            (INPUT,"newInstance"|"newFactory"|"newDefaultFactory")=>self.new_object(INPUT)?,
-            (INPUT,"setProperty"|"getProperty")=>{
+            (INPUT|OUTPUT,"newInstance"|"newFactory"|"newDefaultFactory")=>self.new_object(m.class)?,
+            (INPUT|OUTPUT,"setProperty"|"getProperty")=>{
                 let property=self.text(first()?)?.to_owned();
                 if m.name=="getProperty"{self.field(this,&property)}else{
                     let value=arg(args,1)?;
@@ -258,6 +322,15 @@ impl Execution<'_>{
                     Null
                 }
             }
+            (OUTPUT,"createXMLStreamWriter")=>{
+                let writer=self.new_object(STREAM_WRITER)?;
+                self.put(writer,"out",first()?)?;
+                if let Some(&encoding)=args.get(1){self.put(writer,"encoding",encoding)?;}
+                let stack=self.list(Vec::new())?;
+                self.put(writer,"elements",stack)?;
+                writer
+            }
+            (STREAM_WRITER,_)=>return self.xml_write(m,this,args),
             (INPUT,"createXMLStreamReader")=>{
                 let source=if m.descriptor.starts_with("(Ljava/lang/String;"){arg(args,1)?}else{first()?};
                 let bytes=self.remaining_bytes(source)?;

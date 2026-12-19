@@ -241,6 +241,14 @@ fn listed_variants(ty: &str) -> Option<&'static [&'static str]> {
     })
 }
 
+fn renamed<'a>(class:&str,name:&'a str)->&'a str{
+    match (class,name){
+        ("org/bukkit/inventory/ItemFlag","HIDE_POTION_EFFECTS")=>"HIDE_ADDITIONAL_TOOLTIP",
+        (super::effects::EFFECT,_)=>super::effects::canonical(name),
+        _=>name,
+    }
+}
+
 impl Execution<'_> {
     pub(super) fn bungee_color(&mut self,key:&str)->Result<Value>{
         let invalid=||Fault::new("java/lang/IllegalArgumentException",format!("invalid color {key}"));
@@ -304,7 +312,7 @@ impl Execution<'_> {
     }
 
     pub(crate) fn enum_value(&mut self, class: &str, name: &str) -> Result<Value> {
-        let name=if class==super::effects::EFFECT{super::effects::canonical(name)}else{name};
+        let name=renamed(class,name);
         let index = variants(class).and_then(|values| values.iter().position(|&value| value == name))
             .ok_or_else(|| Fault::new("java/lang/IllegalArgumentException", format!("no constant {class}.{name}")))?;
         let value=if class==CLICK_ACTION{

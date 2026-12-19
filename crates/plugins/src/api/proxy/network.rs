@@ -5,8 +5,11 @@ use crate::vm::{Data,Execution,Member,Result,Fault,Value};
 use crate::Sender;
 
 pub(super) const BOUND:&str="com/velocitypowered/api/event/proxy/ListenerBoundEvent";
+pub(super) const FORWARDING:&str="com/velocitypowered/proxy/config/PlayerInfoForwarding";
+const CONFIG:&str="com/velocitypowered/proxy/config/VelocityConfiguration";
 const V_CONFIG:&str="com/velocitypowered/api/proxy/config/ProxyConfig";
 const B_CONFIG:&str="net/md_5/bungee/api/ProxyConfig";
+const B_ADAPTER:&str="net/md_5/bungee/api/config/ConfigurationAdapter";
 const B_LISTENER:&str="net/md_5/bungee/api/config/ListenerInfo";
 const B_PROXY:&str="net/md_5/bungee/BungeeCord";
 pub(super) const V_PROTOCOL:&str="com/velocitypowered/api/network/ProtocolVersion";
@@ -18,15 +21,18 @@ pub(super) const V_KEY:&str="com/velocitypowered/api/proxy/messages/MinecraftCha
 pub(super) const V_LEGACY:&str="com/velocitypowered/api/proxy/messages/LegacyChannelIdentifier";
 pub(super) const V_BACKEND:&str="com/velocitypowered/api/proxy/server/ServerInfo";
 pub(super) const B_LINK:&str="net/md_5/bungee/api/connection/Server";
+const V_PING:&str="com/velocitypowered/api/proxy/server/ServerPing";
+const V_BUILDER:&str="com/velocitypowered/api/proxy/server/ServerPing$Builder";
+const V_ICON:&str="com/velocitypowered/api/util/Favicon";
 const B_BACKEND:&str="net/md_5/bungee/api/config/ServerInfo";
 pub(super) const LOCAL:&str="Calcite";
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,BOUND|V_CONFIG|B_CONFIG|B_LISTENER|B_PROXY|V_PROTOCOL|V_ID|V_KEY|V_LEGACY|V_DEST|V_REGISTERED|V_LINK|V_BACKEND|B_LINK|B_BACKEND)
+    matches!(class,BOUND|CONFIG|V_CONFIG|B_CONFIG|B_ADAPTER|B_LISTENER|B_PROXY|V_PROTOCOL|V_ID|V_KEY|V_LEGACY|V_DEST|V_REGISTERED|V_LINK|V_BACKEND|B_LINK|B_BACKEND)
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
-    matches!((name,target),(B_PROXY,B_SERVER)|(V_PLAYER|V_LINK|V_REGISTERED,V_DEST)|(V_KEY|V_LEGACY,V_ID))
+    matches!((name,target),(CONFIG,V_CONFIG)|(B_PROXY,B_SERVER)|(V_PLAYER|V_LINK|V_REGISTERED,V_DEST)|(V_KEY|V_LEGACY,V_ID))
 }
 
 impl Execution<'_>{
@@ -61,9 +67,49 @@ impl Execution<'_>{
         if link==Value::Null{
             link=self.allocate(class,Data::Id(self.id(player)?))?;
             self.put(link,"player",player)?;
+            if class==V_LINK{
+                let server=self.named(V_REGISTERED,LOCAL)?;
+                self.put(link,"registeredServer",server)?;
+            }
             self.put(player,class,link)?;
         }
         Ok(link)
+    }
+
+    fn local_ping(&mut self,velocity:bool)->Result<Value>{
+        let class=if velocity{V_PING}else{"net/md_5/bungee/api/ServerPing"};
+        let ping=self.new_object(class)?;
+        let version=self.new_object(&format!("{class}${}",if velocity{"Version"}else{"Protocol"}))?;
+        let name=self.string(self.vm.environment.version)?;
+        self.put(version,"name",name)?;
+        self.put(version,"protocol",Value::Int(self.vm.environment.protocol))?;
+        self.put(ping,"version",version)?;
+        let players=self.new_object(&format!("{class}$Players"))?;
+        let ids=self.server()?.online();
+        let mut sample=Vec::new();
+        let ty=if velocity{"SamplePlayer"}else{"PlayerInfo"};
+        let ty=format!("{class}${ty}");
+        for &id in ids.iter().take(12){
+            let Some(name)=self.server()?.player_name(id)else{continue};
+            let entry=self.new_object(&ty)?;
+            let name=self.string(name)?;
+            let uuid=self.uuid(id)?;
+            self.put(entry,"name",name)?;
+            self.put(entry,"uuid",uuid)?;
+            sample.push(entry);
+        }
+        let sample=if velocity{self.list(sample)?}else{self.allocate(&format!("[L{ty};"),Data::Values(sample))?};
+        self.put(players,"sample",sample)?;
+        self.put(players,"max",Value::Int(self.server()?.max_players()))?;
+        self.put(players,"online",Value::Int(ids.len() as i32))?;
+        self.put(ping,"players",players)?;
+        let motd=self.component(crate::Message::legacy(self.server()?.settings().motd,'§'))?;
+        self.put(ping,"description",motd)?;
+        if let Some(icon)=self.server()?.favicon(){
+            let value=self.allocate(if velocity{V_ICON}else{"net/md_5/bungee/api/Favicon"},Data::Text(icon))?;
+            self.put(ping,"favicon",value)?;
+        }
+        Ok(ping)
     }
 
     fn backend_message(&mut self,m:Member<'_>,target:Value,args:&[Value])->Result<Value>{
@@ -128,6 +174,27 @@ impl Execution<'_>{
                 self.allocate("java/util/LinkedHashMap",Data::Map(vec![(key,local)]))?
             }
             (B_SERVER,"getServerInfo")=>if self.text(first()?)?.eq_ignore_ascii_case(LOCAL){self.named(B_BACKEND,LOCAL)?}else{Null},
+            (V_REGISTERED,"ping")=>{
+                if self.field(this,"info")==Null{
+                    let ping=self.local_ping(true)?;
+                    self.completed_future(ping)?
+                }else{
+                    let future=self.future()?;
+                    let error=self.exception_object(Fault::new("java/net/ConnectException","No connection to this backend"))?;
+                    self.finish_future(future,Null,error)?;
+                    future
+                }
+            }
+            (B_BACKEND,"ping")=>{
+                let ping=self.local_ping(false)?;
+                self.virtual_call(first()?,"done","(Ljava/lang/Object;Ljava/lang/Throwable;)V",&[ping,Null])?;
+                Null
+            }
+            (V_BUILDER,"notModCompatible"|"mods")=>{
+                self.put(this,"mods",args.first().copied().unwrap_or(Null))?;
+                this
+            }
+            (V_PING,"getModinfo")=>self.boxed("java/util/Optional",self.field(this,"mods"))?,
             (V_LINK,"getServer")=>self.named(V_REGISTERED,LOCAL)?,
             (V_REGISTERED|V_LINK,"getServerInfo")=>self.named(V_BACKEND,LOCAL)?,
             (B_LINK,"getInfo")=>self.named(B_BACKEND,LOCAL)?,
@@ -149,11 +216,34 @@ impl Execution<'_>{
             (B_CONFIG,"getFaviconObject")=>if let Some(icon)=self.server()?.favicon(){
                 self.allocate("net/md_5/bungee/api/Favicon",Data::Text(icon))?
             }else{Null},
-            (B_CONFIG,"getListeners")=>{
+            (B_SERVER|B_PROXY,"getConfigurationAdapter")=>self.named(B_ADAPTER,LOCAL)?,
+            (B_ADAPTER,"getList") if self.text(first()?)?=="listeners"=>{
+                let settings=self.server()?.settings();
+                let host=if settings.host.is_empty(){"0.0.0.0"}else{settings.host};
+                let address=format!("{host}:{}",settings.port);
+                let motd=settings.motd.to_owned();
+                let mut entries=Vec::new();
+                for (key,value) in [("host",address),("motd",motd)]{
+                    entries.push((self.string(key)?,self.string(value)?));
+                }
+                let listener=self.allocate("java/util/LinkedHashMap",Data::Map(entries))?;
+                self.list(vec![listener])?
+            }
+            (B_ADAPTER,"getList")=>arg(args,1)?,
+            (B_ADAPTER,"getGroups")=>{
+                let group=self.string("default")?;
+                self.set(vec![group])?
+            }
+            (B_BACKEND,"canAccess")=>true.into(),
+            (B_BACKEND,"isRestricted")=>false.into(),
+            (B_CONFIG|B_ADAPTER,"getListeners")=>{
                 let listener=self.named(B_LISTENER,LOCAL)?;
                 self.list(vec![listener])?
             }
-            (V_SERVER,"getConfiguration")=>self.named(V_CONFIG,LOCAL)?,
+            (V_SERVER,"getConfiguration")=>self.named(CONFIG,LOCAL)?,
+            (CONFIG,"getPlayerInfoForwardingMode")=>self.velocity_constant(FORWARDING,"NONE")?,
+            (CONFIG,"getCompressionLevel")=>Value::Int(1),
+            (CONFIG,"getReadTimeout")=>Value::Int(30000),
             (B_LISTENER,"<init>")=>{
                 for (i,name) in ["getSocketAddress","getMotd","getMaxPlayers","getTabListSize","getServerPriority","isForceDefault",
                     "getForcedHosts","getTabListType","isSetLocalAddress","isPingPassthrough","getQueryPort","isQueryEnabled","isProxyProtocol"].iter().enumerate(){
@@ -166,15 +256,25 @@ impl Execution<'_>{
                 let local=self.string(LOCAL)?;
                 self.list(vec![local])?
             }
-            (B_LISTENER,"getForcedHosts")=>self.allocate("java/util/HashMap",Data::Map(Vec::new()))?,
+            (B_LISTENER|V_CONFIG,"getForcedHosts")=>self.allocate("java/util/HashMap",Data::Map(Vec::new()))?,
             (B_LISTENER,"getTabListType")=>self.string("SERVER")?,
             (B_LISTENER,"isForceDefault"|"isSetLocalAddress"|"isPingPassthrough"|"isProxyProtocol")=>false.into(),
+            (CONFIG|V_CONFIG|B_CONFIG,"isOnlineMode")=>self.server()?.online_mode().into(),
+            (CONFIG|V_CONFIG|B_CONFIG,"getCompressionThreshold")=>Value::Int(self.server()?.settings().compression_threshold),
+            (V_CONFIG,"getAttemptConnectionOrder")=>{
+                let name=self.string(LOCAL)?;
+                self.list(vec![name])?
+            }
+            (V_CONFIG,"getFavicon")=>{
+                let icon=self.server()?.favicon().map(|data|self.allocate(V_ICON,Data::Text(data))).transpose()?.unwrap_or(Null);
+                self.boxed("java/util/Optional",icon)?
+            }
             (V_CONFIG,"getShowMaxPlayers")|(B_LISTENER,"getMaxPlayers"|"getTabListSize")=>Value::Int(self.server()?.max_players()),
             (B_LISTENER,"getMotd")=>self.string(self.server()?.settings().motd.to_owned())?,
             (V_CONFIG,"getMotd")=>self.component(crate::Message::legacy(self.server()?.settings().motd,'§'))?,
             (B_LISTENER,"isQueryEnabled")=>self.server()?.settings().query_enabled.into(),
             (B_LISTENER,"getQueryPort")=>Value::Int(self.server()?.settings().query_port),
-            (B_LISTENER|BOUND|V_BACKEND|B_BACKEND|V_SERVER,"getAddress"|"getSocketAddress"|"getBoundAddress")=>{
+            (CONFIG,"getBind")|(B_LISTENER|BOUND|V_BACKEND|B_BACKEND|V_SERVER,"getAddress"|"getSocketAddress"|"getBoundAddress")=>{
                 let settings=self.server()?.settings();
                 let host=settings.host.parse().unwrap_or(std::net::Ipv4Addr::UNSPECIFIED.into());
                 self.socket_address(std::net::SocketAddr::new(host,settings.port as u16))?

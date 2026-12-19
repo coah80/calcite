@@ -48,6 +48,16 @@ pub fn dimensions(level_type: &str, generator_settings: &str, thread: &str) -> R
         .collect()
 }
 
+pub fn preset_dimension(id: &str, dimension: &str) -> Result<Dimension, String> {
+    let (_, preset) = preset(id).ok_or_else(|| format!("unknown world preset {id}"))?;
+    let Value::Map(stems) = preset.at(0) else {
+        return Err(format!("{id} has no dimensions"));
+    };
+    let (name, stem) = stems.iter().find(|(name, _)| name.text() == dimension).ok_or_else(|| format!("{id} has no {dimension}"))?;
+    let stem = stem_compound(name.text(), stem)?;
+    Dimension::from_stem(dimension, &stem).ok_or_else(|| format!("{id}'s dimension {dimension} is invalid"))
+}
+
 fn stem_compound(name: &str, stem: &Value) -> Result<Compound, String> {
     match encode(&LEVEL_STEM, stem) {
         Tag::Compound(stem) => Ok(stem),

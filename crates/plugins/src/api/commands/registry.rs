@@ -6,6 +6,11 @@ use crate::Sender;
 const COMMAND:&str="org/bukkit/command/Command";
 const MAP:&str="org/bukkit/command/CommandMap";
 const SIMPLE:&str="org/bukkit/command/SimpleCommandMap";
+pub(in crate::api) const CRAFT_MAP:&str="org/bukkit/craftbukkit/command/CraftCommandMap";
+
+pub(in crate::api) fn command_namespace(name:&str)->String{
+    name.trim().replace(' ',"_").to_ascii_lowercase()
+}
 
 fn valid_name(name:&str)->bool{
     !name.is_empty()&&name.len()<=256&&!name.contains(|c:char|c.is_whitespace()||c.is_control())
@@ -23,10 +28,10 @@ impl Execution<'_>{
     }
 
     fn bind_named(&mut self,object:Value,namespace:&str,label:&str,aliases:&[String])->Result<bool>{
-        if !valid_name(namespace){return Err(Fault::new("java/lang/IllegalArgumentException","invalid command namespace"));}
+        let namespace=command_namespace(namespace);
+        if !valid_name(&namespace){return Err(Fault::new("java/lang/IllegalArgumentException","invalid command namespace"));}
         if !valid_name(label){return Ok(false);}
         let command=Command{owner:self.owner,object};
-        let namespace=namespace.to_ascii_lowercase();
         let key=label.to_ascii_lowercase();
         let primary=self.vm.bindings.commands.get(&key).is_none_or(|cmd|cmd.object==object);
         let visible=if primary{key.clone()}else{format!("{namespace}:{key}")};
@@ -114,14 +119,14 @@ impl Execution<'_>{
     }
 
     pub(crate) fn command_map_object(&mut self)->Result<Value>{
-        self.named(SIMPLE,"server")
+        self.named(CRAFT_MAP,"server")
     }
 
     pub(super) fn command_map(&mut self,m:Member<'_>,this:Value,args:&[Value],server:bool)->Result<Option<Value>>{
         use Value::Null;
         let first=||arg(args,0);
         if server&&m.name=="getCommandMap"{return self.command_map_object().map(Some);}
-        if matches!(m.class,MAP|SIMPLE)||self.vm.heap.class(this).ok()==Some(SIMPLE){
+        if matches!(m.class,MAP|SIMPLE|CRAFT_MAP)||matches!(self.vm.heap.class(this).ok(),Some(SIMPLE|CRAFT_MAP)){
             let result=match m.name{
                 "<init>"=>{self.put(this,"server",first()?)?;Null}
                 "getCommand"=>{
@@ -172,6 +177,22 @@ impl Execution<'_>{
             "getName"=>if self.field(this,"commandName")!=Null{self.field(this,"commandName")}else{self.string(self.text(this)?.to_owned())?},
             "getLabel"=>self.field(this,"commandLabel"),
             "getPermissionMessage"=>self.field(this,"permission-message"),
+            "permissionMessage" if args.is_empty()=>{
+                let legacy=self.field(this,"permission-message");
+                if legacy==Null{Null}else{
+                    let text=self.text(legacy)?.to_owned();
+                    self.component(crate::Message::legacy_with_hex(&text,'§','x'))?
+                }
+            }
+            "permissionMessage"=>{
+                let message=first()?;
+                let legacy=if message==Null{Null}else{
+                    let text=self.message(message)?.legacy_string('§','x',true,true);
+                    self.string(text)?
+                };
+                self.put(this,"permission-message",legacy)?;
+                Null
+            }
             "getExecutor"|"getPlugin"|"getAliases"|"getPermission"|"getUsage"|"getDescription"|"getTabCompleter"=>{
                 let value=self.field(this,&m.name[3..].to_ascii_lowercase());
                 if value==Null&&matches!(m.name,"getDescription"|"getUsage"){self.string("")?}else{value}

@@ -148,6 +148,19 @@ impl Execution<'_>{
             (CONTEXT,"getRoundingMode")=>self.field(this,"round"),
             (CONTEXT,"getPrecision")=>self.field(this,"precision"),
             (CONTEXT|ROUNDING,_)=>return Ok(None),
+            (INTEGER,"<init>") if m.descriptor=="(ILjava/util/Random;)V"=>{
+                let bits=first()?.int()?;
+                if bits<0{return Err(Fault::new("java/lang/IllegalArgumentException","numBits must be non-negative"));}
+                if i64::from(bits)>LIMIT*3{return Err(arithmetic("integer exceeds plugin limits"));}
+                let count=(bits as usize).div_ceil(8);
+                let random=self.allocate("[B",Data::Bytes(vec![0;count]))?;
+                self.virtual_call(arg(args,1)?,"nextBytes","([B)V",&[random])?;
+                let mut bytes=self.bytes(random)?.to_vec();
+                if let Some(head)=bytes.first_mut(){*head&=((1u16<<(8-(count*8-bits as usize)))-1) as u8;}
+                let text=number_text(&BigDecimal::from(BigInt::from_bytes_be(Sign::Plus,&bytes)))?;
+                self.object_mut(this)?.data=Data::Text(text);
+                Null
+            }
             (_,"<init>"|"valueOf")=>{
                 let mut n=match first()?{
                     Int(sign) if m.class==INTEGER&&m.descriptor.starts_with("(I[B")=>bytes_number(self.bytes(arg(args,1)?)?,Some(sign),&args[2..])?,

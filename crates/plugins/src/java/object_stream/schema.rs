@@ -42,6 +42,7 @@ pub(super) fn layout(name:&str)->Result<Layout>{
     let number=|uid,fields|Layout{parent:Some(NUMBER),..basic(uid,fields)};
     let custom=|uid,fields|Layout{flags:3,..basic(uid,fields)};
     Ok(match name{
+        "java.lang.Enum"=>Layout{flags:0x12,..basic(0,&[])},
         NUMBER=>basic(-8742448824652078965,&[]),
         "java.lang.Boolean"=>basic(-3665804199014368530,&[("value","Z")]),
         "java.lang.Character"=>basic(3786198910865385080,&[("value","C")]),

@@ -17,9 +17,19 @@ const GSON:&str="net/kyori/adventure/text/serializer/gson/GsonComponentSerialize
 const JSON:&str="net/kyori/adventure/text/serializer/json/JSONComponentSerializer";
 const GSON_BUILDER:&str="net/kyori/adventure/text/serializer/gson/GsonComponentSerializer$Builder";
 const JSON_BUILDER:&str="net/kyori/adventure/text/serializer/json/JSONComponentSerializer$Builder";
+const POPULATOR:&str="net/kyori/adventure/text/serializer/gson/GsonComponentSerializerImpl$Populator";
+const ADAPTER:&str="net/kyori/adventure/text/serializer/gson/ComponentSerializerImpl";
 
 pub(in crate::api) fn native(class:&str)->bool{
-    matches!(class,B_TEXT|BASE|B_CLICK|B_HOVER|B_HOVER_TEXT|B_BUILDER|SERIALIZER|GSON|JSON|GSON_BUILDER|JSON_BUILDER)
+    matches!(class,B_TEXT|BASE|B_CLICK|B_HOVER|B_HOVER_TEXT|B_BUILDER|SERIALIZER|GSON|JSON|GSON_BUILDER|JSON_BUILDER|POPULATOR|ADAPTER)
+}
+
+pub(in crate::api) fn assignable(name:&str,target:&str)->bool{
+    match name{
+        POPULATOR=>matches!(target,"java/util/function/UnaryOperator"|"java/util/function/Function"),
+        ADAPTER=>matches!(target,"com/google/gson/JsonSerializer"|"com/google/gson/JsonDeserializer"),
+        _=>false,
+    }
 }
 
 impl Execution<'_>{
@@ -56,6 +66,29 @@ impl Execution<'_>{
                 self.named(if m.class==GSON_BUILDER{GSON}else{JSON},name)?
             }
             (GSON_BUILDER|JSON_BUILDER,_) if m.result().ends_with("$Builder;")=>this,
+            (GSON,"populator")=>{
+                let populator=self.new_object(POPULATOR)?;
+                self.put(populator,"serializer",this)?;
+                populator
+            }
+            (POPULATOR,"apply")=>{
+                let builder=first()?;
+                let adapter=self.new_object(ADAPTER)?;
+                self.put(adapter,"serializer",self.field(this,"serializer"))?;
+                let component=self.vm.heap.class_object(self.owner,crate::api::COMPONENT)?;
+                self.virtual_call(builder,"registerTypeHierarchyAdapter",
+                    "(Ljava/lang/Class;Ljava/lang/Object;)Lcom/google/gson/GsonBuilder;",&[component,adapter])?
+            }
+            (ADAPTER,"serialize")=>{
+                let serializer=self.field(this,"serializer");
+                self.virtual_call(serializer,"serializeToTree",
+                    "(Lnet/kyori/adventure/text/Component;)Lcom/google/gson/JsonElement;",&[first()?])?
+            }
+            (ADAPTER,"deserialize")=>{
+                let serializer=self.field(this,"serializer");
+                self.virtual_call(serializer,"deserializeFromTree",
+                    "(Lcom/google/gson/JsonElement;)Lnet/kyori/adventure/text/Component;",&[first()?])?
+            }
             (GSON,"serializeToTree")=>{
                 let message=self.message(first()?)?;
                 let json=self.string(message.json())?;

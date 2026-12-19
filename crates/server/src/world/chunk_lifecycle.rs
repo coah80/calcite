@@ -77,20 +77,24 @@ impl World {
     }
 
     pub(super) fn attach_links(&mut self) {
+        for index in 0..self.levels.len() {
+            self.attach_link(index);
+        }
+    }
+
+    pub(super) fn attach_link(&mut self, index: usize) {
         let Some(io) = self.io.handle() else {
             return;
         };
         let mobs = self.original_mobs();
-        let seed = self.seed;
-        for (index, level) in self.levels.iter_mut().enumerate() {
-            level.attach(ChunkLink::new(index, self.workers.sender(), io.clone(), self.workers.results(), mobs, seed));
-        }
+        let level = &mut self.levels[index];
+        level.attach(ChunkLink::new(index, self.workers.sender(), io, self.workers.results(), mobs, level.world_seed));
     }
 
     fn original_mobs(&self) -> OriginalMobs {
         OriginalMobs {
-            spawn: self.spawn_original,
-            spawn_debug: self.spawn_debug,
+            spawn: self.hooks.spawn_original,
+            spawn_debug: self.hooks.spawn_debug,
             spawn_mobs: self.rules.boolean(SPAWN_MOBS),
         }
     }

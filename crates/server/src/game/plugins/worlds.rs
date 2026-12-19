@@ -308,15 +308,40 @@ impl Worlds for Game {
         self.shared.world.levels.len()
     }
 
+    fn create_world(&mut self, creation: &calcite_plugins::WorldCreation) -> Result<usize, String> {
+        use calcite_plugins::{WorldEnvironment, WorldType};
+        let dimension = match creation.environment {
+            WorldEnvironment::Normal => "minecraft:overworld",
+            WorldEnvironment::Nether => "minecraft:the_nether",
+            WorldEnvironment::End => "minecraft:the_end",
+        };
+        let preset = match creation.world_type {
+            WorldType::Normal => "minecraft:normal",
+            WorldType::Flat => "minecraft:flat",
+            WorldType::Amplified => "minecraft:amplified",
+            WorldType::LargeBiomes => "minecraft:large_biomes",
+        };
+        self.create_level(&crate::world::created_levels::LevelRequest {
+            key: &creation.key,
+            name: &creation.name,
+            dimension,
+            preset,
+            seed: creation.seed,
+            generate_structures: creation.generate_structures,
+            hardcore: creation.hardcore,
+        })
+    }
+
     fn world(&self, index: usize) -> Option<World> {
         let source = &self.shared.world;
         let level = source.levels.get(index)?;
         let base = &source.data.level_name;
-        let name = match level.name.as_str() {
-            "minecraft:overworld" => base.clone(),
-            "minecraft:the_nether" => format!("{base}_nether"),
-            "minecraft:the_end" => format!("{base}_the_end"),
-            _ => level.name.replace(':', "_"),
+        let name = match (level.name.as_str(), &level.runtime) {
+            (_, Some(runtime)) => runtime.name.clone(),
+            ("minecraft:overworld", None) => base.clone(),
+            ("minecraft:the_nether", None) => format!("{base}_nether"),
+            ("minecraft:the_end", None) => format!("{base}_the_end"),
+            (name, None) => name.replace(':', "_"),
         };
         let uid = calcite_java::uuid::name_uuid_from_bytes(format!("{}:{base}:{}", source.seed, level.name).as_bytes());
         let spawn = if source.respawn_level()==index{&source.respawn_data}else{
@@ -336,7 +361,7 @@ impl Worlds for Game {
             uid, name, key: level.name.clone(), seed: level.world_seed,
             min_y: kind.min_y, height: kind.height, logical_height: kind.logical_height,
             sea_level: level.sea_level, game_time: source.data.game_time, time,
-            difficulty: source.difficulty, hardcore: source.data.hardcore,
+            difficulty: source.difficulty, hardcore: level.runtime.as_ref().map_or(source.data.hardcore, |runtime| runtime.hardcore),
             pvp: source.rules.boolean(calcite_data::game_rule_ids::PVP),
             spawn: Location {
                 world: index, position: [spawn.x, spawn.y, spawn.z].map(f64::from), rotation: [spawn.yaw, spawn.pitch],

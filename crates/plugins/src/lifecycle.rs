@@ -58,7 +58,9 @@ impl Plugins {
                 }
             }
             if plugin.info.platform == Platform::Bukkit {
-                loader.imports.extend((0..i).filter(|j| vm.plugins[*j].info.platform == Platform::Bukkit));
+                let group:Vec<_>=(0..vm.plugins.len())
+                    .filter(|&j| j!=i&&vm.plugins[j].info.platform==Platform::Bukkit&&!loader.imports.contains(&j)).collect();
+                loader.imports.extend(group);
             }
         }
         for id in 0..vm.plugins.len() {

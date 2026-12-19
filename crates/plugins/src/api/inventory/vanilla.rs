@@ -183,6 +183,10 @@ impl Execution<'_>{
                 let levels=self.allocate(LEVELS,Data::Map(Vec::new()))?;
                 Some(self.record(ENCHANTMENTS,&[("levels",levels)])?)
             }
+            (LORE,"EMPTY")=>{
+                let lines=self.list(Vec::new())?;
+                Some(self.record(LORE,&[("lines",lines),("styledLines",lines)])?)
+            }
             _=>None,
         })
     }

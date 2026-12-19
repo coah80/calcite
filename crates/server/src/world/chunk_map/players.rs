@@ -93,6 +93,10 @@ impl PlayerTickets {
         self.view_distance
     }
 
+    pub fn simulation_distance(&self) -> i32 {
+        self.simulation_distance
+    }
+
     pub fn sees(&self, pos: ChunkPos) -> bool {
         i32::from(tracked_level(&self.flushed, pos)) <= self.view_distance
     }

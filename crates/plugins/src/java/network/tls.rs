@@ -13,6 +13,7 @@ const KEY_FACTORY: &str = "javax/net/ssl/KeyManagerFactory";
 const FACTORY: &str = "javax/net/ssl/TrustManagerFactory";
 pub(super) const TLS_SOCKET: &str = "javax/net/ssl/SSLSocket";
 const PARAMETERS: &str = "javax/net/ssl/SSLParameters";
+const COMPLETED:&str="javax/net/ssl/HandshakeCompletedEvent";
 const SESSION: &str = "javax/net/ssl/SSLSession";
 pub(in crate::java) const CERT: &str = "java/security/cert/Certificate";
 pub(in crate::java) const X509_CERT: &str = "java/security/cert/X509Certificate";
@@ -29,7 +30,7 @@ const UNSUPPORTED: &str = "java/security/NoSuchAlgorithmException";
 pub(in crate::java) fn native(name: &str) -> bool {
     matches!(
         name,
-        TLS_SOCKET
+        TLS_SOCKET | COMPLETED | "javax/net/ssl/HandshakeCompletedListener"
             | PARAMETERS
             | SESSION
             | CERT
@@ -236,6 +237,22 @@ impl Execution<'_> {
         }
     }
 
+    pub(super) fn handshake_completed(&mut self,socket:Value)->Result<()>{
+        if self.field(socket,"notified").truth(){return Ok(());}
+        self.put(socket,"notified",true.into())?;
+        let listeners=self.field(socket,"handshakeListeners");
+        if listeners==Value::Null{return Ok(());}
+        let listeners=self.vm.heap.values(listeners)?.into_owned();
+        let event=self.new_object(COMPLETED)?;
+        let session=self.build_session(socket)?;
+        self.put(event,"socket",socket)?;
+        self.put(event,"session",session)?;
+        for listener in listeners{
+            self.virtual_call(listener,"handshakeCompleted","(Ljavax/net/ssl/HandshakeCompletedEvent;)V",&[event])?;
+        }
+        Ok(())
+    }
+
     fn build_session(&mut self, this: Value) -> Result<Value> {
         let remote = self.field(this, "remote");
         let session = self.new_object(SESSION)?;
@@ -367,6 +384,12 @@ impl Execution<'_> {
             (KEY_STORE, "getDefaultType") => self.string("pkcs12")?,
             (SECURITY, "getProviders") if args.is_empty() => {
                 let provider = self.named(PROVIDER, "RustCrypto")?;
+                if !matches!(self.object(provider)?.data,Data::Map(_)){
+                    let name=self.string("RustCrypto")?;
+                    let key=self.string("Provider.id name")?;
+                    self.object_mut(provider)?.data=Data::Map(vec![(key,name)]);
+                    self.put(provider,"Name",name)?;
+                }
                 self.allocate(m.result(), Data::Values(vec![provider]))?
             }
             (SECURITY, "getAlgorithms") | (PROVIDER, "getServices" | "getService") => {
@@ -438,7 +461,7 @@ impl Execution<'_> {
             (SERVICE, "getType") => self.field(this, "type"),
             (SERVICE, "getAlgorithm") => self.field(this, "algorithm"),
             (SERVICE, "getProvider") => self.field(this, "provider"),
-            (PROVIDER, "getName") => self.string(self.text(this)?.to_owned())?,
+            (PROVIDER, "getName") => self.field(this,"Name"),
             (KEY_FACTORY, "getDefaultAlgorithm") => self.string("SunX509")?,
             (KEY_FACTORY, "init") if first()? == Null => {
                 self.put(this, "ready", true.into())?;
@@ -593,6 +616,23 @@ impl Execution<'_> {
                     let list = self.read_string_array(value)?;
                     let copy = self.string_array(list)?;
                     self.put(this, "ciphers", copy)?;
+                }
+                Null
+            }
+            (COMPLETED,"getSocket"|"getSource")=>self.field(this,"socket"),
+            (COMPLETED,"getSession")=>self.field(this,"session"),
+            (COMPLETED,"getCipherSuite"|"getPeerCertificates"|"getPeerPrincipal"|"getLocalCertificates"|"getLocalPrincipal")=>self.virtual_call(self.field(this,"session"),m.name,m.descriptor,args)?,
+            (TLS_SOCKET,"addHandshakeCompletedListener"|"removeHandshakeCompletedListener")=>{
+                let listener=arg(args,0)?;
+                if listener==Null{return Err(Fault::new(super::ILLEGAL,"null handshake listener"));}
+                let mut listeners=self.field(this,"handshakeListeners");
+                if listeners==Null{
+                    listeners=self.set(Vec::new())?;
+                    self.put(this,"handshakeListeners",listeners)?;
+                }
+                if m.name.starts_with("add"){self.add_element(listeners,listener,true)?;}
+                else if !self.virtual_call(listeners,"remove","(Ljava/lang/Object;)Z",&[listener])?.truth(){
+                    return Err(Fault::new(super::ILLEGAL,"listener not registered"));
                 }
                 Null
             }

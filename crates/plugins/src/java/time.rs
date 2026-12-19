@@ -17,6 +17,7 @@ pub(super) fn sql_date(class:&str)->bool{
 }
 
 mod clock;
+pub(super) const SIGN:&str="java/time/format/SignStyle";
 const FORMAT_BUILDER:&str="java/time/format/DateTimeFormatterBuilder";
 const INSTANT: &str = "java/time/Instant";
 const MIN_INSTANT: i128 = -31557014167219200 * 1_000_000_000;
@@ -47,7 +48,7 @@ fn invalid(reason: impl ToString) -> Fault {
     Fault::new("java/lang/IllegalArgumentException", reason.to_string())
 }
 
-fn pattern(input: &str) -> Result<String> {
+pub(super) fn pattern(input: &str) -> Result<String> {
     let mut output = String::new();
     let mut literal = false;
     let mut chars = input.chars().peekable();
@@ -384,6 +385,26 @@ impl Execution<'_> {
         Ok(duration)
     }
 
+    fn parse_optional<T>(&self,formatter:Value,parse:impl Fn(&str)->std::result::Result<T,jiff::Error>)->Result<T>{
+        let spec=self.text(formatter)?;
+        let error=match parse(spec){Ok(value)=>return Ok(value),Err(error)=>error};
+        let mut variants=vec![spec.to_owned()];
+        for i in (0..self.field(formatter,"sections").int().unwrap_or_default()).rev(){
+            let start=self.field(formatter,&format!("start{i}")).int()? as usize;
+            let end=self.field(formatter,&format!("end{i}")).int()? as usize;
+            let Some(part)=spec.get(start..end)else{continue};
+            for index in 0..variants.len(){
+                if variants.len()>=128{break;}
+                if variants[index].get(start..end)!=Some(part){continue;}
+                let mut shorter=variants[index].clone();
+                shorter.replace_range(start..end,"");
+                if let Ok(value)=parse(&shorter){return Ok(value);}
+                variants.push(shorter);
+            }
+        }
+        Err(Fault::new("java/time/format/DateTimeParseException",error.to_string()))
+    }
+
     fn calendar_set(&mut self,value:Value,args:&[Value])->Result<()>{
         let mut time=self.zoned(value,Value::Null)?;
         let lenient=self.object(value)?.get("lenient").is_none_or(|v|v.truth());
@@ -451,9 +472,11 @@ impl Execution<'_> {
             (LOCAL,"parse")=>{
                 let input=self.text(first()?)?;
                 let spec=if let Some(&f)=args.get(1){self.text(f)?}else{"ISO_LOCAL_DATE_TIME"};
-                let parsed=if matches!(spec,"ISO_LOCAL_DATE_TIME"|"ISO_DATE_TIME"){input.parse::<jiff::civil::DateTime>()}
-                    else{jiff::civil::DateTime::strptime(spec,input)}
-                    .map_err(|e|Fault::new("java/time/format/DateTimeParseException",e.to_string()))?;
+                let parsed=if matches!(spec,"ISO_LOCAL_DATE_TIME"|"ISO_DATE_TIME"){
+                    input.parse::<jiff::civil::DateTime>().map_err(|e|Fault::new("java/time/format/DateTimeParseException",e.to_string()))?
+                }else{
+                    self.parse_optional(arg(args,1)?,|fmt|jiff::civil::DateTime::strptime(fmt,input))?
+                };
                 self.local_date_time(LOCAL,parsed.date(),parsed.time())?
             }
             (OFFSET_DATE,"parse")|(FORMAT,"parse") if m.class==OFFSET_DATE||args.len()==1&&self.text(this)?=="ISO_OFFSET_DATE_TIME"=>{
@@ -485,6 +508,25 @@ impl Execution<'_> {
                 self.put(this,"ignoreCase",(m.name=="parseCaseInsensitive").into())?;
                 this
             }
+            (FORMAT_BUILDER,"optionalStart"|"optionalEnd")=>{
+                let depth=self.field(this,"optionalDepth").int().unwrap_or_default();
+                let opening=m.name=="optionalStart";
+                if !opening&&depth==0{return Err(Fault::new("java/lang/IllegalStateException","no optional section to close"));}
+                let next=if opening{depth+1}else{depth-1};
+                if next>128{return Err(invalid("too many nested optional sections"));}
+                if opening{
+                    self.put(this,&format!("optionalStart{depth}"),Value::Int(self.text(this)?.len() as i32))?;
+                }else{
+                    let start=self.field(this,&format!("optionalStart{next}"));
+                    let n=self.field(this,"sections").int().unwrap_or_default();
+                    if n>=128{return Err(invalid("too many optional sections"));}
+                    self.put(this,&format!("start{n}"),start)?;
+                    self.put(this,&format!("end{n}"),Value::Int(self.text(this)?.len() as i32))?;
+                    self.put(this,"sections",Value::Int(n+1))?;
+                }
+                self.put(this,"optionalDepth",Value::Int(next))?;
+                this
+            }
             (FORMAT_BUILDER,"appendValue"|"appendPattern"|"appendLiteral"|"append")=>{
                 let arg=first()?;
                 let piece=match m.name{
@@ -504,13 +546,19 @@ impl Execution<'_> {
                         _=>self.text(arg)?.to_owned()
                     }.replace('%',"%%"),
                     "appendPattern"=>pattern(self.text(arg)?)?,
-                    _=>self.text(arg)?.to_owned()
+                    _=>match self.text(arg)?{
+                        "ISO_LOCAL_DATE"=>"%Y-%m-%d","ISO_LOCAL_TIME"=>"%H:%M:%S","ISO_LOCAL_DATE_TIME"=>"%Y-%m-%dT%H:%M:%S",
+                        "BASIC_ISO_DATE"=>"%Y%m%d",spec=>spec
+                    }.to_owned()
                 };
                 if self.text(this)?.len()+piece.len()>65535{return Err(invalid("date pattern too long"));}
                 if let Data::Text(text)=&mut self.object_mut(this)?.data{text.push_str(&piece);}
                 this
             }
             (FORMAT_BUILDER,"toFormatter")=>{
+                while self.field(this,"optionalDepth").int().unwrap_or_default()>0{
+                    self.time_api(Member::new(FORMAT_BUILDER,"optionalEnd","()Ljava/time/format/DateTimeFormatterBuilder;"),this,&[])?;
+                }
                 let formatter=self.copy_object(this,FORMAT)?;
                 if let Some(&locale)=args.first(){self.put(formatter,"locale",locale)?;}
                 formatter
@@ -610,17 +658,19 @@ impl Execution<'_> {
                 self.put(format,if m.name=="withZone"{"zone"}else{"locale"},first()?)?;
                 format
             }
-            (INSTANT,"plus"|"minus") if args.len()==1&&self.vm.heap.class(first()?)?==DURATION=>{
-                let offset=self.duration_value(first()?)?;
-                self.instant_nanos(Null,self.epoch_nanos(this)?+if m.name=="plus"{offset}else{-offset})?
-            }
             (INSTANT,"until") if args.len()==1=>self.duration(self.epoch_nanos(first()?)?-self.epoch_nanos(this)?)?,
             (INSTANT|LOCAL|ZONED|OFFSET_DATE|DAY,method) if method.starts_with("plus")||method.starts_with("minus")=>{
                 let subtract=method.starts_with("minus");
                 let unit=&method[if subtract{5}else{4}..];
-                let raw=first()?.long()?;
+                let exact=args.len()==1&&matches!(first()?,Value::Ref(_))&&self.vm.heap.class(first()?)?==DURATION;
+                if exact&&m.class==DAY{return Err(Fault::new("java/time/temporal/UnsupportedTemporalTypeException","Unsupported unit: Seconds"));}
+                let raw=if exact{0}else{first()?.long()?};
                 let amount=if subtract{raw.checked_neg().ok_or_else(||invalid("temporal overflow"))?}else{raw};
                 let nanos=match unit{
+                    _ if exact=>{
+                        let offset=self.duration_value(first()?)?;
+                        self.epoch_nanos(this)?+if subtract{-offset}else{offset}
+                    }
                     "Days"|"Weeks"|"Months"|"Years" if m.class!=INSTANT=>{
                         let field=match unit{"Days"=>5,"Weeks"=>3,"Months"=>2,_=>1};
                         adjust(self.zoned(this,Null)?,field,amount)?.timestamp().as_nanosecond()
@@ -680,8 +730,11 @@ impl Execution<'_> {
             (LOCAL|ZONED|OFFSET_DATE,"toLocalTime")|(SQL_TIME,"toLocalTime")=>self.local_time(self.local_nanos(this)?)?,
             (TIME,"ofNanoOfDay")=>self.local_time(first()?.long()?)?,
             (TIME,"ofSecondOfDay")=>self.local_time(first()?.long()?.checked_mul(1_000_000_000).ok_or_else(||invalid("invalid second"))?)?,
-            (TIME,"of")|(TIME,"parse") if m.name=="of"||args.len()==1=>{
-                let time=if m.name=="of"{self.civil_time(args)?}else{
+            (TIME,"of"|"parse")=>{
+                let time=if m.name=="of"{self.civil_time(args)?}else if let Some(&formatter)=args.get(1)&&!matches!(self.text(formatter)?,"ISO_LOCAL_TIME"|"ISO_TIME"){
+                    let input=self.text(first()?)?;
+                    self.parse_optional(formatter,|spec|jiff::civil::Time::strptime(spec,input))?
+                }else{
                     let text=self.text(first()?)?;
                     let invalid=||Fault::new("java/time/format/DateTimeParseException",text);
                     let (clock,fraction)=text.split_once('.').unwrap_or((text,""));
@@ -1003,6 +1056,20 @@ impl Execution<'_> {
             }
             (DURATION,"between")=>{
                 self.duration(self.epoch_nanos(arg(args,1)?)?-self.epoch_nanos(first()?)?)?
+            }
+            (DURATION,"truncatedTo")=>{
+                let unit=chrono_unit(self.text(first()?)?)?;
+                if unit>i128::from(DAY_NANOS)||i128::from(DAY_NANOS)%unit!=0{
+                    return Err(Fault::new("java/time/temporal/UnsupportedTemporalTypeException","unit must divide a standard day"));
+                }
+                let nanos=self.duration_value(this)?;
+                self.duration(nanos/unit*unit)?
+            }
+            (DURATION,"dividedBy")=>{
+                let input=self.duration_value(this)?;
+                let divisor=if m.result()=="J"{self.duration_value(first()?)?}else{i128::from(first()?.long()?)};
+                let quotient=input.checked_div(divisor).ok_or_else(||Fault::new("java/lang/ArithmeticException","division by zero"))?;
+                if m.result()=="J"{Long(i64::try_from(quotient).map_err(|_|Fault::new("java/lang/ArithmeticException","duration overflow"))?)}else{self.duration(quotient)?}
             }
             (DURATION,"compareTo")=>Value::Int(self.duration_value(this)?.cmp(&self.duration_value(first()?)?) as i32),
             (DURATION,"isPositive")=>(self.duration_value(this)?>0).into(),

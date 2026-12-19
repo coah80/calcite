@@ -263,6 +263,25 @@ impl Execution<'_> {
                 self.put(obj, "arg", args.first().copied().unwrap_or_default())?;
                 obj
             }
+            ("java/util/function/BiPredicate", "negate" | "and" | "or") => {
+                if m.name != "negate" && first()? == Null { return Err(Fault::null()); }
+                let obj = self.allocate(m.class, Data::Text(m.name.into()))?;
+                self.put(obj, "parent", this)?;
+                self.put(obj, "arg", args.first().copied().unwrap_or_default())?;
+                obj
+            }
+            ("java/util/function/BiPredicate", "test") if self.field(this, "parent") != Null => {
+                let parent = self.field(this, "parent");
+                let other = self.field(this, "arg");
+                let op = self.text(this)?.to_owned();
+                let mut test = |func| self.virtual_call(func, "test", "(Ljava/lang/Object;Ljava/lang/Object;)Z", args).map(Value::truth);
+                match op.as_str() {
+                    "negate" => !test(parent)?,
+                    "and" => test(parent)? && test(other)?,
+                    "or" => test(parent)? || test(other)?,
+                    _ => return Err(Fault::missing(&m)),
+                }.into()
+            }
             ("java/util/function/Predicate","test") if self.is_instance(this,"com/google/common/base/Predicate")?=>{
                 self.virtual_call(this,"apply","(Ljava/lang/Object;)Z",&[first()?])?
             }

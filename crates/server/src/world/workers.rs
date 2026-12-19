@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::thread;
 use std::time::Duration;
 
@@ -95,8 +95,7 @@ struct Dispatcher {
 struct Crew {
     waiting: Mutex<Receiver<Work>>,
     finished: Sender<Sent>,
-    dimensions: Vec<Source>,
-    seed: i64,
+    dimensions: RwLock<Vec<Arc<Source>>>,
     wake: Wake,
     hired: AtomicUsize,
 }
@@ -275,16 +274,21 @@ pub struct Workers {
 }
 
 impl Workers {
-    pub fn start(dimensions: Vec<Source>, seed: i64, threads: usize, wake: &Wake, performance: Arc<Performance>) -> std::io::Result<Workers> {
+    pub fn start(dimensions: Vec<Source>, threads: usize, wake: &Wake, performance: Arc<Performance>) -> std::io::Result<Workers> {
         let (work, waiting) = channel::<Work>();
         let (finished, results) = channel();
-        let crew = Crew { waiting: Mutex::new(waiting), finished, dimensions, seed, wake: wake.clone(), hired: AtomicUsize::new(0) };
+        let dimensions = RwLock::new(dimensions.into_iter().map(Arc::new).collect());
+        let crew = Crew { waiting: Mutex::new(waiting), finished, dimensions, wake: wake.clone(), hired: AtomicUsize::new(0) };
         let work = Dispatch(Arc::new(Dispatcher { work, queues: Mutex::default(), threads, performance, crew }));
         for _ in 0..threads {
             work.hire()?;
             work.0.queues().live += 1;
         }
         Ok(Workers { work, results: Arc::new(Results { receiver: Mutex::new(results), stash: Mutex::default(), delayed: Mutex::default() }) })
+    }
+
+    pub fn add_dimension(&self, source: Source) {
+        self.work.0.crew.dimensions.write().expect("no thread panics while it holds the dimension list").push(Arc::new(source));
     }
 
     pub fn sender(&self) -> Dispatch {
@@ -311,8 +315,8 @@ fn work_loop(dispatch: &Dispatch) {
         let mut crash = None;
         let result = match next {
             Work::Parse(read) => {
-                let source = &crew.dimensions[read.request.level];
-                Some(Background::Loaded(finish(read, source, crew.seed)))
+                let source = Arc::clone(&crew.dimensions.read().expect("no thread panics while it holds the dimension list")[read.request.level]);
+                Some(Background::Loaded(finish(read, &source)))
             }
             Work::Generate(job) => match catch_unwind(AssertUnwindSafe(job)) {
                 Ok(mut generated) => {

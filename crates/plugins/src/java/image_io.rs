@@ -25,6 +25,20 @@ pub(super) fn assignable(name:&str,target:&str)->bool{
     matches!((name,target),(GRAPHICS,"java/awt/Graphics")|(SPI,"javax/imageio/spi/ImageReaderWriterSpi"|"javax/imageio/spi/IIOServiceProvider")|(IMAGE,"java/awt/Image"|"java/awt/image/RenderedImage")|(OUT_STREAM,"java/io/Closeable"|"java/lang/AutoCloseable"))
 }
 
+pub(super) fn hsb_rgb(hue:f32,saturation:f32,brightness:f32)->i32{
+    let h=(hue-hue.floor())*6.0;
+    let f=h-h.floor();
+    let p=brightness*(1.0-saturation);
+    let q=brightness*(1.0-saturation*f);
+    let t=brightness*(1.0-saturation*(1.0-f));
+    let (r,g,b)=match h as i32{
+        0=>(brightness,t,p),1=>(q,brightness,p),2=>(p,brightness,t),
+        3=>(p,q,brightness),4=>(t,p,brightness),_=>(brightness,p,q)
+    };
+    let channel=|c:f32|(c*255.0+0.5) as i32;
+    -16777216|(channel(r)<<16)|(channel(g)<<8)|channel(b)
+}
+
 fn bounds()->Fault{
     Fault::new("java/lang/ArrayIndexOutOfBoundsException","pixel outside image")
 }
@@ -138,16 +152,37 @@ impl Execution<'_>{
         let target=self.field(graphics,"image");
         let source=arg(args,0)?;
         if source==Value::Null||target==Value::Null{return Ok(false.into());}
-        let (x,y)=(arg(args,1)?.int()?,arg(args,2)?.int()?);
+        let (mut x,mut y)=(arg(args,1)?.int()?,arg(args,2)?.int()?);
         let dimensions=|image|->Result<(u32,u32)>{Ok((self.field(image,"width").int()? as u32,self.field(image,"height").int()? as u32))};
         let (sw,sh)=dimensions(source)?;
         let (tw,th)=dimensions(target)?;
-        let (width,height)=if args.len()==6{(arg(args,3)?.int()? as u32,arg(args,4)?.int()? as u32)}else{(sw,sh)};
+        let (mut left,mut top,mut right,mut bottom)=(0,0,sw as i32,sh as i32);
+        let (dx,dy)=match args.len(){
+            10=>{
+                (left,top,right,bottom)=(args[5].int()?,args[6].int()?,args[7].int()?,args[8].int()?);
+                (args[3].int()?,args[4].int()?)
+            }
+            6=>(x.saturating_add(args[3].int()?),y.saturating_add(args[4].int()?)),
+            _=>(x.saturating_add(sw as i32),y.saturating_add(sh as i32))
+        };
+        let (width,height)=(x.abs_diff(dx),y.abs_diff(dy));
+        let (crop_w,crop_h)=(left.abs_diff(right),top.abs_diff(bottom));
+        if crop_w==0||crop_h==0{return Ok(true.into());}
         if width==0||height==0{return Ok(true.into());}
         self.charge(pixels(width,height)?+pixels(sw,sh)?+pixels(tw,th)?)?;
         let mut src=self.image_pixels(source,sw,sh)?;
         if self.opaque_image(source){for pixel in src.pixels_mut(){pixel[3]=255;}}
-        if width!=sw||height!=sh{
+        if args.len()==10{
+            self.charge(pixels(crop_w,crop_h)?)?;
+            let mut cropped=RgbaImage::new(crop_w,crop_h);
+            image::imageops::overlay(&mut cropped,&src,-i64::from(left.min(right)),-i64::from(top.min(bottom)));
+            src=cropped;
+        }
+        if (left>right)!=(x>dx){image::imageops::flip_horizontal_in_place(&mut src);}
+        if (top>bottom)!=(y>dy){image::imageops::flip_vertical_in_place(&mut src);}
+        x=x.min(dx);
+        y=y.min(dy);
+        if width!=crop_w||height!=crop_h{
             let filter=match self.text(self.field(graphics,"KEY_INTERPOLATION")).unwrap_or_default(){
                 "VALUE_INTERPOLATION_BICUBIC"=>image::imageops::FilterType::CatmullRom,
                 "VALUE_INTERPOLATION_BILINEAR"=>image::imageops::FilterType::Triangle,
@@ -309,7 +344,7 @@ impl Execution<'_>{
                 self.put(this,&key,arg(args,1)?)?;
                 Null
             }
-            (GRAPHICS|"java/awt/Graphics","drawImage") if matches!(args.len(),4|6)=>self.draw_buffered(this,args)?,
+            (GRAPHICS|"java/awt/Graphics","drawImage") if matches!(args.len(),4|6|10)=>self.draw_buffered(this,args)?,
             (GRAPHICS|"java/awt/Graphics","dispose")=>{self.put(this,"image",Null)?;Null}
             (IMAGE,"getSubimage")=>{
                 let (x,y,w,h)=(int(0)?,int(1)?,int(2)?,int(3)?);

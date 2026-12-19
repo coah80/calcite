@@ -428,7 +428,8 @@ impl Execution<'_> {
             return Ok(());
         }
         let result = client.handshake();
-        self.client_result(this, result, true)
+        self.client_result(this, result, true)?;
+        self.handshake_completed(this)
     }
 
     pub(in crate::java) fn socket_write(&mut self, this: Value, bytes: &[u8]) -> Result<()> {
