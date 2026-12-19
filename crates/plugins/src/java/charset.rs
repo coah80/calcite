@@ -75,6 +75,16 @@ impl Execution<'_> {
     pub(super) fn charset_api(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
         let first = || arg(args, 0);
         let result = match (m.class, m.name) {
+            (CHARSET,"availableCharsets")=>{
+                let map=self.allocate("java/util/TreeMap",Data::Map(Vec::new()))?;
+                for name in ["ISO-8859-1","US-ASCII","UTF-16","UTF-16BE","UTF-16LE","UTF-32","UTF-32BE","UTF-32LE","UTF-8"]{
+                    let key=self.string(name)?;
+                    let value=self.charset(name)?;
+                    self.map_put(map,key,value)?;
+                }
+                self.put(map,"immutable",true.into())?;
+                map
+            }
             (CHARSET, "forName") => self.charset(&self.text(first()?)?.to_owned())?,
             (CHARSET, "isSupported") => canonical(self.text(first()?)?).is_ok().into(),
             (CHARSET, "defaultCharset") => self.charset("UTF-8")?,

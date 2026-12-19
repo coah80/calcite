@@ -242,7 +242,7 @@ impl Execution<'_> {
             return Ok(Some(match m.name {
                 "sound" if args.is_empty()||m.descriptor.starts_with("(Ljava/util/function/Consumer;")=>{
                     let builder=self.new_object(SOUND_BUILDER)?;
-                    let master=self.named(ADVENTURE_SOURCE,"MASTER")?;
+                    let master=self.enum_value(ADVENTURE_SOURCE,"MASTER")?;
                     self.put(builder,"source",master)?;
                     self.put(builder,"volume",Value::Float(1.0))?;
                     self.put(builder,"pitch",Value::Float(1.0))?;

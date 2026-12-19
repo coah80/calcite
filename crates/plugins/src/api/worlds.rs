@@ -1,5 +1,6 @@
 use super::{PLAYER, location::{LOCATION, VECTOR, CHUNK, BLOCK, CRAFT_BLOCK, illegal}};
 mod chunks;
+mod creator;
 pub(super) use chunks::ChunkQueue;
 use super::signs;
 use crate::java::arg;
@@ -12,6 +13,7 @@ pub(super) const RESPAWN_DATA:&str="net/minecraft/world/level/storage/LevelData$
 pub(super) const STRATEGY:&str="net/minecraft/world/level/chunk/Strategy";
 pub(super) const PALETTES:&str="net/minecraft/world/level/chunk/PalettedContainerFactory";
 pub(super) const LEVEL: &str = "net/minecraft/server/level/ServerLevel";
+const WORLD_DATA: &str = "net/minecraft/world/level/storage/WorldData";
 pub(super) const WORLD_API: &str = "org/bukkit/World";
 const BORDER: &str = "org/bukkit/WorldBorder";
 const NATIVE_BORDER:&str="net/minecraft/world/level/border/WorldBorder";
@@ -533,7 +535,14 @@ impl Execution<'_> {
             }
             (_, "getWorlds") if server => self.world_list(Self::world_value)?,
             (super::MINECRAFT_SERVER, "getAllLevels") => self.world_list(Self::native_level)?,
+            (super::MINECRAFT_SERVER, "getWorldData") => self.named(WORLD_DATA, "Calcite")?,
+            (WORLD_DATA, "enabledFeatures") => {
+                let flags = self.server()?.feature_flags(false);
+                self.feature_set(&flags)?
+            }
             (_, "getWorld") if server => self.find_world(first()?)?,
+            (_, "createWorld") if server => self.create_world(first()?)?,
+            (creator::CREATOR, _) => return self.world_creator(m, this, args),
             (_, "isOwnedByCurrentRegion" | "isGlobalTickThread") if server => self.active_worker().is_none().into(),
             (PLAYER, "getX" | "getY" | "getZ" | "getYaw" | "getPitch") => {
                 let location = self.entity_location(this)?;

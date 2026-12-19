@@ -125,11 +125,7 @@ impl Execution<'_> {
         let first=||arg(args,0);
         Ok(Some(match (m.class,m.name) {
             (GAME_PROFILE,"<init>")=>{
-                let properties=if let Some(&map)=args.get(2){map}else{
-                    let map=self.allocate(PROPERTY_MAP,Data::Map(Vec::new()))?;
-                    self.freeze_multi(map)?;
-                    map
-                };
+                let properties=if let Some(&map)=args.get(2){map}else{self.allocate(PROPERTY_MAP,Data::Map(Vec::new()))?};
                 self.put(this,"id",first()?)?;
                 self.put(this,"name",arg(args,1)?)?;
                 self.put(this,"properties",properties)?;

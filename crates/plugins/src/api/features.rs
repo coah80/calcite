@@ -5,6 +5,7 @@ use crate::vm::{Execution,Fault,Member,Result,Value};
 pub(crate) const HOLDER:&str="io/papermc/paper/world/flag/FeatureFlagSetHolder";
 pub(crate) const DEPENDENT:&str="io/papermc/paper/world/flag/FeatureDependant";
 pub(crate) const FLAG:&str="org/bukkit/FeatureFlag";
+const NMS_SET:&str="net/minecraft/world/flag/FeatureFlagSet";
 
 pub(crate) fn holder(name:&str)->bool{
     matches!(name,HOLDER|worlds::WORLD|worlds::WORLD_API|"org/bukkit/RegionAccessor"|"org/bukkit/generator/WorldInfo"|"org/bukkit/generator/LimitedRegion")
@@ -17,6 +18,10 @@ pub(crate) fn dependent(name:&str)->bool{
 }
 
 impl Execution<'_>{
+    pub(super) fn feature_set(&mut self,flags:&[&str])->Result<Value>{
+        self.named(NMS_SET,&flags.join(","))
+    }
+
     pub(super) fn feature_constant(&mut self,name:&str)->Result<Value>{
         if name=="ALL_FLAGS"{return self.named(adventure::INDEX,FLAG);}
         let key=match name{

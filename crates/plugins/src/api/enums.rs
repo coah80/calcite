@@ -150,6 +150,13 @@ fn listed_variants(ty: &str) -> Option<&'static [&'static str]> {
         "net/kyori/adventure/text/ComponentIteratorFlag"=>&["INCLUDE_HOVER_SHOW_ENTITY_NAME","INCLUDE_HOVER_SHOW_TEXT_COMPONENT","INCLUDE_TRANSLATABLE_COMPONENT_ARGUMENTS"],
         "net/kyori/adventure/util/TriState" | "net/kyori/adventure/text/format/TextDecoration$State" => &["NOT_SET", "FALSE", "TRUE"],
         "net/kyori/adventure/text/format/Style$Merge$Strategy"=>&["ALWAYS","NEVER","IF_ABSENT_ON_TARGET"],
+        super::adventure::MERGE=>&super::adventure::MERGES,
+        super::maps::SCALE=>&super::maps::SCALES,
+        super::links::TYPE=>&super::links::TYPES,
+        super::datapacks::COMPATIBILITY=>&super::datapacks::COMPATIBILITIES,
+        super::effects::ADVENTURE_SOURCE=>&["MASTER","MUSIC","RECORD","WEATHER","BLOCK","HOSTILE","NEUTRAL","PLAYER","AMBIENT","VOICE","UI"],
+        "org/bukkit/BanList$Type"=>&["NAME","IP","PROFILE"],
+        "org/bukkit/block/data/type/Chest$Type"=>&["SINGLE","LEFT","RIGHT"],
         "net/kyori/adventure/text/format/TextDecoration" => &["OBFUSCATED", "BOLD", "STRIKETHROUGH", "UNDERLINED", "ITALIC"],
         "org/apiguardian/api/API$Status"=>&["INTERNAL","DEPRECATED","EXPERIMENTAL","MAINTAINED","STABLE"],
         "net/minecraft/world/entity/animal/sniffer/Sniffer$State"|"org/bukkit/entity/Sniffer$State"=>&["IDLING","FEELING_HAPPY","SCENTING","SNIFFING","SEARCHING","DIGGING","RISING"],
@@ -326,6 +333,11 @@ impl Execution<'_> {
                 let entries = names.iter().map(|s| self.enum_value(m.class,s)).collect::<Result<_>>()?;
                 self.allocate(m.result(),Data::Values(entries))?
             }
+            "valueOf" if m.class==super::maps::SCALE&&matches!(arg(args,0)?,Value::Int(_)) =>{
+                let scale=arg(args,0)?.int()?;
+                names.get(scale as usize).map_or(Ok(Value::Null),|name|self.enum_value(m.class,name))?
+            }
+            "getValue" if m.class==super::maps::SCALE => self.field(this,"ordinal"),
             "valueOf" => self.enum_value(m.class,&self.text(arg(args,0)?)?.to_owned())?,
             "ordinal" if self.field(this,"ordinal")!=Value::Null=>self.field(this,"ordinal"),
             "ordinal" => Value::Int(names.iter().position(|&v| self.text(this).ok() == Some(v)).unwrap_or_default() as i32),

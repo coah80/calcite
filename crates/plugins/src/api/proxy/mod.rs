@@ -8,6 +8,7 @@ mod protocol;
 mod tab;
 mod requests;
 mod messages;
+mod sponge;
 mod bungee;
 pub(super) mod players;
 
@@ -16,6 +17,8 @@ use crate::java::arg;
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 use crate::{Platform,Plugins,Server,Sender};
 
+const CAFFEINE:&str="com/github/benmanes/caffeine/cache/Caffeine";
+const CACHE:&str="com/github/benmanes/caffeine/cache/Cache";
 const V_SERVER:&str="com/velocitypowered/api/proxy/ProxyServer";
 const V_PLUGIN:&str="com/velocitypowered/api/plugin/PluginContainer";
 const V_MANAGER:&str="com/velocitypowered/api/plugin/PluginManager";
@@ -29,29 +32,30 @@ const EVENTS:&str="com/velocitypowered/api/event/EventManager";
 const CHANNELS:&str="com/velocitypowered/api/proxy/messages/ChannelRegistrar";
 
 pub(super) fn applies(class:&str)->bool{
-    class.starts_with("com/google/inject/")||class.starts_with("com/velocitypowered/")||class.starts_with("net/md_5/bungee/")
+    matches!(class,CAFFEINE|CACHE)||class.starts_with("com/google/inject/")||class.starts_with("com/velocitypowered/")||class.starts_with("net/md_5/bungee/")
 }
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,V_SERVER|V_MANAGER|V_INFO|V_VERSION|V_PLUGIN|B_SERVER|B_MANAGER|B_INFO|PROXY_PLUGIN|
+    matches!(class,CAFFEINE|CACHE|V_SERVER|V_MANAGER|V_INFO|V_VERSION|V_PLUGIN|B_SERVER|B_MANAGER|B_INFO|PROXY_PLUGIN|
         EVENT_TASK|EVENTS|CHANNELS|config::B_CONFIG|config::B_YAML|config::B_PROVIDER|config::B_JSON|lifecycle::INITIALIZE|lifecycle::SHUTDOWN|"com/velocitypowered/api/plugin/Plugin"|
         "com/velocitypowered/api/event/Subscribe"|"net/md_5/bungee/event/EventHandler"|"net/md_5/bungee/api/plugin/Listener")
         ||protocol::native(class)||requests::native(class)||tab::native(class)||class==bungee::BOSS_BAR||login::native(class)||channels::native(class)||lifecycle::native(class)||scheduler::native(class)||network::native(class)||messages::native(class)||commands::native(class)||players::native(class)
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
-    matches!((name,target),
+    crate::sponge::assignable(name,target)||matches!((name,target),
         ("com/velocitypowered/proxy/network/ServerChannelInitializerHolder"|"com/velocitypowered/proxy/network/BackendChannelInitializerHolder","java/util/function/Supplier")
         |("net/md_5/bungee/connection/InitialHandler",players::PENDING|players::CONNECTION)
         |("com/velocitypowered/proxy/connection/client/InitialInboundConnection",players::INBOUND))
         ||(name=="net/md_5/bungee/api/chat/TextComponent"&&target=="net/md_5/bungee/api/chat/BaseComponent")||players::assignable(name,target)||commands::assignable(name,target)||network::assignable(name,target)||messages::assignable(name,target)
-        ||protocol::assignable(name,target)||tab::assignable(name,target)
+        ||protocol::assignable(name,target)||requests::assignable(name,target)||tab::assignable(name,target)
         ||target==audience::AUDIENCE&&name==V_SERVER
         ||target=="net/md_5/bungee/api/plugin/Event"&&name.starts_with("net/md_5/bungee/api/event/")&&name.ends_with("Event")
 }
 
 impl Plugins{
     pub(super) fn proxy_notice(&mut self,server:&mut dyn Server,id:u128,join:bool){
+        self.sponge_notice(server,id,join);
         let classes=if join{players::JOIN}else{players::QUIT};
         for &class in classes{
             self.event(server,class,|exec,event|{
@@ -136,6 +140,24 @@ impl Execution<'_>{
     pub(super) fn proxy_server_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::Null;
         let first=||arg(args,0);
+        if matches!(m.class,CAFFEINE|CACHE)&&self.vm.plugins[self.owner].info.platform==Platform::Velocity{
+            let builder=m.class==CAFFEINE;
+            let target=if builder{"com/google/common/cache/CacheBuilder"}else{"com/google/common/cache/Cache"};
+            match (m.class,m.name){
+                (CAFFEINE,"newBuilder"|"expireAfterAccess"|"expireAfterWrite"|"maximumSize"|"initialCapacity"|"build")|
+                (CACHE,"getIfPresent"|"put"|"putAll"|"invalidate"|"invalidateAll"|"asMap"|"estimatedSize"|"cleanUp")=>{
+                    let name=if m.name=="estimatedSize"{"size"}else{m.name};
+                    let delegate=if this==Null{Null}else{self.field(this,"delegate")};
+                    let Some(value)=self.library(Member::new(target,name,m.descriptor),delegate,args)?else{return Ok(None)};
+                    if !builder{return Ok(Some(value));}
+                    if value==delegate{return Ok(Some(this));}
+                    let object=self.new_object(if m.name=="build"{CACHE}else{CAFFEINE})?;
+                    self.put(object,"delegate",value)?;
+                    return Ok(Some(object));
+                }
+                _=>return Ok(None)
+            }
+        }
         if m.class.starts_with("com/google/inject/"){return self.injector_api(m,this,args);}
         if let Some(value)=self.velocity_protocol(m,this,args)?{return Ok(Some(value));}
         let m=Member::new(protocol::interface(m.class),m.name,m.descriptor);

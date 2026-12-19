@@ -23,6 +23,7 @@ pub(super) fn assignable(name:&str,target:&str)->bool{
 
 impl Plugins{
     pub(in crate::api) fn forward_client_message(&mut self,server:&mut dyn Server,id:u128,name:&str,bytes:&[u8])->bool{
+        self.sponge_payload(server,id,name,bytes);
         let router=self.bindings.messaging.proxy.iter().find(|(_,key)|key==name);
         let Some(&(owner,_))=router else{return name!="BungeeCord"};
         self.attempt(Some(server),owner,"client plugin message",|exec|{

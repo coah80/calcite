@@ -2,6 +2,7 @@ use crate::{Sender,java::arg,vm::{Data,Execution,Fault,Member,Result,Value}};
 use super::SYNTAX;
 
 pub(crate) const ENTITY:&str="net/minecraft/commands/arguments/EntityArgument";
+const GAME_PROFILE:&str="net/minecraft/commands/arguments/GameProfileArgument";
 const SELECTOR:&str="net/minecraft/commands/arguments/selector/EntitySelector";
 pub(super) const FACTORY:&str="io/papermc/paper/command/brigadier/argument/ArgumentTypes";
 pub(super) const RESOLVER:&str="io/papermc/paper/command/brigadier/argument/resolvers/ArgumentResolver";
@@ -10,10 +11,10 @@ const PROFILES:&str="io/papermc/paper/command/brigadier/argument/resolvers/Playe
 const PLAYERS:&str="io/papermc/paper/command/brigadier/argument/resolvers/selector/PlayerSelectorArgumentResolver";
 const ENTITIES:&str="io/papermc/paper/command/brigadier/argument/resolvers/selector/EntitySelectorArgumentResolver";
 
-pub(super) fn native(class:&str)->bool{matches!(class,ENTITY|SELECTOR|FACTORY|RESOLVER|BASE|PLAYERS|PROFILES|ENTITIES)}
+pub(super) fn native(class:&str)->bool{matches!(class,ENTITY|GAME_PROFILE|SELECTOR|FACTORY|RESOLVER|BASE|PLAYERS|PROFILES|ENTITIES)}
 pub(super) fn assignable(class:&str,target:&str)->bool{
     match target{
-        "com/mojang/brigadier/arguments/ArgumentType"=>class==ENTITY,
+        "com/mojang/brigadier/arguments/ArgumentType"=>matches!(class,ENTITY|GAME_PROFILE),
         RESOLVER=>matches!(class,BASE|PLAYERS|PROFILES|ENTITIES),
         BASE=>matches!(class,PLAYERS|ENTITIES),
         _=>false
@@ -67,7 +68,25 @@ impl Execution<'_>{
                 self.put(value,"resolver",(m.class==FACTORY).into())?;
                 value
             }
-            (_,"parse") if self.vm.heap.class(this).ok()==Some(ENTITY)=>self.parse_selector(this,arg(args,0)?)?,
+            (GAME_PROFILE,"gameProfile")=>{
+                let value=self.new_object(GAME_PROFILE)?;
+                self.put(value,"playersOnly",true.into())?;
+                value
+            }
+            (_,"parse") if matches!(self.vm.heap.class(this).ok(),Some(ENTITY|GAME_PROFILE))=>self.parse_selector(this,arg(args,0)?)?,
+            (GAME_PROFILE,"getGameProfiles")=>{
+                let context=arg(args,0)?;
+                let selector=self.command_argument(context,arg(args,1)?)?;
+                let from=self.as_sender(self.field(self.field(context,"source"),"sender")).ok_or_else(Fault::null)?;
+                let players=self.select_entities(from,selector,false,true,true)?;
+                let mut identities=Vec::new();
+                for player in self.vm.heap.values(players)?.to_vec(){
+                    let id=self.virtual_call(player,"getUniqueId","()Ljava/util/UUID;",&[])?;
+                    let name=self.virtual_call(player,"getName","()Ljava/lang/String;",&[])?;
+                    identities.push(self.name_and_id(id,name)?);
+                }
+                self.list(identities)?
+            }
             (_,"resolve") if self.vm.heap.class(this).ok()==Some(PROFILES)=>{
                 let from=self.as_sender(self.field(arg(args,0)?,"sender")).ok_or_else(Fault::null)?;
                 let players=self.select_entities(from,this,false,true,true)?;

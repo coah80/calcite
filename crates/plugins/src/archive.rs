@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use calcite_archive::{Jar, Stored, zip::ZipArchive};
 
 const MAX_ARCHIVE: usize = 256 << 20;
-pub(crate) const MAX_ENTRY: usize = 16 << 20;
+pub(crate) const MAX_ENTRY: usize = 32 << 20;
 
 pub(crate) struct Archive {
     pub path: PathBuf,

@@ -72,6 +72,7 @@ impl Execution<'_> {
         if let Some(value)=self.transport_field(m)?{return Ok(Some(value));}
         if let Some(value)=self.protocol_field(m)?{return Ok(Some(value));}
         if m.class==scores::CRITERIA && m.name=="DUMMY" {return self.named(m.class,"dummy").map(Some);}
+        if m.class==scores::BLANK && m.name=="INSTANCE" {return self.named(m.class,"INSTANCE").map(Some);}
         if m.class==DELTA&&m.name=="ZERO"{return self.named(DELTA,"ZERO").map(Some);}
         if m.class==position::BLOCK&&m.name=="ZERO"{
             let zero=self.named(position::BLOCK,"ZERO")?;
@@ -101,8 +102,8 @@ impl Execution<'_> {
         if position::native(m.class){return self.native_position_method(m,this,args);}
         if delta::native(m.class){return self.native_delta_method(m,this,args);}
         if let Some(value)=self.spawn_api(m,this,args)?{return Ok(Some(value));}
-        if matches!(m.class,spawn::ARMOR_STAND|spawn::SHULKER|spawn::CLOUD){
-            let parent=if m.class==spawn::CLOUD{entity::ENTITY}else{entity::LIVING};
+        if matches!(m.class,spawn::ARMOR_STAND|spawn::SHULKER|spawn::CLOUD|spawn::MARKER){
+            let parent=if matches!(m.class,spawn::CLOUD|spawn::MARKER){entity::ENTITY}else{entity::LIVING};
             return self.entity_method(Member::new(parent,m.name,m.descriptor),this,args);
         }
         if channel::native(m.class)&&let Some(value)=self.channel_api(m,this,args)?{return Ok(Some(value));}

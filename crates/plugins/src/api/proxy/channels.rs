@@ -40,7 +40,7 @@ impl Execution<'_>{
                 let holder=self.new_object(ty)?;
                 let initial=self.new_object(INIT)?;
                 self.put(initial,"proxy",true.into())?;
-                self.put(holder,"value",initial)?;
+                self.put(holder,"initializer",initial)?;
                 self.put(manager,&field,holder)?;
             }
         }
@@ -82,6 +82,18 @@ impl Execution<'_>{
         }
     }
 
+    pub(crate) fn velocity_initializer(&mut self,holder:Value,write:Option<Value>)->Result<Value>{
+        if let Some(initializer)=write{
+            self.object(initializer)?;
+            self.put(holder,"initializer",initializer)?;
+            if self.vm.heap.class(holder)?==FRONT{
+                let key=self.vm.heap.intern(FRONT)?;
+                self.proxy_initializer(key,initializer)?;
+            }
+        }
+        Ok(self.field(holder,"initializer"))
+    }
+
     pub(super) fn proxy_channels(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::Null;
         let first=||arg(args,0);
@@ -91,15 +103,8 @@ impl Execution<'_>{
                 let field=if m.name=="getServerChannelInitializer"{"serverChannelInitializer"}else{"backendChannelInitializer"};
                 self.field(this,&format!("{CM}.{field}"))
             }
-            (FRONT|BACK,"get")=>self.field(this,"value"),
-            (FRONT|BACK,"set")=>{
-                self.put(this,"value",first()?)?;
-                if m.class==FRONT{
-                    let key=self.vm.heap.intern(FRONT)?;
-                    self.proxy_initializer(key,first()?)?;
-                }
-                Null
-            }
+            (FRONT|BACK,"get")=>self.velocity_initializer(this,None)?,
+            (FRONT|BACK,"set")=>{self.velocity_initializer(this,Some(first()?))?;Null}
             (super::B_SERVER,_) if m.result()=="Lnet/md_5/bungee/api/ProxyServer$Unsafe;"=>self.named(B_ACCESS,"Calcite")?,
             (B_ACCESS,"getFrontendChannelInitializer"|"getBackendChannelInitializer")=>{
                 let existing=self.field(this,&m.name[3..]);

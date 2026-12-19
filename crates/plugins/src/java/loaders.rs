@@ -101,7 +101,18 @@ impl Execution<'_> {
                 let classes=self.scanned_subclasses(this,arg(args,0)?,m.name=="getClassesImplementing")?;
                 self.allocate(crate::vm::reference_type(m.result()).ok_or_else(||Fault::missing(&m))?,Data::Values(classes))?
             }
-            "loadClasses" if args.is_empty()=>self.list(self.vm.heap.values(this)?.into_owned())?,
+            "loadClasses"=>{
+                let mut classes=self.vm.heap.values(this)?.into_owned();
+                if let Some(&base @ Value::Ref(_))=args.first(){
+                    let mut checked=Vec::new();
+                    for class in classes{
+                        if self.virtual_call(base,"isAssignableFrom","(Ljava/lang/Class;)Z",&[class])?.truth(){checked.push(class);}
+                        else if !args.get(1).is_some_and(|v|v.truth()){return Err(Fault::new("java/lang/IllegalArgumentException","class is not assignable"));}
+                    }
+                    classes=checked;
+                }
+                self.list(classes)?
+            }
             "close"=>{self.put(this,"closed",true.into())?;Value::Null}
             _=>return Ok(None),
         };

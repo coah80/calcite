@@ -359,6 +359,10 @@ impl Execution<'_> {
                 self.put(cache, &format!("{CHUNK_CACHE}.chunkMap"), map)?;
                 cache
             }
+            (CHUNK_CACHE, "getGenerator") => {
+                let world = self.server()?.world(self.level_index(self.field(this, "world"))?).ok_or_else(|| illegal("world unloaded"))?;
+                self.named("net/minecraft/world/level/chunk/ChunkGenerator", &world.key)?
+            }
             (LEVEL, "dimensionType") => {
                 let world = self.server()?.world(self.level_index(this)?).ok_or_else(|| illegal("world unloaded"))?;
                 self.named(DIMENSION_TYPE, &world.key)?
@@ -649,6 +653,10 @@ impl Execution<'_> {
                 let (namespace, name) = id.split_once(':').unwrap_or(("minecraft", &id));
                 let path = PathBuf::from(&root_str).join("dimensions").join(namespace).join(name);
                 self.allocate("java/nio/file/Path", Data::Text(path.to_string_lossy().into_owned()))?
+            }
+            (BIOME_MANAGER, "obfuscateSeed") => {
+                let digest = crate::java::digest::bytes("SHA-256", &first()?.long()?.to_le_bytes())?;
+                Value::Long(i64::from_le_bytes(digest[..8].try_into().map_err(|_| Fault::invalid("short digest"))?))
             }
             (BIOME_MANAGER, "withDifferentSource") => {
                 let manager = self.new_object(BIOME_MANAGER)?;

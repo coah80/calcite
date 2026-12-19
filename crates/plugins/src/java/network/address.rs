@@ -231,9 +231,10 @@ impl Execution<'_>{
                 };
                 self.ip_address(ip,if args.len()==2{args[0]}else{Null})?
             }
-            "getAddress"|"isLinkLocalAddress"|"isLoopbackAddress"|"isAnyLocalAddress"|"isMulticastAddress"=>{
+            "getAddress"|"isSiteLocalAddress"|"isLinkLocalAddress"|"isLoopbackAddress"|"isAnyLocalAddress"|"isMulticastAddress"=>{
                 let ip:IpAddr=self.text(self.field(this,"ip"))?.parse().map_err(|_|invalid())?;
                 match m.name{
+                    "isSiteLocalAddress"=>match ip{IpAddr::V4(v)=>v.is_private(),IpAddr::V6(v)=>v.segments()[0]&0xffc0==0xfec0}.into(),
                     "isLinkLocalAddress"=>match ip{IpAddr::V4(v)=>v.is_link_local(),IpAddr::V6(v)=>v.is_unicast_link_local()}.into(),
                     "isLoopbackAddress"=>ip.is_loopback().into(),
                     "isAnyLocalAddress"=>ip.is_unspecified().into(),

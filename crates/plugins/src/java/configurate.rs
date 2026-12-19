@@ -4,11 +4,16 @@ use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 const COMPONENT_SERIALIZER:&str="net/kyori/adventure/serializer/configurate4/ConfigurateComponentSerializer";
 const TYPE_MAP:&str="io/leangen/geantyref/AnnotatedTypeMap";
 const REFLECTOR:&str="io/leangen/geantyref/GenericTypeReflector";
-const TOKEN:&str="io/leangen/geantyref/TypeToken";
+pub(super) const TOKEN:&str="io/leangen/geantyref/TypeToken";
 const GEYSER_YAML:&str="org/geysermc/configurate/yaml/YamlConfigurationLoader";
 const GEYSER_BUILDER:&str="org/geysermc/configurate/yaml/YamlConfigurationLoader$Builder";
 const ABSTRACT:&str="org/spongepowered/configurate/loader/AbstractConfigurationLoader";
 const ABSTRACT_BUILDER:&str="org/spongepowered/configurate/loader/AbstractConfigurationLoader$Builder";
+const HOCON:&str="org/spongepowered/configurate/hocon/HoconConfigurationLoader";
+const HOCON_BUILDER:&str="org/spongepowered/configurate/hocon/HoconConfigurationLoader$Builder";
+const LOADER:&str="org/spongepowered/configurate/loader/ConfigurationLoader";
+const COMMENTED:&str="org/spongepowered/configurate/CommentedConfigurationNode";
+const SCOPED:&str="org/spongepowered/configurate/ScopedConfigurationNode";
 const YAML: &str = "org/spongepowered/configurate/yaml/YamlConfigurationLoader";
 const BUILDER: &str = "org/spongepowered/configurate/yaml/YamlConfigurationLoader$Builder";
 const OPTIONS: &str = "org/spongepowered/configurate/ConfigurationOptions";
@@ -18,11 +23,11 @@ const SERIALIZERS: &str =
 pub(super) const STYLE: &str = "org/spongepowered/configurate/yaml/NodeStyle";
 
 pub(super) fn assignable(class:&str,target:&str)->bool{
-    matches!((class,target),(TYPE_MAP,"java/util/Map")|(GEYSER_YAML|YAML,ABSTRACT|"org/spongepowered/configurate/loader/ConfigurationLoader")|(GEYSER_BUILDER|BUILDER,ABSTRACT_BUILDER))
+    matches!((class,target),(TYPE_MAP,"java/util/Map")|(NODE,COMMENTED|SCOPED)|(GEYSER_YAML|YAML|HOCON,ABSTRACT|LOADER)|(GEYSER_BUILDER|BUILDER|HOCON_BUILDER,ABSTRACT_BUILDER))
 }
 
 pub(super) fn native(class: &str) -> bool {
-    matches!(class, TYPE_MAP | COMPONENT_SERIALIZER | GEYSER_YAML | GEYSER_BUILDER | ABSTRACT | ABSTRACT_BUILDER | REFLECTOR | TOKEN | YAML | BUILDER | OPTIONS | NODE | SERIALIZERS | STYLE)
+    matches!(class, HOCON|HOCON_BUILDER|COMMENTED|SCOPED|LOADER|TYPE_MAP | COMPONENT_SERIALIZER | GEYSER_YAML | GEYSER_BUILDER | ABSTRACT | ABSTRACT_BUILDER | REFLECTOR | TOKEN | YAML | BUILDER | OPTIONS | NODE | SERIALIZERS | STYLE)
 }
 
 impl Execution<'_> {
@@ -31,6 +36,26 @@ impl Execution<'_> {
         self.put(node, "data", data)?;
         self.put(node, "options", self.field(parent, "options"))?;
         Ok(node)
+    }
+
+    fn set_node_data(&mut self,mut node:Value,mut value:Value)->Result<()>{
+        loop{
+            self.put(node,"data",value)?;
+            let parent=self.field(node,"parent");
+            if parent==Value::Null{return Ok(());}
+            let key=self.field(node,"key");
+            let mut data=self.field(parent,"data");
+            if self.vm.heap.values(data).is_ok(){
+                self.virtual_call(data,"set","(ILjava/lang/Object;)Ljava/lang/Object;",&[self.field(key,"value"),value])?;
+                return Ok(());
+            }
+            if self.pairs(data).is_err(){data=self.allocate("java/util/LinkedHashMap",Data::Map(Vec::new()))?;}
+            if value==Value::Null{self.virtual_call(data,"remove","(Ljava/lang/Object;)Ljava/lang/Object;",&[key])?;}
+            else{self.map_put(data,key,value)?;}
+            if data==self.field(parent,"data"){return Ok(());}
+            node=parent;
+            value=data;
+        }
     }
 
     fn node_value(&mut self, node: Value, ty: Value) -> Result<Value> {
@@ -55,6 +80,11 @@ impl Execution<'_> {
         let serializer = self.field(serializers, &class);
         if serializer != Value::Null {
             return self.virtual_call(serializer, "deserialize", "(Ljava/lang/reflect/Type;Lorg/spongepowered/configurate/ConfigurationNode;)Ljava/lang/Object;", &[ty, node]);
+        }
+        if self.vm.classes.find(self.owner,&class)?.is_some()&&(data==Value::Null||self.pairs(data).is_ok()){
+            let json=if data==Value::Null{serde_json::json!({})}else{self.encode_data(data)?};
+            let gson=self.new_object("com/google/gson/Gson")?;
+            return self.decode_typed(gson,json,&format!("L{class};"),0);
         }
         if data == Value::Null || self.is_instance(data, &class)? {
             return Ok(data);
@@ -83,7 +113,8 @@ impl Execution<'_> {
                 .copied()
                 .unwrap_or_else(|| Value::zero(m.result()))
         };
-        let result = match (m.class, m.name) {
+        let class=match m.class{COMMENTED|SCOPED=>NODE,HOCON_BUILDER|GEYSER_BUILDER|ABSTRACT_BUILDER=>BUILDER,HOCON|GEYSER_YAML|LOADER|ABSTRACT=>YAML,_=>m.class};
+        let result = match (class, m.name) {
             (COMPONENT_SERIALIZER,"configurate")=>self.named(COMPONENT_SERIALIZER,"configurate")?,
             (COMPONENT_SERIALIZER,"serializers")=>{
                 let collection=self.new_object("org/spongepowered/configurate/serialize/TypeSerializerCollection")?;
@@ -110,6 +141,13 @@ impl Execution<'_> {
                 let base=self.raw_type(first()?)?;
                 let derived=self.raw_type(arg(args,1)?)?;
                 self.virtual_call(base,"isAssignableFrom","(Ljava/lang/Class;)Z",&[derived])?
+            }
+            (REFLECTOR,"updateAnnotations")=>{
+                let ty=first()?;
+                let class=self.vm.heap.class(ty)?.to_owned();
+                let copy=self.copy_object(ty,&class)?;
+                self.put(copy,"typeAnnotations",arg(args,1)?)?;
+                copy
             }
             (REFLECTOR,"annotate")=>self.annotated_type(first()?)?,
             (REFLECTOR,"toCanonicalBoxed")=>{
@@ -140,18 +178,37 @@ impl Execution<'_> {
                 Value::Null
             }
             (TOKEN,"getAnnotatedType")=>self.annotated_type(self.field(this,"type"))?,
+            (TOKEN,"equals")=>{
+                let other=first()?;
+                (other!=Null&&self.is_instance(other,TOKEN)?&&self.java_equals(self.field(this,"type"),self.field(other,"type"))?).into()
+            }
+            (TOKEN,"hashCode")=>Int(self.component_hash(self.field(this,"type"),"Ljava/lang/Object;")?),
             (TOKEN,"getType")=>self.field(this,"type"),
             (TOKEN,"getRawType")=>self.raw_type(self.field(this,"type"))?,
-            (YAML|GEYSER_YAML, "builder") => self.new_object(if m.class==YAML{BUILDER}else{GEYSER_BUILDER})?,
-            (BUILDER|GEYSER_BUILDER|ABSTRACT_BUILDER, "path" | "source" | "indent" | "nodeStyle") => {
+            (YAML,"builder")=>self.new_object(match m.class{HOCON=>HOCON_BUILDER,GEYSER_YAML=>GEYSER_BUILDER,_=>BUILDER})?,
+            (BUILDER,"file"|"path")=>{
+                self.put(this,"source",Null)?;
+                self.put(this,"sink",Null)?;
+                self.put(this,"path",first()?)?;
+                this
+            }
+            (BUILDER, "source" | "sink" | "prettyPrinting" | "emitComments" | "indent" | "nodeStyle") => {
                 self.put(this, m.name, first()?)?;
                 this
             }
-            (BUILDER|GEYSER_BUILDER|ABSTRACT_BUILDER, "defaultOptions") => {
-                let options = self.new_object(OPTIONS)?;
-                let options = self.apply_fn(first()?, options)?;
+            (BUILDER, "defaultOptions") => {
+                let mut options=self.field(this,"options");
+                if options==Null{options=self.new_object(OPTIONS)?;}
+                if args.is_empty(){return Ok(Some(options));}
+                let options=if self.vm.heap.class(first()?)?==OPTIONS{first()?}else{self.apply_fn(first()?,options)?};
                 self.put(this, "options", options)?;
                 this
+            }
+            (OPTIONS,"header"|"implicitInitialization")=>{
+                if args.is_empty(){return Ok(Some(self.field(this,m.name)));}
+                let copy=self.copy_object(this,OPTIONS)?;
+                self.put(copy,m.name,first()?)?;
+                copy
             }
             (OPTIONS,"defaults")=>self.new_object(OPTIONS)?,
             (OPTIONS,"shouldCopyDefaults") if args.is_empty()=>self.field(this,"copyDefaults").truth().into(),
@@ -176,8 +233,33 @@ impl Execution<'_> {
                 self.put(this, &name, arg(args, 1)?)?;
                 this
             }
-            (BUILDER|GEYSER_BUILDER|ABSTRACT_BUILDER, "build") => self.copy_object(this, if self.vm.heap.class(this)?==GEYSER_BUILDER{GEYSER_YAML}else{YAML})?,
-            (YAML|GEYSER_YAML|ABSTRACT, "load") => {
+            (BUILDER,"build")=>self.copy_object(this,match self.vm.heap.class(this)?{HOCON_BUILDER=>HOCON,GEYSER_BUILDER=>GEYSER_YAML,_=>YAML})?,
+            (YAML,"save")=>{
+                let node=first()?;
+                let mut json=self.encode_data(self.field(node,"data"))?;
+                if json.is_null(){json=serde_json::json!({});}
+                let mut output=String::new();
+                let header=self.field(self.field(node,"options"),"header");
+                if header!=Null && self.field(this,"emitComments")!=Int(0){
+                    for line in self.text(header)?.lines(){output.push_str("# ");output.push_str(line);output.push('\n');}
+                }
+                if self.field(this,"prettyPrinting")==Int(0){output.push_str(&json.to_string());}
+                else{output.push_str(&format!("{json:#}"));}
+                output.push('\n');
+                let sink=self.field(this,"sink");
+                if sink==Null{
+                    let path=self.private_path(self.principal,&self.file_path(self.field(this,"path"))?)?;
+                    self.write_file(&path,output.as_bytes())?;
+                }else{
+                    let writer=self.virtual_call(sink,"call","()Ljava/lang/Object;",&[])?;
+                    let text=self.string(output)?;
+                    let written=self.virtual_call(writer,"write","(Ljava/lang/String;)V",&[text]);
+                    self.virtual_call(writer,"close","()V",&[])?;
+                    written?;
+                }
+                Null
+            }
+            (YAML, "load") => {
                 let source=self.field(this,"source");
                 let bytes=if source==Null{
                     let path=self.file_path(self.field(this,"path"))?;
@@ -190,7 +272,7 @@ impl Execution<'_> {
                 };
                 let data=if let Some(bytes)=bytes{
                     self.charge(bytes.len())?;
-                    let json = parse_yaml(&bytes).map_err(|e| {
+                    let json = if self.vm.heap.class(this)?==HOCON{super::hocon::parse(&bytes)}else{parse_yaml(&bytes)}.map_err(|e| {
                         Fault::new("org/spongepowered/configurate/loader/ParsingException", e)
                     })?;
                     self.decode_data(json, "java/util/LinkedHashMap")?
@@ -199,8 +281,26 @@ impl Execution<'_> {
                 };
                 self.config_node(this, data)?
             }
+            (NODE,"set"|"raw") if !args.is_empty()=>{
+                self.set_node_data(this,*args.last().ok_or_else(Fault::null)?)?;
+                this
+            }
+            (NODE,"raw")=>data,
+            (NODE,"key"|"parent"|"options")=>self.field(this,m.name),
+            (NODE,"childrenMap")=>{
+                let entries=self.pairs(data).unwrap_or_default().to_vec();
+                let mut children=Vec::with_capacity(entries.len());
+                for (key,value) in entries{
+                    let node=self.config_node(this,value)?;
+                    self.put(node,"key",key)?;
+                    self.put(node,"parent",this)?;
+                    children.push((key,node));
+                }
+                self.allocate("java/util/LinkedHashMap",Data::Map(children))?
+            }
             (NODE, "node") => {
                 let keys = self.vm.heap.values(first()?)?.into_owned();
+                let mut parent=this;
                 let mut value = data;
                 for key in keys {
                     value = match self.object(value).map(|obj| &obj.data) {
@@ -217,11 +317,12 @@ impl Execution<'_> {
                         _ => None,
                     }
                     .unwrap_or_default();
-                    if value == Null {
-                        break;
-                    }
+                    let node=self.config_node(parent,value)?;
+                    self.put(node,"parent",parent)?;
+                    self.put(node,"key",key)?;
+                    parent=node;
                 }
-                self.config_node(this, value)?
+                parent
             }
             (NODE,"isMap")=>self.pairs(data).is_ok().into(),
             (NODE,"isList")=>self.vm.heap.values(data).is_ok().into(),
@@ -230,7 +331,7 @@ impl Execution<'_> {
                 let value=self.node_value(this,first()?)?;
                 if value==Null&&args.len()==2{
                     let default=arg(args,1)?;
-                    if self.field(self.field(this,"options"),"copyDefaults").truth(){self.put(this,"data",default)?;}
+                    if self.field(self.field(this,"options"),"copyDefaults").truth(){self.set_node_data(this,default)?;}
                     default
                 }else{value}
             }

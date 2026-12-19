@@ -78,6 +78,12 @@ impl Execution<'_> {
         use Value::{Int, Null};
         let first = || arg(args, 0);
         let result = match (m.class, m.name) {
+            (OBJECT|ARRAY|ELEMENT|PRIMITIVE|NULL,"deepCopy")=>{
+                if matches!(self.vm.heap.class(this)?,PRIMITIVE|NULL){this}else{
+                    let data=self.encode_data(this)?;
+                    self.json_element(data,0)?
+                }
+            }
             (GSON | BUILDER | PARSER | writer::ADAPTER | UUID_ADAPTER, "<init>") => Null,
             (BUILDER,"excludeFieldsWithModifiers")=>{
                 let mut mask=0;

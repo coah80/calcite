@@ -379,16 +379,16 @@ pub(super) const LOGGER_API:&str="org/apache/logging/log4j/Logger";
 pub(super) const APPENDER:&str="org/apache/logging/log4j/core/appender/AbstractAppender";
 pub(super) const STANDARD:&str="org/apache/logging/log4j/spi/StandardLevel";
 pub(super) const LEVELS:&[&str]=&["OFF","FATAL","ERROR","WARN","INFO","DEBUG","TRACE","ALL"];
-const LOG_CONTEXT:&str="org/apache/logging/log4j/core/LoggerContext";
+pub(super) const LOG_CONTEXT:&str="org/apache/logging/log4j/core/LoggerContext";
 const CONFIGURATION:&str="org/apache/logging/log4j/core/config/Configuration";
 const LOGGER_CONFIG:&str="org/apache/logging/log4j/core/config/LoggerConfig";
 const LOG_EVENT:&str="org/apache/logging/log4j/core/LogEvent";
-const LOG_LEVEL:&str="org/apache/logging/log4j/Level";
+pub(super) const LOG_LEVEL:&str="org/apache/logging/log4j/Level";
 const FILTER_RESULT:&str="org/apache/logging/log4j/core/Filter$Result";
 const ABSTRACT_FILTER:&str="org/apache/logging/log4j/core/filter/AbstractFilter";
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
-    matches!((name,target),(FILE_HANDLER|"java/util/logging/ConsoleHandler","java/util/logging/StreamHandler"|"java/util/logging/Handler")
+    matches!((name,target),(LOG_CONTEXT,"org/apache/logging/log4j/spi/LoggerContext")|(FILE_HANDLER|"java/util/logging/ConsoleHandler","java/util/logging/StreamHandler"|"java/util/logging/Handler")
         |("java/util/logging/StreamHandler","java/util/logging/Handler")|(CORE_LOGGER,LOGGER_API)|(APPENDER,"org/apache/logging/log4j/core/Appender"|"org/apache/logging/log4j/core/LifeCycle")|(ABSTRACT_FILTER,"org/apache/logging/log4j/core/Filter"))
 }
 
@@ -415,6 +415,15 @@ impl Execution<'_>{
         let value=match (m.class,m.name) {
             ("org/apache/logging/log4j/LogManager","getRootLogger")=>self.log4j_logger("")?,
             ("org/apache/logging/log4j/LogManager","getContext")=>self.named(LOG_CONTEXT,&self.principal.to_string())?,
+            (LOG_CONTEXT,"stop"|"start")=>{self.put(this,"stopped",(m.name=="stop").into())?;Null}
+            (LOG_CONTEXT,"isStarted")=>(!self.field(this,"stopped").truth()).into(),
+            (LOG_LEVEL,"name")=>self.string(self.text(this)?.to_owned())?,
+            (LOG_LEVEL,"toLevel"|"getLevel"|"valueOf")=>{
+                let name=self.text(first()?).unwrap_or_default().to_ascii_uppercase();
+                if LEVELS.contains(&name.as_str()){self.named(LOG_LEVEL,&name)?}
+                else if m.name=="valueOf"{return Err(Fault::new("java/lang/IllegalArgumentException",name));}
+                else if m.name=="getLevel"{Null}else if args.len()==2{args[1]}else{self.named(LOG_LEVEL,"DEBUG")?}
+            }
             (LOG_CONTEXT,"getConfiguration")=>self.named(CONFIGURATION,&self.principal.to_string())?,
             (CONFIGURATION,"getLoggers"|"addLogger"|"removeLogger")|(CONFIGURATION|LOGGER_CONFIG|CORE_LOGGER,"getAppenders"|"addAppender"|"removeAppender")=>{
                 let loggers=m.name.ends_with("Logger")||m.name=="getLoggers";

@@ -72,7 +72,7 @@ pub(crate) fn superclass(class:&str)->Option<&'static str>{
         "java/io/FilterInputStream"=>"java/io/InputStream",
         "java/io/FilterWriter"=>"java/io/Writer",
         super::worlds::LEVEL=>super::packets::spawn::BASE_LEVEL,
-        super::packets::spawn::CLOUD=>super::packets::entity::ENTITY,
+        super::packets::spawn::CLOUD|super::packets::spawn::MARKER=>super::packets::entity::ENTITY,
         super::packets::spawn::ARMOR_STAND|super::packets::spawn::SHULKER=>super::packets::entity::LIVING,
         super::help::INDEX|super::help::GENERIC=>super::help::TOPIC,
         super::packets::CONNECTION=>super::packets::channel::COMMON,

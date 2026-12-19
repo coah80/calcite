@@ -87,6 +87,15 @@ pub struct PackResource {
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub enum ChatCompletions{Add,Remove,Set}
 
+#[derive(Clone,Debug,Eq,PartialEq)]
+pub struct Ban {
+    pub name: String,
+    pub created: i64,
+    pub source: Option<String>,
+    pub expires: Option<i64>,
+    pub reason: Option<String>,
+}
+
 pub trait Profiles {
     fn can_see(&self, viewer: u128, subject: u128) -> bool;
     fn set_hidden(&mut self, viewer: u128, subject: u128, owner: usize, hidden: bool) -> bool;
@@ -114,6 +123,9 @@ pub trait Profiles {
     fn is_op(&self, id: u128) -> bool { self.op_level(id) > 0 }
     fn set_op(&mut self, id: u128, name: String, enabled: bool);
     fn is_banned(&self, id: u128) -> bool;
+    fn ban(&mut self, id: u128, ban: Ban) -> bool;
+    fn pardon(&mut self, id: u128) -> bool;
+    fn ban_entry(&self, id: u128) -> Option<Ban>;
     fn is_whitelisted(&self, id: u128) -> bool;
     fn set_whitelisted(&mut self, id: u128, name: String, allowed: bool);
 }

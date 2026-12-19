@@ -1,4 +1,10 @@
 mod collections;
+mod multiset;
+mod limited;
+pub(super) use limited::LIMITED;
+pub(super) const ATOMIC:&str="com/google/common/util/concurrent/AtomicDouble";
+pub(super) const ADDER:&str="java/util/concurrent/atomic/DoubleAdder";
+pub(super) const STRIPED:&str="com/google/common/util/concurrent/Striped";
 mod classpath;
 mod range;
 mod stopwatch;
@@ -17,7 +23,7 @@ const FACTORY: &str = "com/google/common/util/concurrent/ThreadFactoryBuilder";
 
 pub(crate) fn guava_class(name: &str) -> bool {
     let Some(kind) = name.strip_prefix(PREFIX) else { return false };
-    if suppliers::native(name){return true;}
+    if matches!(name,ATOMIC|STRIPED|LIMITED|multiset::LINKED|"com/google/common/collect/Multiset")||suppliers::native(name){return true;}
     match kind {
         "reflect/ClassPath"|"reflect/ClassPath$ResourceInfo"|"reflect/ClassPath$ClassInfo"|
         "collect/Interners"|"collect/Interner"|"base/CaseFormat"|"base/Suppliers"|"base/Supplier"|"base/Function"|"base/Predicate"|
@@ -37,6 +43,7 @@ pub(super) const LISTENABLE:&str="com/google/common/util/concurrent/ListenableFu
 pub(super) fn assignable(name: &str, target: &str) -> bool {
     if matches!((name,target),("com/google/common/io/ByteArrayDataInput","java/io/DataInput")|("com/google/common/io/ByteArrayDataOutput","java/io/DataOutput")){return true;}
     if name=="com/google/common/cache/RemovalNotification"&&matches!(target,"java/util/Map$Entry"|"java/util/AbstractMap$SimpleImmutableEntry"){return true;}
+    if matches!((name,target),(ATOMIC|ADDER,"java/lang/Number")|(multiset::LINKED,"java/lang/Iterable"|"java/util/Collection"|"com/google/common/collect/Multiset")|(LIMITED,"java/io/InputStream"|"java/io/FilterInputStream"|"java/io/Closeable"|"java/lang/AutoCloseable")){return true;}
     if suppliers::assignable(name,target){return true;}
     if name==classpath::CLASS&&target==classpath::RESOURCE{return true;}
     if name=="com/google/common/reflect/TypeToken$TypeSet"{
@@ -249,6 +256,34 @@ impl Execution<'_> {
         self.stream("com/google/common/io/ByteArrayDataInput",bytes)
     }
 
+    pub(in crate::java) fn atomic_double(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        use Value::{Int,Long,Float,Double,Null};
+        let old=self.field(this,"value").double().unwrap_or_default();
+        let result=match m.name{
+            "<init>"|"set"|"lazySet"|"reset"|"sumThenReset"|"getAndSet"=>{
+                self.put(this,"value",args.first().copied().unwrap_or(Double(0.0)))?;
+                if m.result()=="D"{Double(old)}else{Null}
+            }
+            "get"|"sum"|"doubleValue"=>Double(old),
+            "intValue"=>Int(old as i32),
+            "longValue"=>Long(old as i64),
+            "floatValue"=>Float(old as f32),
+            "compareAndSet"|"weakCompareAndSet"=>{
+                let equal=old.to_bits()==arg(args,0)?.double()?.to_bits();
+                if equal{self.put(this,"value",arg(args,1)?)?;}
+                equal.into()
+            }
+            "getAndAdd"|"addAndGet"|"add"=>{
+                let next=old+arg(args,0)?.double()?;
+                self.put(this,"value",Double(next))?;
+                match m.name{"getAndAdd"=>Double(old),"addAndGet"=>Double(next),_=>Null}
+            }
+            "toString"=>self.string(format!("{old:?}"))?,
+            _=>return Ok(None)
+        };
+        Ok(Some(result))
+    }
+
     pub(super) fn guava(&mut self,m: Member<'_>,this: Value,args: &[Value]) -> Result<Option<Value>> {
         use Value::Null;
         let Some(kind) = m.class.strip_prefix(PREFIX) else { return Ok(None) };
@@ -257,6 +292,50 @@ impl Execution<'_> {
         }
         let first = || arg(args,0);
         let result = match (kind,m.name) {
+            ("collect/LinkedHashMultiset"|"collect/Multiset",_)=>return self.multiset(m,this,args),
+            ("collect/Maps","synchronizedBiMap")=>{let map=first()?;self.object(map)?;map}
+            ("primitives/Ints","constrainToRange")=>{
+                let (min,max)=(arg(args,1)?.int()?,arg(args,2)?.int()?);
+                if min>max{return Err(Fault::new("java/lang/IllegalArgumentException","min exceeds max"));}
+                Value::Int(first()?.int()?.clamp(min,max))
+            }
+            ("io/ByteStreams","limit")=>{
+                let input=first()?;
+                self.object(input)?;
+                let limit=arg(args,1)?;
+                if limit.long()?<0{return Err(Fault::new("java/lang/IllegalArgumentException","negative stream limit"));}
+                let stream=self.new_object(LIMITED)?;
+                self.put(stream,"input",input)?;
+                self.put(stream,"left",limit)?;
+                stream
+            }
+            ("util/concurrent/Striped","lock"|"lazyWeakLock"|"readWriteLock"|"lazyWeakReadWriteLock")=>{
+                let count=first()?.int()?;
+                if !(1..=1<<30).contains(&count){return Err(Fault::new("java/lang/IllegalArgumentException","invalid stripe count"));}
+                let stripes=self.new_object(STRIPED)?;
+                self.put(stripes,"size",Value::Int((count as u32).next_power_of_two() as i32))?;
+                self.put(stripes,"rw",matches!(m.name,"readWriteLock"|"lazyWeakReadWriteLock").into())?;
+                stripes
+            }
+            ("util/concurrent/Striped","size")=>self.field(this,"size"),
+            ("util/concurrent/Striped","get"|"getAt")=>{
+                let size=self.field(this,"size").int()?;
+                let index=if m.name=="get"{
+                    let mut hash=self.virtual_call(first()?,"hashCode","()I",&[])?.int()? as u32;
+                    hash^=(hash>>20)^(hash>>12);
+                    ((hash^(hash>>7)^(hash>>4)) as i32)&(size-1)
+                }else{first()?.int()?};
+                if !(0..size).contains(&index){return Err(Fault::new("java/lang/IndexOutOfBoundsException","stripe index"));}
+                let key=index.to_string();
+                let mut lock=self.field(this,&key);
+                if lock==Null{
+                    let ty=if self.field(this,"rw").truth(){"java/util/concurrent/locks/ReentrantReadWriteLock"}else{"java/util/concurrent/locks/ReentrantLock"};
+                    lock=self.new_object(ty)?;
+                    self.invoke(Member::new(ty,"<init>","()V"),Some(lock),&[],true)?;
+                    self.put(this,&key,lock)?;
+                }
+                lock
+            }
             ("collect/Interners","newStrongInterner")=>self.allocate("com/google/common/collect/Interner",Data::Map(Vec::new()))?,
             ("collect/Interner","intern")=>{
                 let value=first()?;

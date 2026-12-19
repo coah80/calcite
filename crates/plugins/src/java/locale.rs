@@ -123,7 +123,17 @@ impl Execution<'_>{
                 }
                 self.allocate(m.result(),Data::Values(values))?
             }
-            "getDefault"=>self.named(LOCALE,"en_US")?,
+            "getDefault"|"setDefault"=>{
+                let defaults=self.vm.heap.class_object(0,LOCALE)?;
+                let category=if m.descriptor.starts_with("(Ljava/util/Locale$Category;"){self.text(first()?)?.to_owned()}else{"default".into()};
+                if m.name=="setDefault"{
+                    let value=*args.last().ok_or_else(Fault::null)?;
+                    if value==Value::Null{return Err(Fault::null());}
+                    if category=="default"{for key in ["DISPLAY","FORMAT"]{self.put(defaults,key,value)?;}}
+                    self.put(defaults,&category,value)?;
+                    Value::Null
+                }else{match self.field(defaults,&category){Value::Null=>self.named(LOCALE,"en_US")?,value=>value}}
+            }
             "<init>"|"of"|"forLanguageTag"=>{
                 let name=if m.name=="forLanguageTag"{
                     Parts::from_tag(self.text(first()?)?,false)?.name()

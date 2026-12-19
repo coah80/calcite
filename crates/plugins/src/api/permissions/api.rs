@@ -76,8 +76,9 @@ impl Execution<'_>{
                     .map(|rule|rule.object).collect();
                 self.set(values)?
             }
-            (MANAGER,"addPermission")=>{
-                self.insert_permission(first()?,false)?;
+            (MANAGER,"addPermission"|"addPermissions")=>{
+                let permissions=if m.name=="addPermissions"{self.iterable_items(first()?)?}else{vec![first()?]};
+                for permission in permissions{self.insert_permission(permission,false)?;}
                 self.recalculate_permissions();
                 Null
             }

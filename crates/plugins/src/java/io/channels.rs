@@ -6,6 +6,7 @@ use super::{arg, path_string, Data, Execution, Fault, Member, Result, Value, FIL
 
 pub(super) const FILE_LOCK:&str="java/nio/channels/FileLock";
 pub(super) const FILE_CHANNEL: &str = "java/nio/channels/FileChannel";
+const ASYNC: &str = "java/nio/channels/AsynchronousFileChannel";
 const CHANNELS: &str = "java/nio/channels/Channels";
 const READABLE: &str = "java/nio/channels/ReadableByteChannel";
 const WRITABLE: &str = "java/nio/channels/WritableByteChannel";
@@ -30,13 +31,13 @@ impl Execution<'_> {
         }
         flags.push(self.named("java/nio/file/StandardOpenOption","WRITE")?);
         let options=self.list(flags)?;
-        let channel=self.open_file_channel(file,options)?;
+        let channel=self.open_file_channel(file,options,FILE_CHANNEL)?;
         self.put(stream,"file",file)?;
         self.put(stream,"fileChannel",channel)?;
         self.put(stream,"destination",channel)
     }
 
-    fn open_file_channel(&mut self, file:Value, options:Value) -> Result<Value> {
+    fn open_file_channel(&mut self, file:Value, options:Value, class:&str) -> Result<Value> {
         let flags = self.vm.heap.values(options)?;
         let has = |name| flags.iter().any(|&v| self.text(v).ok()==Some(name));
         let append = has("APPEND");
@@ -80,7 +81,7 @@ impl Execution<'_> {
         self.vm.open_files.push(Arc::downgrade(&handle));
             (Data::File(handle),pos)
         };
-        let channel=self.allocate(FILE_CHANNEL,data)?;
+        let channel=self.allocate(class,data)?;
         self.put(channel,"file",file)?;
         self.put(channel,"cursor",Value::Int(pos as i32))?;
         self.put(channel,"append",append.into())?;
@@ -99,7 +100,7 @@ impl Execution<'_> {
         let option=if self.field(stream,"append").truth(){"APPEND"}else if output{"WRITE"}else{"READ"};
         let option=self.named("java/nio/file/StandardOpenOption",option)?;
         let options=self.list(vec![option])?;
-        let channel=self.open_file_channel(file,options)?;
+        let channel=self.open_file_channel(file,options,FILE_CHANNEL)?;
         let position=if output{self.bytes(stream)?.len() as i32}else{self.field(stream,"cursor").int().unwrap_or_default()};
         self.put(channel,"cursor",Value::Int(position))?;
         self.put(stream,"fileChannel",channel)?;
@@ -233,11 +234,42 @@ impl Execution<'_> {
         Ok(Value::Int(count as i32))
     }
 
+    fn async_file_operation(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Value>{
+        let handler=m.descriptor.ends_with("/CompletionHandler;)V");
+        let (request,callback)=if handler{args.split_at(args.len().saturating_sub(2))}else{(args,&[][..])};
+        let outcome=if m.name=="lock"{
+            self.lock_file(this,request,true)
+        }else{
+            let at=position(arg(request,1)?)?;
+            self.transfer_buffer(this,arg(request,0)?,Some(at),m.name=="write")
+                .and_then(|count|self.boxed("java/lang/Integer",count))
+        };
+        if let [attachment,handler]=*callback{
+            let (method,value)=match outcome{
+                Ok(value)=>("completed",value),
+                Err(fault)=>("failed",self.exception_object(fault)?),
+            };
+            let descriptor=if method=="failed"{"(Ljava/lang/Throwable;Ljava/lang/Object;)V"}else{"(Ljava/lang/Object;Ljava/lang/Object;)V"};
+            self.virtual_call(handler,method,descriptor,&[value,attachment])?;
+            return Ok(Value::Null);
+        }
+        let future=self.future()?;
+        match outcome{
+            Ok(value)=>self.finish_future(future,value,Value::Null)?,
+            Err(fault)=>{
+                let error=self.exception_object(fault)?;
+                self.finish_future(future,Value::Null,error)?
+            }
+        };
+        Ok(future)
+    }
+
     pub(super) fn channels(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>> {
         use Value::{Int,Long,Null};
         let first=||arg(args,0);
         let result=match (m.class,m.name) {
-            (FILES,"newByteChannel") | (FILE_CHANNEL,"open") => self.open_file_channel(first()?,arg(args,1)?)?,
+            (FILES,"newByteChannel") | (FILE_CHANNEL,"open") => self.open_file_channel(first()?,arg(args,1)?,FILE_CHANNEL)?,
+            (ASYNC,"open") => self.open_file_channel(first()?,arg(args,1)?,ASYNC)?,
             (CHANNELS,"newChannel") => {
                 let input=m.result()=="Ljava/nio/channels/ReadableByteChannel;";
                 let channel=self.new_object(if input {READABLE} else {WRITABLE})?;
@@ -271,6 +303,7 @@ impl Execution<'_> {
                 Null
             }
             _ if self.field(this,"closed").truth() => return Err(Fault::new("java/nio/channels/ClosedChannelException","channel closed")),
+            (ASYNC,"read"|"write"|"lock") => return self.async_file_operation(m,this,args).map(Some),
             (_, "read"|"write") if m.descriptor.starts_with("(Ljava/nio/ByteBuffer;") =>
                 self.transfer_buffer(this,first()?,args.get(1).copied().map(position).transpose()?,m.name=="write")?,
             (_, "position") if args.is_empty() => Long(self.field(this,"cursor").int()? as i64),

@@ -116,6 +116,10 @@ impl BanDetails {
         })
     }
 
+    pub fn created(&self) -> JavaDate {
+        self.created
+    }
+
     pub fn same_ban(&self, other: &BanDetails) -> bool {
         self.source == other.source && self.expires == other.expires && self.reason == other.reason
     }

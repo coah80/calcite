@@ -395,18 +395,30 @@ impl Execution<'_> {
                     Null
                 }
             }
+            (ELEMENT,"<init>") if args.len()==4=>{
+                if args[..2].contains(&Null){return Err(Fault::null());}
+                for (key,&value) in ["declaring","method","file","line"].into_iter().zip(args){self.put(this,key,value)?;}
+                Null
+            }
             (FRAME | ELEMENT,"toString")=>{
                 let class=self.text(self.field(this,"declaring"))?.replace('/',".");
                 let method=self.text(self.field(this,"method"))?;
-                self.string(format!("{class}.{method}(Unknown Source)"))?
+                let line=self.field(this,"line").int().unwrap_or(-1);
+                let source=match self.text(self.field(this,"file")){
+                    _ if line == -2=>"Native Method".into(),
+                    Ok(file) if line>=0=>format!("{file}:{line}"),
+                    Ok(file)=>file.to_owned(),
+                    Err(_)=>"Unknown Source".into()
+                };
+                self.string(format!("{class}.{method}({source})"))?
             }
             (FRAME | ELEMENT, "getClassName") => self.string(self.text(self.field(this, "declaring"))?.replace('/', "."))?,
             (FRAME, "getDeclaringClass") => self.field(this, "declaring"),
             (FRAME | ELEMENT, "getMethodName") => self.field(this, "method"),
             (FRAME, "getDescriptor") => self.field(this, "desc"),
-            (FRAME | ELEMENT, "getLineNumber") => Value::Int(-1),
-            (FRAME | ELEMENT, "getFileName") => Null,
-            (FRAME | ELEMENT, "isNativeMethod") => false.into(),
+            (FRAME | ELEMENT, "getLineNumber") => Value::Int(self.field(this,"line").int().unwrap_or(-1)),
+            (FRAME | ELEMENT, "getFileName") => self.field(this,"file"),
+            (FRAME | ELEMENT, "isNativeMethod") => (self.field(this,"line")==Value::Int(-2)).into(),
             _ => return Ok(None),
         };
         Ok(Some(result))

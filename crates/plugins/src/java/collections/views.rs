@@ -97,6 +97,12 @@ impl Execution<'_>{
             "Iterator"|"ListIterator" if matches!(m.name,"add"|"set"|"remove")=>self.field(this,"source"),
             _=>this,
         };
+        if self.field(source,"rangeSource")!=Null&&self.vm.heap.values(source).is_ok(){
+            self.sync_range_map(source,false)?;
+            let value=self.collection_operation(m,this,args)?;
+            if matches!(m.name,"add"|"remove"|"clear"|"addAll"|"removeAll"|"retainAll"|"removeIf"|"pollFirst"|"pollLast"){self.sync_range_map(source,true)?;}
+            return Ok(value);
+        }
         if source==Null||self.field(source,"sliceParent")==Null{return self.collection_operation(m,this,args);}
         let chain=self.list_chain(source)?;
         if self.field(source,"fixedSize").truth()&&matches!(m.name,"add"|"addAll"|"clear"|"remove"|"removeIf"|"removeAll"|"retainAll"|"addFirst"|"addLast"|"removeFirst"|"removeLast"){
@@ -138,15 +144,16 @@ impl Execution<'_>{
         use Value::Null;
         let root=self.field(parent,"rangeSource");
         let root=if root==Null{parent}else{root};
-        let view=self.allocate("java/util/TreeMap",crate::vm::Data::Map(Vec::new()))?;
+        let view=if method.ends_with("Set"){self.allocate("java/util/TreeSet",crate::vm::Data::Values(Vec::new()))?}
+            else{self.allocate("java/util/TreeMap",crate::vm::Data::Map(Vec::new()))?};
         self.put(view,"rangeSource",root)?;
         self.put(view,"comparator",self.field(root,"comparator"))?;
         if self.field(parent,"immutable").truth(){self.put(view,"immutable",true.into())?;}
         for (lower,key,flag) in [(true,"lower","lowerInclusive"),(false,"upper","upperInclusive")]{
-            let inherited=if lower{method=="headMap"}else{method=="tailMap"};
+            let inherited=if lower{method.starts_with("head")}else{method.starts_with("tail")};
             let (bound,inclusive)=if inherited{(self.field(parent,key),self.field(parent,flag).truth())}else{
-                let i=if lower||method=="headMap"{0}else{args.len()/2};
-                let explicit=args.len()==if method=="subMap"{4}else{2};
+                let i=if lower||method.starts_with("head"){0}else{args.len()/2};
+                let explicit=args.len()==if method.starts_with("sub"){4}else{2};
                 let bound=crate::java::arg(args,i)?;
                 let inclusive=if explicit{crate::java::arg(args,i+1)?.truth()}else{lower};
                 if bound==Null{return Err(Fault::null());}
@@ -181,7 +188,8 @@ impl Execution<'_>{
         let root=self.field(view,"rangeSource");
         let lower_after=!self.field(view,"lowerInclusive").truth();
         let upper_after=self.field(view,"upperInclusive").truth();
-        let length=self.pairs(root)?.len();
+        let set=self.vm.heap.values(root).is_ok();
+        let length=if set{self.vm.heap.values(root)?.len()}else{self.pairs(root)?.len()};
         let mut bound=|key:&str,after:bool,default:usize|->Result<usize>{
             let value=self.field(view,key);
             if value==Value::Null{return Ok(default);}
@@ -189,7 +197,18 @@ impl Execution<'_>{
         };
         let start=bound("lower",lower_after,0)?;
         let end=bound("upper",upper_after,length)?.max(start);
-        if write{
+        if set{
+            let (source,target)=if write{(view,root)}else{(root,view)};
+            let values=self.vm.heap.values(source)?;
+            let items=if write{values.into_owned()}else{values[start..end].to_vec()};
+            if write&&let (Some(&first),Some(&last))=(items.first(),items.last()){
+                self.range_check(view,first,true)?;
+                self.range_check(view,last,true)?;
+            }
+            let range=if write{start..end}else{0..self.vm.heap.values(view)?.len()};
+            self.vm.heap.reserve(items.len().saturating_sub(range.len())*size_of::<Value>())?;
+            self.vm.heap.values_mut(target)?.splice(range,items);
+        }else if write{
             let items=self.pairs(view)?.to_vec();
             if let (Some(&(first,_)),Some(&(last,_)))=(items.first(),items.last()){
                 self.range_check(view,first,true)?;

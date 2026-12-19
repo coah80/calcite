@@ -378,11 +378,11 @@ impl Execution<'_>{
                 self.write_bytes_from(&mut buffer,position,&args[usize::from(position.is_some())..])?;
                 this
             }
-            "writeCharSequence"|"setCharSequence"=>{
+            "writeUtf8"|"writeCharSequence"|"setCharSequence"=>{
                 let position=if m.name=="setCharSequence"{Some(n()?)}else{None};
                 let offset=usize::from(position.is_some());
                 let text=self.describe(arg(args,offset)?,"")?;
-                let bytes=charset::encode(&text,self.text(arg(args,offset+1)?)?)?;
+                let bytes=if m.name=="writeUtf8"{text.into_bytes()}else{charset::encode(&text,self.text(arg(args,offset+1)?)?)?};
                 self.write_buffer_at(&mut buffer,position,&bytes)?;
                 Int(bytes.len() as i32)
             }

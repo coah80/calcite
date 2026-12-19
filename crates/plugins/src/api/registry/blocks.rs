@@ -329,6 +329,10 @@ const PALETTE:[(&str,i32);62]=[
     ("GLOW_LICHEN",0x7fa796),
 ];
 
+pub(in crate::api) fn map_base_color(id:usize)->Option<i32>{
+    PALETTE.get(id).map(|&(_,color)|color)
+}
+
 impl Execution<'_>{
     fn map_color(&mut self,id:usize)->Result<Value>{
         let (name,color)=PALETTE.get(id).ok_or_else(||Fault::new("java/lang/IndexOutOfBoundsException","invalid map color"))?;

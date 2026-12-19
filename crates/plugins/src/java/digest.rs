@@ -9,7 +9,7 @@ const HASHER:&str="com/google/common/hash/Hasher";
 const DIGEST:&str="java/security/MessageDigest";
 const HEX:&str="java/util/HexFormat";
 
-pub(super) fn bytes(algorithm:&str,input:&[u8])->Result<Vec<u8>>{
+pub(crate) fn bytes(algorithm:&str,input:&[u8])->Result<Vec<u8>>{
     Ok(match algorithm.to_ascii_lowercase().replace('-',"").as_str(){
         "crc32c"=>calcite_java_core::crc32c::hash(input).to_le_bytes().to_vec(),
         "crc32"=>crc32fast::hash(input).to_le_bytes().to_vec(),

@@ -220,6 +220,13 @@ pub struct Biome {
 
 pub trait Worlds {
     fn save_world(&mut self,index:usize);
+    fn is_paused(&self)->bool;
+    fn create_map(&mut self,world:usize)->Option<i32>;
+    fn map_view(&self,id:i32)->Option<calcite_nbt::Compound>;
+    fn update_map_view(&mut self,id:i32,view:&calcite_nbt::Compound)->bool;
+    fn data_packs(&self)->Vec<calcite_nbt::Compound>;
+    fn refresh_data_packs(&mut self);
+    fn set_data_pack_enabled(&mut self,id:&str,enabled:bool)->bool;
     fn feature_flags(&self,all:bool)->Vec<&'static str>;
     fn set_weather(&mut self,weather:Weather);
     fn set_difficulty(&mut self,difficulty:u8);

@@ -22,7 +22,10 @@ const INSTANT: &str = "java/time/Instant";
 const MIN_INSTANT: i128 = -31557014167219200 * 1_000_000_000;
 const MAX_INSTANT: i128 = 31556889864403199 * 1_000_000_000 + 999_999_999;
 const OFFSET_DATE:&str="java/time/OffsetDateTime";
-const TIME:&str="java/time/LocalTime";
+pub(super) const RESOLVER:&str="java/time/format/ResolverStyle";
+pub(super) const STYLES:&[&str]=&["STRICT","SMART","LENIENT"];
+pub(super) const MONTH_DAY:&str="java/time/MonthDay";
+pub(super) const TIME:&str="java/time/LocalTime";
 const DAY_NANOS:i64=86_400_000_000_000;
 const LOCAL: &str = "java/time/LocalDateTime";
 const DAY: &str = "java/time/LocalDate";
@@ -193,6 +196,20 @@ fn duration_unit(name: &str) -> Option<i128> {
     })
 }
 
+fn sql_timestamp(text:&str)->Option<i128>{
+    let digits=|part:&str,sizes:std::ops::RangeInclusive<usize>|
+        (sizes.contains(&part.len())&&part.bytes().all(|b|b.is_ascii_digit())).then(||part.parse::<i32>().ok()).flatten();
+    let (date,time)=text.trim().split_once(' ')?;
+    let mut date=date.splitn(3,'-');
+    let (year,month,day)=(digits(date.next()?,4..=4)?,digits(date.next()?,1..=2)?,digits(date.next()?,1..=2)?);
+    let (clock,fraction)=time.split_once('.').map_or((time,None),|(clock,fraction)|(clock,Some(fraction)));
+    let mut clock=clock.splitn(3,':');
+    let (hour,minute,second)=(digits(clock.next()?,2..=2)?,digits(clock.next()?,2..=2)?,digits(clock.next()?,2..=2)?);
+    let nanos=match fraction{Some(f)=>digits(f,1..=9)?*10i32.pow(9-f.len() as u32),None=>0};
+    let civil=jiff::civil::DateTime::new(year as i16,month as i8,day as i8,hour as i8,minute as i8,second as i8,nanos).ok()?;
+    Some(civil.to_zoned(TimeZone::system()).ok()?.timestamp().as_nanosecond())
+}
+
 impl Execution<'_> {
     pub(crate) fn date_value(&mut self, ty: &str, millis: i64) -> Result<Value> {
         let value = self.new_object(ty)?;
@@ -205,6 +222,13 @@ impl Execution<'_> {
         let time=self.zoned(local,Value::Null)?;
         Ok(((i64::from(time.hour())*60+i64::from(time.minute()))*60+i64::from(time.second()))*1_000_000_000+
             i64::from(time.subsec_nanosecond())+i64::from(self.field(local,"submillis").int().unwrap_or_default()))
+    }
+
+    pub(super) fn local_time_constant(&mut self,name:&str)->Result<Value>{
+        let nanos=match name{"MAX"=>DAY_NANOS-1,"NOON"=>DAY_NANOS/2,_=>0};
+        let value=self.named(TIME,match name{"MAX"=>"23:59:59.999999999","NOON"=>"12:00",_=>"00:00"})?;
+        self.put(value,"nanoOfDay",Value::Long(nanos))?;
+        Ok(value)
     }
 
     fn local_time(&mut self,nanos:i64)->Result<Value>{
@@ -227,10 +251,14 @@ impl Execution<'_> {
         Ok(value)
     }
 
-    fn combine_date_time(&mut self,date:Value,time:Value)->Result<Value>{
+    fn clock_time(&self,time:Value)->Result<jiff::civil::Time>{
         let n=self.local_nanos(time)?;
         let seconds=n/1_000_000_000;
-        let clock=jiff::civil::Time::new((seconds/3600) as i8,(seconds/60%60) as i8,(seconds%60) as i8,(n%1_000_000_000) as i32).map_err(invalid)?;
+        jiff::civil::Time::new((seconds/3600) as i8,(seconds/60%60) as i8,(seconds%60) as i8,(n%1_000_000_000) as i32).map_err(invalid)
+    }
+
+    fn combine_date_time(&mut self,date:Value,time:Value)->Result<Value>{
+        let clock=self.clock_time(time)?;
         self.local_date_time(LOCAL,self.zoned(date,Value::Null)?.date(),clock)
     }
 
@@ -379,6 +407,47 @@ impl Execution<'_> {
         use Value::{Long, Null};
         let first = || arg(args, 0);
         let result = match (m.class, m.name) {
+            (DURATION,"parse")=>{
+                let input=self.text(first()?)?.to_ascii_uppercase();
+                let fail=||Fault::new("java/time/format/DateTimeParseException","invalid duration");
+                let sign=if input.starts_with('-'){-1}else{1};
+                let body=input.strip_prefix(['+','-']).unwrap_or(&input).strip_prefix('P').ok_or_else(fail)?;
+                let (days,time)=if let Some((d,t))=body.split_once('D'){(d.parse::<i64>().map_err(|_|fail())?,t)}else{(0,body)};
+                let nanos=if time.is_empty()&&body.ends_with('D'){0}else{
+                    if !time.starts_with('T'){return Err(fail());}
+                    format!("P{time}").parse::<jiff::SignedDuration>().map_err(|_|fail())?.as_nanos()
+                };
+                self.duration(sign*(i128::from(days)*i128::from(DAY_NANOS)+nanos))?
+            }
+            (MONTH_DAY,"from")=>{
+                let source=first()?;
+                if self.vm.heap.class(source)?==MONTH_DAY{return Ok(Some(source));}
+                let date=self.zoned(source,Null)?;
+                return self.time_api(Member::new(MONTH_DAY,"of","(II)Ljava/time/MonthDay;"),Null,&[Value::Int(date.month().into()),Value::Int(date.day().into())]);
+            }
+            (MONTH_DAY,"isBefore"|"isAfter"|"compareTo")=>{
+                let order=self.text(this)?.cmp(self.text(first()?)?);
+                match m.name{"isBefore"=>order.is_lt().into(),"isAfter"=>order.is_gt().into(),_=>Value::Int(order as i32)}
+            }
+            (MONTH_DAY,"format")=>{
+                let date=format!("2000{}", &self.text(this)?[1..]).parse::<jiff::civil::Date>().map_err(invalid)?;
+                let text=strtime::format(self.text(first()?)?,date).map_err(invalid)?;
+                self.string(text)?
+            }
+            (MONTH_DAY,"parse"|"of")=>{
+                let date=if m.name=="of"{
+                    jiff::civil::Date::new(2000,first()?.int()?.try_into().map_err(invalid)?,arg(args,1)?.int()?.try_into().map_err(invalid)?)
+                }else{
+                    let spec=if let Some(&f)=args.get(1){self.text(f)?}else{"--%m-%d"};
+                    jiff::civil::Date::strptime(format!("%Y {spec}"),format!("2000 {}",self.text(first()?)?))
+                }.map_err(|e|Fault::new("java/time/format/DateTimeParseException",e.to_string()))?;
+                let value=self.named(MONTH_DAY,&format!("--{:02}-{:02}",date.month(),date.day()))?;
+                self.put(value,"month",Value::Int(date.month().into()))?;
+                self.put(value,"day",Value::Int(date.day().into()))?;
+                value
+            }
+            (MONTH_DAY,"getMonthValue")=>self.field(this,"month"),
+            (MONTH_DAY,"getDayOfMonth")=>self.field(this,"day"),
             (LOCAL,"parse")=>{
                 let input=self.text(first()?)?;
                 let spec=if let Some(&f)=args.get(1){self.text(f)?}else{"ISO_LOCAL_DATE_TIME"};
@@ -412,9 +481,24 @@ impl Execution<'_> {
                 self.object_mut(this)?.data=Data::Text(String::new());
                 Null
             }
-            (FORMAT_BUILDER,"appendPattern"|"appendLiteral"|"append")=>{
+            (FORMAT_BUILDER,"parseCaseInsensitive"|"parseCaseSensitive")=>{
+                self.put(this,"ignoreCase",(m.name=="parseCaseInsensitive").into())?;
+                this
+            }
+            (FORMAT_BUILDER,"appendValue"|"appendPattern"|"appendLiteral"|"append")=>{
                 let arg=first()?;
                 let piece=match m.name{
+                    "appendValue"=>{
+                        let spec=match self.text(arg)?{
+                            "YEAR"|"YEAR_OF_ERA"=>"Y","MONTH_OF_YEAR"=>"m","DAY_OF_MONTH"=>"d","DAY_OF_YEAR"=>"j","HOUR_OF_DAY"=>"H","MINUTE_OF_HOUR"=>"M","SECOND_OF_MINUTE"=>"S","NANO_OF_SECOND"|"MILLI_OF_SECOND"=>"f",
+                            _=>return Err(invalid("unsupported temporal field"))
+                        };
+                        if args.len()==1{format!("%-{spec}")}else{
+                            let width=args[1].int()?;
+                            if !(1..=19).contains(&width){return Err(invalid("invalid field width"));}
+                            if spec=="f"{format!("%{width}f")}else{format!("%0{width}{spec}")}
+                        }
+                    }
                     "appendLiteral"=>match arg{
                         Value::Int(ch)=>char::from_u32(ch as u32).ok_or_else(||invalid("invalid literal"))?.to_string(),
                         _=>self.text(arg)?.to_owned()
@@ -426,7 +510,11 @@ impl Execution<'_> {
                 if let Data::Text(text)=&mut self.object_mut(this)?.data{text.push_str(&piece);}
                 this
             }
-            (FORMAT_BUILDER,"toFormatter")=>self.allocate(FORMAT,Data::Text(self.text(this)?.to_owned()))?,
+            (FORMAT_BUILDER,"toFormatter")=>{
+                let formatter=self.copy_object(this,FORMAT)?;
+                if let Some(&locale)=args.first(){self.put(formatter,"locale",locale)?;}
+                formatter
+            }
             (clock::CLOCK|clock::SOURCE,_)=>return self.clock_api(m,this,args),
             (FORMAT,"ofLocalizedDate"|"ofLocalizedTime"|"ofLocalizedDateTime")=>{
                 let style=self.text(first()?)?;
@@ -470,7 +558,7 @@ impl Execution<'_> {
             (SIMPLE|"java/text/DateFormat","setLenient")=>{self.put(this,"lenient",first()?)?;Null}
             (SIMPLE|"java/text/DateFormat","getTimeZone")=>{
                 let zone=self.field(this,"zone");
-                if zone==Null{self.named(TIMEZONE,TimeZone::system().iana_name().unwrap_or("UTC"))?}else{zone}
+                if zone==Null{self.allocate(TIMEZONE,Data::Text(TimeZone::system().iana_name().unwrap_or("UTC").into()))?}else{zone}
             }
             (ZONE, "systemDefault") => self.named(ZONE, TimeZone::system().iana_name().unwrap_or("UTC"))?,
             (ZONE, "of") if self.text(first()?)?.starts_with(['+','-'])||self.text(first()?)?=="Z"=>{
@@ -508,6 +596,15 @@ impl Execution<'_> {
             }
             (OFFSET,"getTotalSeconds")=>self.field(this,"seconds"),
             (ZONE|OFFSET, "getId") => self.string(self.text(this)?.to_owned())?,
+            (FORMAT,"getResolverStyle")=>match self.field(this,"resolver"){
+                Null=>self.library_enum(RESOLVER,if self.text(this)?.starts_with("ISO_"){"STRICT"}else{"SMART"},STYLES)?,
+                style=>style
+            },
+            (FORMAT,"withResolverStyle")=>{
+                let format=self.copy_object(this,FORMAT)?;
+                self.put(format,"resolver",first()?)?;
+                format
+            }
             (FORMAT,"withZone"|"withLocale"|"localizedBy")=>{
                 let format=self.copy_object(this,FORMAT)?;
                 self.put(format,if m.name=="withZone"{"zone"}else{"locale"},first()?)?;
@@ -637,6 +734,24 @@ impl Execution<'_> {
                     return self.time_api(Member::new(m.class,"plusDays","(J)Ljava/time/temporal/Temporal;"),this,&[Long(i64::from(direction*days))]);
                 }
             }
+            (LOCAL|ZONED|OFFSET_DATE,"with") if args.len()==1=>{
+                let adjuster=first()?;
+                let original=self.zoned(this,Null)?;
+                let t=match self.vm.heap.class(adjuster)?{
+                    "java/time/DayOfWeek"=>{
+                        let current=i32::from(original.weekday().to_monday_zero_offset());
+                        let days=self.field(adjuster,"ordinal").int()?-current;
+                        return self.time_api(Member::new(m.class,"plusDays","(J)Ljava/time/temporal/Temporal;"),this,&[Long(days.into())]);
+                    }
+                    TIME=>original.with().time(self.clock_time(adjuster)?).build().map_err(invalid)?,
+                    DAY=>original.with().date(self.zoned(adjuster,Null)?.date()).build().map_err(invalid)?,
+                    _=>return self.virtual_call(adjuster,"adjustInto","(Ljava/time/temporal/Temporal;)Ljava/time/temporal/Temporal;",&[this]).map(Some)
+                };
+                let value=self.date_value(m.class,t.timestamp().as_millisecond())?;
+                self.put(value,"zone",self.field(this,"zone"))?;
+                self.put(value,"submillis",Value::Int(t.subsec_nanosecond()%1_000_000))?;
+                value
+            }
             (LOCAL|DAY|ZONED,"of") if m.class!=ZONED||args.len()==8=>{
                 let year=first()?.int()?.try_into().map_err(invalid)?;
                 let month=match arg(args,1)?{
@@ -736,13 +851,14 @@ impl Execution<'_> {
                 let instant=Timestamp::from_millisecond(first()?.long()?).map_err(invalid)?;
                 Value::Int(self.zone_rules(this)?.to_offset(instant).seconds()*1000)
             }
-            (TIMEZONE,"getDefault")=>self.named(TIMEZONE,TimeZone::system().iana_name().unwrap_or("UTC"))?,
+            (TIMEZONE,"getDefault")=>self.allocate(TIMEZONE,Data::Text(TimeZone::system().iana_name().unwrap_or("UTC").into()))?,
+            (TIMEZONE,"setID")=>{self.put(this,"id",first()?)?;Null}
             (TIMEZONE,"getTimeZone")=>{
                 let name=self.text(first()?)?.to_owned();
-                self.named(TIMEZONE,if TimeZone::get(&name).is_ok(){&name}else{"GMT"})?
+                self.allocate(TIMEZONE,Data::Text(if TimeZone::get(&name).is_ok(){name}else{"GMT".into()}))?
             }
             (TIMEZONE,"toZoneId")=>self.named(ZONE,&self.text(this)?.to_owned())?,
-            (TIMEZONE,"getID")=>self.string(self.text(this)?.to_owned())?,
+            (TIMEZONE,"getID")=>match self.field(this,"id"){Null=>self.string(self.text(this)?.to_owned())?,v=>v},
             (CALENDAR|GREGORIAN,"<init>"|"getInstance")=>{
                 let calendar=if this==Null{self.new_object(GREGORIAN)?}else{this};
                 self.put(calendar,"millis",Long(Timestamp::now().as_millisecond()))?;
@@ -787,6 +903,13 @@ impl Execution<'_> {
                 let at=self.date_value(class,self.field(source,"millis").long()?)?;
                 if class!=DATE{self.put(at,"submillis",self.field(source,"submillis"))?;}
                 at
+            }
+            (SQL_TIMESTAMP,"valueOf") if m.descriptor.starts_with("(Ljava/lang/String;")=>{
+                let text=self.text(first()?)?;
+                let nanos=sql_timestamp(text).ok_or_else(||Fault::new("java/lang/IllegalArgumentException","Timestamp format must be yyyy-mm-dd hh:mm:ss[.fffffffff]"))?;
+                let stamp=self.date_value(SQL_TIMESTAMP,nanos.div_euclid(1_000_000) as i64)?;
+                self.put(stamp,"submillis",Value::Int(nanos.rem_euclid(1_000_000) as i32))?;
+                stamp
             }
             (SQL_TIMESTAMP,"setNanos")=>{
                 let nanos=first()?.int()?;

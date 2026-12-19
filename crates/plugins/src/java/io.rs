@@ -68,11 +68,19 @@ fn config_file(path:&Path)->bool{
         .is_some_and(|s|matches!(s,"yml"|"yaml"|"json"|"json5"|"properties"|"toml"|"conf"|"txt"|"csv"))
 }
 
+const WORLD_ENTRIES:&[&str]=&["region","entities","poi","data","playerdata","players","advancements","stats","dimensions",
+    "generated","level.dat","level.dat_old","session.lock","uid.dat","DIM-1","DIM1"];
+
+fn plugin_entry(relative:&Path)->bool{
+    matches!(relative.components().next(),Some(Component::Normal(name))
+        if name.to_str().is_some_and(|name|!WORLD_ENTRIES.iter().any(|entry|name.eq_ignore_ascii_case(entry))))
+}
+
 fn world_relative<'a>(path:&'a Path,level:Option<&Path>,folder:&Path,name:&str)->Option<&'a Path>{
     let named=folder.with_file_name(name);
     if path==named&&path!=folder{return Some(Path::new(""));}
     for base in [Some(folder),Some(named.as_path()),level].into_iter().flatten(){
-        if let Ok(relative)=path.strip_prefix(base)&&(relative.starts_with("datapacks")||config_file(relative)){
+        if let Ok(relative)=path.strip_prefix(base)&&(relative.starts_with("datapacks")||config_file(relative)||plugin_entry(relative)){
             return Some(relative);
         }
     }
@@ -290,7 +298,9 @@ impl Execution<'_> {
             return checked_path(&root,&root.join(relative.strip_prefix(name).map_err(|_|denied())?));
         }
         if !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-            || self.vm.plugins.iter().any(|other|name.eq_ignore_ascii_case(&other.info.name)) { return Err(denied()); }
+            || self.vm.plugins.iter().enumerate().any(|(id,other)|id!=self.principal&&name.eq_ignore_ascii_case(&other.info.name)) {
+            return Err(denied());
+        }
         checked_path(&root, &root.join(".libraries").join(relative))
     }
 
@@ -422,6 +432,14 @@ impl Execution<'_> {
         Ok(())
     }
 
+    fn descriptor_stream(&mut self, descriptor: Value) -> Result<Value> {
+        let name = self.text(descriptor)?.to_owned();
+        if !matches!(name.as_str(), "out" | "err") {
+            return Err(Fault::new("java/io/IOException", "file descriptor is not writable"));
+        }
+        self.named("java/io/PrintStream", &name)
+    }
+
     pub(crate) fn stream_write(&mut self, stream: Value, bytes: &[u8]) -> Result<()> {
         let stream=self.stream_target(stream,Some(bytes))?;
         if self.vm.heap.class(stream)? == "java/io/PrintStream" && matches!(self.object(stream)?.data, Data::Text(_)) {
@@ -462,7 +480,7 @@ impl Execution<'_> {
         }
         self.vm.heap.reserve(bytes.len())?;
         let Data::Bytes(out) = &mut self.object_mut(stream)?.data else { return Err(Fault::invalid("expected output stream")); };
-        if out.len() + bytes.len() > MAX_FILE { return Err(Fault::new("java/io/IOException", "output exceeds 16 MiB")); }
+        if out.len() + bytes.len() > MAX_FILE { return Err(Fault::new("java/io/IOException", "output exceeds 32 MiB")); }
         out.extend_from_slice(bytes);
         self.put(stream, "dirty", true.into())
     }
@@ -849,7 +867,9 @@ impl Execution<'_> {
                 let plugins=!walk && absolute(&self.vm.plugins[self.principal].data_dir)?.parent()==Some(&requested);
                 let depth = if walk { args.get(1).and_then(|v| v.int().ok()).unwrap_or(i32::MAX) } else { 1 };
                 let ty = if m.class == FILES { PATH } else if m.name == "listFiles" { FILE } else { "java/lang/String" };
-                if m.class == FILE && !plugins && !players && !self.input_path(directory)?.0.is_dir() { return Ok(Some(Null)); }
+                if m.class == FILE && !plugins && !players && !self.input_path(directory).is_ok_and(|(path,_)|path.is_dir()) {
+                    return Ok(Some(Null));
+                }
                 let mut entries=if plugins{
                     let root=checked_path(&requested,&requested)?;
                     let mut paths=std::collections::BTreeSet::new();
@@ -904,8 +924,12 @@ impl Execution<'_> {
             }
             (FILES | FILE, "createDirectories" | "createDirectory" | "mkdir" | "mkdirs") => {
                 if m.name=="createDirectories"&&self.field(first()?,archive::PROVIDER)==Null
-                    &&let Ok((path,true))=self.metadata_path(first()?)&&path.is_dir(){
-                    return Ok(Some(first()?));
+                    &&let Ok((path,true))=self.metadata_path(first()?){
+                    if !path.exists()&&self.region_path(&path).is_some_and(|region|!region_name(&region)){
+                        self.charge(1024)?;
+                        create_directory(&path,true)?;
+                    }
+                    if path.is_dir(){return Ok(Some(first()?));}
                 }
                 let path = self.file_path(target()?)?;
                 self.charge(1024)?;
@@ -965,7 +989,7 @@ impl Execution<'_> {
                     for line in lines{
                         text.push_str(&self.describe(line,"")?);
                         if m.name=="write"{text.push('\n');}
-                        if text.len()>MAX_FILE{return Err(Fault::new("java/io/IOException","output exceeds 16 MiB"));}
+                        if text.len()>MAX_FILE{return Err(Fault::new("java/io/IOException","output exceeds 32 MiB"));}
                     }
                     bytes.extend(super::charset::encode(&text,&charset)?);
                 }else{bytes.extend_from_slice(self.bytes(value)?);}
@@ -988,7 +1012,7 @@ impl Execution<'_> {
                 }else if self.field(inflater,"raw").truth(){Box::new(flate2::read::DeflateDecoder::new(data.as_slice()))}
                 else{Box::new(flate2::read::ZlibDecoder::new(data.as_slice()))};
                 input.take(MAX_FILE as u64+1).read_to_end(&mut bytes).map_err(|e|Fault::new("java/util/zip/ZipException",e.to_string()))?;
-                if bytes.len()>MAX_FILE{return Err(Fault::new("java/io/IOException","expanded data exceeds 16 MiB"));}
+                if bytes.len()>MAX_FILE{return Err(Fault::new("java/io/IOException","expanded data exceeds 32 MiB"));}
                 if inflater!=Null{
                     self.put(this,"inf",inflater)?;
                     self.put(inflater,"finished",true.into())?;
@@ -1090,8 +1114,9 @@ impl Execution<'_> {
                 } else { this };
                 let mut data = Vec::new();
                 if m.class!="java/io/CharArrayWriter" {
-                    let dest = first()?;
-                    if matches!(self.object(dest)?.data, Data::Bytes(_)|Data::File(_))
+                    let descriptor=m.descriptor.starts_with("(Ljava/io/FileDescriptor;");
+                    let dest = if descriptor { self.descriptor_stream(first()?)? } else { first()? };
+                    if descriptor || matches!(self.object(dest)?.data, Data::Bytes(_)|Data::File(_))
                         ||m.descriptor.starts_with("(Ljava/io/OutputStream;")||m.descriptor.starts_with("(Ljava/io/Writer;") {
                         self.put(stream,"destination",dest)?;
                         if matches!(m.class, "java/io/PrintWriter" | "java/io/PrintStream") && m.descriptor.contains(";Z"){
@@ -1251,6 +1276,14 @@ impl Execution<'_> {
                 if matches!(m.name, "println" | "newLine") { text.push('\n'); }
                 self.stream_write(this,text.as_bytes())?;
                 if m.result() == "V" { Null } else { this }
+            }
+            ("java/io/PrintWriter" | "java/io/PrintStream", "printf" | "format") => {
+                let format = self.text(arg(args, args.len().saturating_sub(2))?)?.to_owned();
+                let values = self.vm.heap.values(*args.last().ok_or_else(|| Fault::missing(&m))?)?.to_vec();
+                let text = self.string_format(&format, &values)?;
+                let text = self.text(text)?.to_owned();
+                self.stream_write(this, text.as_bytes())?;
+                this
             }
             (class, "write") if class.ends_with("OutputStream") || matches!(class, "java/io/PrintStream" | "java/io/DataOutput") => {
                 let bytes = if let Int(v) = first()? { vec![v as u8] } else {

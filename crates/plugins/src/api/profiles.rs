@@ -48,6 +48,13 @@ impl Execution<'_>{
         Ok(player)
     }
 
+    pub(super) fn name_and_id(&mut self,id:Value,name:Value)->Result<Value>{
+        let identity=self.new_object(IDENTITY)?;
+        self.put(identity,"id",id)?;
+        self.put(identity,"name",name)?;
+        Ok(identity)
+    }
+
     pub(super) fn profiles(&mut self,m:Member<'_>,this:Value,args:&[Value],server:bool)->Result<Option<Value>>{
         use Value::Null;
         if m.class==TEXTURES||self.vm.heap.class(this).ok()==Some(TEXTURES){return self.texture_api(m,this,args);}
@@ -58,10 +65,7 @@ impl Execution<'_>{
         let value=match m.name{
             "nameAndId" if matches!(m.class, super::inventory::NMS_PLAYER | "net/minecraft/world/entity/player/Player") => {
                 let profile = self.game_profile(this)?;
-                let identity = self.new_object(IDENTITY)?;
-                self.put(identity, "id", self.field(profile, "id"))?;
-                self.put(identity, "name", self.field(profile, "name"))?;
-                identity
+                self.name_and_id(self.field(profile, "id"), self.field(profile, "name"))?
             }
             "getProfilePermissions" if m.class == super::MINECRAFT_SERVER => {
                 let id = self.id(self.field(arg(args, 0)?, "id"))?;

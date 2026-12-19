@@ -2,11 +2,12 @@ use serde_json::Value as Json;
 use crate::vm::{Execution,Fault,Member,Result,Value};
 use super::arg;
 
+pub(super) const COMMENT:&str="org/yaml/snakeyaml/comments/CommentType";
 const BASE:&str="org/yaml/snakeyaml/";
 
 pub(super) fn native(class:&str)->bool{
     class.strip_prefix(BASE).is_some_and(|kind|matches!(kind,
-        "Yaml"|"nodes/Node"|"nodes/ScalarNode"|"nodes/MappingNode"|"nodes/SequenceNode"|"nodes/NodeTuple"|"constructor/SafeConstructor$ConstructYamlMap"|"reader/UnicodeReader"|"DumperOptions$LineBreak"|"DumperOptions"|"LoaderOptions"|"DumperOptions$FlowStyle"|"DumperOptions$ScalarStyle"
+        "comments/CommentType"|"external/biz/base64Coder/Base64Coder"|"representer/SafeRepresenter$RepresentMap"|"Yaml"|"nodes/Node"|"nodes/ScalarNode"|"nodes/MappingNode"|"nodes/SequenceNode"|"nodes/NodeTuple"|"constructor/SafeConstructor$ConstructYamlMap"|"reader/UnicodeReader"|"DumperOptions$LineBreak"|"DumperOptions"|"LoaderOptions"|"DumperOptions$FlowStyle"|"DumperOptions$ScalarStyle"
         |"representer/Representer"|"representer/BaseRepresenter"|"representer/SafeRepresenter"
         |"constructor/Construct"|"constructor/SafeConstructor"|"constructor/BaseConstructor"|"constructor/Constructor"
         |"inspector/TagInspector"|"resolver/Resolver"|"nodes/Tag"|"error/YAMLException"))
@@ -158,6 +159,32 @@ impl Execution<'_>{
     pub(super) fn yaml_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::Null;
         let first=||arg(args,0);
+        if m.class.ends_with("/Base64Coder"){
+            use calcite_java_core::base64;
+            let result=match m.name{
+                "encode"|"encodeLines"=>{
+                    let encoded=base64::encode(self.bytes(first()?)?);
+                    self.charge(encoded.len())?;
+                    if m.name=="encodeLines"{
+                        let mut text=String::new();
+                        for line in encoded.as_bytes().chunks(76){text.push_str(std::str::from_utf8(line).unwrap_or_default());text.push('\n');}
+                        self.string(text)?
+                    }else{self.allocate("[C",crate::vm::Data::Values(encoded.bytes().map(|b|Value::Int(b.into())).collect()))?}
+                }
+                "decode"|"decodeLines"=>{
+                    let mut text=if self.vm.heap.class(first()?)?=="[C"{self.char_array_text(args)?}else{self.text(first()?)?.to_owned()};
+                    if m.name=="decodeLines"{text.retain(|c|!c.is_ascii_whitespace());}
+                    let bytes=base64::decode(&text).ok_or_else(||Fault::new("java/lang/IllegalArgumentException","invalid Base64 data"))?;
+                    self.allocate("[B",crate::vm::Data::Bytes(bytes))?
+                }
+                _=>return Ok(None)
+            };
+            return Ok(Some(result));
+        }
+        if m.class.ends_with("/SafeRepresenter$RepresentMap")&&m.name=="representData"{
+            let data=self.encode_data(first()?)?;
+            return self.yaml_node(data,0).map(Some);
+        }
         if m.class.ends_with("/Yaml")&&let Some(value)=self.yaml_document(m,this,args)?{return Ok(Some(value));}
         if m.class.ends_with("/reader/UnicodeReader"){
             if m.name=="<init>"{
@@ -187,7 +214,7 @@ impl Execution<'_>{
                 }
                 Null
             }
-            "<init>" if m.class.ends_with("/constructor/SafeConstructor$ConstructYamlMap")=>{
+            "<init>" if m.class.ends_with("/constructor/SafeConstructor$ConstructYamlMap")||m.class.ends_with("/SafeRepresenter$RepresentMap")=>{
                 self.put(this,"this$0",first()?)?;
                 Null
             }

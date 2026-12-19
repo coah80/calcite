@@ -3,6 +3,8 @@ use quick_xml::{Reader, XmlVersion, events::Event};
 use super::arg;
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 
+const INPUT:&str="javax/xml/stream/XMLInputFactory";
+const STREAM:&str="javax/xml/stream/XMLStreamReader";
 const DATATYPE:&str="javax/xml/datatype/DatatypeFactory";
 pub(super) const CONSTANTS:&str="javax/xml/xpath/XPathConstants";
 const QNAME:&str="javax/xml/namespace/QName";
@@ -22,7 +24,7 @@ const SAX:&str="org/xml/sax/SAXException";
 const PARSE:&str="org/xml/sax/SAXParseException";
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,QNAME|CONSTANTS|DATATYPE|XPATH_FACTORY|XPATH|FACTORY|BUILDER|DOCUMENT|ELEMENT|NODE|LIST|TEXT|CDATA|COMMENT|SAX|PARSE|"javax/xml/parsers/ParserConfigurationException")
+    matches!(class,INPUT|STREAM|QNAME|CONSTANTS|DATATYPE|XPATH_FACTORY|XPATH|FACTORY|BUILDER|DOCUMENT|ELEMENT|NODE|LIST|TEXT|CDATA|COMMENT|SAX|PARSE|"javax/xml/parsers/ParserConfigurationException")
 }
 
 pub(super) fn assignable(class:&str,target:&str)->bool{
@@ -221,10 +223,71 @@ impl Execution<'_>{
         }
     }
 
+    fn xml_next(&mut self,reader:Value)->Result<Value>{
+        let node=self.field(reader,"node");
+        let event=self.field(reader,"event").int()?;
+        if event==8{return Err(Fault::new("java/util/NoSuchElementException","end of XML stream"));}
+        let child=if matches!(event,1|7){self.vm.heap.values(self.field(node,"children"))?.first().copied()}else{None};
+        let next=self.field(node,"next");
+        let (node,kind)=if child.is_none()&&event==1{(node,2)}
+            else if child.is_none()&&next==Value::Null{
+                let parent=self.field(node,"parent");
+                (parent,if self.vm.heap.class(parent)?==DOCUMENT{8}else{2})
+            }else{
+                let value=child.unwrap_or(next);
+                (value,match self.vm.heap.class(value)?{ELEMENT=>1,COMMENT=>5,CDATA=>12,_=>4})
+            };
+        self.put(reader,"node",node)?;
+        self.put(reader,"event",Value::Int(kind))?;
+        Ok(Value::Int(kind))
+    }
+
     pub(super) fn xml_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::{Null,Int};
         let first=||arg(args,0);
         let result=match (m.class,m.name){
+            (INPUT,"newInstance"|"newFactory"|"newDefaultFactory")=>self.new_object(INPUT)?,
+            (INPUT,"setProperty"|"getProperty")=>{
+                let property=self.text(first()?)?.to_owned();
+                if m.name=="getProperty"{self.field(this,&property)}else{
+                    let value=arg(args,1)?;
+                    if matches!(property.as_str(),"javax.xml.stream.supportDTD"|"javax.xml.stream.isSupportingExternalEntities")&&self.field(value,"value").truth(){
+                        return Err(Fault::new("java/lang/IllegalArgumentException","external entities and DTDs are disabled"));
+                    }
+                    self.put(this,&property,value)?;
+                    Null
+                }
+            }
+            (INPUT,"createXMLStreamReader")=>{
+                let source=if m.descriptor.starts_with("(Ljava/lang/String;"){arg(args,1)?}else{first()?};
+                let bytes=self.remaining_bytes(source)?;
+                let doc=self.xml_parse(&bytes,true)?;
+                let stream=self.new_object(STREAM)?;
+                self.put(stream,"node",doc)?;
+                self.put(stream,"event",Int(7))?;
+                stream
+            }
+            (STREAM,"next")=>self.xml_next(this)?,
+            (STREAM,"hasNext")=>(self.field(this,"event")!=Int(8)).into(),
+            (STREAM,"getEventType")=>self.field(this,"event"),
+            (STREAM,"isStartElement")=>(self.field(this,"event")==Int(1)).into(),
+            (STREAM,"isEndElement")=>(self.field(this,"event")==Int(2)).into(),
+            (STREAM,"isCharacters")=>matches!(self.field(this,"event"),Int(4|12)).into(),
+            (STREAM,"getLocalName"|"getText"|"getNamespaceURI"|"getPrefix")=>{
+                let field=match m.name{"getText"=>"value","getLocalName"=>"localName","getPrefix"=>"prefix",_=>"namespace"};
+                self.field(self.field(this,"node"),field)
+            }
+            (STREAM,"getAttributeCount"|"getAttributeLocalName"|"getAttributeValue")=>{
+                let attrs=self.field(self.field(this,"node"),"attributes");
+                let pairs=self.pairs(attrs).unwrap_or_default();
+                if m.name=="getAttributeCount"{Int(pairs.len() as i32)}
+                else if args.len()==2{pairs.iter().find(|(k,_)|self.equal(*k,args[1])).map_or(Null,|p|p.1)}
+                else{
+                    let pair=pairs.get(first()?.int()? as usize).ok_or_else(||malformed("invalid attribute index"))?;
+                    if m.name=="getAttributeLocalName"{pair.0}else{pair.1}
+                }
+            }
+            (STREAM,"close")=>{self.put(this,"node",Null)?;self.put(this,"event",Int(8))?;Null}
             (FACTORY|DATATYPE|XPATH_FACTORY,"newInstance"|"newDefaultInstance")=>self.new_object(m.class)?,
             (QNAME,"getLocalPart")=>self.field(this,"localName"),
             (QNAME,"getPrefix")=>self.string("")?,

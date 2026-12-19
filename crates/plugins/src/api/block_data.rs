@@ -127,6 +127,11 @@ impl Execution<'_>{
                 "getMaterial"=>{let state=self.resolve_block(self.text(this)?)?;self.material(state.kind)?}
                 "getAsString"=>self.string(self.text(this)?.to_owned())?,
                 "getLightEmission"=>self.field(this,"light"),
+                "getMapColor"=>{
+                    let state=calcite_data::BlockState::from_id(self.state_id(this)?).ok_or_else(||illegal("invalid block state"))?;
+                    let rgb=super::registry::blocks::map_base_color(state.map_color().into()).unwrap_or_default();
+                    self.color(rgb|!0xffffff)?
+                }
                 "isOccluding"=>self.field(this,"occluding"),
                 "isSolid"=>self.field(this,"solid"),
                 "matches"=>(self.text(this)?==self.text(first()?)?).into(),
@@ -210,6 +215,33 @@ impl Execution<'_>{
                     ("getBlastResistance",Some(spec))=>Value::Float(spec.resistance),
                     (_,Some(spec))=>Value::Float(spec.friction)
                 }
+            }
+            (MATERIAL,"isCollidable"|"isInteractable")=>{
+                let Some(block)=calcite_data::Block::from_name(&material_id(self.text(this)?)) else{return Ok(Some(false.into()))};
+                let state=block.default_state();
+                if m.name=="isCollidable"{
+                    (!state.is_air()&&(state.has_dynamic_shape()||!calcite_physics::state_collision_shape(state).is_empty())).into()
+                }else{
+                    (block.use_rule()!=calcite_data::UseRule::Pass||block.use_item_rule()!=calcite_data::UseItemRule::TryEmptyHand
+                        ||block.cauldron()!=calcite_data::CauldronKind::None).into()
+                }
+            }
+            (MATERIAL,"getEquipmentSlot")=>{
+                let key=material_id(self.text(this)?);
+                let item=calcite_data::entry_id("minecraft:item",&key).filter(|&id|id!=0||key=="minecraft:air")
+                    .ok_or_else(||illegal("The Material is not an item!"))?;
+                let stack=calcite_items::ItemStack::new(item,1,Default::default());
+                let slot=match stack.equippable().map(|equippable|equippable.slot){
+                    Some(calcite_items::EquipmentSlot::OffHand)=>"OFF_HAND",
+                    Some(calcite_items::EquipmentSlot::Feet)=>"FEET",
+                    Some(calcite_items::EquipmentSlot::Legs)=>"LEGS",
+                    Some(calcite_items::EquipmentSlot::Chest)=>"CHEST",
+                    Some(calcite_items::EquipmentSlot::Head)=>"HEAD",
+                    Some(calcite_items::EquipmentSlot::Body)=>"BODY",
+                    Some(calcite_items::EquipmentSlot::Saddle)=>"SADDLE",
+                    _=>"HAND",
+                };
+                self.enum_value(super::enums::SLOT,slot)?
             }
             (PLAYER,"sendBlockChange")=>{
                 let loc=self.location(first()?)?;

@@ -68,7 +68,7 @@ impl Execution<'_>{
         let sql=if prepared{self.field(this,"sql")}else{args.first().copied().unwrap_or_default()};
         let value=match m.name{
             "getConnection"=>self.field(this,"connection"),
-            "getWarnings"|"clearWarnings"=>Null,
+            "getWarnings"|"clearWarnings"|"setEscapeProcessing"|"setCursorName"|"setFetchDirection"|"setPoolable"=>Null,
             "setMaxRows"|"setFetchSize"|"setQueryTimeout"=>{
                 let n=first()?.int()?;
                 if n<0{return Err(invalid("negative statement setting"));}
@@ -84,6 +84,31 @@ impl Execution<'_>{
                 Null
             }
             "clearParameters" if prepared=>{self.vm.heap.values_mut(this)?.fill(Null);Null}
+            "getParameterMetaData" if prepared=>this,
+            "getParameterCount" if prepared=>Int(self.vm.heap.values(this)?.len() as i32),
+            "getParameterType"|"getParameterTypeName"|"getParameterClassName"|"isNullable"|"isSigned"|
+            "getPrecision"|"getScale"|"getParameterMode" if prepared=>{
+                let index=usize::try_from(first()?.int()?).ok().and_then(|i|i.checked_sub(1));
+                let values=self.vm.heap.values(this)?;
+                let value=*index.and_then(|i|values.get(i)).ok_or_else(||invalid("parameter index out of bounds"))?;
+                let class=if let Value::Ref(_)=value{self.vm.heap.class(value)?.to_owned()}else{String::new()};
+                let (ty,name)=match (value,class.as_str()){
+                    (Null,_)=>(0,"NULL"),
+                    (Int(_),_)|(_,"java/lang/Integer"|"java/lang/Short"|"java/lang/Boolean")=>(4,"INTEGER"),
+                    (Long(_),_)|(_,"java/lang/Long")=>(-5,"BIGINT"),
+                    (Value::Float(_)|Value::Double(_),_)|(_,"java/lang/Float"|"java/lang/Double")=>(7,"REAL"),
+                    _=>(12,"VARCHAR"),
+                };
+                match m.name{
+                    "getParameterType"=>Int(ty),
+                    "getParameterTypeName"=>self.string(name)?,
+                    "getParameterClassName" if class.is_empty()=>Null,
+                    "getParameterClassName"=>self.string(class.replace('/',"."))?,
+                    "isNullable"|"getParameterMode"=>Int(1),
+                    "isSigned"=>true.into(),
+                    _=>Int(0),
+                }
+            }
             "getResultSet"=>self.field(this,"result"),
             "getUpdateCount"=>Int(self.field(this,"updateCount").long()? as i32),
             "getLargeUpdateCount"=>self.field(this,"updateCount"),
@@ -103,9 +128,16 @@ impl Execution<'_>{
                 match m.name{
                     "execute"=>has_rows.into(),
                     "executeQuery" if has_rows=>self.field(this,"result"),
-                    "executeUpdate" if !has_rows=>Int(changed as i32),
-                    "executeLargeUpdate" if !has_rows=>Long(changed),
-                    _=>return Err(invalid("unexpected statement result kind")),
+                    "executeQuery"=>return Err(invalid("Query does not return ResultSet")),
+                    _=>{
+                        let changed=changed.max(0);
+                        if has_rows{
+                            self.close_result(self.field(this,"result"))?;
+                            self.put(this,"result",Null)?;
+                            self.put(this,"updateCount",Long(changed))?;
+                        }
+                        if m.name=="executeUpdate"{Int(changed as i32)}else{Long(changed)}
+                    }
                 }
             }
             "addBatch"=>{

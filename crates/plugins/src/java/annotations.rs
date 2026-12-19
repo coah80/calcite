@@ -127,6 +127,12 @@ impl Execution<'_> {
         }
         let mut results = Vec::new();
         let filter = args.first().map(|_| self.text(arg(args,0)?).map(str::to_owned)).transpose()?;
+        let overrides=self.field(this,"typeAnnotations");
+        if overrides!=Value::Null{
+            for item in self.vm.heap.values(overrides)?.iter().copied(){
+                if filter.as_deref().is_none_or(|name|self.vm.heap.class(item).ok()==Some(name)){results.push(item);}
+            }
+        }
         let class = self.annotated_class(this)?;
         if let Some(class) = class {
             let method=match self.vm.heap.class(this)?{
@@ -188,7 +194,7 @@ impl Execution<'_> {
                 results.push(proxy);
             }
         }
-        if m.name == "isAnnotationPresent" { return Ok(false.into()); }
+        if m.name == "isAnnotationPresent" { return Ok((!results.is_empty()).into()); }
         if !m.result().starts_with('[') { return Ok(results.into_iter().next().unwrap_or_default()); }
         let desc = filter.map(|name| format!("[L{name};")).unwrap_or_else(|| DEFAULT_ARRAY.into());
         self.allocate(&desc,Data::Values(results))

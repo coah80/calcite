@@ -1,6 +1,7 @@
 mod schema;
 mod read;
 mod write;
+mod filter;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -32,7 +33,7 @@ const WRITE_METHOD:&str="(Ljava/io/ObjectOutputStream;)V";
 const READ_METHOD:&str="(Ljava/io/ObjectInputStream;)V";
 
 pub(super) fn native(name:&str)->bool{
-    matches!(name,INPUT|OUTPUT|BUKKIT_INPUT|BUKKIT_OUTPUT)
+    matches!(name,INPUT|OUTPUT|BUKKIT_INPUT|BUKKIT_OUTPUT|filter::CONFIG)
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
@@ -41,6 +42,7 @@ pub(super) fn assignable(name:&str,target:&str)->bool{
         OUTPUT=>name==BUKKIT_OUTPUT,
         "java/io/ObjectInput"|"java/io/DataInput"=>matches!(name,INPUT|BUKKIT_INPUT),
         "java/io/ObjectOutput"|"java/io/DataOutput"=>matches!(name,OUTPUT|BUKKIT_OUTPUT),
+        "java/io/ObjectInputFilter"=>name==filter::GLOBAL,
         _=>false
     }
 }
@@ -70,6 +72,7 @@ pub(crate) struct State{
     bukkit:bool,
     input:bool,
     stream:Value,
+    filter:Option<String>,
 }
 
 impl State{
@@ -78,7 +81,7 @@ impl State{
     pub(crate) fn size(&self)->usize{
         size_of::<Self>()+self.data.capacity()+self.refs.capacity()*size_of::<Value>()+
             self.objects.capacity()*size_of::<(usize,u32)>()+self.descriptors.capacity()*size_of::<(u32,String)>()
-            +self.descriptors.values().map(String::capacity).sum::<usize>()
+            +self.descriptors.values().map(String::capacity).sum::<usize>()+self.filter.as_ref().map_or(0,String::capacity)
     }
 
     fn handle(&mut self,value:Value)->Result<u32>{
@@ -118,6 +121,11 @@ impl State{
                 }else if !self.input{exec.stream_flush(target)?;}
                 Ok(Some(Null))
             }
+            "setObjectInputFilter" if self.input=>{
+                self.set_filter(exec,stream,arg(args,0)?)?;
+                Ok(Some(Null))
+            }
+            "getObjectInputFilter" if self.input=>Ok(Some(exec.field(stream,"serialFilter"))),
             "reset" if !self.input=>{
                 self.reset();
                 exec.stream_write(target,&[RESET])?;
@@ -177,6 +185,7 @@ impl State{
 
 impl Execution<'_>{
     pub(super) fn object_stream(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        if m.class==filter::CONFIG{return self.input_filter(m,args);}
         if m.name=="<init>"{
             let target=arg(args,0)?;
             let class=self.vm.heap.class(this)?;

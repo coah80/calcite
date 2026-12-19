@@ -30,6 +30,102 @@ fn columns(db: &Connection, table: &str, column: &str) -> Result<ResultSet> {
     Ok(result)
 }
 
+pub(super) enum Constant {
+    Flag(bool),
+    Number(i32),
+    Text(&'static str),
+}
+
+const TRUE_FLAGS: &[&str] = &[
+    "allTablesAreSelectable", "isCatalogAtStart", "nullsAreSortedAtStart", "nullsAreSortedHigh",
+    "storesMixedCaseIdentifiers", "supportsAlterTableWithAddColumn", "supportsBatchUpdates",
+    "supportsColumnAliasing", "supportsCoreSQLGrammar", "supportsExpressionsInOrderBy",
+    "supportsGetGeneratedKeys", "supportsGroupBy", "supportsLimitedOuterJoins", "supportsMinimumSQLGrammar",
+    "supportsMixedCaseIdentifiers", "supportsMultipleTransactions", "supportsNamedParameters",
+    "supportsNonNullableColumns", "supportsOuterJoins", "supportsSavepoints", "supportsSubqueriesInExists",
+    "supportsSubqueriesInIns", "supportsTransactions", "supportsUnion", "supportsUnionAll", "usesLocalFiles",
+];
+
+const FLAG_PREFIXES: &[&str] =
+    &["all", "does", "is", "locators", "nulls", "others", "owns", "stores", "supports", "uses"];
+
+const TEXTS: &[(&str, &str)] = &[
+    ("getCatalogSeparator", "."),
+    ("getCatalogTerm", "catalog"),
+    ("getDatabaseProductName", "SQLite"),
+    ("getDriverName", "SQLite JDBC"),
+    ("getExtraNameCharacters", ""),
+    ("getIdentifierQuoteString", "\""),
+    ("getNumericFunctions", ""),
+    ("getProcedureTerm", "not_implemented"),
+    ("getSchemaTerm", "schema"),
+    ("getSearchStringEscape", "\\"),
+    ("getSQLKeywords", "ABORT,ACTION,AFTER,ANALYZE,ATTACH,AUTOINCREMENT,BEFORE,CASCADE,CONFLICT,DATABASE,\
+        DEFERRABLE,DEFERRED,DESC,DETACH,EXCLUSIVE,EXPLAIN,FAIL,GLOB,IGNORE,INDEX,INDEXED,INITIALLY,INSTEAD,ISNULL,\
+        KEY,LIMIT,NOTNULL,OFFSET,PLAN,PRAGMA,QUERY,RAISE,REGEXP,REINDEX,RELEASE,RENAME,REPLACE,RESTRICT,SAVEPOINT,\
+        TEMP,TEMPORARY,TRIGGER,VACUUM,VIEW,VIRTUAL"),
+    ("getStringFunctions", ""),
+    ("getSystemFunctions", ""),
+    ("getTimeDateFunctions", "DATE,TIME,DATETIME,JULIANDAY,STRFTIME"),
+];
+
+const NUMBERS: &[(&str, i32)] = &[
+    ("getDefaultTransactionIsolation", 8),
+    ("getJDBCMajorVersion", 4),
+    ("getJDBCMinorVersion", 2),
+    ("getResultSetHoldability", 2),
+    ("getSQLStateType", 2),
+];
+
+pub(super) fn constant(name: &str, result: &str) -> Option<Constant> {
+    if let Some(&(_, text)) = TEXTS.iter().find(|entry| entry.0 == name) {
+        return Some(Constant::Text(text));
+    }
+    if let Some(&(_, number)) = NUMBERS.iter().find(|entry| entry.0 == name) {
+        return Some(Constant::Number(number));
+    }
+    match result {
+        "Z" if FLAG_PREFIXES.iter().any(|prefix| name.starts_with(prefix)) || name.ends_with("AreDetected") =>
+            Some(Constant::Flag(TRUE_FLAGS.contains(&name))),
+        "I" if name.starts_with("getMax") => Some(Constant::Number(0)),
+        _ => None,
+    }
+}
+
+fn imported_keys(db: &Connection, table: &str) -> Result<ResultSet> {
+    db.execute(
+        "SELECT NULL AS PKTABLE_CAT, NULL AS PKTABLE_SCHEM, f.[table] AS PKTABLE_NAME, f.[to] AS PKCOLUMN_NAME,
+         NULL AS FKTABLE_CAT, NULL AS FKTABLE_SCHEM, ? AS FKTABLE_NAME, f.[from] AS FKCOLUMN_NAME,
+         f.seq+1 AS KEY_SEQ, CASE f.on_update WHEN 'CASCADE' THEN 0 WHEN 'RESTRICT' THEN 1 WHEN 'SET NULL' THEN 2
+         WHEN 'SET DEFAULT' THEN 4 ELSE 3 END AS UPDATE_RULE, CASE f.on_delete WHEN 'CASCADE' THEN 0
+         WHEN 'RESTRICT' THEN 1 WHEN 'SET NULL' THEN 2 WHEN 'SET DEFAULT' THEN 4 ELSE 3 END AS DELETE_RULE,
+         '' AS FK_NAME, '' AS PK_NAME, 7 AS DEFERRABILITY
+         FROM pragma_foreign_key_list(?) AS f ORDER BY PKTABLE_NAME, KEY_SEQ",
+        vec![Cell::Text(table.into()), Cell::Text(table.into())], 0
+    ).map_err(sql_error)
+}
+
+fn indexes(db: &Connection, table: &str, unique: bool) -> Result<ResultSet> {
+    db.execute(
+        "SELECT NULL AS TABLE_CAT, NULL AS TABLE_SCHEM, ? AS TABLE_NAME,
+         CASE WHEN il.[unique] THEN 0 ELSE 1 END AS NON_UNIQUE, NULL AS INDEX_QUALIFIER,
+         il.name AS INDEX_NAME, 3 AS TYPE, ii.seqno+1 AS ORDINAL_POSITION, ii.name AS COLUMN_NAME,
+         NULL AS ASC_OR_DESC, 0 AS CARDINALITY, 0 AS PAGES, NULL AS FILTER_CONDITION
+         FROM pragma_index_list(?) AS il, pragma_index_info(il.name) AS ii
+         WHERE il.[unique] OR NOT ?
+         ORDER BY NON_UNIQUE, INDEX_NAME, ORDINAL_POSITION",
+        vec![Cell::Text(table.into()), Cell::Text(table.into()), Cell::Integer(unique.into())], 0
+    ).map_err(sql_error)
+}
+
+fn primary_keys(db: &Connection, table: &str) -> Result<ResultSet> {
+    db.execute(
+        "SELECT NULL AS TABLE_CAT, NULL AS TABLE_SCHEM, ? AS TABLE_NAME, name AS COLUMN_NAME,
+         pk AS KEY_SEQ, NULL AS PK_NAME FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk",
+        vec![Cell::Text(table.into()), Cell::Text(table.into())], 0
+    ).map_err(sql_error)
+}
+
 impl Execution<'_> {
     pub(super) fn schema_metadata(&mut self, connection: Value, method: &str, args: &[Value]) -> Result<Value> {
         let pattern = |index| -> Result<&str> {
@@ -56,6 +152,18 @@ impl Execution<'_> {
                 result.rows.retain(|row| matches!(&row[3],Cell::Text(name) if allowed.iter().any(|&ty|self.text(ty).is_ok_and(|t|t.eq_ignore_ascii_case(name)))));
             }
             result
+        } else if method == "getCatalogs" {
+            db.execute("SELECT NULL AS TABLE_CAT LIMIT 0", Vec::new(), 0).map_err(sql_error)?
+        } else if method == "getSchemas" {
+            db.execute("SELECT NULL AS TABLE_SCHEM, NULL AS TABLE_CATALOG LIMIT 0", Vec::new(), 0).map_err(sql_error)?
+        } else if method == "getTableTypes" {
+            db.execute("SELECT 'TABLE' AS TABLE_TYPE UNION ALL SELECT 'VIEW'", Vec::new(), 0).map_err(sql_error)?
+        } else if method == "getImportedKeys" {
+            imported_keys(&db, self.text(arg(args, 2)?)?)?
+        } else if method == "getIndexInfo" {
+            indexes(&db, self.text(arg(args, 2)?)?, arg(args, 3)?.truth())?
+        } else if method == "getPrimaryKeys" {
+            primary_keys(&db, self.text(arg(args, 2)?)?)?
         } else {
             columns(&db, pattern(2)?, pattern(3)?)?
         };

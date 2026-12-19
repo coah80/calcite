@@ -28,17 +28,8 @@ impl Execution<'_>{
             MetadataValue::OptionalUnsignedInt(v)=>self.boxed("java/util/OptionalInt",v.map_or(Null,Int)),
             MetadataValue::Text(text)=>self.string(text),
             MetadataValue::Item(stack)=>self.native_stack(stack),
-            MetadataValue::Rotation([x,y,z,w])=>{
-                let object=self.new_object("org/joml/Quaternionf")?;
-                self.set_coordinates(object,[x,y,z].map(f64::from))?;
-                self.put(object,"w",Value::Float(w))?;
-                Ok(object)
-            }
-            MetadataValue::Vector(v)=>{
-                let object=self.new_object("org/joml/Vector3f")?;
-                self.set_coordinates(object,v.map(f64::from))?;
-                Ok(object)
-            }
+            MetadataValue::Rotation(rotation)=>self.joml(crate::java::vectors::QUATERNION,rotation.map(f64::from)),
+            MetadataValue::Vector([x,y,z])=>self.joml(crate::java::vectors::VECTOR,[x,y,z,0.].map(f64::from)),
             MetadataValue::Rotations(angles)=>self.native_rotations(angles),
             _=>Err(Fault::invalid("unsupported metadata default")),
         }

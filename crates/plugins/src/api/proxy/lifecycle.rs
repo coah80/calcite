@@ -15,9 +15,12 @@ pub(super) fn native(class:&str)->bool{
     matches!(class,INJECTOR|MODULE|LITERAL|BINDING|"com/google/inject/Inject"|"com/google/inject/Module")
 }
 
+fn annotated(class:&Class,attributes:&[Attribute],kind:&str)->bool{
+    class.annotations(attributes).iter().any(|a|class.utf8(a.type_index).ok()==Some(kind))
+}
+
 fn injected(class:&Class,attributes:&[Attribute])->bool{
-    class.annotations(attributes).iter().any(|annotation|
-        matches!(class.utf8(annotation.type_index),Ok("Lcom/google/inject/Inject;"|"Ljakarta/inject/Inject;"|"Ljavax/inject/Inject;")))
+    ["Lcom/google/inject/Inject;","Ljakarta/inject/Inject;","Ljavax/inject/Inject;"].iter().any(|a|annotated(class,attributes,a))
 }
 
 impl Execution<'_>{
@@ -74,9 +77,21 @@ impl Execution<'_>{
                 let child=self.copy_object(this,INJECTOR)?;
                 for module in self.iterable_items(first()?)?{
                     self.put(module,"injector",child)?;
-                    let result=self.virtual_call(module,"configure","()V",&[]);
+                    let result=self.override_call(module,"configure","()V",&[]);
                     self.put(module,"injector",Null)?;
                     result?;
+                    let class=self.vm.classes.required(self.module(module),self.vm.heap.class(module)?)?;
+                    for (index,method) in class.file.methods.iter().enumerate(){
+                        if !annotated(&class,&method.attributes,"Lcom/google/inject/Provides;"){continue;}
+                        let signature=class.generic_signature(&method.attributes).unwrap_or(class.signature(method)?.descriptor);
+                        let (_,result)=signature.split_once(')').ok_or_else(||Fault::invalid("invalid provider signature"))?;
+                        let key=format!("provider.{result}");
+                        if self.field(child,&key)!=Null{return Err(Fault::new("com/google/inject/CreationException",format!("duplicate provider for {result}")));}
+                        let binding=self.new_object(BINDING)?;
+                        self.put(binding,"module",module)?;
+                        self.put(binding,"method",Value::Int(index as i32))?;
+                        self.put(child,&key,binding)?;
+                    }
                 }
                 child
             }
@@ -93,7 +108,28 @@ impl Execution<'_>{
     }
 
     fn velocity_service(&mut self,desc:&str,injector:Value,chain:&mut Vec<String>)->Result<Value>{
+        let binding=self.field(injector,&format!("provider.{desc}"));
+        if binding!=Value::Null{
+            let cached=self.field(binding,"value");
+            if cached!=Value::Null{return Ok(cached);}
+            if chain.len()>=32||chain.iter().any(|name|name==desc){
+                return Err(Fault::new("com/google/inject/ProvisionException",format!("recursive provider for {desc}")));
+            }
+            let module=self.field(binding,"module");
+            let class=self.vm.classes.required(self.module(module),self.vm.heap.class(module)?)?;
+            let index=self.field(binding,"method").int()? as usize;
+            chain.push(desc.to_owned());
+            let args=self.inject_args(&class,index,injector,chain)?;
+            let value=self.execute(&class,index,module,&args)?;
+            chain.pop();
+            let attributes=&class.file.methods[index].attributes;
+            if ["Lcom/google/inject/Singleton;","Ljavax/inject/Singleton;","Ljakarta/inject/Singleton;"].iter().any(|a|annotated(&class,attributes,a)){
+                self.put(binding,"value",value)?;
+            }
+            return Ok(value);
+        }
         let ty=reference_type(desc).ok_or_else(||Fault::invalid("unsupported injected value"))?;
+        let ty=ty.split('<').next().unwrap_or(ty);
         let bound=self.field(injector,ty);
         if bound!=Value::Null{return Ok(bound);}
         match ty{
@@ -105,9 +141,14 @@ impl Execution<'_>{
                 let path=self.vm.plugins[self.owner].data_dir.to_string_lossy().into_owned();
                 self.allocate(ty,Data::Text(path))
             }
-            super::protocol::SERVER=>self.named(V_SERVER,"Calcite"),
+            super::protocol::SERVER|V_SERVER=>{
+                let server=self.named(V_SERVER,"Calcite")?;
+                let manager=self.velocity_connections()?;
+                self.put(server,"cm",manager)?;
+                Ok(server)
+            }
             V_PLUGIN|V_INFO=>self.proxy_metadata(self.owner,ty),
-            V_SERVER|V_MANAGER|EVENTS|CHANNELS|commands::MANAGER|scheduler::V_SCHEDULER=>self.named(ty,"Calcite"),
+            V_MANAGER|EVENTS|CHANNELS|commands::MANAGER|scheduler::V_SCHEDULER=>self.named(ty,"Calcite"),
             _=>{
                 for plugin in &self.vm.plugins{
                     if plugin.instance!=Value::Null&&plugin.info.platform==crate::Platform::Velocity
@@ -126,6 +167,7 @@ impl Execution<'_>{
     fn injected_value(&mut self,ty:&Class,annotations:&[Annotation],desc:&str,injector:Value,chain:&mut Vec<String>)->Result<Value>{
         if self.field(injector,"sponge")!=Value::Null{
             let name=reference_type(desc).ok_or_else(||Fault::invalid("unsupported injected type"))?;
+            let name=name.split('<').next().unwrap_or(name);
             if let Some(value)=crate::sponge::service(self,ty,annotations,name)?{return Ok(value);}
             if name==INJECTOR{return Ok(injector);}
             if self.vm.classes.find(self.owner,name)?.is_some(){return self.inject_instance(name,injector,chain);}
@@ -140,7 +182,9 @@ impl Execution<'_>{
             Attribute::RuntimeVisibleParameterAnnotations{parameter_annotations,..}=>Some(parameter_annotations),
             _=>None
         });
+        let mut generic=ty.generic_signature(&method.attributes).and_then(|s|s.split_once('(')).map(|(_,s)|crate::vm::type_sequence(s));
         ty.signature(method)?.arguments().enumerate().map(|(i,desc)|{
+            let desc=generic.as_mut().and_then(|args|args.next()).filter(|s|s.contains('<')).unwrap_or(desc);
             let annotations=params.and_then(|params|params.get(i)).map_or(&[][..],|p|p.annotations.as_slice());
             self.injected_value(ty,annotations,desc,injector,chain)
         }).collect()
@@ -172,9 +216,10 @@ impl Execution<'_>{
         let index=ctor.or_else(||ty.method("<init>","()V")).ok_or_else(||Fault::invalid("no injected or default constructor"))?;
         let args=self.inject_args(&ty,index,injector,chain)?;
         let plugin=self.new_object(main)?;
-        if chain.len()==1{self.put(injector,"plugin",plugin)?;}
+        let entry=chain.len()==1&&self.vm.plugins[self.owner].info.main==main;
+        if entry{self.put(injector,"plugin",plugin)?;}
         self.execute(&ty,index,plugin,&args)?;
-        if chain.len()==1&&self.vm.plugins[self.owner].info.main==main{self.vm.plugins[self.owner].instance=plugin;}
+        if entry{self.vm.plugins[self.owner].instance=plugin;}
         let mut lineage=vec![ty];
         while let Some(parent)=lineage.last().and_then(|class|class.parent.as_deref()){
             let Some(base)=self.vm.classes.find(self.owner,parent)?else{break;};
@@ -185,7 +230,8 @@ impl Execution<'_>{
             for field in &class.file.fields{
                 if !injected(&class,&field.attributes){continue;}
                 let desc=class.utf8(field.descriptor_index)?;
-                let value=self.injected_value(&class,class.annotations(&field.attributes),desc,injector,chain)?;
+                let signature=class.generic_signature(&field.attributes).filter(|s|s.contains('<')).unwrap_or(desc);
+                let value=self.injected_value(&class,class.annotations(&field.attributes),signature,injector,chain)?;
                 self.instance_field(Member::new(&class.name,class.utf8(field.name_index)?,desc),plugin,Some(value))?;
             }
             for (index,method) in class.file.methods.iter().enumerate(){

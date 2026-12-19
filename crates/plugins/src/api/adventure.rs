@@ -29,6 +29,9 @@ const STATE:&str="net/kyori/adventure/text/format/TextDecoration$State";
 const STYLE:&str="net/kyori/adventure/text/format/Style";
 const STYLE_BUILDER:&str="net/kyori/adventure/text/format/Style$Builder";
 const GETTER:&str="net/kyori/adventure/text/format/StyleGetter";
+const MERGE_STRATEGY:&str="net/kyori/adventure/text/format/Style$Merge$Strategy";
+pub(super) const MERGE:&str="net/kyori/adventure/text/format/Style$Merge";
+pub(super) const MERGES:[&str;6]=["COLOR","SHADOW_COLOR","DECORATIONS","EVENTS","INSERTION","FONT"];
 const TEXT: &str = "net/kyori/adventure/text/TextComponent";
 const BUILDER: &str = "net/kyori/adventure/text/TextComponent$Builder";
 const MINI_BUILDER:&str="net/kyori/adventure/text/minimessage/MiniMessage$Builder";
@@ -40,6 +43,8 @@ const PLACEHOLDER: &str = "net/kyori/adventure/text/minimessage/tag/resolver/Pla
 const LEGACY: &str = "net/kyori/adventure/text/serializer/legacy/LegacyComponentSerializer";
 const LEGACY_BUILDER: &str = "net/kyori/adventure/text/serializer/legacy/LegacyComponentSerializer$Builder";
 pub(super) const PACK_INFO:&str="net/kyori/adventure/resource/ResourcePackInfo";
+const PACK_BUILDER:&str="net/kyori/adventure/resource/ResourcePackInfo$Builder";
+const ANSI:&str="net/kyori/adventure/text/serializer/ansi/ANSIComponentSerializer";
 pub(super) const PLAIN_BUILDER:&str="net/kyori/adventure/text/serializer/plain/PlainTextComponentSerializer$Builder";
 pub(super) const PLAIN: &str = "net/kyori/adventure/text/serializer/plain/PlainTextComponentSerializer";
 pub(super) const CLICK_PAYLOAD: &str = "net/kyori/adventure/text/event/ClickEvent$Payload";
@@ -55,6 +60,46 @@ const OBJECT:&str="net/kyori/adventure/text/ObjectComponent";
 const OBJECT_BUILDER:&str="net/kyori/adventure/text/ObjectComponent$Builder";
 const KEYBIND_BUILDER:&str="net/kyori/adventure/text/KeybindComponent$Builder";
 const SHADOW: &str = "net/kyori/adventure/text/format/ShadowColor";
+
+fn ansi_text(message:&Message)->String{
+    const CODES:[(&str,u8);5]=[("bold",1),("italic",3),("underlined",4),("obfuscated",5),("strikethrough",9)];
+    let mut result=String::new();
+    for (text,style) in message.parts(){
+        if text.is_empty(){continue;}
+        result.push_str("\u{1b}[0m");
+        if let Some(rgb)=style.color.as_deref().and_then(crate::message::rgb){
+            result.push_str(&format!("\u{1b}[38;2;{};{};{}m",rgb>>16&255,rgb>>8&255,rgb&255));
+        }
+        for (key,code) in CODES{
+            if style.decoration(key)==Some(true){result.push_str(&format!("\u{1b}[{code}m"));}
+        }
+        result.push_str(text);
+    }
+    if !result.is_empty(){result.push_str("\u{1b}[0m");}
+    result
+}
+
+fn merge_style(target:&mut Style,source:&Style,strategy:&str,merges:&[String]){
+    if strategy=="NEVER"{return;}
+    let always=strategy=="ALWAYS";
+    let wanted=|name:&str|merges.iter().any(|merge|merge==name);
+    fn take<T:Clone>(target:&mut Option<T>,source:&Option<T>,always:bool){
+        if source.is_some()&&(always||target.is_none()){target.clone_from(source);}
+    }
+    if wanted("COLOR"){take(&mut target.color,&source.color,always);}
+    if wanted("SHADOW_COLOR"){take(&mut target.shadow_color,&source.shadow_color,always);}
+    if wanted("EVENTS"){
+        take(&mut target.click,&source.click,always);
+        take(&mut target.hover,&source.hover,always);
+    }
+    if wanted("INSERTION"){take(&mut target.insertion,&source.insertion,always);}
+    if wanted("FONT"){take(&mut target.font,&source.font,always);}
+    if wanted("DECORATIONS"){
+        for key in crate::message::DECORATIONS{
+            if let Some(state)=source.decoration(key)&&(always||target.decoration(key).is_none()){target.decorate(key,state);}
+        }
+    }
+}
 
 impl Execution<'_> {
     pub(super) fn component(&mut self, message: Message) -> Result<Value> {
@@ -437,16 +482,41 @@ impl Execution<'_> {
                 let rendered=self.render_translation(this,&message,arg(args,1)?)?;
                 self.component(rendered)?
             }
-            (STYLE,"merge")=>{
+            (STYLE|STYLE_BUILDER,"merge")=>{
                 let mut target=self.message(this)?.appearance();
-                let mut source=self.message(first()?)?.appearance();
-                match args.get(1).and_then(|&v|self.text(v).ok()){
-                    Some("NEVER")=>this,
-                    Some("IF_ABSENT_ON_TARGET")=>{target.inherit(&source);self.style_value(target,false)?}
-                    _=>{source.inherit(&target);self.style_value(source,false)?}
+                let source=self.message(first()?)?.appearance();
+                let mut strategy="ALWAYS".to_owned();
+                let mut merges=None::<Vec<String>>;
+                for &option in &args[1..]{
+                    if option==Null{continue;}
+                    if self.vm.heap.class(option)?==MERGE_STRATEGY{strategy=self.text(option)?.to_owned();continue;}
+                    let mut names=Vec::new();
+                    for item in self.iterable_items(option)?{names.push(self.text(item)?.to_owned());}
+                    merges.get_or_insert_with(Vec::new).extend(names);
                 }
+                let merges=merges.unwrap_or_else(||MERGES.map(str::to_owned).to_vec());
+                merge_style(&mut target,&source,&strategy,&merges);
+                if self.vm.heap.class(this)?==STYLE_BUILDER{
+                    self.object_mut(this)?.data=Data::Rich(Box::new(Message::style_only(target)));
+                    this
+                }else{self.style_value(target,false)?}
             }
-            (COLOR,"nearestColorTo")=>self.nearest_color(first()?,arg(args,1)?)?,
+            (COLOR,"nearestColorTo")=>{
+                let candidates=self.iterable_items(first()?)?;
+                self.nearest_color(candidates,arg(args,1)?)?
+            }
+            (NAMED_COLOR,"nearestTo")=>self.nearest_named_color(first()?)?,
+            (MERGE,"all"|"colorAndDecorations"|"merges"|"of")=>{
+                let names:&[&str]=match m.name{
+                    "all"=>&MERGES,
+                    "colorAndDecorations"=>&["COLOR","DECORATIONS"],
+                    _=>&[],
+                };
+                let mut merges=names.iter().map(|name|self.enum_value(MERGE,name)).collect::<Result<Vec<_>>>()?;
+                for &value in args{merges.extend(self.iterable_items(value)?);}
+                merges.dedup();
+                self.set(merges)?
+            }
             (LEGACY,"toBuilder")=>self.copy_object(this,LEGACY_BUILDER)?,
             (LEGACY_BUILDER,"formats")=>{
                 let formats=self.iterable_items(first()?)?;
@@ -486,6 +556,34 @@ impl Execution<'_> {
                 pack
             }
             (PACK_INFO,"id"|"uri"|"hash")=>self.field(this,m.name),
+            (PACK_INFO,"resourcePackInfo") if args.is_empty()=>self.new_object(PACK_BUILDER)?,
+            (PACK_INFO,"toBuilder")=>self.copy_object(this,PACK_BUILDER)?,
+            (PACK_BUILDER,"id"|"uri"|"hash")=>{
+                if first()?==Null{return Err(Fault::null());}
+                self.put(this,m.name,first()?)?;
+                this
+            }
+            (PACK_BUILDER,"build")=>{
+                let uri=self.field(this,"uri");
+                if uri==Null{return Err(Fault::null());}
+                if self.field(this,"id")==Null{
+                    let text=self.describe(uri,"")?;
+                    let bytes=self.allocate("[B",Data::Bytes(text.into_bytes()))?;
+                    let id=self.invoke(Member::new("java/util/UUID","nameUUIDFromBytes","([B)Ljava/util/UUID;"),None,&[bytes],true)?;
+                    self.put(this,"id",id)?;
+                }
+                if self.field(this,"hash")==Null{
+                    let hash=self.string("")?;
+                    self.put(this,"hash",hash)?;
+                }
+                self.copy_object(this,PACK_INFO)?
+            }
+            (ANSI,"ansi")=>self.named(ANSI,"ansi")?,
+            (ANSI,"serialize")=>{
+                let message=self.message(first()?)?;
+                self.charge(message.size())?;
+                self.string(ansi_text(&message))?
+            }
             (PLAIN,"builder")=>self.new_object(PLAIN_BUILDER)?,
             (PLAIN_BUILDER,"build")=>self.copy_object(this,PLAIN)?,
             (MINI,"builder")=>self.new_object(MINI_BUILDER)?,
@@ -554,6 +652,11 @@ impl Execution<'_> {
                 this
             }
             (RESOLVER_BUILDER, "build") => self.copy_object(this,RESOLVER)?,
+            (RESOLVER_BUILDER, "tag") => {
+                let names=if self.vm.heap.class(first()?)?=="java/lang/String"{vec![first()?]}else{self.iterable_items(first()?)?};
+                for name in names{self.map_put(this,name,arg(args,1)?)?;}
+                this
+            }
             (SINGLE|RESOLVER, "key"|"tag"|"has") if this!=Null => {
                 let entries=self.pairs(this)?.to_vec();
                 if m.name=="has"{

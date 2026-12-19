@@ -1,7 +1,11 @@
 mod rays;
+mod bans;
 mod fonts;
 mod maps;
+mod links;
+mod datapacks;
 mod angle;
+mod transformation;
 mod mth;
 mod targeting;
 mod damage;
@@ -187,9 +191,13 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
     if spark::assignable(name,target)||conversations::assignable(name,target)||providers::assignable(name,target)||adventure::translator::assignable(name,target){return true;}
     if profiles::auth::assignable(name,target){return true;}
     if registry::blocks::assignable(name,target)||packets::assignable(name,target)||nbt::assignable(name,target)||internals::assignable(name,target){return true;}
-    if worldedit::assignable(name,target){return true;}
+    if worldedit::assignable(name,target)||bans::assignable(name,target){return true;}
     match target {
         "com/google/common/collect/Multimap"=>name==profiles::auth::PROPERTY_MAP,
+        "org/slf4j/Logger"=>name=="net/kyori/adventure/text/logger/slf4j/ComponentLogger",
+        "net/kyori/adventure/text/serializer/ComponentSerializer"=>name==adventure::MINI,
+        maps::VIEW=>name==maps::CRAFT_VIEW,
+        "net/kyori/adventure/text/event/HoverEventSource"=>name=="net/kyori/adventure/text/event/HoverEvent",
         registry::game::HOLDER=>name==registry::game::REFERENCE,
         registry::game::ACCESS=>name==registry::game::FROZEN,
         registry::game::PROVIDER=>matches!(name,registry::game::ACCESS|registry::game::FROZEN),
@@ -204,6 +212,8 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
         profiles::API_PROFILE=>name==profiles::PROFILE,
         keys::ADVENTURE_KEY => name == keys::KEY,
         recipes::RECIPE|recipes::CRAFTING if matches!(name,recipes::SHAPED|recipes::SHAPELESS)=>true,
+        recipes::RECIPE if matches!(name,recipes::smithing::TRANSFORM|recipes::smithing::TRIM|recipes::smithing::SMITHING|entities::OFFER)=>true,
+        recipes::smithing::SMITHING=>matches!(name,recipes::smithing::TRANSFORM|recipes::smithing::TRIM),
         "java/util/Iterator" if name==recipes::ITERATOR=>true,
         recipes::CHOICE=>matches!(name,recipes::MATERIAL_CHOICE|recipes::EXACT_CHOICE),
         serialization::SERIALIZABLE => matches!(name,location::LOCATION|location::VECTOR|color::COLOR|inventory::STACK|inventory::CRAFT_STACK|inventory::FIREWORK)||inventory::assignable(name,target),
@@ -241,7 +251,7 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
 
 impl Execution<'_> {
     pub(crate) fn native_class(&self, class: &str) -> bool {
-        crate::sponge::visible(self,class)||class.starts_with("net/minecraft/")&&calcite_data::vanilla_class(class).is_some()||fonts::native(class)||maps::native(class)||spark::native(class)||conversations::native(class)||moonrise::native(class)||dialogs::native(class)||config::configuration_class(class)||effects::particles::native(class)||lifecycle::native(class)||block_data::native(class)||signs::native(class)||rays::native(class)||damage::native(class)||matches!(class,adventure::DECORATION_STATE|adventure::CLICK_PAYLOAD|adventure::CLICK_TEXT)||adventure::pointers::native(class)||events::chat::native(class)||codecs::native(class)||inventory::vanilla::native(class)||adventure::json::native(class)||ping::native(class)||proxy::native(class)||attributes::native(class)||class==angle::ANGLE||matches!(class,bounds::BOX|bounds::SHAPE|features::FLAG|features::HOLDER|features::DEPENDENT)||matches!(class,scheduler::TASK|scheduler::PAPER_TASK|scheduler::WORKER|scheduler::RUNNABLE|scheduler::SCHEDULER)||bossbars::native(class)||scoreboards::native(class)||profiles::auth::native(class)||registry::blocks::native(class)||packets::native(class)||!self.data_accessors(class).is_empty()||nbt::native(class)||registry::game::native(class)||self.is_entity_class(class) || internals::superclass(class).is_some() || crate::java::native_class(class) || brigadier::native(class) || registry::entry_type(class) || registry::tags::native(class) || recipes::native(class) || inventory::native(class) || enums::variants(class).is_some() || matches!(class, worldedit::ADAPTER | CRAFT_SERVER | MINECRAFT_SERVER | SERVER | BUKKIT | PLAYER | PLAYER_API | permissions::BASE | "org/bukkit/permissions/Permissible" | "org/bukkit/permissions/ServerOperator" | profiles::storage::LIST | profiles::storage::STORAGE | rules::RULE | rules::RULES | profiles::TEXTURES | profiles::PROFILE | profiles::API_PROFILE | profiles::PROPERTY | profiles::OFFLINE | profiles::OFFLINE_API | JAVA_PLUGIN | PLUGIN | COMPONENT | audience::AUDIENCE | audience::FORWARDING | audience::FORWARDING_SINGLE | MANAGER | SIMPLE_MANAGER
+        crate::sponge::visible(self,class)||bans::native(class)||class.starts_with("net/minecraft/")&&calcite_data::vanilla_class(class).is_some()||fonts::native(class)||maps::native(class)||spark::native(class)||conversations::native(class)||moonrise::native(class)||dialogs::native(class)||config::configuration_class(class)||effects::particles::native(class)||lifecycle::native(class)||block_data::native(class)||signs::native(class)||rays::native(class)||damage::native(class)||matches!(class,adventure::DECORATION_STATE|adventure::CLICK_PAYLOAD|adventure::CLICK_TEXT)||adventure::pointers::native(class)||events::chat::native(class)||codecs::native(class)||inventory::vanilla::native(class)||adventure::json::native(class)||ping::native(class)||proxy::native(class)||attributes::native(class)||matches!(class,angle::ANGLE|transformation::TRANSFORMATION)||matches!(class,bounds::BOX|bounds::SHAPE|features::FLAG|features::HOLDER|features::DEPENDENT)||matches!(class,scheduler::TASK|scheduler::PAPER_TASK|scheduler::WORKER|scheduler::RUNNABLE|scheduler::SCHEDULER)||bossbars::native(class)||scoreboards::native(class)||profiles::auth::native(class)||registry::blocks::native(class)||packets::native(class)||!self.data_accessors(class).is_empty()||nbt::native(class)||registry::game::native(class)||self.is_entity_class(class) || internals::superclass(class).is_some() || crate::java::native_class(class) || brigadier::native(class) || registry::entry_type(class) || registry::tags::native(class) || recipes::native(class) || inventory::native(class) || enums::variants(class).is_some() || matches!(class, worldedit::ADAPTER | CRAFT_SERVER | MINECRAFT_SERVER | SERVER | BUKKIT | PLAYER | PLAYER_API | permissions::BASE | "org/bukkit/permissions/Permissible" | "org/bukkit/permissions/ServerOperator" | profiles::storage::LIST | profiles::storage::STORAGE | rules::RULE | rules::RULES | profiles::TEXTURES | profiles::PROFILE | profiles::API_PROFILE | profiles::PROPERTY | profiles::OFFLINE | profiles::OFFLINE_API | JAVA_PLUGIN | PLUGIN | COMPONENT | audience::AUDIENCE | audience::FORWARDING | audience::FORWARDING_SINGLE | MANAGER | SIMPLE_MANAGER
             | enums::BUNGEE_COLOR | commands::tab::STRING_UTIL | commands::tab::ASYNC | commands::tab::COMPLETE | commands::tab::ENTRY | events::PAPER_CHAT | events::INITIAL_SPAWN | events::CONFIGURATION | events::OPEN_SIGN | events::ADVANCEMENT_GRANT | events::PRE_CREATURE_SPAWN | events::PLAYER_SET_SPAWN | events::PLAYER_SPAWN_CHANGE | events::ENTITY_PORTAL_READY | audience::PLAYER_SPIGOT | audience::SENDER_SPIGOT | settings::GLOBAL | settings::PROXIES | settings::BUNGEE_CONFIG | settings::VELOCITY_CONFIG | settings::EXTENSIONS | settings::PAPER | settings::SPIGOT | events::MOUNT | events::DISMOUNT | events::SNEAK | events::SWIM | events::HANDLERS | events::REGISTERED | interact::EVENT | events::FOOD | events::REGAIN | potions::EFFECT | potions::MOB_EFFECT | potions::EFFECTS | potions::INSTANCE | tags::TAG | tags::SET_TAG | "org/bukkit/UnsafeValues" | color::AWT | color::COLOR | effects::SOUND_GROUP | location::BLOCK | location::CRAFT_BLOCK | worlds::ACCESSOR | worlds::WORLD_API | worlds::WORLD | worlds::LEVEL | worlds::LEVEL_DATA | worlds::RESPAWN_DATA | worlds::PALETTES | worlds::STRATEGY | "org/bukkit/Material" | "org/bukkit/Location" | "org/bukkit/ChatColor"
             | "org/bukkit/command/Command" | commands::FORMATTED | commands::PLUGIN_COMMAND | "org/bukkit/command/SimpleCommandMap"
             | help::MAP | help::SIMPLE | "org/bukkit/help/HelpTopic" | "org/bukkit/help/HelpTopicFactory" | "org/bukkit/Keyed" | "org/bukkit/event/Listener" | "org/bukkit/event/server/ServerLoadEvent"
@@ -251,7 +261,7 @@ impl Execution<'_> {
             | "io/papermc/paper/configuration/PaperConfigurations" | "io/papermc/paper/configuration/Configuration"
             | "io/papermc/paper/threadedregions/scheduler/RegionScheduler"
             | adventure::MINI | adventure::PLAIN | adventure::PLAIN_BUILDER | adventure::PACK_INFO
-            | "org/bukkit/generator/ChunkGenerator" | mth::CONVERSIONS
+            | "org/bukkit/generator/ChunkGenerator" | "org/bukkit/generator/BlockPopulator" | mth::CONVERSIONS
             | "org/bukkit/plugin/PluginLoader" | structures::MANAGER | structures::STRUCTURE
             | CONFIGURATION | keys::BUILD_INFO | PAPER_META | messaging::MESSENGER | "org/bukkit/command/CommandMap" | "co/aikar/timings/TimingsManager"
             | entities::FACTORY | entities::SNAPSHOT | "org/bukkit/event/Event" | "org/bukkit/entity/Entity" | "org/bukkit/entity/LivingEntity")
@@ -308,9 +318,11 @@ impl Execution<'_> {
                 self.put(tag,"registry",registry)?;
                 tag
             }
-            "net/minecraft/world/level/Level" if matches!(field.name,"OVERWORLD"|"NETHER"|"END")=>{
-                let key=match field.name{"NETHER"=>"minecraft:the_nether","END"=>"minecraft:the_end",_=>"minecraft:overworld"};
-                self.resource_key("minecraft:dimension",key)?
+            "net/minecraft/world/level/Level"|"net/minecraft/world/level/dimension/BuiltinDimensionTypes"
+                if matches!(field.name,"OVERWORLD"|"NETHER"|"END")||field.name=="OVERWORLD_CAVES"&&field.class.ends_with("Types")=>{
+                let registry=if field.class.ends_with("Types"){"minecraft:dimension_type"}else{"minecraft:dimension"};
+                let key=match field.name{"NETHER"=>"minecraft:the_nether","END"=>"minecraft:the_end","OVERWORLD_CAVES"=>"minecraft:overworld_caves",_=>"minecraft:overworld"};
+                self.resource_key(registry,key)?
             }
             worlds::LEVEL|"net/minecraft/world/level/Level" if field.name=="RESOURCE_KEY_CODEC"=>{
                 let registry=self.string("minecraft:dimension")?;
@@ -325,7 +337,6 @@ impl Execution<'_> {
             scoreboards::CRITERIA=>self.criteria_constant(field.name)?,
             rules::RULE|rules::RULES=>self.rule_constant(field.name)?,
             damage::EFFECT if calcite_data::damage_effect_sound(&field.name.to_ascii_lowercase()).is_some()=>self.named(field.class,field.name)?,
-            effects::ADVENTURE_SOURCE => self.named(field.class, field.name)?,
             adventure::pointers::IDENTITY=>self.identity_pointer(field.name)?,
             class if registry::entry_type(class)&&!matches!(class,"org/bukkit/Material"|"org/bukkit/entity/EntityType") => self.registry_constant(field.class, field.name)?,
             brigadier::SYNTAX if field.name == "BUILT_IN_EXCEPTIONS" => self.named(brigadier::EXCEPTIONS, "exceptions")?,
@@ -335,6 +346,8 @@ impl Execution<'_> {
                 self.named(lifecycle::PROVIDER_TYPE,&self.text(registry)?.to_owned())?
             }
             worlds::LEVEL if field.name=="END_SPAWN_POINT"=>self.native_block_pos([100,50,0])?,
+            worlds::LEVEL|"net/minecraft/world/level/Level" if field.name=="DEFAULT_EXPLOSION_BLOCK_PARTICLES"=>self.named("net/minecraft/util/random/WeightedList",field.name)?,
+            "net/minecraft/world/flag/FeatureFlags" if matches!(field.name,"VANILLA_SET"|"DEFAULT_FLAGS")=>self.feature_set(&["minecraft:vanilla"])?,
             "net/minecraft/commands/CommandPermissionLevels"=>{
                 let level=match field.name{
                     "LEVEL_ALL"=>0,"LEVEL_MODERATORS"=>1,"LEVEL_GAMEMASTERS"=>2,
@@ -358,6 +371,7 @@ impl Execution<'_> {
             inventory::MENU_TYPE if matches!(field.name,"GENERIC_9x1"|"GENERIC_9x2"|"GENERIC_9x3"|"GENERIC_9x4"|"GENERIC_9x5"|"GENERIC_9x6")=>self.named(field.class,field.name)?,
             inventory::NMS_STACK if field.name=="EMPTY"=>self.empty_native_stack()?,
             angle::ANGLE if field.name=="ZERO"=>self.euler_angle([0.;3])?,
+            transformation::TRANSFORMATION if field.name=="IDENTITY"=>self.identity_transformation()?,
             color::COLOR|color::AWT=>self.color_constant(field.class,field.name)?,
             inventory::MATERIAL=>self.material_constant(field.name)?,
             inventory::DATA_TYPE=>self.data_type(field.name)?,
@@ -416,6 +430,20 @@ impl Execution<'_> {
                     permissions
                 }
             }
+            "getPluginDependencies" | "getPluginSoftDependencies" | "getLoadBeforePlugins" | "getProvidedPlugins" => {
+                let (field, wanted): (&str, fn(&serde_json::Value) -> bool) = match m.name {
+                    "getPluginDependencies" => ("depend", |entry| entry["required"].as_bool().unwrap_or(true)),
+                    "getPluginSoftDependencies" => ("softdepend", |entry| !entry["required"].as_bool().unwrap_or(true)),
+                    "getLoadBeforePlugins" => ("loadbefore", |entry| entry["load"].as_str() == Some("AFTER")),
+                    _ => ("provides", |_| false),
+                };
+                let mut values = strings(&info.metadata[field]);
+                for (name, entry) in info.metadata["dependencies"]["server"].as_object().into_iter().flatten() {
+                    if wanted(entry) && !values.contains(name) { values.push(name.clone()); }
+                }
+                let list = values.into_iter().map(|v| self.string(v)).collect::<Result<Vec<_>>>()?;
+                self.list(list)?
+            }
             "getLibraries" | "getAuthors" | "getContributors" | "getDepend" | "getSoftDepend" | "getLoadBefore" | "getProvides" => {
                 let field = m.name[3..].to_ascii_lowercase();
                 let mut values = strings(&info.metadata[&field]);
@@ -435,7 +463,9 @@ impl Execution<'_> {
         if rays::applies(m)&&let Some(value)=self.ray_api(m,this,args)?{return Ok(Some(value));}
         if let Some(value)=crate::sponge::dispatch(self,m,this,args)?{return Ok(Some(value));}
         if fonts::native(m.class)&&let Some(value)=self.font_api(m,this,args)?{return Ok(Some(value));}
-        if maps::native(m.class)&&let Some(value)=self.map_renderer(m,this,args)?{return Ok(Some(value));}
+        if (maps::native(m.class)||matches!(m.class,BUKKIT|SERVER|CRAFT_SERVER)&&matches!(m.name,"createMap"|"getMap"))&&let Some(value)=self.map_api(m,this,args)?{return Ok(Some(value));}
+        if (datapacks::native(m.class)||matches!(m.class,BUKKIT|SERVER|CRAFT_SERVER)&&m.name=="getDatapackManager")&&let Some(value)=self.datapack_api(m,this,args)?{return Ok(Some(value));}
+        if (links::native(m.class)||matches!(m.class,BUKKIT|SERVER|CRAFT_SERVER)&&m.name=="getServerLinks")&&let Some(value)=self.links_api(m,this,args)?{return Ok(Some(value));}
         if damage::native(m.class)&&let Some(value)=self.damage_api(m,this,args)?{return Ok(Some(value));}
         if (events::chat::native(m.class)||matches!(m.class,events::PAPER_CHAT|"org/bukkit/event/player/AsyncPlayerChatEvent"|"org/bukkit/event/player/PlayerChatEvent"))&&let Some(result)=self.chat_method(m,this,args)?{return Ok(Some(result));}
         if m.class.starts_with("net/kyori/option/"){return self.option_api(m,this,args);}
@@ -475,6 +505,7 @@ impl Execution<'_> {
         if (dialogs::native(m.class) || dialogs::native(&ty)) && let Some(value) = self.dialog_api(m, this, args)? { return Ok(Some(value)); }
         if matches!(ty.as_str(),login::PRE|login::LOGIN)&&let Some(v)=self.login_api(m,this,args)?{return Ok(Some(v));}
         let server = matches!(m.class, BUKKIT | SERVER | CRAFT_SERVER) || matches!(ty.as_str(),SERVER|CRAFT_SERVER);
+        if bans::native(m.class)||server&&m.name=="getBanList"{return self.ban_api(m,this,args);}
         if recipes::native(m.class)||ty==recipes::ITERATOR||server&&matches!(m.name,"addRecipe"|"removeRecipe"|"getRecipe"|"getRecipesFor"|"recipeIterator"){
             return self.recipe_api(m,this,args);
         }
@@ -488,6 +519,7 @@ impl Execution<'_> {
         if (server || matches!(m.class,settings::GLOBAL|settings::PROXIES|settings::EXTENSIONS)) && let Some(value)=self.settings_api(m)? {return Ok(Some(value));}
         let plugin = self.is_plugin(this) || matches!(m.class, JAVA_PLUGIN | PLUGIN | PROXY_PLUGIN);
         if m.class==angle::ANGLE||ty==angle::ANGLE{return self.euler_angle_api(m,this,args);}
+        if m.class==transformation::TRANSFORMATION||ty==transformation::TRANSFORMATION{return self.transformation_api(m,this,args);}
         if m.class==targeting::CONDITIONS&&let Some(value)=self.targeting_api(m,this,args)?{return Ok(Some(value));}
         if m.class==mth::MTH{return self.mth_api(m,args);}
         if m.class==mth::CONVERSIONS{return self.number_conversions(m,args);}
@@ -604,6 +636,13 @@ impl Execution<'_> {
                 self.named(CRAFT_SERVER, "Calcite")?,
             (_,"reloadData") if server=>{self.reload_data()?;Null},
             (_,"isStopping") if server=>(self.vm.stopping||self.server()?.is_stopping()).into(),
+            (_,"isPaused") if server=>self.server()?.is_paused().into(),
+            (_,"updateRecipes") if server=>Null,
+            (_,"getVersionMessage") if server=>{
+                let version=self.vm.environment.version;
+                let (full,api)=(server_version(version,"getVersion"),server_version(version,"getBukkitVersion"));
+                self.string(format!("This server is running Calcite version {full} (Implementing API version {api})"))?
+            }
             (_,"shutdown") if server=>{self.server_mut()?.shutdown();Value::Null}
             (_,"savePlayers") if server=>{self.server()?.save_players();Value::Null}
             ("net/minecraft/SharedConstants","getCurrentVersion")=>self.named("net/minecraft/WorldVersion",self.vm.environment.version)?,
@@ -639,14 +678,8 @@ impl Execution<'_> {
             ("org/bukkit/UnsafeValues","getDataVersion")=>Int(self.vm.environment.data_version),
             ("org/bukkit/UnsafeValues","serializeItem")=>self.serialize_item(first()?)?,
             ("org/bukkit/UnsafeValues","deserializeItem")=>self.deserialize_item(first()?)?,
-            (_, "getVersion" | "getBukkitVersion" | "getMinecraftVersion") if server => {
-                let version = self.vm.environment.version;
-                self.string(match m.name {
-                    "getVersion" => format!("{version}-Calcite-{} (MC: {version})", env!("CARGO_PKG_VERSION")),
-                    "getBukkitVersion" => format!("{version}.build.{PAPER_BUILD}-alpha"),
-                    _ => version.to_owned(),
-                })?
-            }
+            (_, "getVersion" | "getBukkitVersion" | "getMinecraftVersion") if server =>
+                self.string(server_version(self.vm.environment.version, m.name))?,
             (_, "getUpdateFolder") if server=>self.string("update")?,
             (_, "getUpdateFolderFile" | "getPluginsFolder") if server=>{
                 let path=self.vm.plugins[self.owner].data_dir.parent().ok_or_else(Fault::null)?;
@@ -677,7 +710,7 @@ impl Execution<'_> {
                 self.put(sender,"consumer",first()?)?;
                 sender
             }
-            ("org/bukkit/generator/ChunkGenerator","<init>")=>Null,
+            ("org/bukkit/generator/ChunkGenerator"|"org/bukkit/generator/BlockPopulator","<init>")=>Null,
             (conversations::CONVERSABLE|PLAYER_API|CONSOLE|REMOTE,"isConversing")=>(self.field(this,"conversation")!=Null).into(),
             (_, "getConsoleSender") if server => self.sender(Sender::Console)?,
             (_, "getOnlinePlayers") if server => {
@@ -727,6 +760,10 @@ impl Execution<'_> {
                 let source = self.text(input)?;
                 self.string(colors(source, prefix, translate))?
             }
+            (enums::CHAT_COLOR,"getLastColors")=>{
+                let colors=last_colors(self.text(first()?)?);
+                self.string(colors)?
+            }
             (enums::BUNGEE_COLOR,_)=>return self.bungee_color_api(m,this,args),
             ("io/papermc/paper/text/PaperComponents","flattener") => self.named(adventure::FLATTENER,"basic")?,
             (class, _) if class.starts_with("net/kyori/adventure/") && self.as_sender(this).is_none() =>
@@ -741,7 +778,7 @@ impl Execution<'_> {
                 if let Some(value) = self.brigadier(m, this, args, plugin)? { return Ok(Some(value)); }
                 if let Some(value) = self.player_list(m,this,args)? { return Ok(Some(value)); }
                 if let Some(value) = self.profiles(m,this,args,server)? {return Ok(Some(value));}
-                if (matches!(m.class,potions::TYPE|potions::EFFECT|potions::INSTANCE|potions::POTION)||matches!(ty.as_str(),PLAYER|inventory::NMS_PLAYER)||matches!(m.name,"hasPotionEffect"|"getPotionEffect"|"getActivePotionEffects")&&self.is_entity_class(&ty))&&let Some(value)=self.potions(m,this,args)?{return Ok(Some(value));}
+                if (matches!(m.class,potions::TYPE|potions::EFFECT|potions::INSTANCE|potions::POTION|potions::BREWER)||server&&m.name=="getPotionBrewer"||matches!(ty.as_str(),PLAYER|inventory::NMS_PLAYER)||matches!(m.name,"hasPotionEffect"|"getPotionEffect"|"getActivePotionEffects")&&self.is_entity_class(&ty))&&let Some(value)=self.potions(m,this,args)?{return Ok(Some(value));}
                 if let Some(value)=self.player_state(m,this,args)?{return Ok(Some(value));}
                 if let Some(value) = self.entities(m, this, args, server)? { return Ok(Some(value)); }
                 if let Some(value) = self.worlds(m, this, args, server)? { return Ok(Some(value)); }
@@ -754,6 +791,33 @@ impl Execution<'_> {
         };
         Ok(Some(result))
     }
+}
+
+fn server_version(version: &str, kind: &str) -> String {
+    match kind {
+        "getVersion" => format!("{version}-Calcite-{} (MC: {version})", env!("CARGO_PKG_VERSION")),
+        "getBukkitVersion" => format!("{version}.build.{PAPER_BUILD}-alpha"),
+        _ => version.to_owned(),
+    }
+}
+
+fn last_colors(text:&str)->String{
+    let chars:Vec<char>=text.chars().collect();
+    let mut result=String::new();
+    for index in (0..chars.len().saturating_sub(1)).rev(){
+        if chars[index]!='§'{continue;}
+        if index>11&&chars[index-12]=='§'&&matches!(chars[index-11],'x'|'X')
+            &&(0..6).all(|n|chars[index-10+n*2]=='§'&&chars[index-9+n*2].is_ascii_hexdigit()){
+            result.insert_str(0,&chars[index-12..index+2].iter().collect::<String>());
+            break;
+        }
+        let code=chars[index+1];
+        if !"0123456789abcdefklmnor".contains(code){continue;}
+        result.insert(0,code);
+        result.insert(0,'§');
+        if !"klmno".contains(code){break;}
+    }
+    result
 }
 
 fn colors(text: &str, prefix: char, translate: bool) -> String {

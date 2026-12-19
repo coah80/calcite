@@ -16,8 +16,12 @@ pub(crate) const ITERATOR: &str = "org/bukkit/craftbukkit/inventory/RecipeIterat
 pub(super) const CRAFTING: &str = "org/bukkit/inventory/CraftingRecipe";
 const CATEGORY: &str = "org/bukkit/inventory/recipe/CraftingBookCategory";
 
+mod offers;
+pub(super) mod smithing;
+
 pub(super) fn native(class: &str) -> bool {
     matches!(class, SHAPED | SHAPELESS | RECIPE | CRAFTING | CHOICE | MATERIAL_CHOICE | EXACT_CHOICE | ITERATOR | super::entities::OFFER)
+        || smithing::native(class)
 }
 
 impl Execution<'_> {
@@ -142,7 +146,17 @@ impl Execution<'_> {
         args: &[Value],
     ) -> Result<Option<Value>> {
         let first = || arg(args, 0);
+        if m.class==super::entities::OFFER&&let Some(value)=self.merchant_offer_api(m,this,args)?{return Ok(Some(value));}
+        if smithing::native(m.class)&&let Some(value)=self.smithing_api(m,this,args)?{return Ok(Some(value));}
         let result = match m.name {
+            "exactChoice" if m.class==CHOICE => {
+                let mut stacks=vec![first()?];
+                if let Some(&rest)=args.get(1){stacks.extend(self.vm.heap.values(rest)?.to_vec());}
+                let list=self.list(stacks)?;
+                let choice=self.new_object(EXACT_CHOICE)?;
+                self.recipe_api(Member::new(EXACT_CHOICE,"<init>","(Ljava/util/List;)V"),choice,&[list])?;
+                choice
+            }
             "<init>" if matches!(m.class, SHAPED | SHAPELESS) => {
                 let result = self.item_value(self.item_data(arg(args, 1)?)?.clone())?;
                 let ingredients = if m.class == SHAPED {
@@ -292,7 +306,7 @@ impl Execution<'_> {
                 }
                 this
             }
-            "addRecipe" if matches!(self.vm.heap.class(first()?)?, SHAPELESS | SHAPED) => {
+            "addRecipe" if self.is_instance(first()?,SHAPED)?||self.is_instance(first()?,SHAPELESS)? => {
                 let recipe = first()?;
                 let key = self.text(self.field(recipe, "key"))?.to_owned();
                 let stack = self
@@ -303,7 +317,7 @@ impl Execution<'_> {
                 self.charge(patch.len() + 9)?;
                 let result = CraftedStack { item: stack.item, count: stack.count, patch };
                 let choices = self.field(recipe, "ingredients");
-                let shaped=self.vm.heap.class(recipe)?==SHAPED;
+                let shaped=self.is_instance(recipe,SHAPED)?;
                 let inputs=if shaped{
                     self.pairs(choices)?.iter().map(|&(_,choice)|choice).collect::<Vec<_>>()
                 }else{self.vm.heap.values(choices)?.to_vec()};
@@ -326,6 +340,7 @@ impl Execution<'_> {
                 }
                 added.into()
             }
+            "addRecipe" if self.is_instance(first()?,RECIPE)? => false.into(),
             "removeRecipe" => {
                 let key = self.text(first()?)?.to_owned();
                 (self.vm.bindings.recipes.remove(&key).is_some()

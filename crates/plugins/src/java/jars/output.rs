@@ -30,14 +30,19 @@ impl Execution<'_> {
         if comment != Value::Null {
             writer.set_comment(self.text(comment)?).map_err(zip_error)?;
         }
+        let level = match self.field(stream, "level") {
+            Value::Int(level) if level >= 0 => Some(i64::from(level)),
+            _ => None,
+        };
         for data in self.vm.heap.values(stream)?.to_vec() {
             let name = self.text(self.field(data, "name"))?;
-            let method = if self.field(data, "method") == Value::Int(0) {
-                CompressionMethod::Stored
+            let options = if self.field(data, "method") == Value::Int(0) || level == Some(0) {
+                SimpleFileOptions::default().compression_method(CompressionMethod::Stored)
             } else {
-                CompressionMethod::Deflated
+                SimpleFileOptions::default()
+                    .compression_method(CompressionMethod::Deflated)
+                    .compression_level(level)
             };
-            let options = SimpleFileOptions::default().compression_method(method);
             writer.start_file(name, options).map_err(zip_error)?;
             writer.write_all(self.bytes(data)?)?;
         }
@@ -104,6 +109,12 @@ impl Execution<'_> {
                     return Err(zip_error("invalid compression method"));
                 }
                 self.put(this, "method", first()?)?;
+            }
+            "setLevel" => {
+                if !(-1..=9).contains(&first()?.int()?) {
+                    return Err(Fault::new("java/lang/IllegalArgumentException", "invalid compression level"));
+                }
+                self.put(this, "level", first()?)?;
             }
             "setComment" => self.put(this, "comment", first()?)?,
             "write" => return self.io(m, this, args),

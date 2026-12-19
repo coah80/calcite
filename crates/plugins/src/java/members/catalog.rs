@@ -7,6 +7,16 @@ use crate::vm::{Data,Execution,Member,Result,Value};
 
 pub(in crate::java) fn fields(class:&str)->&'static [(&'static str,&'static str,u16)]{
     match class{
+        "org/bukkit/plugin/PluginDescriptionFile"=>&[("permissions","Ljava/util/List;",2)],
+        "org/bukkit/plugin/java/PluginClassLoader"=>&[("description","Lorg/bukkit/plugin/PluginDescriptionFile;",18)],
+        "org/bukkit/craftbukkit/map/RenderData"=>&[("cursors","Ljava/util/ArrayList;",17)],
+        "org/bukkit/inventory/EquipmentSlotGroup"=>&[("ANY","Lorg/bukkit/inventory/EquipmentSlotGroup;",25)],
+        "org/bukkit/inventory/SmithingTransformRecipe"=>&[("template","Lorg/bukkit/inventory/RecipeChoice;",18)],
+        "io/papermc/paper/threadedregions/scheduler/FoliaGlobalRegionScheduler"=>&[("tasksByDeadline","Lit/unimi/dsi/fastutil/longs/Long2ObjectOpenHashMap;",18)],
+        "net/minecraft/server/ServerFunctionLibrary"=>&[("dispatcher","Lcom/mojang/brigadier/CommandDispatcher;",18)],
+        "com/velocitypowered/proxy/protocol/netty/MinecraftDecoder"=>&[("state","Lcom/velocitypowered/proxy/protocol/StateRegistry;",2)],
+        "com/velocitypowered/proxy/VelocityServer"=>&[("cm","Lcom/velocitypowered/proxy/network/ConnectionManager;",18)],
+        "com/velocitypowered/proxy/network/ServerChannelInitializerHolder"=>&[("initializer","Lio/netty/channel/ChannelInitializer;",2)],
         "java/lang/Thread"=>&[("threadLocalRandomProbe","I",2)],
         "sun/misc/Unsafe"=>&[("theInternalUnsafe","Ljdk/internal/misc/Unsafe;",26)],
         "org/bukkit/craftbukkit/map/CraftMapView"=>&[("worldMap","Lnet/minecraft/world/level/saveddata/maps/MapItemSavedData;",18)],
@@ -40,6 +50,7 @@ impl Execution<'_>{
         if !fields(m.class).iter().any(|entry|entry.0==m.name)
             ||crate::api::internals::fields(m.class).iter().any(|entry|entry.0==m.name){return Ok(None);}
         self.object(this)?;
+        if m.name=="initializer"{return self.velocity_initializer(this,write).map(Some);}
         if let Some(value)=write{self.put(this,m.name,value)?;return Ok(Some(value));}
         let existing=self.field(this,m.name);
         if existing!=Value::Null{return Ok(Some(existing));}
@@ -47,6 +58,17 @@ impl Execution<'_>{
             "threadLocalRandomProbe"=>Value::Int(0),
             "worldMap"=>self.new_object("net/minecraft/world/level/saveddata/maps/MapItemSavedData")?,
             "yamlOptions"=>self.new_object("org/yaml/snakeyaml/DumperOptions")?,
+            "permissions" if m.class=="org/bukkit/plugin/PluginDescriptionFile"=>self.virtual_call(this,"getPermissions","()Ljava/util/List;",&[])?,
+            "description"=>{
+                let plugin=self.vm.plugins[self.object(this)?.owner].instance;
+                self.virtual_call(plugin,"getDescription","()Lorg/bukkit/plugin/PluginDescriptionFile;",&[])?
+            }
+            "cursors"=>self.list(Vec::new())?,
+            "tasksByDeadline"=>self.allocate("it/unimi/dsi/fastutil/longs/Long2ObjectOpenHashMap",Data::Map(Vec::new()))?,
+            "template"=>self.virtual_call(this,"getTemplate","()Lorg/bukkit/inventory/RecipeChoice;",&[])?,
+            "state"=>self.static_field(Member::new("com/velocitypowered/proxy/protocol/StateRegistry","HANDSHAKE","Lcom/velocitypowered/proxy/protocol/StateRegistry;"),None)?,
+            "dispatcher"=>self.new_object("com/mojang/brigadier/CommandDispatcher")?,
+            "cm"=>self.new_object("com/velocitypowered/proxy/network/ConnectionManager")?,
             "permissions"=>{
                 let map=self.virtual_call(this,"getPermissions","()Ljava/util/Map;",&[])?;
                 self.put(map,"permissionAttachment",this)?;
@@ -107,7 +129,19 @@ pub(crate) fn methods(class:&str)->Vec<Signature>{
     match class{
         "org/bukkit/craftbukkit/CraftServer"=>add("getHandle","()Lnet/minecraft/server/dedicated/DedicatedPlayerList;",1),
         crate::api::JAVA_PLUGIN=>for &(name,desc,flags) in PLUGIN_METHODS{add(name,desc,flags);},
-        crate::api::MINECRAFT_SERVER=>add("getServer","()Lnet/minecraft/server/MinecraftServer;",9),
+        crate::api::MINECRAFT_SERVER=>{
+            add("getServer","()Lnet/minecraft/server/MinecraftServer;",9);
+            add("getServerConnection","()Lnet/minecraft/server/network/ServerConnectionListener;",1);
+        }
+        "java/lang/Enum"=>add("name","()Ljava/lang/String;",17),
+        "java/util/HashMap"|"org/sqlite/SQLiteDataSource"=>add("<init>","()V",1),
+        "jdk/internal/misc/Unsafe"=>add("objectFieldOffset","(Ljava/lang/reflect/Field;)J",1),
+        "org/bukkit/event/player/PlayerFishEvent"=>add("getHook","()Lorg/bukkit/entity/FishHook;",1),
+        "com/velocitypowered/proxy/protocol/netty/MinecraftCompressorAndLengthEncoder"=>{
+            add("encode","(Lio/netty/channel/ChannelHandlerContext;Lio/netty/buffer/ByteBuf;Lio/netty/buffer/ByteBuf;)V",4);
+            add("allocateBuffer","(Lio/netty/channel/ChannelHandlerContext;Lio/netty/buffer/ByteBuf;Z)Lio/netty/buffer/ByteBuf;",4);
+        }
+        "org/spongepowered/api/event/network/ServerSideConnectionEvent$Auth"=>add("profile","()Lorg/spongepowered/api/profile/GameProfile;",1),
         "org/bukkit/inventory/meta/PotionMeta"=>add("setBasePotionType","(Lorg/bukkit/potion/PotionType;)V",1025),
         "org/bukkit/GameRule"=>add("getByName","(Ljava/lang/String;)Lorg/bukkit/GameRule;",9),
         "net/kyori/adventure/text/event/ClickEvent"=>add("clickEvent","(Lnet/kyori/adventure/text/event/ClickEvent$Action;Lnet/kyori/adventure/text/event/ClickEvent$Payload;)Lnet/kyori/adventure/text/event/ClickEvent;",9),

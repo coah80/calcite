@@ -8,6 +8,7 @@ pub(super) const EFFECTS:&str="net/minecraft/world/effect/MobEffects";
 pub(super) const INSTANCE:&str="net/minecraft/world/effect/MobEffectInstance";
 pub(super) const REGISTRY:&str="minecraft:mob_effect";
 pub(super) const POTION:&str="org/bukkit/potion/PotionType";
+pub(super) const BREWER:&str="org/bukkit/potion/PotionBrewer";
 const POTIONS:&str="minecraft:potion";
 
 fn effect_category(key:&str)->Option<&'static str>{
@@ -108,6 +109,18 @@ impl Execution<'_>{
                 self.enum_value(class,category)?
             }
             (TYPE,"getName")=>self.string(self.text(this)?.to_owned())?,
+            (TYPE,"getId")=>Value::Int(self.potion_id(this)? as i32+1),
+            (TYPE,"getById")=>{
+                let index=first()?.int()?-1;
+                let effects=(self.vm.environment.registry)(REGISTRY);
+                match usize::try_from(index).ok().and_then(|index|effects.get(index)){
+                    Some(key)=>self.registry_entry(TYPE,key)?,
+                    None=>Value::Null,
+                }
+            }
+            (_,"getPotionBrewer")=>self.named(BREWER,"server")?,
+            (BREWER,"createEffect")=>return self.potions(Member::new(TYPE,"createEffect",m.descriptor),first()?,&args[1..]),
+            (BREWER,"getEffects")=>return self.potions(Member::new(POTION,"getPotionEffects","()Ljava/util/Collection;"),first()?,&[]),
             (TYPE,"isInstant")=>calcite_data::mob_effects().get(self.potion_id(this)?).is_some_and(|effect|effect.instantaneous).into(),
             (TYPE,"getByName")=>{
                 let key=material_id(legacy(&self.text(first()?)?.to_ascii_uppercase()));

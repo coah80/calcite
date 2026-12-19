@@ -11,19 +11,31 @@ const FINE_RESOLVER:&str="io/papermc/paper/command/brigadier/argument/resolvers/
 const POSITION:&str="io/papermc/paper/math/Position";
 const BLOCK:&str="io/papermc/paper/math/BlockPosition";
 const FINE:&str="io/papermc/paper/math/FinePosition";
+const ROTATION_ARG:&str="net/minecraft/commands/arguments/coordinates/RotationArgument";
+const ROTATION_RESOLVER:&str="io/papermc/paper/command/brigadier/argument/resolvers/RotationResolver";
+const ROTATION:&str="io/papermc/paper/math/Rotation";
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,BLOCK_ARG|FLAT_ARG|FINE_ARG|UUID_ARG|COORDS|BLOCK_RESOLVER|FINE_RESOLVER|POSITION|BLOCK|FINE)
+    matches!(class,BLOCK_ARG|FLAT_ARG|FINE_ARG|UUID_ARG|COORDS|BLOCK_RESOLVER|FINE_RESOLVER|POSITION|BLOCK|FINE|ROTATION_ARG|ROTATION_RESOLVER|ROTATION)
 }
 
 pub(super) fn assignable(class:&str,target:&str)->bool{
     match target{
-        "com/mojang/brigadier/arguments/ArgumentType"=>matches!(class,BLOCK_ARG|FLAT_ARG|FINE_ARG|UUID_ARG),
-        RESOLVER=>matches!(class,BLOCK_RESOLVER|FINE_RESOLVER),
+        "com/mojang/brigadier/arguments/ArgumentType"=>matches!(class,BLOCK_ARG|FLAT_ARG|FINE_ARG|UUID_ARG|ROTATION_ARG),
+        RESOLVER=>matches!(class,BLOCK_RESOLVER|FINE_RESOLVER|ROTATION_RESOLVER),
         POSITION=>matches!(class,BLOCK|FINE|LOCATION|VECTOR),
         FINE=>matches!(class,LOCATION|VECTOR),
         _=>false,
     }
+}
+
+fn world_coordinate(input:&str)->Option<(bool,f64,usize)>{
+    let relative=input.starts_with('~');
+    let start=usize::from(relative);
+    let rest=&input[start..];
+    let length=rest.find(|c:char|!(c.is_ascii_digit()||c=='.'||c=='-')).unwrap_or(rest.len());
+    let value=if length==0{if relative{0.0}else{return None}}else{rest[..length].parse().ok()?};
+    Some((relative,value,start+length))
 }
 
 fn kind(block:bool,center:bool)->CoordinateKind{
@@ -46,6 +58,29 @@ impl Execution<'_>{
             self.put(value,name,relative.into())?;
         }
         Ok(value)
+    }
+
+    fn parse_rotation(&mut self,reader:Value)->Result<Value>{
+        let input=self.command_remaining(reader)?;
+        if input.starts_with('^'){return Err(Fault::new(SYNTAX,"argument.pos.mixed"));}
+        let (yaw_relative,yaw,yaw_length)=world_coordinate(input).ok_or_else(||Fault::new(SYNTAX,"argument.rotation.incomplete"))?;
+        if !input[yaw_length..].starts_with(' '){return Err(Fault::new(SYNTAX,"argument.rotation.incomplete"));}
+        let (pitch_relative,pitch,pitch_length)=world_coordinate(&input[yaw_length+1..])
+            .ok_or_else(||Fault::new(SYNTAX,"argument.rotation.incomplete"))?;
+        self.advance_command_reader(reader,yaw_length+1+pitch_length)?;
+        let resolver=self.new_object(ROTATION_RESOLVER)?;
+        for (name,relative,value) in [("yaw",yaw_relative,yaw),("pitch",pitch_relative,pitch)]{
+            self.put(resolver,name,Value::Double(value))?;
+            self.put(resolver,&format!("{name}Relative"),relative.into())?;
+        }
+        Ok(resolver)
+    }
+
+    fn rotation_object(&mut self,yaw:f32,pitch:f32)->Result<Value>{
+        let rotation=self.new_object(ROTATION)?;
+        self.put(rotation,"yaw",Value::Float(yaw))?;
+        self.put(rotation,"pitch",Value::Float(pitch))?;
+        Ok(rotation)
     }
 
     fn position_object(&mut self,position:[f64;3],class:&str)->Result<Value>{
@@ -106,6 +141,27 @@ impl Execution<'_>{
                 parser
             }
             (BLOCK_ARG|FLAT_ARG|FINE_ARG,"parse")=>self.parse_coordinates(this,first()?)?,
+            (FACTORY,"rotation")=>self.new_object(ROTATION_ARG)?,
+            (ROTATION_ARG,"parse")=>self.parse_rotation(first()?)?,
+            (ROTATION_RESOLVER,"resolve")=>{
+                let mut rotation=[self.field(this,"yaw").double()? as f32,self.field(this,"pitch").double()? as f32];
+                if self.field(this,"yawRelative").truth()||self.field(this,"pitchRelative").truth(){
+                    let location=self.virtual_call(first()?,"getLocation","()Lorg/bukkit/Location;",&[])?;
+                    for (index,(name,getter)) in [("yaw","getYaw"),("pitch","getPitch")].into_iter().enumerate(){
+                        if self.field(this,&format!("{name}Relative")).truth(){
+                            rotation[index]+=self.virtual_call(location,getter,"()F",&[])?.float()?;
+                        }
+                    }
+                }
+                self.rotation_object(rotation[0],rotation[1])?
+            }
+            (ROTATION,"rotation")=>self.rotation_object(first()?.float()?,arg(args,1)?.float()?)?,
+            (ROTATION,"yaw"|"pitch")=>self.field(this,m.name),
+            (ROTATION,"withYaw"|"withPitch")=>{
+                let (yaw,pitch)=(self.field(this,"yaw").float()?,self.field(this,"pitch").float()?);
+                let value=first()?.float()?;
+                if m.name=="withYaw"{self.rotation_object(value,pitch)?}else{self.rotation_object(yaw,value)?}
+            }
             (UUID_ARG,"parse")=>{
                 let input=self.command_remaining(first()?)?;
                 let len=input.bytes().take_while(|b|b.is_ascii_hexdigit()||*b==b'-').count();

@@ -360,7 +360,8 @@ impl Execution<'_> {
                 if task!=Null{
                     let target=self.field(task,"id").int()?;
                     while self.task_pending(task)&&self.step_worker(target.saturating_sub(1))?{}
-                    if self.task_pending(task){return Err(self.pause_worker(1,true));}
+                    let timed=args.first().is_some_and(|&millis|millis.long().is_ok_and(|millis|millis>0));
+                    if self.task_pending(task)&&!(timed&&self.active_worker().is_none()){return Err(self.pause_worker(1,true));}
                 }
                 Null
             }
@@ -556,9 +557,26 @@ impl Execution<'_> {
                 }
                 progressed|=self.step_pool(id-1,Some(pool))?;
             }
-            if !progressed||limit.is_some_and(|limit|std::time::Instant::now()>=limit){return Ok(());}
+            if self.pool_tasks(pool).is_empty()||limit.is_some_and(|limit|std::time::Instant::now()>=limit){return Ok(());}
+            if !progressed{
+                if !self.step_other_threads()?{return Ok(());}
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
             self.check_interrupted()?;
         }
+    }
+
+    fn step_other_threads(&mut self)->Result<bool>{
+        let mut ran=false;
+        for thread in self.scheduled_threads(){
+            let task=self.field(thread,"task");
+            let Value::Int(id)=self.field(task,"id")else{continue};
+            let notified=self.field(task,"notified");
+            self.put(task,"notified",true.into())?;
+            ran|=self.step_pool(id-1,None)?;
+            if self.field(task,"notified").truth(){self.put(task,"notified",notified)?;}
+        }
+        Ok(ran)
     }
 
     pub(super) fn concurrent(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {

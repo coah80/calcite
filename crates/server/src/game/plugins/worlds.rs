@@ -6,6 +6,7 @@ use calcite_random::RandomSource;
 use super::super::{send, sounds::{PlacedSound, SOUND_EVENTS}};
 
 use super::Game;
+use super::super::packs::{Pack,PackSource};
 use super::super::commands::{Target, View, leave_vehicle, perform_teleport, vehicle_of};
 use super::super::mounting::Mount;
 use super::super::play::Relatives;
@@ -32,6 +33,18 @@ pub(in crate::game) fn describe_block(state:BlockState)->calcite_plugins::BlockS
 
 fn describe_tile(entity:&crate::world::block_entities::BlockEntity)->calcite_plugins::BlockEntity{
     calcite_plugins::BlockEntity{position:entity.pos,container:entity.items().is_some()}
+}
+
+fn pack_texts(pack:&Pack)->(calcite_nbt::Tag,calcite_nbt::Tag){
+    let link=pack.chat_link(true);
+    let parts=match &link{
+        calcite_nbt::Tag::Compound(link)=>link.compound("hover_event").and_then(|event|event.compound("value")).and_then(|value|value.list("extra")),
+        _=>None,
+    };
+    match parts{
+        Some([title,_,description])=>(title.clone(),description.clone()),
+        _=>(calcite_nbt::Tag::String(pack.id.clone()),calcite_nbt::Tag::String(String::new())),
+    }
 }
 
 fn valid_chunk(x: i32, z: i32) -> bool {
@@ -84,6 +97,78 @@ impl Game{
 }
 
 impl Worlds for Game {
+    fn is_paused(&self)->bool{
+        let threshold=self.shared.properties.pause_when_empty_seconds.saturating_mul(20);
+        threshold>0&&self.empty_ticks>=threshold
+    }
+
+    fn create_map(&mut self,world:usize)->Option<i32>{
+        let spawn=self.world(world)?.spawn.position;
+        let dimension=self.shared.world.levels.get(world)?.name.clone();
+        let map=crate::world::maps::MapData::create_fresh(spawn[0].floor(),spawn[2].floor(),3,false,false,&dimension);
+        Some(self.shared.world.maps.lock().create(map))
+    }
+
+    fn map_view(&self,id:i32)->Option<calcite_nbt::Compound>{
+        let mut store=self.shared.world.maps.lock();
+        let map=store.get(id)?;
+        let mut view=calcite_nbt::Compound::new();
+        view.insert("dimension".to_owned(),calcite_nbt::Tag::String(map.dimension.clone()));
+        view.insert("xCenter".to_owned(),calcite_nbt::Tag::Int(map.center_x));
+        view.insert("zCenter".to_owned(),calcite_nbt::Tag::Int(map.center_z));
+        view.insert("scale".to_owned(),calcite_nbt::Tag::Byte(map.scale));
+        view.insert("trackingPosition".to_owned(),calcite_nbt::Tag::Byte(map.tracking_position.into()));
+        view.insert("unlimitedTracking".to_owned(),calcite_nbt::Tag::Byte(map.unlimited_tracking.into()));
+        view.insert("locked".to_owned(),calcite_nbt::Tag::Byte(map.locked.into()));
+        Some(view)
+    }
+
+    fn update_map_view(&mut self,id:i32,view:&calcite_nbt::Compound)->bool{
+        let mut store=self.shared.world.maps.lock();
+        let Some(map)=store.get(id) else{return false};
+        if let Some(dimension)=view.string("dimension"){map.dimension=dimension.to_owned();}
+        if let Some(x)=view.int("xCenter"){map.center_x=x;}
+        if let Some(z)=view.int("zCenter"){map.center_z=z;}
+        if let Some(scale)=view.byte("scale"){map.scale=scale;}
+        if let Some(value)=view.boolean("trackingPosition"){map.tracking_position=value;}
+        if let Some(value)=view.boolean("unlimitedTracking"){map.unlimited_tracking=value;}
+        if let Some(value)=view.boolean("locked"){map.locked=value;}
+        map.set_dirty();
+        true
+    }
+
+    fn data_packs(&self)->Vec<calcite_nbt::Compound>{
+        let repository=&self.packs.repository;
+        repository.available().map(|pack|{
+            let mut entry=calcite_nbt::Compound::new();
+            let (title,description)=pack_texts(pack);
+            let source=match pack.source{PackSource::BuiltIn=>"built_in",PackSource::Feature=>"feature",PackSource::World=>"world"};
+            let features=pack.features.names().into_iter().map(|name|calcite_nbt::Tag::String(name.to_owned())).collect();
+            entry.insert("id".to_owned(),calcite_nbt::Tag::String(pack.id.clone()));
+            entry.insert("title".to_owned(),title);
+            entry.insert("description".to_owned(),description);
+            entry.insert("enabled".to_owned(),calcite_nbt::Tag::Byte(repository.is_selected(&pack.id).into()));
+            entry.insert("compatible".to_owned(),calcite_nbt::Tag::Byte(pack.compatible.into()));
+            entry.insert("source".to_owned(),calcite_nbt::Tag::String(source.to_owned()));
+            entry.insert("features".to_owned(),calcite_nbt::Tag::List(features));
+            entry
+        }).collect()
+    }
+
+    fn refresh_data_packs(&mut self){
+        self.packs.repository.reload();
+    }
+
+    fn set_data_pack_enabled(&mut self,id:&str,enabled:bool)->bool{
+        let Some(pack)=self.packs.repository.pack(id).cloned() else{return false};
+        if self.packs.repository.is_selected(id)==enabled{return true;}
+        if !pack.features.is_subset_of(self.packs.features){return false;}
+        if !enabled&&!pack.features.is_empty()&&pack.source==PackSource::Feature{return false;}
+        let mut selected=self.packs.repository.selected_ids().to_vec();
+        if enabled{pack.position.insert(&mut selected,pack.id.clone());}else{selected.retain(|known|*known!=pack.id);}
+        self.reload_resources(selected)
+    }
+
     fn save_world(&mut self,index:usize){
         self.save_plugin_world(index);
     }

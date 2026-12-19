@@ -9,6 +9,7 @@ const AMPLIFIER:&str="net/minecraft/world/item/component/OminousBottleAmplifier"
 const DYED:&str="net/minecraft/world/item/component/DyedItemColor";
 const MODEL_DATA:&str="net/minecraft/world/item/component/CustomModelData";
 const TOOLTIP:&str="net/minecraft/world/item/component/TooltipDisplay";
+const PROFILE:&str="net/minecraft/world/item/component/ResolvableProfile";
 const ENCHANTMENTS:&str="net/minecraft/world/item/enchantment/ItemEnchantments";
 const MUTABLE:&str="net/minecraft/world/item/enchantment/ItemEnchantments$Mutable";
 pub(in crate::api) const RARITY:&str="net/minecraft/world/item/Rarity";
@@ -19,12 +20,13 @@ const COMPONENT_TYPE:&str="net/minecraft/core/component/DataComponentType";
 const IDENTIFIER:&str="net/minecraft/resources/Identifier";
 const LEVELS:&str="it/unimi/dsi/fastutil/objects/Object2IntLinkedOpenHashMap";
 
-const RECORDS:[(&str,&[&str]);5]=[
+const RECORDS:[(&str,&[&str]);6]=[
     (LORE,&["lines","styledLines"]),
     (DYED,&["rgb"]),
     (AMPLIFIER,&["value"]),
     (MODEL_DATA,&["floats","flags","strings","colors"]),
     (TOOLTIP,&["splitLines","hideTooltip","hiddenComponents"]),
+    (PROFILE,&["partialProfile"]),
 ];
 
 pub(in crate::api) fn native(class:&str)->bool{
@@ -138,6 +140,7 @@ impl Execution<'_>{
                 Tag::List(lines.into_iter().map(|line|Ok(message_tag(&self.message(line)?))).collect::<Result<_>>()?)
             }
             "minecraft:ominous_bottle_amplifier"=>Tag::Int(self.field(value,"value").int()?),
+            "minecraft:profile"=>self.profile_tag(self.field(value,"partialProfile"))?,
             "minecraft:dyed_color"=>Tag::Int(self.field(value,"rgb").int()?&0xffffff),
             "minecraft:custom_model_data"=>{
                 let mut data=Compound::new();
@@ -198,6 +201,7 @@ impl Execution<'_>{
                     Null
                 }
                 name if fields.contains(&name)=>self.field(this,name),
+                "createResolved" if *class==PROFILE=>self.record(PROFILE,&[("partialProfile",first()?)])?,
                 "withLineAdded" if *class==LORE=>{
                     let lines=self.iterable_items(self.field(this,"lines"))?.into_iter().chain([first()?]).collect();
                     let lines=self.list(lines)?;

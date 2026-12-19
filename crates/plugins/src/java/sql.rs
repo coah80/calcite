@@ -24,7 +24,7 @@ pub(crate) fn native(class:&str)->bool{
     config::native(class)||matches!(class,MANAGER|DRIVER|CONNECTION|STATEMENT|PREPARED|ROWS|META|
         "org/sqlite/SQLiteConnection"|"java/sql/Connection"|"java/sql/Statement"|
         "java/sql/PreparedStatement"|"java/sql/ResultSet"|"java/sql/SQLException"|
-        "java/sql/Driver"|"java/sql/ResultSetMetaData"|"java/sql/DatabaseMetaData")
+        "java/sql/Driver"|"java/sql/ResultSetMetaData"|"java/sql/DatabaseMetaData"|"java/sql/ParameterMetaData")
 }
 
 pub(super) fn assignable(class:&str,target:&str)->bool{
@@ -32,7 +32,7 @@ pub(super) fn assignable(class:&str,target:&str)->bool{
         "java/sql/Driver"=>class==DRIVER,
         "java/sql/Connection"|"org/sqlite/SQLiteConnection"=>class==CONNECTION,
         "java/sql/Statement"=>matches!(class,PREPARED|STATEMENT|"java/sql/PreparedStatement"),
-        "java/sql/PreparedStatement"=>class==PREPARED,
+        "java/sql/PreparedStatement"|"java/sql/ParameterMetaData"=>class==PREPARED,
         "java/sql/ResultSet"|"java/sql/ResultSetMetaData"=>class==ROWS,
         "java/sql/DatabaseMetaData"=>class==META,
         "java/lang/AutoCloseable"=>matches!(class,CONNECTION|STATEMENT|PREPARED|ROWS|"java/sql/Connection"|
@@ -191,12 +191,35 @@ impl Execution<'_>{
                 "getConnection"=>connection,
                 "getURL"=>self.field(connection,"url"),
                 "getUserName"=>Null,
-                "getColumns"|"getTables"=>self.schema_metadata(connection,m.name,args)?,
-                "getIdentifierQuoteString"=>self.string("\"")?,
-                "getDatabaseProductName"=>self.string("SQLite")?,
-                "getDriverName"=>self.string("Calcite SQLite")?,
-                "supportsTransactions"|"supportsBatchUpdates"|"supportsGetGeneratedKeys"=>true.into(),
-                _=>return Ok(None)
+                "getColumns"|"getTables"|"getIndexInfo"|"getPrimaryKeys"|"getImportedKeys"|"getCatalogs"|"getSchemas"|
+                "getTableTypes"=>self.schema_metadata(connection,m.name,args)?,
+                "getDatabaseProductVersion"|"getDriverVersion"=>{
+                    let version=self.database(connection)?.version().map_err(sql_error)?;
+                    self.string(version)?
+                }
+                "getDatabaseMajorVersion"|"getDatabaseMinorVersion"|"getDriverMajorVersion"|"getDriverMinorVersion"=>{
+                    let version=self.database(connection)?.version().map_err(sql_error)?;
+                    let mut parts=version.split('.').map(|part|part.parse::<i32>().unwrap_or_default());
+                    let major=parts.next().unwrap_or_default();
+                    Int(if m.name.ends_with("MajorVersion"){major}else{parts.next().unwrap_or_default()})
+                }
+                "isReadOnly"=>self.virtual_call(connection,"isReadOnly","()Z",&[])?,
+                "supportsResultSetType"|"supportsResultSetHoldability"|"supportsTransactionIsolationLevel"|
+                "supportsResultSetConcurrency"=>{
+                    let value=first()?.int()?;
+                    match m.name{
+                        "supportsResultSetType"=>value==1003,
+                        "supportsResultSetHoldability"=>value==2,
+                        "supportsTransactionIsolationLevel"=>matches!(value,1|8),
+                        _=>value==1003&&arg(args,1)?.int()?==1007,
+                    }.into()
+                }
+                name=>match metadata::constant(name,m.result()){
+                    Some(metadata::Constant::Flag(flag))=>flag.into(),
+                    Some(metadata::Constant::Number(number))=>Int(number),
+                    Some(metadata::Constant::Text(text))=>self.string(text)?,
+                    None=>return Ok(None),
+                },
             }));
         }
         if matches!(m.name,"isClosed"|"isValid"|"close"|"abort"){

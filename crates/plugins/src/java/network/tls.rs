@@ -596,6 +596,11 @@ impl Execution<'_> {
                 }
                 Null
             }
+            (TLS_SOCKET,"getUseClientMode")=>true.into(),
+            (TLS_SOCKET,"setUseClientMode")=>{
+                if !arg(args,0)?.truth(){return Err(Fault::new("java/lang/UnsupportedOperationException","server TLS sockets are unsupported"));}
+                Null
+            }
             (TLS_SOCKET, "getSupportedProtocols") => {
                 self.string_array(["TLSv1.3".to_owned(), "TLSv1.2".to_owned()])?
             }

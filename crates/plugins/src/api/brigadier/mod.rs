@@ -49,13 +49,43 @@ const BLOCK_PREDICATE:&str="net/minecraft/commands/arguments/blocks/BlockPredica
 const ITEM_PREDICATE:&str="net/minecraft/commands/arguments/item/ItemPredicateArgument";
 const SUGGESTION:&str="net/minecraft/commands/suggestions/ServerOnlyCustomSuggestion";
 const ITEM_STACK:&str="io/calcite/brigadier/ItemStackArgument";
+const BLOCK_STATE:&str="io/calcite/brigadier/BlockStateArgument";
 const SIMPLE_EXCEPTION: &str = "com/mojang/brigadier/exceptions/SimpleCommandExceptionType";
 
 const CUSTOM_ARGUMENT:&str="io/papermc/paper/command/brigadier/argument/CustomArgumentType";
 const CONVERTED_ARGUMENT:&str="io/papermc/paper/command/brigadier/argument/CustomArgumentType$Converted";
 
+fn block_state_length(input:&str)->(usize,usize){
+    let mut state=input.find(|c:char|!(c.is_ascii_alphanumeric()||"_:/.-".contains(c))).unwrap_or(input.len());
+    if input[state..].starts_with('['){
+        state=input[state..].find(']').map_or(input.len(),|end|state+end+1);
+    }
+    let mut end=state;
+    if input[end..].starts_with('{'){
+        let mut depth=0;
+        let mut quote=None;
+        let mut escaped=false;
+        for (index,c) in input[end..].char_indices(){
+            match (quote,c){
+                (Some(_),'\\') if !escaped=>{escaped=true;continue}
+                (Some(open),c) if c==open&&!escaped=>quote=None,
+                (None,'"'|'\'')=>quote=Some(c),
+                (None,'{')=>depth+=1,
+                (None,'}')=>{
+                    depth-=1;
+                    if depth==0{end+=index+1;break}
+                }
+                _=>{}
+            }
+            escaped=false;
+        }
+        if depth!=0{end=input.len();}
+    }
+    (state,end)
+}
+
 pub(super) fn native(class: &str) -> bool {
-    class==registry::INFOS||exceptions::native(class)||coordinates::native(class)||selectors::native(class)||matches!(class, MESSAGE_SERIALIZER | CUSTOM_ARGUMENT | CONVERTED_ARGUMENT | NAMESPACED_KEY | RESOURCE_ARGUMENT | TIME_ARGUMENT | ITEM_STACK | COLOR_ARGUMENT | VANILLA_WRAPPER|NATIVE_SOURCE| COMMANDS | BASIC | SOURCE | LITERAL | REQUIRED | BUILDER | COMMAND | LITERAL_NODE
+    class==registry::INFOS||exceptions::native(class)||coordinates::native(class)||selectors::native(class)||matches!(class, MESSAGE_SERIALIZER | CUSTOM_ARGUMENT | CONVERTED_ARGUMENT | NAMESPACED_KEY | RESOURCE_ARGUMENT | TIME_ARGUMENT | ITEM_STACK | BLOCK_STATE | COLOR_ARGUMENT | VANILLA_WRAPPER|NATIVE_SOURCE| COMMANDS | BASIC | SOURCE | LITERAL | REQUIRED | BUILDER | COMMAND | LITERAL_NODE
         | ARGUMENT_NODE | CONTEXT | RANGE | PARSED | SYNTAX | EXCEPTIONS | SIMPLE_EXCEPTION
         | dispatcher::DISPATCHER | dispatcher::ROOT_NODE | dispatcher::MIRROR_ROOT | dispatcher::RESULTS | reader::READER
         | suggestions::BUILDER | suggestions::RESULT | suggestions::ENTRY
@@ -77,7 +107,7 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
         COMMAND => matches!(name, LITERAL_NODE | ARGUMENT_NODE | dispatcher::ROOT_NODE | dispatcher::MIRROR_ROOT),
         dispatcher::ROOT_NODE => name == dispatcher::MIRROR_ROOT,
         CUSTOM_ARGUMENT=>name==CONVERTED_ARGUMENT,
-        "com/mojang/brigadier/arguments/ArgumentType" =>matches!(name,CUSTOM_ARGUMENT|CONVERTED_ARGUMENT|NAMESPACED_KEY|RESOURCE_ARGUMENT|TIME_ARGUMENT|IDENTIFIER_ARGUMENT|ITEM_STACK|HEX_COLOR|COLOR_ARGUMENT|DIMENSION|BLOCK_PREDICATE|ITEM_PREDICATE)||name.starts_with("com/mojang/brigadier/arguments/")||SINGLETON_ARGUMENTS.iter().any(|&(class,_)|class==name),
+        "com/mojang/brigadier/arguments/ArgumentType" =>matches!(name,CUSTOM_ARGUMENT|CONVERTED_ARGUMENT|NAMESPACED_KEY|RESOURCE_ARGUMENT|TIME_ARGUMENT|IDENTIFIER_ARGUMENT|ITEM_STACK|BLOCK_STATE|HEX_COLOR|COLOR_ARGUMENT|DIMENSION|BLOCK_PREDICATE|ITEM_PREDICATE)||name.starts_with("com/mojang/brigadier/arguments/")||SINGLETON_ARGUMENTS.iter().any(|&(class,_)|class==name),
         _ => false,
     }
 }
@@ -275,6 +305,23 @@ impl Execution<'_> {
             (selectors::FACTORY,"namespacedKey")=>self.new_object(NAMESPACED_KEY)?,
             ("net/minecraft/commands/Commands","literal"|"argument")=>return self.command_builder(m,this,args),
             (HEX_COLOR,"hexColor")=>self.new_object(HEX_COLOR)?,
+            (selectors::FACTORY,"hexColor")=>{
+                let argument=self.new_object(HEX_COLOR)?;
+                self.put(argument,"adventure",true.into())?;
+                argument
+            }
+            (selectors::FACTORY,"blockState")=>self.new_object(BLOCK_STATE)?,
+            (_,"parse") if self.vm.heap.class(this).ok()==Some(BLOCK_STATE)=>{
+                let reader=first()?;
+                let (state,length)=block_state_length(self.command_remaining(reader)?);
+                let text=self.command_remaining(reader)?[..state].to_owned();
+                let state=self.server()?.resolve_block(&text).ok_or_else(||Fault::new(SYNTAX,format!("argument.block.id.invalid {text}")))?;
+                self.advance_command_reader(reader,length)?;
+                let data=self.block_data(state)?;
+                let snapshot=self.new_object(super::worlds::SNAPSHOT)?;
+                self.put(snapshot,"snapshot",data)?;
+                snapshot
+            }
             (selectors::FACTORY,"namedColor")|(COLOR_ARGUMENT,"color")=>self.new_object(COLOR_ARGUMENT)?,
             (_,"parse") if self.vm.heap.class(this).ok()==Some(COLOR_ARGUMENT)=>{
                 let reader=first()?;
@@ -292,7 +339,10 @@ impl Execution<'_> {
                 let color=calcite_brigadier::arguments::hex_color(token)
                     .ok_or_else(||Fault::new(SYNTAX,"argument.hexcolor.invalid"))?;
                 self.advance_command_reader(reader,token.len())?;
-                self.boxed("java/lang/Integer",Value::Int(color))?
+                if self.field(this,"adventure").truth(){
+                    let color_class="net/kyori/adventure/text/format/TextColor";
+                    self.invoke(Member::new(color_class,"color","(I)Lnet/kyori/adventure/text/format/TextColor;"),None,&[Value::Int(color)],true)?
+                }else{self.boxed("java/lang/Integer",Value::Int(color))?}
             }
             (_,"parse") if self.vm.heap.class(this).ok()==Some("net/minecraft/commands/arguments/UuidArgument")=>{
                 let reader=first()?;
@@ -360,9 +410,9 @@ impl Execution<'_> {
                 self.advance_command_reader(reader,length)?;
                 self.allocate(if block{"net/minecraft/commands/arguments/blocks/BlockPredicateArgument$Result"}else{"net/minecraft/commands/arguments/item/ItemPredicateArgument$Result"},Data::Text(token))?
             }
-            (SUGGESTION,"toBrigadier")=>{
+            (SUGGESTION,"toBrigadier")|("net/minecraft/commands/suggestions/SuggestionProviders","serverOnly")=>{
                 let provider=self.new_object("com/mojang/brigadier/suggestion/SuggestionProvider")?;
-                self.put(provider,"generate",this)?;
+                self.put(provider,"generate",if m.name=="serverOnly"{first()?}else{this})?;
                 provider
             }
             (_,"getSuggestions") if self.field(this,"generate")!=Null=>{
@@ -375,7 +425,7 @@ impl Execution<'_> {
                 self.advance_command_reader(reader,consumed)?;
                 self.item_value(item)?
             }
-            (ty,_) if coordinates::native(ty)||coordinates::native(self.vm.heap.class(this).unwrap_or_default())||ty==selectors::FACTORY&&matches!(m.name,"blockPosition"|"finePosition"|"uuid")=>return self.coordinate_argument(m,this,args),
+            (ty,_) if coordinates::native(ty)||coordinates::native(self.vm.heap.class(this).unwrap_or_default())||ty==selectors::FACTORY&&matches!(m.name,"blockPosition"|"finePosition"|"uuid"|"rotation")=>return self.coordinate_argument(m,this,args),
             (ty,_) if selectors::native(ty)||selectors::native(self.vm.heap.class(this).unwrap_or_default())=>return self.selector_argument(m,this,args),
             (dispatcher::DISPATCHER|dispatcher::RESULTS,_)=>return self.command_dispatcher(m,this,args),
             (LITERAL_NODE|ARGUMENT_NODE|COMMAND,"<init>")=>self.init_node(m,this,args)?,

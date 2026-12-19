@@ -384,7 +384,7 @@ impl Execution<'_> {
                         pending.extend(values.into_iter().rev().map(|v| (i + 1, v)));
                         continue 'items;
                     }
-                    "flatMap" => {
+                    "flatMap"|"flatMapToLong"|"flatMapToInt"|"flatMapToDouble" => {
                         let nested = self.virtual_call(arg, "apply", &format!("({input})Ljava/lang/Object;"), &[v])?;
                         if nested != Value::Null {
                             let values = self.virtual_call(nested, "toList", "()Ljava/util/List;", &[])?;
@@ -581,7 +581,7 @@ impl Execution<'_> {
             (_, "parallel" | "sequential" | "unordered") => this,
             (_, "map" | "mapToObj" | "mapToInt" | "mapToLong" | "mapToDouble" | "filter" | "limit" | "skip"
                 | "mapMulti" | "mapMultiToInt" | "mapMultiToLong" | "mapMultiToDouble"
-                | "boxed" | "flatMap" | "peek" | "distinct" | "takeWhile" | "dropWhile") => {
+                | "boxed" | "flatMap" | "flatMapToLong" | "flatMapToInt" | "flatMapToDouble" | "peek" | "distinct" | "takeWhile" | "dropWhile") => {
                 if self.field(this, "used").truth() { return Err(consumed()); }
                 let arg = args.first().copied().unwrap_or_default();
                 if arg == Null && !args.is_empty() { return Err(Fault::null()); }

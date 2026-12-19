@@ -32,7 +32,7 @@ impl Execution<'_> {
 
     pub(super) fn attach_archive(&mut self,object:Value,file:Value)->Result<()>{
         if self.archive_for(object).is_ok(){return Ok(());}
-        let bytes=self.read_file(&self.file_path(file)?)?;
+        let bytes=self.read_file(&self.input_path(file)?.0)?;
         let zip=ZipArchive::from_bytes(bytes).map_err(zip_error)?;
         self.store_zip(object,zip)
     }
@@ -165,6 +165,7 @@ impl Execution<'_> {
                 let v=self.field(this,&m.name[3..]);
                 if v!=Null{v}else if m.name=="getMethod"{Int(-1)}else{Value::Long(-1)}
             }
+            (ENTRY | ZIP_ENTRY, "toString") => self.string(self.text(this)?.to_owned())?,
             (ENTRY | ZIP_ENTRY, "isDirectory") => self.text(this)?.ends_with('/').into(),
             (ENTRY | ZIP_ENTRY, "getSize") => {
                 let file=self.field(this,"archive");

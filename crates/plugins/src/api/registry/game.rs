@@ -67,6 +67,19 @@ fn entry_class(registry:&str)->Option<&'static str>{
     })
 }
 
+fn default_key(registry:&str)->Option<&'static str>{
+    Some(match registry{
+        "minecraft:block"|"minecraft:item"=>"minecraft:air",
+        "minecraft:fluid"|"minecraft:chunk_status"=>"minecraft:empty",
+        "minecraft:entity_type"=>"minecraft:pig",
+        "minecraft:game_event"=>"minecraft:step",
+        "minecraft:villager_type"=>"minecraft:plains",
+        "minecraft:villager_profession"=>"minecraft:none",
+        "minecraft:memory_module_type"|"minecraft:sensor_type"=>"minecraft:dummy",
+        _=>return None,
+    })
+}
+
 impl Execution<'_>{
     pub(in crate::api) fn entity_category(&mut self, entity_type: Value) -> Result<Value> {
         let kind = calcite_data::entity_type_id(self.text(entity_type)?).ok_or_else(|| Fault::invalid("unknown entity type"))?;
@@ -194,6 +207,10 @@ impl Execution<'_>{
                 let class=self.string(entry_class(&registry).ok_or_else(||Fault::missing(&m))?)?;
                 self.put(codec,"holderClass",class)?;
                 codec
+            }
+            "getDefaultKey"=>{
+                let key=default_key(&registry).ok_or_else(||Fault::missing(&m))?;
+                self.named(IDENTIFIER,key)?
             }
             "size"=>Value::Int(keys.len() as i32),
             "key"=>self.resource_key("minecraft:root",&registry)?,

@@ -161,6 +161,18 @@ impl Execution<'_> {
                 )?;
                 codec
             }
+            (CODEC | PRIMITIVE, "sizeLimitedListOf" | "listOf") if this != Value::Null => {
+                let (min, max) = match args {
+                    [max] => (0, max.int()?),
+                    [min, max] => (min.int()?, max.int()?),
+                    _ => return Ok(None),
+                };
+                let codec = self.new_object(CODEC)?;
+                self.put(codec, "list", this)?;
+                self.put(codec, "minSize", Value::Int(min))?;
+                self.put(codec, "maxSize", Value::Int(max))?;
+                codec
+            }
             (CODEC, "unboundedMap") => {
                 let codec = self.new_object(UNBOUNDED)?;
                 self.put(codec, "keys", first()?)?;
@@ -253,6 +265,22 @@ impl Execution<'_> {
         Ok(self.vm.heap.values(self.field(group, "fields"))?.to_vec())
     }
 
+    fn check_list_size(&self, codec: Value, length: usize) -> Result<()> {
+        let max = self.field(codec, "maxSize");
+        if max == Value::Null {
+            return Ok(());
+        }
+        let (min, max) = (self.field(codec, "minSize").int()?, max.int()?);
+        let length = i32::try_from(length).unwrap_or(i32::MAX);
+        if length < min || length > max {
+            return Err(Fault::new(
+                "java/lang/IllegalStateException",
+                format!("List is too {}: {length}, expected range [{min}-{max}]", if length < min { "short" } else { "long" }),
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn read_codec(&mut self, codec: Value, input: &Tag, depth: usize) -> Result<Value> {
         if depth > 64 {
             return Err(invalid());
@@ -277,6 +305,7 @@ impl Execution<'_> {
             let Tag::List(items) = input else {
                 return Err(invalid());
             };
+            self.check_list_size(codec, items.len())?;
             let values = items
                 .iter()
                 .map(|v| self.read_codec(element, v, next))
@@ -386,8 +415,9 @@ impl Execution<'_> {
         }
         let element = self.field(codec, "list");
         if element != Value::Null {
-            return self
-                .iterable_items(value)?
+            let items = self.iterable_items(value)?;
+            self.check_list_size(codec, items.len())?;
+            return items
                 .into_iter()
                 .map(|v| self.write_codec(element, v, next))
                 .collect::<Result<_>>()

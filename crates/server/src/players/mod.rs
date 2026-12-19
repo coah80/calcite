@@ -137,6 +137,10 @@ impl PlayerLists {
         self.bans.contains(&uuid_to_string(id))
     }
 
+    pub fn user_ban(&self, id: u128) -> Option<(&str, &BanDetails)> {
+        self.bans.get(&uuid_to_string(id)).map(|ban| (ban.user.name.as_str(), &ban.details))
+    }
+
     pub fn is_ip_banned(&self, ip: &str) -> bool {
         self.ip_bans.contains(ip)
     }

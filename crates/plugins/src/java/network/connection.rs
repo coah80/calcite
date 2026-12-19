@@ -117,11 +117,16 @@ impl Execution<'_>{
             }
             "connect" if self.field(this,"DoOutput").truth()=>Null,
             "connect"|"getResponseCode"|"getResponseMessage"|"getInputStream"|"getErrorStream"|"getContentLength"
-            |"getContentLengthLong"|"getHeaderField"|"getContentType"|"getContentEncoding"|"getHeaderFields"=>{
+            |"getHeaderFieldInt"|"getContentLengthLong"|"getHeaderField"|"getContentType"|"getContentEncoding"|"getHeaderFields"=>{
                 self.connect(this)?;
                 let status=self.field(this,"responseCode").int().unwrap_or(200);
                 let input=self.field(this,"input");
                 match m.name{
+                    "getHeaderFieldInt"=>{
+                        let map=self.field(this,"responseHeaders");
+                        let list=if map==Null{Null}else{self.response_header(map,first()?)?};
+                        self.vm.heap.values(list).ok().and_then(|v|v.last().copied()).and_then(|v|self.text(v).ok()?.trim().parse().ok()).map(Int).unwrap_or(arg(args,1)?)
+                    }
                     "getResponseCode"=>Int(status),
                     "getResponseMessage"=>self.field(this,"responseMessage"),
                     "getErrorStream"=>if status>=400 {input}else{Null},

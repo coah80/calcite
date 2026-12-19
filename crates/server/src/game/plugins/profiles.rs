@@ -1,11 +1,12 @@
-use calcite_plugins::{Location, Message, Profiles};
+use calcite_java::date::JavaDate;
+use calcite_plugins::{Ban, Location, Message, Profiles};
 use calcite_protocol::play;
 use super::super::commands::GAME_MODES;
 use super::super::send;
 use super::component;
 
 use crate::messages::Profile;
-use crate::players::Cached;
+use crate::players::{BanDetails, Cached};
 use super::super::player_files;
 use super::Game;
 
@@ -121,6 +122,27 @@ impl Profiles for Game {
 
     fn is_banned(&self, id: u128) -> bool {
         self.shared.players.is_banned(id)
+    }
+
+    fn ban(&mut self, id: u128, ban: Ban) -> bool {
+        let details = BanDetails::converted(Some(JavaDate(ban.created)), ban.source, ban.expires.map(JavaDate), ban.reason);
+        self.shared.players.ban(&Profile { id, name: ban.name, properties: Vec::new() }, details)
+    }
+
+    fn pardon(&mut self, id: u128) -> bool {
+        let Some(name) = self.shared.players.user_ban(id).map(|(name, _)| name.to_owned()) else { return false };
+        self.shared.players.pardon(&Profile { id, name, properties: Vec::new() })
+    }
+
+    fn ban_entry(&self, id: u128) -> Option<Ban> {
+        let (name, details) = self.shared.players.user_ban(id).filter(|(_, details)| !details.expired(JavaDate::now()))?;
+        Some(Ban {
+            name: name.to_owned(),
+            created: details.created().0,
+            source: Some(details.source.clone()),
+            expires: details.expires.map(|date| date.0),
+            reason: details.reason.clone(),
+        })
     }
 
     fn is_whitelisted(&self, id: u128) -> bool {

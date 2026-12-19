@@ -431,8 +431,7 @@ impl Execution<'_> {
                 }
                 "sortedCopy" | "immutableSortedCopy" => {
                     let mut items = self.iterable_items(arg(args, 0)?)?;
-                    let inner = self.field(this, "delegate");
-                    self.sort_values(&mut items, inner)?;
+                    self.sort_values(&mut items, this)?;
                     if m.name == "sortedCopy" {
                         self.list(items)?
                     } else {

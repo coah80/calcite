@@ -23,7 +23,7 @@ impl Execution<'_>{
             let first=self.field(stream,"active");
             let value=self.virtual_call(first,"readAllBytes","()[B",&[])?;
             let part=self.bytes(value)?;
-            if bytes.len()+part.len()>MAX_FILE{return Err(Fault::new("java/io/IOException","input exceeds 16 MiB"));}
+            if bytes.len()+part.len()>MAX_FILE{return Err(Fault::new("java/io/IOException","input exceeds 32 MiB"));}
             bytes.extend_from_slice(part);
             self.advance_sequence(stream)?;
         }

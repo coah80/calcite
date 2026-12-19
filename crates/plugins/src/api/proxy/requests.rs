@@ -6,7 +6,17 @@ const REQUEST:&str="com/velocitypowered/api/proxy/ConnectionRequestBuilder";
 const RESULT:&str="com/velocitypowered/api/proxy/ConnectionRequestBuilder$Result";
 pub(super) const STATUS:&str="com/velocitypowered/api/proxy/ConnectionRequestBuilder$Status";
 
-pub(super) fn native(class:&str)->bool{matches!(class,REQUEST|RESULT|STATUS)}
+const KICK:&str="com/velocitypowered/api/event/player/KickedFromServerEvent";
+const KICK_RESULT:&str="com/velocitypowered/api/event/player/KickedFromServerEvent$ServerKickResult";
+const REDIRECT:&str="com/velocitypowered/api/event/player/KickedFromServerEvent$RedirectPlayer";
+const DISCONNECT:&str="com/velocitypowered/api/event/player/KickedFromServerEvent$DisconnectPlayer";
+const NOTIFY:&str="com/velocitypowered/api/event/player/KickedFromServerEvent$Notify";
+
+pub(super) fn assignable(name:&str,target:&str)->bool{
+    matches!((name,target),(REDIRECT|DISCONNECT|NOTIFY,KICK_RESULT)|(KICK,"com/velocitypowered/api/event/ResultedEvent"))
+}
+
+pub(super) fn native(class:&str)->bool{matches!(class,REQUEST|RESULT|STATUS|KICK|KICK_RESULT|REDIRECT|DISCONNECT|NOTIFY)}
 
 impl Execution<'_>{
     fn velocity_servers(&mut self)->Result<Value>{
@@ -40,6 +50,23 @@ impl Execution<'_>{
         use Value::Null;
         let first=||arg(args,0);
         let value=match (m.class,m.name){
+            (KICK,"<init>")=>{
+                for (key,&value) in ["player","server","reason","duringConnect","result"].iter().zip(args){self.put(this,key,value)?;}
+                Null
+            }
+            (KICK,"getPlayer")=>self.field(this,"player"),
+            (KICK,"getResult")=>self.field(this,"result"),
+            (KICK,"setResult")=>{self.object(first()?)?;self.put(this,"result",first()?)?;Null}
+            (KICK,"getServerKickReason")=>self.boxed("java/util/Optional",self.field(this,"reason"))?,
+            (KICK,"kickedDuringServerConnect")=>self.field(this,"duringConnect"),
+            (REDIRECT|NOTIFY|DISCONNECT,"create")=>{
+                let result=self.new_object(m.class)?;
+                if m.class==REDIRECT{self.put(result,"server",first()?)?;}
+                if let Some(&message)=args.get(usize::from(m.class==REDIRECT)){self.put(result,"message",message)?;}
+                result
+            }
+            (KICK|REDIRECT,"getServer")=>self.field(this,"server"),
+            (REDIRECT|DISCONNECT|NOTIFY,"getMessage"|"getReason")=>self.field(this,"message"),
             (V_BACKEND,"<init>")=>{
                 self.object(first()?)?;
                 self.object(arg(args,1)?)?;

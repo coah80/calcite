@@ -10,6 +10,7 @@ use super::entity::{ENTITY,LIVING};
 pub(in crate::api) const ARMOR_STAND:&str="net/minecraft/world/entity/decoration/ArmorStand";
 pub(in crate::api) const CLOUD:&str="net/minecraft/world/entity/AreaEffectCloud";
 pub(in crate::api) const SHULKER:&str="net/minecraft/world/entity/monster/Shulker";
+pub(in crate::api) const MARKER:&str="net/minecraft/world/entity/Marker";
 pub(in crate::api) const BASE_LEVEL:&str="net/minecraft/world/level/Level";
 pub(in crate::api) const STORE:&str="net/minecraft/world/level/entity/PersistentEntitySectionManager";
 pub(in crate::api) const GETTER:&str="net/minecraft/world/level/entity/LevelEntityGetter";
@@ -24,7 +25,7 @@ const FLAGS:&[(&str,&str)]=&[
 ];
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,ARMOR_STAND|SHULKER|CLOUD|BASE_LEVEL|STORE|GETTER)
+    matches!(class,ARMOR_STAND|SHULKER|CLOUD|MARKER|BASE_LEVEL|STORE|GETTER)
 }
 
 impl Execution<'_>{
@@ -226,14 +227,14 @@ impl Execution<'_>{
                 self.prepare_entity(this,ty,first()?,[args[1].double()?,args[2].double()?,args[3].double()?])?;
                 Null
             }
-            (ARMOR_STAND|SHULKER|CLOUD,"<init>")=>{
+            (ARMOR_STAND|SHULKER|CLOUD|MARKER,"<init>")=>{
                 self.prepare_entity(this,first()?,arg(args,1)?,[0.;3])?;
                 Null
             }
             (LEVEL|BASE_LEVEL,"getEntities")=>self.level_store(this)?,
             (LEVEL|BASE_LEVEL,"addFreshEntity"|"addEntity"|"addWithUUID")=>self.attach_entity(this,first()?)?.into(),
             (STORE|GETTER,"addNewEntity")=>self.attach_entity(self.field(this,"level"),first()?)?.into(),
-            (ENTITY|LIVING|NMS_PLAYER|ARMOR_STAND|SHULKER|CLOUD,method)=>match method{
+            (ENTITY|LIVING|NMS_PLAYER|ARMOR_STAND|SHULKER|CLOUD|MARKER,method)=>match method{
                 "startRiding"=>self.mount_native(this,first()?)?.into(),
                 "getFirstPassenger"=>self.native_passengers(this)?.first().copied().unwrap_or(Null),
                 "hasPassenger" if m.descriptor.starts_with("(Lnet/minecraft/world/entity/Entity;")=>self.native_passengers(this)?.contains(&first()?).into(),

@@ -217,6 +217,7 @@ impl Execution<'_>{
                 Null
             }
             (_,"parse"|"parseObject")=>self.parse_number(this,args)?,
+            (SYMBOLS,"getLocale")=>self.named(super::locale::LOCALE,&self.text(this)?.to_owned())?,
             (SYMBOLS,"getInstance")=>self.format_symbols(args.first().copied())?,
             (SYMBOLS,"<init>")=>{
                 let locale=if args.is_empty(){"en_US"}else{self.text(first()?)?}.to_owned();

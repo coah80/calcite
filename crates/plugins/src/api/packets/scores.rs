@@ -7,17 +7,18 @@ pub(super) const CRITERIA: &str = "net/minecraft/world/scores/criteria/Objective
 const OBJECTIVE: &str = "net/minecraft/world/scores/Objective";
 const FORMAT: &str = "net/minecraft/network/chat/numbers/NumberFormat";
 const FIXED: &str = "net/minecraft/network/chat/numbers/FixedFormat";
+pub(super) const BLANK: &str = "net/minecraft/network/chat/numbers/BlankFormat";
 pub(super) const SET: &str = "ClientboundSetObjectivePacket";
 pub(super) const DISPLAY: &str = "ClientboundSetDisplayObjectivePacket";
 pub(super) const SCORE: &str = "ClientboundSetScorePacket";
 pub(super) const RESET: &str = "ClientboundResetScorePacket";
 
 pub(super) fn native(name: &str) -> bool {
-    matches!(name, CRITERIA | OBJECTIVE | FORMAT | FIXED)
+    matches!(name, CRITERIA | OBJECTIVE | FORMAT | FIXED | BLANK)
 }
 
 pub(super) fn assignable(name: &str, target: &str) -> bool {
-    name == FIXED && target == FORMAT
+    matches!(name, FIXED | BLANK) && target == FORMAT
 }
 
 impl Execution<'_> {
@@ -60,9 +61,14 @@ impl Execution<'_> {
 
     fn score_number_format(&mut self, value: Value) -> Result<Option<NumberFormat>> {
         if value == Value::Null { return Ok(None); }
-        if self.vm.heap.class(value)? != FIXED { return Err(Fault::invalid("unsupported score format")); }
-        let message = self.message(self.field(value, "value"))?;
-        Ok(Some(NumberFormat::Fixed(message_tag(&message))))
+        match self.vm.heap.class(value)? {
+            BLANK => Ok(Some(NumberFormat::Blank)),
+            FIXED => {
+                let message = self.message(self.field(value, "value"))?;
+                Ok(Some(NumberFormat::Fixed(message_tag(&message))))
+            }
+            _ => Err(Fault::invalid("unsupported score format")),
+        }
     }
 
     pub(super) fn score_packet(&mut self, kind: &str, values: &[Value]) -> Result<EntityPacket> {

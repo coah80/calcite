@@ -6,17 +6,49 @@ const TRANSLATOR:&str="net/kyori/adventure/translation/Translator";
 const STORE:&str="net/kyori/adventure/translation/TranslationStore";
 const STRING_STORE:&str="net/kyori/adventure/translation/TranslationStore$StringBased";
 const MINI_TRANSLATOR:&str="net/kyori/adventure/text/minimessage/translation/MiniMessageTranslator";
+const MINI_STORE:&str="net/kyori/adventure/text/minimessage/translation/MiniMessageTranslationStore";
 const MAP:&str="java/util/LinkedHashMap";
 const GET:&str="(Ljava/lang/Object;)Ljava/lang/Object;";
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,GLOBAL|TRANSLATOR|STORE|STRING_STORE|MINI_TRANSLATOR)
+    matches!(class,GLOBAL|TRANSLATOR|STORE|STRING_STORE|MINI_TRANSLATOR|MINI_STORE)
+}
+
+fn string_store(class:&str)->bool{
+    matches!(class,STRING_STORE|MINI_STORE)
+}
+
+fn argument_tags(text:&str)->String{
+    let mut result=String::with_capacity(text.len());
+    let mut rest=text;
+    while let Some(start)=rest.find('<'){
+        result.push_str(&rest[..start]);
+        let tail=&rest[start..];
+        let parsed=["<arg:","<argument:"].iter().find_map(|prefix|{
+            let digits=tail.strip_prefix(prefix)?;
+            let end=digits.find('>')?;
+            let index:usize=digits[..end].parse().ok()?;
+            Some((index,prefix.len()+end+1))
+        });
+        match parsed{
+            Some((index,length))=>{
+                result.push_str(&format!("<calcite_argument_{index}>"));
+                rest=&tail[length..];
+            }
+            None=>{
+                result.push('<');
+                rest=&tail[1..];
+            }
+        }
+    }
+    result.push_str(rest);
+    result
 }
 
 pub(in crate::api) fn assignable(name:&str,target:&str)->bool{
     match target{
-        TRANSLATOR=>matches!(name,GLOBAL|STORE|STRING_STORE|MINI_TRANSLATOR),
-        STORE=>name==STRING_STORE,
+        TRANSLATOR=>matches!(name,GLOBAL|STORE|STRING_STORE|MINI_TRANSLATOR|MINI_STORE),
+        STORE|STRING_STORE=>string_store(name)&&name!=target,
         _=>false,
     }
 }
@@ -93,12 +125,20 @@ impl Execution<'_>{
                 self.put(store,"defaultLocale",locale)?;
                 store
             }
+            (MINI_STORE,"create")=>{
+                let store=self.new_object(MINI_STORE)?;
+                self.put(store,"name",first()?)?;
+                self.put(store,"miniMessage",args.get(1).copied().unwrap_or(Null))?;
+                let locale=self.parse_locale("en-US")?;
+                self.put(store,"defaultLocale",locale)?;
+                store
+            }
             (MINI_TRANSLATOR,"<init>")=>{
                 self.put(this,"miniMessage",args.first().copied().unwrap_or(Null))?;
                 Null
             }
             (_,"name") if class==GLOBAL=>self.key("adventure:global")?,
-            (_,"name") if matches!(class.as_str(),STRING_STORE|MINI_TRANSLATOR)||m.class==MINI_TRANSLATOR=>{
+            (_,"name") if matches!(class.as_str(),STRING_STORE|MINI_TRANSLATOR|MINI_STORE)||m.class==MINI_TRANSLATOR=>{
                 let name=self.field(this,"name");
                 if name==Null{self.key("adventure:minimessage")?}else{name}
             }
@@ -121,16 +161,16 @@ impl Execution<'_>{
                     self.set(items)?
                 }
             }
-            (_,"defaultLocale") if class==STRING_STORE=>{
+            (_,"defaultLocale") if string_store(&class)=>{
                 if first()?==Null{return Err(Fault::null());}
                 self.put(this,"defaultLocale",first()?)?;
                 Null
             }
-            (_,"register") if class==STRING_STORE=>{
+            (_,"register") if string_store(&class)=>{
                 self.register_translation(this,first()?,arg(args,1)?,arg(args,2)?)?;
                 Null
             }
-            (_,"registerAll") if class==STRING_STORE=>{
+            (_,"registerAll") if string_store(&class)=>{
                 let locale=first()?;
                 let source=arg(args,1)?;
                 if self.is_instance(source,"java/util/Map")?{
@@ -151,12 +191,12 @@ impl Execution<'_>{
                 }
                 Null
             }
-            (_,"unregister") if class==STRING_STORE=>{
+            (_,"unregister") if string_store(&class)=>{
                 let table=self.field(this,"translations");
                 if table!=Null{self.virtual_call(table,"remove",GET,&[first()?])?;}
                 Null
             }
-            (_,"contains") if class==STRING_STORE=>{
+            (_,"contains") if string_store(&class)=>{
                 let entry=self.translation_table(this,first()?,false)?;
                 if entry==Null{false.into()}else if let Some(&locale)=args.get(1){
                     let tag=self.locale_tag(locale)?;
@@ -164,13 +204,29 @@ impl Execution<'_>{
                     self.virtual_call(entry,"containsKey","(Ljava/lang/Object;)Z",&[tag])?
                 }else{true.into()}
             }
-            (_,"canTranslate") if class==STRING_STORE=>(self.translation_table(this,first()?,false)?!=Null).into(),
+            (_,"canTranslate") if string_store(&class)=>(self.translation_table(this,first()?,false)?!=Null).into(),
+            (_,"translate") if class==MINI_STORE=>Null,
             (_,"translate") if class==STRING_STORE&&m.descriptor.starts_with("(Ljava/lang/String;")=>{
                 let pattern=self.stored_pattern(this,first()?,arg(args,1)?)?;
                 if pattern==Null{Null}else{
                     let format=self.new_object("java/text/MessageFormat")?;
                     self.invoke(Member::new("java/text/MessageFormat","<init>","(Ljava/lang/String;Ljava/util/Locale;)V"),Some(format),&[pattern,arg(args,1)?],true)?;
                     format
+                }
+            }
+            (_,"translate") if class==MINI_STORE&&m.descriptor.starts_with("(Lnet/kyori/adventure/text/TranslatableComponent;")=>{
+                let key=self.virtual_call(first()?,"key","()Ljava/lang/String;",&[])?;
+                let pattern=self.stored_pattern(this,key,arg(args,1)?)?;
+                if pattern==Null{Null}else{
+                    let text=argument_tags(self.text(pattern)?);
+                    let arguments=self.virtual_call(first()?,"args","()Ljava/util/List;",&[])?;
+                    let mut pairs=Vec::new();
+                    for (index,argument) in self.iterable_items(arguments)?.into_iter().enumerate(){
+                        pairs.push((self.string(format!("calcite_argument_{index}"))?,argument));
+                    }
+                    let resolver=self.allocate(MAP,Data::Map(pairs))?;
+                    let message=self.mini_with(self.field(this,"miniMessage"),&text,&[resolver])?;
+                    self.component(message)?
                 }
             }
             (MINI_TRANSLATOR,"translate") if m.descriptor.starts_with("(Lnet/kyori/adventure/text/TranslatableComponent;")=>{

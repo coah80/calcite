@@ -15,6 +15,10 @@ pub(super) fn native(class:&str)->bool{
 }
 
 impl Execution<'_>{
+    pub(crate) fn sponge_tasks(&self,owner:usize,sync:bool)->Vec<Value>{
+        self.plugin_tasks(owner,crate::sponge::SCHEDULED).into_iter().filter(|&task|self.field(task,"sync").truth()==sync).collect()
+    }
+
     fn check_task_owner(&self,plugin:Value)->Result<()>{
         if plugin!=self.vm.plugins[self.principal].instance{
             return Err(Fault::new("java/lang/IllegalArgumentException","invalid scheduling plugin"));

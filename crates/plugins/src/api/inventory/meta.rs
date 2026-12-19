@@ -17,7 +17,12 @@ const INSTRUMENT_META:&str="org/bukkit/inventory/meta/MusicInstrumentMeta";
 const INSTRUMENT:&str="minecraft:instrument";
 const POTION_META:&str="org/bukkit/inventory/meta/PotionMeta";
 const LEATHER_META:&str="org/bukkit/inventory/meta/LeatherArmorMeta";
+const ARMOR_META:&str="org/bukkit/inventory/meta/ArmorMeta";
 const STORAGE_META:&str="org/bukkit/inventory/meta/EnchantmentStorageMeta";
+const MAP_META:&str="org/bukkit/inventory/meta/MapMeta";
+const MAP_ID:&str="minecraft:map_id";
+const MAP_COLOR:&str="minecraft:map_color";
+const MAP_PROCESSING:&str="minecraft:map_post_processing";
 const CUSTOM_NAME:&str="minecraft:custom_name";
 const ITEM_NAME:&str="minecraft:item_name";
 const LORE:&str="minecraft:lore";
@@ -28,7 +33,7 @@ const DAMAGE_RESISTANT:&str="minecraft:damage_resistant";
 const FIRE:&str="#minecraft:is_fire";
 
 pub(super) fn is_meta(class:&str)->bool{
-    matches!(class,super::CRAFT_META|firework::ROCKET|firework::STAR|META|DAMAGEABLE|REPAIR|BLOCK_META|BANNER_META|BOOK_META|SKULL_META|POTION_META|INSTRUMENT_META|LEATHER_META|STORAGE_META)
+    matches!(class,super::CRAFT_META|firework::ROCKET|firework::STAR|META|DAMAGEABLE|REPAIR|BLOCK_META|BANNER_META|BOOK_META|SKULL_META|POTION_META|INSTRUMENT_META|LEATHER_META|ARMOR_META|STORAGE_META|MAP_META)
 }
 
 fn meta_class(item:&Item)->&'static str{
@@ -42,14 +47,17 @@ fn meta_class(item:&Item)->&'static str{
         "enchanted_book"=>STORAGE_META,
         "player_head"=>SKULL_META,
         "goat_horn"=>INSTRUMENT_META,
+        "filled_map"=>MAP_META,
         "potion"|"splash_potion"|"lingering_potion"|"tipped_arrow"=>POTION_META,
         name if name.starts_with("leather_")=>LEATHER_META,
+        name if ["_helmet","_chestplate","_leggings","_boots"].iter().any(|slot|name.ends_with(slot))=>ARMOR_META,
         _=>META,
     }
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
     is_meta(name)&&matches!(target,super::CRAFT_META|META|DAMAGEABLE|REPAIR|"org/bukkit/persistence/PersistentDataHolder"|"org/bukkit/configuration/serialization/ConfigurationSerializable")
+        || name==LEATHER_META&&matches!(target,ARMOR_META|"org/bukkit/inventory/meta/ColorableArmorMeta")
         || name==STACK&&matches!(target,"org/bukkit/configuration/serialization/ConfigurationSerializable"|"io/papermc/paper/persistence/PersistentDataViewHolder")
 }
 
@@ -193,8 +201,8 @@ impl Execution<'_>{
     fn serialize_meta(&mut self,this:Value,data:&Compound)->Result<Value>{
         let map=self.allocate("java/util/LinkedHashMap",Data::Map(Vec::new()))?;
         let kind=match meta_class(self.item_data(this)?){
-            BANNER_META=>"BANNER",BLOCK_META=>"TILE_ENTITY",SKULL_META=>"SKULL",LEATHER_META=>"LEATHER_ARMOR",
-            POTION_META=>"POTION",STORAGE_META=>"ENCHANTED",INSTRUMENT_META=>"MUSIC_INSTRUMENT",
+            BANNER_META=>"BANNER",BLOCK_META=>"TILE_ENTITY",SKULL_META=>"SKULL",LEATHER_META=>"LEATHER_ARMOR",ARMOR_META=>"ARMOR",
+            POTION_META=>"POTION",STORAGE_META=>"ENCHANTED",INSTRUMENT_META=>"MUSIC_INSTRUMENT",MAP_META=>"MAP",
             firework::ROCKET=>"FIREWORK",firework::STAR=>"FIREWORK_EFFECT",
             BOOK_META if self.item_data(this)?.kind=="minecraft:written_book"=>"BOOK_SIGNED",
             BOOK_META=>"BOOK",_=>"UNSPECIFIC",
@@ -365,6 +373,19 @@ impl Execution<'_>{
             "getAttributeModifiers"|"setAttributeModifiers"|"addAttributeModifier"|"removeAttributeModifier"|"hasAttributeModifiers"=>return self.meta_modifiers(m,this,args,&mut data).map(Some),
             "getItemFlags"|"addItemFlags"|"removeItemFlags"|"hasItemFlag"|"isHideTooltip"|"setHideTooltip"=>return self.item_flags(m,this,args,&mut data).map(Some),
             "getBlockState"|"setBlockState"|"hasBlockState" if self.vm.heap.class(this)?==BLOCK_META=>return self.item_block_state(m,this,args,&mut data).map(Some),
+            "hasTrim"|"getTrim"|"setTrim" if matches!(self.vm.heap.class(this)?,ARMOR_META|LEATHER_META)=>match m.name{
+                "hasTrim"=>data.contains_key(super::trim::KEY).into(),
+                "getTrim"=>match data.get(super::trim::KEY).cloned(){
+                    Some(tag)=>self.armor_trim_value(&tag)?,
+                    None=>Null,
+                },
+                _=>{
+                    let tag=if first()?==Null{None}else{Some(self.armor_trim_tag(first()?)?)};
+                    set_tag(&mut data,super::trim::KEY,tag);
+                    save=true;
+                    Null
+                }
+            },
             "getColor"|"setColor" if self.vm.heap.class(this)?==LEATHER_META=>{
                 if m.name=="getColor"{
                     self.color(data.int("minecraft:dyed_color").unwrap_or(0xa06540)|!0xffffff)?
@@ -375,6 +396,38 @@ impl Execution<'_>{
                     Null
                 }
             }
+            "hasMapId"|"hasMapView" if self.vm.heap.class(this)?==MAP_META=>data.int(MAP_ID).is_some().into(),
+            "getMapId" if self.vm.heap.class(this)?==MAP_META=>Int(data.int(MAP_ID).unwrap_or(-1)),
+            "getMapView" if self.vm.heap.class(this)?==MAP_META=>match data.int(MAP_ID){
+                Some(id)=>self.map_view_value(id)?,
+                None=>Null,
+            },
+            "setMapId"|"setMapView" if self.vm.heap.class(this)?==MAP_META=>{
+                let id=if m.name=="setMapId"{Some(first()?.int()?)}else if first()?==Null{None}else{Some(self.field(first()?,"id").int()?)};
+                set_tag(&mut data,MAP_ID,id.map(Tag::Int));
+                save=true;
+                Null
+            }
+            "hasColor" if self.vm.heap.class(this)?==MAP_META=>data.int(MAP_COLOR).is_some().into(),
+            "getColor" if self.vm.heap.class(this)?==MAP_META=>match data.int(MAP_COLOR){
+                Some(color)=>self.color(color|!0xffffff)?,
+                None=>Null,
+            },
+            "setColor" if self.vm.heap.class(this)?==MAP_META=>{
+                let tag=if first()?==Null{None}else{Some(Tag::Int(self.field(first()?,"value").int()?&0xffffff))};
+                set_tag(&mut data,MAP_COLOR,tag);
+                save=true;
+                Null
+            }
+            "isScaling" if self.vm.heap.class(this)?==MAP_META=>(data.string(MAP_PROCESSING)==Some("scale")).into(),
+            "setScaling" if self.vm.heap.class(this)?==MAP_META=>{
+                set_tag(&mut data,MAP_PROCESSING,first()?.truth().then(||Tag::String("scale".into())));
+                save=true;
+                Null
+            }
+            "hasLocalizedName"=>false.into(),
+            "getLocalizedName"=>self.string("")?,
+            "setLocalizedName"=>Null,
             "isFireResistant"=>(data.compound(DAMAGE_RESISTANT).and_then(|c|c.string("types"))==Some(FIRE)).into(),
             "setFireResistant"=>{
                 let resistant=first()?.truth().then(||{

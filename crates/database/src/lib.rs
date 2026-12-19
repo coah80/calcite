@@ -180,6 +180,13 @@ impl Connection {
         Ok(statement)
     }
 
+    pub fn version(&self) -> Result<String> {
+        match self.execute("SELECT sqlite_version()", Vec::new(), 1)?.rows.pop().and_then(|mut row| row.pop()) {
+            Some(Cell::Text(version)) => Ok(version),
+            _ => Err(Error::InternalError("missing SQLite version".into())),
+        }
+    }
+
     pub fn parameter_count(&self, sql: &str) -> Result<usize> {
         self.prepare(sql).map(|statement| statement.parameters_count())
     }

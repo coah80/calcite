@@ -286,8 +286,6 @@ impl Execution<'_> {
         Ok(())
     }
 
-    pub(crate) fn task_sequence(&self)->i32{self.vm.bindings.scheduler.counter}
-
     pub(crate) fn await_queue(&mut self,queue:Value,delay:Option<u64>)->Result<usize>{
         self.check_interrupted()?;
         if delay!=Some(0){

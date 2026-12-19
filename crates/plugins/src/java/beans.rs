@@ -3,13 +3,14 @@ use std::collections::BTreeMap;
 use super::{arg, members::METHOD};
 use crate::vm::{Data, Execution, Member, Result, Value, array_type};
 
+const CHANGE:&str="java/beans/PropertyChangeEvent";
 const INTROSPECTOR: &str = "java/beans/Introspector";
 const INFO: &str = "java/beans/BeanInfo";
 pub(super) const PROPERTY: &str = "java/beans/PropertyDescriptor";
 pub(super) const FEATURE: &str = "java/beans/FeatureDescriptor";
 
 pub(super) fn native(class: &str) -> bool {
-    matches!(class, INTROSPECTOR | INFO | PROPERTY | FEATURE)
+    matches!(class, CHANGE|INTROSPECTOR | INFO | PROPERTY | FEATURE)
 }
 
 fn decapitalize(name: &str) -> String {
@@ -79,6 +80,13 @@ impl Execution<'_> {
 
     pub(super) fn beans(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
         Ok(Some(match (m.class, m.name) {
+            (CHANGE,"<init>")=>{
+                if arg(args,0)?==Value::Null{return Err(crate::vm::Fault::new("java/lang/IllegalArgumentException","null source"));}
+                for (key,&value) in ["Source","PropertyName","OldValue","NewValue"].into_iter().zip(args){self.put(this,key,value)?;}
+                Value::Null
+            }
+            (CHANGE,"setPropagationId")=>{self.put(this,"PropagationId",arg(args,0)?)?;Value::Null}
+            (CHANGE,"getSource"|"getPropertyName"|"getOldValue"|"getNewValue"|"getPropagationId")=>self.field(this,&m.name[3..]),
             (INTROSPECTOR, "getBeanInfo") if args.len() == 1 => self.bean_info(arg(args, 0)?)?,
             (INTROSPECTOR, "decapitalize") => self.string(decapitalize(self.text(arg(args, 0)?)?))?,
             (INFO, "getPropertyDescriptors") => self.field(this, "properties"),

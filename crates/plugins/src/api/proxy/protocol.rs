@@ -14,6 +14,8 @@ const DIRECTION:&str="com/velocitypowered/proxy/protocol/ProtocolUtils$Direction
 const INTENT:&str="com/velocitypowered/api/network/HandshakeIntent";
 const BUFFER:&str="com/velocitypowered/natives/util/BufferPreference";
 const DECODER:&str="com/velocitypowered/proxy/protocol/netty/MinecraftDecoder";
+const LIMITERS:&str="com/velocitypowered/proxy/util/ratelimit/Ratelimiters";
+const LIMITER:&str="com/velocitypowered/proxy/util/ratelimit/Ratelimiter";
 const ENCODER:&str="com/velocitypowered/proxy/protocol/netty/MinecraftCompressorAndLengthEncoder";
 const DISCONNECT:&str="com/velocitypowered/proxy/protocol/packet/DisconnectPacket";
 pub(super) const TRISTATE:&str="com/velocitypowered/api/permission/Tristate";
@@ -40,6 +42,7 @@ protocols!(
 
 fn constants(class:&str)->Option<&'static [&'static str]>{
     Some(match class{
+        "com/velocitypowered/api/event/PostOrder"=>&["FIRST","EARLY","NORMAL","LATE","LAST"],
         TRISTATE=>&["TRUE","FALSE","UNDEFINED"],
         LOGIN_STATUS=>&["SUCCESSFUL_LOGIN","CONFLICTING_LOGIN","CANCELLED_BY_USER_BEFORE_COMPLETE","PRE_SERVER_JOIN","CANCELLED_BY_PROXY"],
         STATUS=>&["SUCCESS","ALREADY_CONNECTED","CONNECTION_IN_PROGRESS","CONNECTION_CANCELLED","SERVER_DISCONNECTED"],
@@ -53,7 +56,7 @@ fn constants(class:&str)->Option<&'static [&'static str]>{
 }
 
 pub(super) fn native(class:&str)->bool{
-    constants(class).is_some()||matches!(class,SERVER|PLAYER|BACKEND|PHASES|PHASE|CLIENT_PHASE|REGISTRY|DECODER|ENCODER|DISCONNECT|
+    constants(class).is_some()||matches!(class,SERVER|PLAYER|BACKEND|PHASES|PHASE|CLIENT_PHASE|REGISTRY|DECODER|ENCODER|DISCONNECT|LIMITERS|LIMITER|
         "com/velocitypowered/proxy/connection/MinecraftSessionHandler"|"com/velocitypowered/proxy/protocol/MinecraftPacket")
 }
 
@@ -83,6 +86,7 @@ impl Execution<'_>{
     }
 
     pub(in crate::api) fn proxy_field(&mut self,field:Member<'_>)->Result<Option<Value>>{
+        if crate::sponge::visible(self,field.class){return crate::sponge::field(self,field);}
         let value=match (field.class,field.name){
             (V_PROTOCOL,"MAXIMUM_VERSION")=>self.velocity_version(self.vm.environment.protocol)?,
             (V_PROTOCOL,"MINIMUM_VERSION")=>self.velocity_version(4)?,
@@ -214,8 +218,31 @@ impl Execution<'_>{
                 packet
             }
             (DISCONNECT,"getReason")=>self.field(this,"reason"),
-            (DECODER,"<init>")=>{if let Some(&direction)=args.first(){self.put(this,"direction",direction)?;}Null}
-            (DECODER,"setState")=>{self.put(this,"state",first()?)?;Null}
+            (LIMITERS,"createWithMilliseconds")=>{
+                let limiter=self.new_object(LIMITER)?;
+                let builder=self.new_object("com/google/common/cache/CacheBuilder")?;
+                let unit=self.enum_value("java/util/concurrent/TimeUnit","MILLISECONDS")?;
+                self.virtual_call(builder,"expireAfterWrite","(JLjava/util/concurrent/TimeUnit;)Lcom/google/common/cache/CacheBuilder;",&[first()?,unit])?;
+                let cache=self.virtual_call(builder,"build","()Lcom/google/common/cache/Cache;",&[])?;
+                self.put(limiter,"cache",cache)?;
+                limiter
+            }
+            (LIMITER,"attempt")=>{
+                let cache=self.field(this,"cache");
+                let previous=self.virtual_call(cache,"getIfPresent","(Ljava/lang/Object;)Ljava/lang/Object;",&[first()?])?;
+                if previous==Null{
+                    self.virtual_call(cache,"put","(Ljava/lang/Object;Ljava/lang/Object;)V",&[first()?,first()?])?;
+                }
+                (previous==Null).into()
+            }
+            (DECODER,"<init>"|"setState")=>{
+                let state=if m.name=="<init>"{
+                    if let Some(&direction)=args.first(){self.put(this,"direction",direction)?;}
+                    self.velocity_constant(STATE,"HANDSHAKE")?
+                }else{first()?};
+                self.put(this,"state",state)?;
+                Null
+            }
             (DECODER,"channelRead")=>{
                 let input=arg(args,1)?;
                 let packet=self.decode_velocity_frame(this,input)?;
@@ -229,6 +256,11 @@ impl Execution<'_>{
                 Null
             }
             (ENCODER,"acceptOutboundMessage")=>self.is_instance(first()?,"io/netty/buffer/ByteBuf")?.into(),
+            (ENCODER,"allocateBuffer")=>{
+                let kind=if arg(args,2)?.truth(){"directBuffer"}else{"buffer"};
+                let length=self.packet_contents(arg(args,1)?)?.len().saturating_add(10);
+                self.invoke(Member::new("io/netty/buffer/Unpooled",kind,"(I)Lio/netty/buffer/ByteBuf;"),None,&[Int(length as i32)],true)?
+            }
             (ENCODER,"encode")=>{
                 let threshold=self.field(this,"threshold").int()?;
                 let bytes=self.packet_contents(arg(args,1)?)?;

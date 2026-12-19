@@ -41,6 +41,7 @@ impl Execution<'_> {
     pub(super) fn module_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         let name=self.field(this,"name");
         Ok(Some(match m.name{
+            "getLayer"=>if name==Value::Null{Value::Null}else{self.named("java/lang/ModuleLayer","boot")?},
             "getName"=>name,
             "isNamed"=>(name!=Value::Null).into(),
             "isExported"=>{

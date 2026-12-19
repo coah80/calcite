@@ -14,7 +14,8 @@ pub(crate) fn service(exec:&mut Execution<'_>,class:&Class,annotations:&[Annotat
     let plugin=&exec.vm.plugins[exec.owner];
     let value=match ty{
         CONTAINER|LEGACY_CONTAINER if exec.vm.heap.class(plugin.context)?==ty=>plugin.context,
-        GAME|SERVER=>exec.named(ty,"Calcite")?,
+        GAME|SERVER|super::EVENTS|super::PLATFORM|super::METRICS|"org/spongepowered/api/command/CommandManager"|"org/spongepowered/api/scheduler/Scheduler"|"org/spongepowered/api/network/channel/ChannelManager"=>exec.named(ty,"Calcite")?,
+        name if name.ends_with("/logging/log4j/Logger")&&exec.vm.classes.find(exec.owner,name)?.is_none()=>exec.named("org/apache/logging/log4j/Logger",&plugin.info.name.clone())?,
         "org/apache/logging/log4j/Logger"|"org/slf4j/Logger"=>exec.named(ty,&plugin.info.name.clone())?,
         "java/nio/file/Path"|"java/io/File"=>{
             let mut path=plugin.data_dir.clone();
@@ -92,13 +93,18 @@ pub(super) fn register(exec:&mut Execution<'_>,listener:Value)->Result<()>{
 }
 
 pub(super) fn fire(exec:&mut Execution<'_>,event:Value,local:bool)->Result<()>{
-    let class=exec.vm.heap.class(event)?;
+    let class=exec.vm.heap.class(event)?.to_owned();
+    let mut types=vec![class.clone()];
+    if !local&&let Some(source)=exec.vm.classes.find(exec.module(event),&class)?{
+        types.extend(source.interfaces.iter().cloned());
+    }
     let mut calls=Vec::new();
     for (owner,plugin) in exec.vm.plugins.iter().enumerate(){
         if local&&owner!=exec.owner{continue;}
         if !local&&(!plugin.enabled||plugin.info.platform!=exec.vm.plugins[exec.owner].info.platform){continue;}
-        let handlers=exec.field(plugin.context,class);
-        if handlers!=Value::Null{
+        for ty in &types{
+            let handlers=exec.field(plugin.context,ty);
+            if handlers==Value::Null{continue;}
             for &handler in exec.vm.heap.values(handlers)?.iter(){
                 calls.push((exec.field(handler,"order").int()?,owner,handler));
             }
@@ -119,8 +125,17 @@ pub(crate) fn lifecycle(exec:&mut Execution<'_>,enabled:bool)->Result<()>{
     let legacy=plugin.info.metadata["sponge-legacy"]==true;
     let container=plugin.context;
     let events:&[&str]=match (legacy,enabled){
-        (true,true)=>&[LEGACY_START],(true,false)=>&[LEGACY_STOP],
-        (false,true)=>&[CONSTRUCT,STARTING,REGISTER,STARTED],(false,false)=>&[STOPPING]
+        (true,true)=>&[
+            "org/spongepowered/api/event/game/state/GameConstructionEvent",
+            "org/spongepowered/api/event/game/state/GamePreInitializationEvent",
+            "org/spongepowered/api/event/game/state/GameInitializationEvent",
+            "org/spongepowered/api/event/game/state/GamePostInitializationEvent",
+            "org/spongepowered/api/event/game/state/GameLoadCompleteEvent",
+            "org/spongepowered/api/event/game/state/GameAboutToStartServerEvent",
+            LEGACY_START,"org/spongepowered/api/event/game/state/GameStartedServerEvent"
+        ],
+        (true,false)=>&[LEGACY_STOP,"org/spongepowered/api/event/game/state/GameStoppedServerEvent","org/spongepowered/api/event/game/state/GameStoppedEvent"],
+        (false,true)=>&[CONSTRUCT,STARTING,REGISTER,STARTED],(false,false)=>&[STOPPING,"org/spongepowered/api/event/lifecycle/StoppedEngineEvent"]
     };
     for &class in events{
         let event=exec.new_object(class)?;

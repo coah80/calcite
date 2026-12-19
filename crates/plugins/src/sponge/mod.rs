@@ -1,10 +1,15 @@
 mod manifest;
 mod lifecycle;
 mod commands;
+mod players;
+mod scheduler;
+
+pub(crate) use players::{assignable,player,connection};
+pub(crate) use scheduler::SCHEDULED;
 
 pub(crate) use manifest::discover;
 pub(crate) use lifecycle::{construct,lifecycle,service};
-pub(crate) use commands::run;
+pub(crate) use commands::{run,allowed,suggest};
 
 use crate::java::arg;
 use crate::vm::{Data,Execution,Fault,Member,Result,Value,reference_type};
@@ -27,9 +32,27 @@ pub(crate) fn visible(exec:&Execution<'_>,name:&str)->bool{
     native(name)&&exec.vm.plugins.get(exec.owner).is_some_and(|plugin|plugin.info.platform==crate::Platform::Sponge)
 }
 
+const CAUSE:&str="org/spongepowered/api/event/Cause";
+const CAUSE_BUILDER:&str="org/spongepowered/api/event/Cause$Builder";
+const TRI:&str="org/spongepowered/api/util/Tristate";
+const COMPONENT:&str="org/spongepowered/api/Platform$Component";
+const METRICS:&str="org/spongepowered/api/util/metric/MetricsConfigManager";
+
+pub(crate) fn field(exec:&mut Execution<'_>,m:Member<'_>)->Result<Option<Value>>{
+    let ty=match (m.class,m.name){
+        (COMPONENT,"IMPLEMENTATION"|"API"|"GAME"|"LAUNCHER")|(TRI,"TRUE"|"FALSE"|"UNDEFINED")=>m.class,
+        ("org/spongepowered/api/text/serializer/TextSerializers","JSON"|"FORMATTING_CODE")=>reference_type(m.descriptor).ok_or_else(Fault::null)?,
+        _=>return Ok(None)
+    };
+    exec.named(ty,m.name).map(Some)
+}
+
 pub(crate) fn dispatch(exec:&mut Execution<'_>,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
     use Value::Null;
     if !native(m.class){return Ok(None);}
+    if let Some(value)=scheduler::dispatch(exec,m,this,args)?{return Ok(Some(value));}
+    if let Some(value)=exec.sponge_channels(m,this,args)?{return Ok(Some(value));}
+    if let Some(value)=players::dispatch(exec,m,this,args)?{return Ok(Some(value));}
     let first=||arg(args,0);
     let owner=exec.module(this);
     let plugin=&exec.vm.plugins[owner];
@@ -50,6 +73,11 @@ pub(crate) fn dispatch(exec:&mut Execution<'_>,m:Member<'_>,this:Value,args:&[Va
                 metadata
             }
         }
+        (METADATA,"id"|"version"|"name"|"description") if exec.field(this,"id")!=Null=>match m.name{
+            "id"=>exec.field(this,"id"),
+            "version"=>exec.allocate("org/apache/maven/artifact/versioning/DefaultArtifactVersion",Data::Text(exec.vm.environment.version.into()))?,
+            _=>exec.boxed("java/util/Optional",exec.field(this,m.name))?
+        },
         (METADATA,"id")|(LEGACY_CONTAINER,"getId")=>exec.string(plugin.info.name.clone())?,
         (METADATA,"version")=>exec.allocate("org/apache/maven/artifact/versioning/DefaultArtifactVersion",Data::Text(plugin.info.version.clone()))?,
         (METADATA,"name"|"description")|(LEGACY_CONTAINER,"getVersion"|"getDescription"|"getName")=>{
@@ -60,9 +88,25 @@ pub(crate) fn dispatch(exec:&mut Execution<'_>,m:Member<'_>,this:Value,args:&[Va
                 exec.boxed("java/util/Optional",value)?
             }
         }
-        (SPONGE|GAME|SERVER,"game"|"getGame"|"server"|"getServer"|"asyncScheduler"|"scheduler"|"getScheduler"|"commandManager"|"getCommandManager"|"eventManager"|"getEventManager"|"platform"|"getPlatform"|"systemSubject"|"getConsole")=>{
+        (SPONGE|GAME|SERVER,"game"|"getGame"|"server"|"getServer"|"asyncScheduler"|"scheduler"|"getScheduler"|"commandManager"|"getCommandManager"|"eventManager"|"getEventManager"|"platform"|"getPlatform"|"channelManager"|"worldManager"|"metricsConfigManager")=>{
             let ty=reference_type(m.result()).ok_or_else(||Fault::invalid("invalid Sponge service"))?;
             exec.named(ty,if m.name=="asyncScheduler"{"async"}else{"Calcite"})?
+        }
+        (SPONGE|GAME,"isClientAvailable")=>false.into(),
+        (SERVER,"isOnlineModeEnabled")=>exec.server()?.online_mode().into(),
+        (SERVER,"maxPlayers")=>Value::Int(exec.server()?.max_players()),
+        (METRICS,"collectionState"|"effectiveCollectionState")=>exec.named(TRI,"UNDEFINED")?,
+        (TRI,"asBoolean")=>(exec.text(this)?=="TRUE").into(),
+        (PLATFORM,"container")=>{
+            let kind=exec.text(first()?)?.to_owned();
+            let container=exec.named(CONTAINER,&kind)?;
+            let meta=exec.named(METADATA,&kind)?;
+            let id=exec.string(if kind=="GAME"{"minecraft"}else{"calcite"})?;
+            let name=exec.string(if kind=="GAME"{"Minecraft"}else{"Calcite"})?;
+            exec.put(meta,"id",id)?;
+            exec.put(meta,"name",name)?;
+            exec.put(container,"metadata",meta)?;
+            container
         }
         (SPONGE|GAME,"isServerAvailable")=>exec.server.is_some().into(),
         (SERVER,"onMainThread"|"isMainThread")=>(!exec.background).into(),
@@ -76,6 +120,26 @@ pub(crate) fn dispatch(exec:&mut Execution<'_>,m:Member<'_>,this:Value,args:&[Va
         (PLATFORM,"minecraftVersion"|"getMinecraftVersion")=>exec.named(VERSION,exec.vm.environment.version)?,
         (VERSION,"name"|"getName")=>exec.string(exec.vm.environment.version)?,
         (VERSION,"protocolVersion"|"getProtocol")=>Value::Int(exec.vm.environment.protocol),
+        (CAUSE,"builder")=>exec.allocate(CAUSE_BUILDER,Data::Values(Vec::new()))?,
+        (CAUSE_BUILDER,"append")=>{
+            exec.object(first()?)?;
+            exec.vm.heap.append_element(this,first()?)?;
+            this
+        }
+        (CAUSE_BUILDER,"build")=>{
+            let values=exec.vm.heap.values(this)?.to_vec();
+            if values.is_empty(){return Err(Fault::new("java/lang/IllegalStateException","empty event cause"));}
+            exec.allocate(CAUSE,Data::Values(values))?
+        }
+        (CAUSE,"root")=>arg(&exec.vm.heap.values(this)?,0)?,
+        (CAUSE,"first"|"last")=>{
+            let ty=exec.text(first()?)?.to_owned();
+            let mut values=exec.vm.heap.values(this)?.to_vec();
+            if m.name=="last"{values.reverse();}
+            let mut found=Null;
+            for value in values{if exec.is_instance(value,&ty)?{found=value;break;}}
+            exec.boxed("java/util/Optional",found)?
+        }
         (EVENTS,"registerListeners")=>{
             if first()?!=exec.vm.plugins[exec.owner].context&&first()?!=exec.vm.plugins[exec.owner].instance{return Err(Fault::invalid("foreign Sponge listener"));}
             lifecycle::register(exec,arg(args,1)?)?;

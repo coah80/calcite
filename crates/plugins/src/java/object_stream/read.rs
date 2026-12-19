@@ -136,6 +136,7 @@ impl State{
     fn read_array(&mut self,exec:&mut Execution<'_>,name:&str,depth:usize)->Result<Value>{
         let Some(component)=name.strip_prefix('[')else{return Err(invalid("expected array class"));};
         let len=self.u32()? as usize;
+        self.admit(name,Some(len),depth+1)?;
         if len>self.data.len()-self.pos{return Err(eof());}
         exec.charge(len)?;
         if component=="B"{
@@ -254,6 +255,7 @@ impl State{
                 LONG_STRING=>self.string(exec,true),
                 OBJECT=>{
                     let class=self.descriptor(exec,0)?;
+                    self.admit(&class,None,depth+1)?;
                     self.resolve(exec,&class,depth)
                 }
                 ARRAY=>{

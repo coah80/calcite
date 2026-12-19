@@ -25,14 +25,21 @@ fn distance(a:u32,b:u32)->f32{
 }
 
 impl Execution<'_>{
-    pub(super) fn nearest_color(&mut self,list:Value,color:Value)->Result<Value>{
+    pub(super) fn nearest_color(&mut self,candidates:Vec<Value>,color:Value)->Result<Value>{
         let target=self.text_rgb(color)?;
         let mut best=(f32::INFINITY,Value::Null);
-        for candidate in self.iterable_items(list)?{
+        for candidate in candidates{
             let d=distance(target,self.text_rgb(candidate)?);
             if d<best.0{best=(d,candidate);}
         }
         Ok(best.1)
+    }
+
+    pub(super) fn nearest_named_color(&mut self,color:Value)->Result<Value>{
+        if color==Value::Null{return Err(Fault::null());}
+        if self.vm.heap.class(color)?==NAMED_COLOR{return Ok(color);}
+        let named=COLORS.iter().map(|name|self.named(NAMED_COLOR,name)).collect::<Result<_>>()?;
+        self.nearest_color(named,color)
     }
 
     pub(super) fn legacy_pair(&mut self,code:Value,format:Value)->Result<Value>{

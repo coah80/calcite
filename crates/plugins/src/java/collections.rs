@@ -204,7 +204,9 @@ impl Execution<'_> {
         if object.get("annotationType").is_some()||&*class==super::proxy::PROXY{return Ok(true);}
         if class.as_ref()==crate::api::CHUNK_POS||crate::api::nbt::tag_class(&class){return Ok(true);}
         if class.starts_with("java/")||class.starts_with('['){return Ok(class.starts_with("java/util/")&&matches!(kind(&class),"Map"|"List"|"Set"));}
-        Ok(self.vm.classes.resolve(object.owner,&class,Member::new(&class,"equals","(Ljava/lang/Object;)Z"))?.is_some())
+        let owner=object.owner;
+        if self.is_instance(value,super::configurate::TOKEN)?{return Ok(true);}
+        Ok(self.vm.classes.resolve(owner,&class,Member::new(&class,"equals","(Ljava/lang/Object;)Z"))?.is_some())
     }
 
     pub(crate) fn map_items(&mut self,map:Value)->Result<Vec<(Value,Value)>>{
@@ -789,7 +791,6 @@ impl Execution<'_> {
         let second = || arg(args, 1);
         let k = kind(m.class);
         if fastutil(m.class).is_some(){return self.specialized_collection(m,this,args,k);}
-        if k=="Iterator"&&this!=Null&&self.vm.heap.class(this).ok()==Some(crate::api::RECIPE_ITERATOR){return Ok(None);}
         if this!=Null && self.vm.heap.class(this).ok()==Some("net/minecraft/core/NonNullList")
             && let Some(value)=self.native_list(m,this,args)? {return Ok(Some(value));}
         if this!=Null&&self.field(this,"setMap")!=Null{
@@ -808,6 +809,7 @@ impl Execution<'_> {
             }
             return Ok(Some(Null));
         }
+        if k=="Iterator"&&this!=Null&&self.vm.heap.class(this).ok()==Some(crate::api::RECIPE_ITERATOR){return Ok(None);}
         if k=="Iterator" && self.vm.heap.class(this).ok()==Some("com/google/common/collect/UnmodifiableIterator") && self.field(this,"delegate")!=Null{
             return self.unmodifiable_iterator(m,this,args);
         }
@@ -1437,7 +1439,8 @@ impl Execution<'_> {
                 };
                 match m.name {
                     "size" => Int(list.len() as i32),
-                    "isEmpty" => list.is_empty().into(),
+                    "isEmpty"|"empty" => list.is_empty().into(),
+                    "subSet"|"headSet"|"tailSet" if k=="Set"=>self.range_map(this,m.name,args)?,
                     "clear" => { self.vm.heap.values_mut(this)?.clear(); Null }
                     "reversed" if k=="List"=>self.reversed_list(this)?,
                     "subList" => {

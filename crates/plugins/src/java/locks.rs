@@ -232,13 +232,11 @@ impl Execution<'_> {
             (LATCH, "<init>") => {
                 if first()?.int()? < 0 { return Err(bad_count()); }
                 self.put(this,"count",first()?)?;
-                self.put(this,"created",Int(self.task_sequence()))?;
                 Null
             }
             (LATCH, "getCount" | "countDown" | "await") => {
                 if m.name=="await"&&args.first().is_none_or(|n|n.long().is_ok_and(|n|n>0)){
-                    let start=self.field(this,"created").int()?;
-                    while self.field(this,"count").int()?>0&&self.step_worker(start)?{}
+                    while self.field(this,"count").int()?>0&&self.step_worker(0)?{}
                 }
                 let count = self.field(this,"count").int()?;
                 match m.name {

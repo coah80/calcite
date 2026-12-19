@@ -15,9 +15,11 @@ const B_BUILDER:&str="net/md_5/bungee/api/chat/ComponentBuilder";
 const SERIALIZER:&str="net/md_5/bungee/chat/ComponentSerializer";
 const GSON:&str="net/kyori/adventure/text/serializer/gson/GsonComponentSerializer";
 const JSON:&str="net/kyori/adventure/text/serializer/json/JSONComponentSerializer";
+const GSON_BUILDER:&str="net/kyori/adventure/text/serializer/gson/GsonComponentSerializer$Builder";
+const JSON_BUILDER:&str="net/kyori/adventure/text/serializer/json/JSONComponentSerializer$Builder";
 
 pub(in crate::api) fn native(class:&str)->bool{
-    matches!(class,B_TEXT|BASE|B_CLICK|B_HOVER|B_HOVER_TEXT|B_BUILDER|SERIALIZER|GSON|JSON)
+    matches!(class,B_TEXT|BASE|B_CLICK|B_HOVER|B_HOVER_TEXT|B_BUILDER|SERIALIZER|GSON|JSON|GSON_BUILDER|JSON_BUILDER)
 }
 
 impl Execution<'_>{
@@ -41,6 +43,19 @@ impl Execution<'_>{
         let first=||arg(args,0);
         let result=match (m.class,m.name){
             (GSON,"gson"|"colorDownsamplingGson")|(JSON,"json")=>self.named(m.class,m.name)?,
+            (GSON,"builder")=>self.new_object(GSON_BUILDER)?,
+            (JSON,"builder")=>self.new_object(JSON_BUILDER)?,
+            (GSON|JSON,"toBuilder")=>{
+                let builder=self.new_object(if m.class==GSON{GSON_BUILDER}else{JSON_BUILDER})?;
+                self.put(builder,"downsampleColors",(self.text(this)?=="colorDownsamplingGson").into())?;
+                builder
+            }
+            (GSON_BUILDER,"downsampleColors")=>{self.put(this,"downsampleColors",true.into())?;this}
+            (GSON_BUILDER|JSON_BUILDER,"build")=>{
+                let name=if self.field(this,"downsampleColors").truth(){"colorDownsamplingGson"}else if m.class==GSON_BUILDER{"gson"}else{"json"};
+                self.named(if m.class==GSON_BUILDER{GSON}else{JSON},name)?
+            }
+            (GSON_BUILDER|JSON_BUILDER,_) if m.result().ends_with("$Builder;")=>this,
             (GSON,"serializeToTree")=>{
                 let message=self.message(first()?)?;
                 let json=self.string(message.json())?;

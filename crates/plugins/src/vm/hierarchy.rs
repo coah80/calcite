@@ -22,6 +22,13 @@ pub(super) fn supertypes(name: &str) -> &'static [&'static str] {
         PLUGIN_LOADER => &[URL_LOADER],
         URL_LOADER => &[SECURE_LOADER, CLOSEABLE],
         SECURE_LOADER => &["java/lang/ClassLoader"],
+        "org/bukkit/scheduler/BukkitRunnable" => &["java/lang/Runnable"],
+        "net/kyori/adventure/text/event/HoverEvent" => &[
+            "net/kyori/adventure/text/event/HoverEventSource",
+            "net/kyori/adventure/text/format/StyleBuilderApplicable",
+            "net/kyori/examination/Examinable",
+        ],
+        "net/minecraft/core/Registry" => &["net/minecraft/core/MappedRegistry", "net/minecraft/core/WritableRegistry"],
         _ if component_builder(name) => &[DATA_BUILDER],
         _ => &[],
     }
