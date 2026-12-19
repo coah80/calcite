@@ -36,12 +36,35 @@ impl Artifact {
 
     pub fn key(&self)->String{format!("{}:{}:{}:{}",self.group,self.name,self.extension,self.classifier)}
 
-    pub fn relative(&self)->String{
+    pub fn relative(&self)->String{self.filename_version(&self.version)}
+
+    fn filename_version(&self,file_version:&str)->String{
         let Self{group,name,version,classifier,extension}=self;
-        let mut path=format!("{}/{name}/{version}/{name}-{version}",group.replace('.',"/"));
+        let mut path=format!("{}/{name}/{version}/{name}-{file_version}",group.replace('.',"/"));
         if !classifier.is_empty(){path.push('-');path.push_str(classifier);}
         let _=write!(path,".{extension}");
         path
+    }
+
+    pub fn snapshot_path(&self,bytes:&[u8])->Result<Option<String>>{
+        #[derive(serde::Deserialize)]
+        struct Metadata{versioning:Versioning}
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all="camelCase")]
+        struct Versioning{snapshot_versions:Versions}
+        #[derive(serde::Deserialize)]
+        struct Versions{#[serde(rename="snapshotVersion",default)] entries:Vec<Entry>}
+        #[derive(serde::Deserialize)]
+        struct Entry{extension:String,#[serde(default)] classifier:String,value:String}
+
+        let Some(prefix)=self.version.strip_suffix("SNAPSHOT") else{return Ok(None)};
+        let metadata:Metadata=super::pom::parse_xml(bytes)?;
+        for entry in metadata.versioning.snapshot_versions.entries{
+            if entry.extension!=self.extension||entry.classifier!=self.classifier{continue;}
+            if !segment(&entry.value)||!entry.value.starts_with(prefix){return Err(error("invalid Maven snapshot version"));}
+            return Ok(Some(self.filename_version(&entry.value)));
+        }
+        Ok(None)
     }
 
     pub fn from_url(url:&str)->Result<Self>{

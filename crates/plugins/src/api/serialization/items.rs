@@ -38,7 +38,7 @@ impl Execution<'_>{
         let id=if legacy{self.section_value(map,"type")}else{id};
         let mut data=Compound::new();
         let kind=self.text(id).map_err(|_|config_error("missing item type"))?;
-        data.insert("id".into(),Tag::String(kind.to_owned()));
+        data.insert("id".into(),Tag::String(if legacy{crate::items::material_id(kind)}else{kind.to_owned()}));
         let count=number(if legacy{"amount"}else{"count"},if kind=="minecraft:air"{0}else{1})?;
         data.insert("count".into(),Tag::Int(count));
         let components=self.section_value(map,"components");

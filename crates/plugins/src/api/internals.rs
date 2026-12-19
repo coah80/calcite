@@ -139,7 +139,7 @@ pub(crate) fn fields(class:&str)->&'static [(&'static str,&'static str,u16)]{
         super::packets::channel::SERVER_ACCEPTOR=>&[("childHandler","Lio/netty/channel/ChannelHandler;",18)],
         REFERENCE_SET=>&[("key","[Ljava/lang/Object;",128)],
         SYNCHRONIZED_REFERENCES=>&[("collection","Lit/unimi/dsi/fastutil/objects/ReferenceCollection;",20)],
-        brigadier::COMMANDS=>&[("invalid","Z",2)],
+        brigadier::COMMANDS=>&[("invalid","Z",2),("buildContext","Lnet/minecraft/commands/CommandBuildContext;",18)],
         super::brigadier::registry::INFOS=>&[("BY_CLASS","Ljava/util/Map;",26)],
         "org/bukkit/inventory/meta/SkullMeta"=>&[("profile","Lcom/mojang/authlib/GameProfile;",2)],
         super::inventory::CRAFT_META=>&[
@@ -296,6 +296,10 @@ impl Execution<'_>{
     pub(crate) fn internal_field(&mut self,m:Member<'_>,this:Value,write:Option<Value>)->Result<Option<Value>>{
         let readonly=||Fault::new("java/lang/IllegalAccessException","final field");
         Ok(Some(match (m.class,m.name){
+            (brigadier::COMMANDS,"buildContext")=>{
+                if write.is_some(){return Err(readonly());}
+                self.named("net/minecraft/commands/CommandBuildContext","server")?
+            }
             ("org/yaml/snakeyaml/constructor/BaseConstructor","yamlConstructors")=>{
                 if self.vm.classes.find(self.owner,m.class)?.is_some(){return Ok(None);}
                 if write.is_some(){return Err(readonly());}

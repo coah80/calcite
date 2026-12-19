@@ -98,10 +98,10 @@ fn version_excluded(class: &Class, attributes: &[ristretto_classfile::attributes
     Ok(false)
 }
 
-fn fields(class: &Class, policy: &str, version: Value) -> Result<Vec<Field>> {
+fn fields(class: &Class, policy: &str, version: Value, modifiers:u16) -> Result<Vec<Field>> {
     let mut fields = Vec::new();
     for field in &class.file.fields {
-        if field.access_flags.intersects(FieldAccessFlags::STATIC | FieldAccessFlags::TRANSIENT | FieldAccessFlags::SYNTHETIC) {
+        if field.access_flags.bits() & (modifiers | FieldAccessFlags::SYNTHETIC.bits())!=0 {
             continue;
         }
         if version_excluded(class, &field.attributes, version)? { continue; }
@@ -167,12 +167,13 @@ impl Execution<'_> {
     fn mapped_fields(&mut self, class: Arc<Class>,gson:Value) -> Result<Vec<Field>> {
         let policy=self.text(self.field(gson,"namingPolicy")).unwrap_or_default().to_owned();
         let version = self.field(gson, "version");
-        let mut result = fields(&class, &policy, version)?;
+        let modifiers=self.field(gson,"modifiers").int().map_or((FieldAccessFlags::STATIC|FieldAccessFlags::TRANSIENT).bits(),|v|v as u16);
+        let mut result = fields(&class, &policy, version,modifiers)?;
         let mut current = class;
         for _ in 0..64 {
             let Some(parent) = &current.parent else { break };
             let Some(ty) = self.vm.classes.find(current.owner, parent)? else { break };
-            result.extend(fields(&ty, &policy, version)?);
+            result.extend(fields(&ty, &policy, version,modifiers)?);
             current = ty;
         }
         self.charge(result.len())?;
@@ -332,6 +333,13 @@ impl Execution<'_> {
             let result=self.new_object(ty)?;
             self.uri_api(Member::new(ty,"<init>","(Ljava/lang/String;)V"),result,&[input])?;
             return Ok(result);
+        }
+        if ty=="java/util/Date"&&self.field(gson,"dateFormat")!=Value::Null{
+            let input=data.as_str().ok_or_else(||syntax("expected date string"))?;
+            let spec=self.text(self.field(gson,"dateFormat"))?;
+            let fields=jiff::fmt::strtime::parse(spec,input).map_err(|_|syntax("invalid date"))?;
+            let date=fields.to_zoned().or_else(|_|fields.to_datetime()?.to_zoned(jiff::tz::TimeZone::system())).map_err(|_|syntax("invalid date"))?;
+            return self.date_value(ty,date.timestamp().as_millisecond());
         }
         if ty == "java/util/UUID" {
             let id = data.as_str().and_then(calcite_java_core::uuid::uuid_from_string)

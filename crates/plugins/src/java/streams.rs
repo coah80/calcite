@@ -11,6 +11,10 @@ const COLLECTORS: &str = "java/util/stream/Collectors";
 const COLLECTOR: &str = "java/util/stream/Collector";
 const MAX_ELEMENTS: usize = 1 << 18;
 
+pub(super) fn stream_type(name:&str)->bool{
+    matches!(name,STREAM|INT|LONG|DOUBLE|"java/util/stream/BaseStream"|"java/util/stream/ReferencePipeline")
+}
+
 fn illegal(message: &str) -> Fault {
     Fault::new("java/lang/IllegalArgumentException", message)
 }

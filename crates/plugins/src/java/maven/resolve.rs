@@ -41,6 +41,15 @@ impl Repositories{
         project.effective(spec,parent,|bom|self.model(exec,bom,depth+1,remaining))
     }
 
+    fn download(exec:&mut Execution<'_>,base:&str,spec:&Artifact,url:&str)->Result<Option<Vec<u8>>>{
+        let result=exec.download_library(url)?;
+        if !spec.version.ends_with("-SNAPSHOT")||result.is_some(){return Ok(result);}
+        let directory=url.rsplit_once('/').ok_or_else(||error("invalid Maven artifact URL"))?.0;
+        let Some(metadata)=exec.download_library(&format!("{directory}/maven-metadata.xml"))? else{return Ok(None)};
+        let Some(relative)=spec.snapshot_path(&metadata)? else{return Ok(None)};
+        exec.download_library(&format!("{base}{relative}"))
+    }
+
     fn fetch(&self,exec:&mut Execution<'_>,spec:&Artifact)->Result<Option<(std::path::PathBuf,String)>>{
         let relative=spec.relative();
         let path=exec.private_path(exec.owner,&exec.vm.plugins[exec.owner].data_dir.join(".libraries").join(&relative))?;
@@ -53,7 +62,7 @@ impl Repositories{
                 Some(hash)=>verify(std::fs::File::open(&path)?.take(16*1024*1024+1),hash)?,
                 None=>true,
             }{return Ok(Some((path,url)));}
-            let bytes=match exec.download_library(&url){
+            let bytes=match Self::download(exec,base,spec,&url){
                 Ok(Some(bytes))=>bytes,
                 Ok(None)=>continue,
                 Err(err)=>{failure=Some(err);continue;}
@@ -83,23 +92,36 @@ impl Execution<'_>{
         let mut queue=dependencies.into_iter().map(Library::new).collect::<VecDeque<_>>();
         let mut models=256;
         let mut seen=HashSet::new();
-        while let Some(lib)=queue.pop_front(){
-            let spec=&lib.artifact;
-            if !seen.insert(spec.key()){continue;}
-            if seen.len()>128{return Err(error("plugin library count exceeds 128"));}
-            match (spec.group.as_str(),spec.name.as_str()){
-                ("org.xerial","sqlite-jdbc")|("org.slf4j","slf4j-api")|("com.google.code.gson","gson")
-                |("org.spigotmc","spigot-api")|("org.bukkit","bukkit")|("io.papermc.paper","paper-api")
-                |("net.kyori","adventure-api"|"adventure-key"|"adventure-text-minimessage"|"adventure-platform-bukkit"
-                    |"adventure-text-serializer-gson"|"adventure-text-serializer-legacy"|"adventure-text-serializer-plain")=>continue,
-                ("org.duckdb","duckdb_jdbc")=>{
-                    self.log(crate::Log::Warn,&format!("{spec} needs a native DuckDB engine. Only Rust drivers are available. The plugin may select another database."));
-                    continue;
+        'libraries: while let Some(mut lib)=queue.pop_front(){
+            let mut relocations=HashSet::new();
+            let (path,url)=loop{
+                let spec=&lib.artifact;
+                if !seen.insert(spec.key()){continue 'libraries;}
+                if seen.len()>128{return Err(error("plugin library count exceeds 128"));}
+                match (spec.group.as_str(),spec.name.as_str()){
+                    ("org.xerial","sqlite-jdbc")|("org.slf4j","slf4j-api")|("com.google.code.gson","gson")
+                    |("org.spigotmc","spigot-api")|("org.bukkit","bukkit")|("io.papermc.paper","paper-api")
+                    |("net.kyori","adventure-api"|"adventure-key"|"adventure-text-minimessage"|"adventure-platform-bukkit"
+                        |"adventure-text-serializer-gson"|"adventure-text-serializer-legacy"|"adventure-text-serializer-plain")=>continue 'libraries,
+                    ("org.duckdb","duckdb_jdbc")=>{
+                        self.log(crate::Log::Warn,&format!("{spec} needs a native DuckDB engine. Only Rust drivers are available. The plugin may select another database."));
+                        continue 'libraries;
+                    }
+                    _=>{}
                 }
-                _=>{}
-            }
-            if spec.extension!="jar"{return Err(error(format!("unsupported library extension for {spec}")));}
-            let (path,url)=repositories.fetch(self,spec)?.ok_or_else(||error(format!("cannot resolve {spec}")))?;
+                if spec.extension!="jar"{return Err(error(format!("unsupported library extension for {spec}")));}
+                if let Some(jar)=repositories.fetch(self,spec)?{break jar;}
+                let Some((pom,_))=repositories.fetch(self,&spec.pom())? else{return Err(error(format!("cannot resolve {spec}")))};
+                let project=Project::parse(&self.read_file(&pom)?)?;
+                let Some(artifact)=project.relocation(spec)? else{return Err(error(format!("cannot resolve {spec}")))};
+                relocations.insert(spec.clone());
+                if relocations.len()>16||relocations.contains(&artifact){
+                    return Err(error(format!("cyclic or excessive Maven relocation of {spec}")));
+                }
+                if artifact.key()==spec.key(){seen.remove(&spec.key());}
+                lib.artifact=artifact;
+            };
+            let spec=&lib.artifact;
             self.install_library(&path)?;
             let transitive=if let Some(pinned)=pinned_dependencies(&url)?{
                 pinned.into_iter().map(Library::new).collect::<Vec<_>>()

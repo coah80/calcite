@@ -4,6 +4,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use x509_cert::der::{Decode, Encode};
 use x509_cert::ext::pkix::{SubjectAltName, name::GeneralName};
 
+const CERT_FACTORY:&str="java/security/cert/CertificateFactory";
 const KEY_STORE: &str = "java/security/KeyStore";
 const SECURITY: &str = "java/security/Security";
 const SERVICE: &str = "java/security/Provider$Service";
@@ -33,6 +34,7 @@ pub(in crate::java) fn native(name: &str) -> bool {
             | SESSION
             | CERT
             | X509_CERT
+            | CERT_FACTORY
             | PRINCIPAL
             | KEY_STORE
             | SECURITY
@@ -306,6 +308,24 @@ impl Execution<'_> {
         use Value::{Int, Null};
         let first = || arg(args, 0);
         let result = match (m.class, m.name) {
+            (CERT_FACTORY,"getInstance")=>{
+                let kind=self.text(first()?)?;
+                if !kind.eq_ignore_ascii_case("X.509")&&!kind.eq_ignore_ascii_case("X509"){
+                    return Err(Fault::new("java/security/cert/CertificateException",kind.to_owned()));
+                }
+                self.named(CERT_FACTORY,"X.509")?
+            }
+            (CERT_FACTORY,"getType")=>self.string("X.509")?,
+            (CERT_FACTORY,"generateCertificate")=>{
+                use rustls::pki_types::{CertificateDer,pem::PemObject};
+                let bytes=self.remaining_bytes(first()?)?;
+                let invalid=||Fault::new("java/security/cert/CertificateException","invalid X.509 certificate");
+                let der=if bytes.first()==Some(&0x30){bytes}else{
+                    CertificateDer::from_pem_slice(&bytes).map_err(|_|invalid())?.as_ref().to_vec()
+                };
+                x509_cert::Certificate::from_der(&der).map_err(|_|invalid())?;
+                self.allocate(X509_CERT,Data::Bytes(der))?
+            }
             (KEY_STORE, "getDefaultType") => self.string("pkcs12")?,
             (SECURITY, "getProviders") if args.is_empty() => {
                 let provider = self.named(PROVIDER, "RustCrypto")?;

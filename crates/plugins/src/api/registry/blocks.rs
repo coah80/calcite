@@ -139,6 +139,36 @@ impl Execution<'_>{
                     }
                 }
             }
+            (MAPPER,"<init>")=>{
+                self.object_mut(this)?.data=crate::vm::Data::Values(Vec::new());
+                Value::Null
+            }
+            (MAPPER,method) if let Ok(entries)=self.vm.heap.values(this)=>{
+                match method{
+                    "size"=>Value::Int(entries.iter().filter(|&&v|v!=Value::Null).count() as i32),
+                    "iterator"=>self.iterator_of(entries.iter().copied().filter(|&v|v!=Value::Null).collect())?,
+                    "getId"=>{
+                        let value=first()?;
+                        Value::Int(entries.iter().position(|&entry|entry!=Value::Null&&entry==value).map_or(-1,|n|n as i32))
+                    }
+                    "byId"|"contains"=>{
+                        let value=entries.get(first()?.int()? as usize).copied().unwrap_or(Value::Null);
+                        if method=="contains"{(value!=Value::Null).into()}else{value}
+                    }
+                    "add"|"addMapping"=>{
+                        let value=first()?;
+                        let index=if method=="add"{entries.len()}else{arg(args,1)?.int()? as usize};
+                        if index>=1_048_576{return Err(invalid());}
+                        let growth=(index+1).saturating_sub(entries.len());
+                        self.charge(growth)?;
+                        let crate::vm::Data::Values(values)=&mut self.object_mut(this)?.data else{return Err(invalid());};
+                        values.resize(values.len()+growth,Value::Null);
+                        values[index]=value;
+                        Value::Null
+                    }
+                    _=>return Ok(None),
+                }
+            }
             (MAPPER,"iterator")=>{
                 let states=(0..BlockState::count()).map(|id|{
                     self.native_state(BlockState::from_id(id as u16).ok_or_else(invalid)?)

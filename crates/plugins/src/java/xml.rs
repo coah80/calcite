@@ -85,7 +85,7 @@ impl Execution<'_>{
         Ok(node)
     }
 
-    fn xml_parse(&mut self,bytes:&[u8])->Result<Value>{
+    fn xml_parse(&mut self,bytes:&[u8],aware:bool)->Result<Value>{
         let doc=self.xml_node(Value::Null,DOCUMENT,"#document",None)?;
         let mut current=doc;
         scan(bytes,|event|{
@@ -106,6 +106,30 @@ impl Execution<'_>{
                     if !attributes.is_empty(){
                         let map=self.allocate("java/util/LinkedHashMap",Data::Map(attributes))?;
                         self.put(node,"attributes",map)?;
+                    }
+                    if aware{
+                        let name=self.text(node)?.to_owned();
+                        let (prefix,local)=name.split_once(':').unwrap_or(("",&name));
+                        let key=if prefix.is_empty(){"xmlns".to_owned()}else{format!("xmlns:{prefix}")};
+                        let local=self.string(local)?;
+                        self.put(node,"localName",local)?;
+                        if !prefix.is_empty(){
+                            let value=self.string(prefix)?;
+                            self.put(node,"prefix",value)?;
+                        }
+                        let mut parent=node;
+                        while parent!=doc{
+                            let attrs=self.field(parent,"attributes");
+                            if attrs!=Value::Null&&let Some(&(_,uri))=self.pairs(attrs)?.iter().find(|&&(k,_)|self.text(k).ok()==Some(&key)){
+                                if !self.text(uri)?.is_empty(){self.put(node,"namespace",uri)?;}
+                                break;
+                            }
+                            parent=self.field(parent,"parent");
+                        }
+                        if prefix=="xml"{
+                            let uri=self.string("http://www.w3.org/XML/1998/namespace")?;
+                            self.put(node,"namespace",uri)?;
+                        }else if !prefix.is_empty()&&self.field(node,"namespace")==Value::Null{return Err(malformed("unbound XML prefix"));}
                     }
                     if open{current=node;}
                 }
@@ -147,8 +171,14 @@ impl Execution<'_>{
         let first=||arg(args,0);
         let result=match (m.class,m.name){
             (FACTORY,"newInstance"|"newDefaultInstance")=>self.new_object(FACTORY)?,
-            (FACTORY,"newDocumentBuilder")=>self.new_object(BUILDER)?,
-            (FACTORY,"setFeature"|"setExpandEntityReferences"|"setXIncludeAware")=>{
+            (FACTORY,"setNamespaceAware")=>{self.put(this,"namespaceAware",first()?)?;Null}
+            (FACTORY|BUILDER,"isNamespaceAware")=>self.field(this,"namespaceAware").truth().into(),
+            (FACTORY,"newDocumentBuilder")=>{
+                let builder=self.new_object(BUILDER)?;
+                self.put(builder,"namespaceAware",self.field(this,"namespaceAware"))?;
+                builder
+            }
+            (FACTORY,"setFeature"|"setValidating"|"setExpandEntityReferences"|"setXIncludeAware")=>{
                 let safe=match m.name{
                     "setFeature"=>match self.text(first()?)?{
                         "http://apache.org/xml/features/disallow-doctype-decl"|"http://javax.xml.XMLConstants/feature/secure-processing"=>arg(args,1)?.truth(),
@@ -168,7 +198,7 @@ impl Execution<'_>{
                 }else if m.descriptor.starts_with("(Ljava/io/InputStream;"){
                     self.remaining_bytes(source)?
                 }else{return Err(malformed("XML parser requires a file or input stream"));};
-                self.xml_parse(&bytes)?
+                self.xml_parse(&bytes,self.field(this,"namespaceAware").truth())?
             }
             (DOCUMENT,"getDocumentElement")=>self.field(this,"root"),
             (ELEMENT|DOCUMENT,"getElementsByTagName")=>{
@@ -192,6 +222,10 @@ impl Execution<'_>{
             (_,"getParentNode")=>self.field(this,"parent"),
             (_,"getNextSibling")=>self.field(this,"next"),
             (_,"getPreviousSibling")=>self.field(this,"previous"),
+            (_,"getLocalName")=>self.field(this,"localName"),
+            (_,"getPrefix")=>self.field(this,"prefix"),
+            (_,"getNamespaceURI")=>self.field(this,"namespace"),
+            (FACTORY|BUILDER,"isValidating")=>false.into(),
             (_,"getNodeName"|"getTagName")=>self.string(self.text(this)?.to_owned())?,
             (_,"getNodeType")=>Int(match self.vm.heap.class(this)?{ELEMENT=>1,TEXT=>3,CDATA=>4,COMMENT=>8,DOCUMENT=>9,_=>return Ok(None)}),
             (_,"getNodeValue"|"getData")=>self.field(this,"value"),

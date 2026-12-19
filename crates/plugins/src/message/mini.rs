@@ -192,6 +192,12 @@ impl Parser<'_> {
                 next.color=None;
                 next.gradient=Some(gradients.len());
                 gradients.push(gradient);
+            } else if self.supports(TagGroup::Shadow) && key=="!shadow" {
+                next.shadow_color=Some(0);
+            } else if self.supports(TagGroup::Shadow) && key=="shadow" && (1..=2).contains(&args.len())
+                && let Some(rgb)=super::gradient::rgb(&args[0]) {
+                let alpha=args.get(1).and_then(|a|a.parse::<f32>().ok()).unwrap_or(0.25).clamp(0.,1.);
+                next.shadow_color=Some((((alpha*255.) as u32)<<24 | rgb) as i32);
             } else if self.supports(TagGroup::Color) && let Some(color) =
                 color_name(if key=="color" { args.first().map_or("",String::as_str) } else { key }) {
                 next.color = Some(color.into());

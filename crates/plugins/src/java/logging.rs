@@ -188,6 +188,24 @@ impl Execution<'_>{
                 if !enabled{return Ok(Some(Null));}
             }
         }
+        if matches!(m.class,CORE_LOGGER|LOGGER_API){
+            let level=match m.name{
+                "isTraceEnabled"|"trace"=>"TRACE",
+                "isDebugEnabled"|"debug"=>"DEBUG",
+                "isInfoEnabled"|"info"=>"INFO",
+                "isWarnEnabled"|"warn"=>"WARN",
+                "isErrorEnabled"|"error"=>"ERROR",
+                "isFatalEnabled"|"fatal"=>"FATAL",
+                "log"=>self.text(arg(args,0)?)?,
+                _=>"",
+            };
+            if !level.is_empty(){
+                let threshold=self.text(self.field(this,"logLevel")).unwrap_or("INFO");
+                let enabled=log4j_level(level)<=log4j_level(threshold);
+                if m.name.starts_with("is"){return Ok(Some(enabled.into()));}
+                if !enabled{return Ok(Some(Null));}
+            }
+        }
         let level = match m.name {
             "getGlobal"=>return self.named(LOGGER,"global").map(Some),
             "getAnonymousLogger"=>return self.new_object(LOGGER).map(Some),
@@ -238,7 +256,7 @@ impl Execution<'_>{
             "isDebugEnabled" | "isTraceEnabled" => return Ok(Some(false.into())),
             "isInfoEnabled" | "isWarnEnabled" | "isErrorEnabled" | "isLoggable" => return Ok(Some(true.into())),
             "warning" | "warn" => Log::Warn,
-            "severe" | "error" => Log::Error,
+            "severe" | "error" | "fatal" => Log::Error,
             "throwing"|"entering"|"exiting"|"config" | "info" | "fine" | "finer" | "finest" | "debug" | "trace" => Log::Info,
             "log" => match self.text(arg(args, 0)?)? {
                 "WARNING" => Log::Warn,
@@ -284,7 +302,7 @@ impl Execution<'_>{
                 else{text=text.replacen("{}",&value,1);}
             }
         }
-        if matches!(m.class,"org/apache/logging/log4j/Logger"|"org/slf4j/Logger")&&!self.permits_log4j(this,level,&text)?{
+        if matches!(m.class,CORE_LOGGER|LOGGER_API|"org/slf4j/Logger")&&!self.permits_log4j(this,level,&text)?{
             return Ok(Some(Null));
         }
         if self.field(this,"handlers")!=Null||self.field(this,"Parent")!=Null||self.field(this,"Filter")!=Null {
@@ -303,6 +321,8 @@ impl Execution<'_>{
     }
 }
 
+pub(super) const CORE_LOGGER:&str="org/apache/logging/log4j/core/Logger";
+pub(super) const LOGGER_API:&str="org/apache/logging/log4j/Logger";
 const LOG_CONTEXT:&str="org/apache/logging/log4j/core/LoggerContext";
 const CONFIGURATION:&str="org/apache/logging/log4j/core/config/Configuration";
 const LOGGER_CONFIG:&str="org/apache/logging/log4j/core/config/LoggerConfig";
@@ -311,16 +331,68 @@ const LOG_LEVEL:&str="org/apache/logging/log4j/Level";
 const FILTER_RESULT:&str="org/apache/logging/log4j/core/Filter$Result";
 const ABSTRACT_FILTER:&str="org/apache/logging/log4j/core/filter/AbstractFilter";
 
+pub(super) fn assignable(name:&str,target:&str)->bool{
+    matches!((name,target),(CORE_LOGGER,LOGGER_API)|(ABSTRACT_FILTER,"org/apache/logging/log4j/core/Filter"))
+}
+
+fn log4j_level(level:&str)->i32{
+    match level{
+        "OFF"=>0,"FATAL"=>100,"ERROR"=>200,"WARN"=>300,"INFO"=>400,"DEBUG"=>500,"TRACE"=>600,_=>i32::MAX,
+    }
+}
+
 impl Execution<'_>{
+    fn log4j_logger(&mut self,name:&str)->Result<Value>{
+        let context=self.named(LOG_CONTEXT,&self.principal.to_string())?;
+        let key=format!("logger:{name}");
+        let existing=self.field(context,&key);
+        if existing!=Value::Null{return Ok(existing);}
+        let logger=self.allocate(CORE_LOGGER,Data::Text(name.to_owned()))?;
+        self.put(context,&key,logger)?;
+        Ok(logger)
+    }
+
     pub(super) fn log4j(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::Null;
         let first=||arg(args,0);
         let value=match (m.class,m.name) {
-            ("org/apache/logging/log4j/LogManager","getRootLogger")=>self.named("org/apache/logging/log4j/core/Logger","")?,
+            ("org/apache/logging/log4j/LogManager","getRootLogger")=>self.log4j_logger("")?,
             ("org/apache/logging/log4j/LogManager","getContext")=>self.named(LOG_CONTEXT,&self.principal.to_string())?,
             (LOG_CONTEXT,"getConfiguration")=>self.named(CONFIGURATION,&self.principal.to_string())?,
             (CONFIGURATION,"getLoggerConfig"|"getRootLogger")=>self.named(LOGGER_CONFIG,&self.principal.to_string())?,
-            (LOGGER_CONFIG,"addFilter"|"removeFilter")=>{
+            ("org/apache/logging/log4j/message/ParameterizedMessage","format")=>{
+                let params=arg(args,1)?;
+                if first()?==Null||params==Null{return Ok(Some(first()?));}
+                let values=self.vm.heap.values(params)?.into_owned();
+                let pattern=self.text(first()?)?.to_owned();
+                let mut parts=pattern.split("{}");
+                let mut text=parts.next().unwrap_or_default().to_owned();
+                let mut args=values.into_iter();
+                for part in parts{
+                    let slashes=text.bytes().rev().take_while(|&b|b==b'\\').count();
+                    text.truncate(text.len()-slashes.div_ceil(2));
+                    if slashes%2==0&&let Some(arg)=args.next(){text.push_str(&self.describe(arg,"")?);}
+                    else{text.push_str("{}");}
+                    text.push_str(part);
+                }
+                self.string(text)?
+            }
+            ("org/apache/logging/log4j/core/config/Configurator","setLevel")=>{
+                let logger=if m.descriptor.starts_with("(Ljava/lang/String;"){self.log4j_logger(&self.text(first()?)?.to_owned())?}else{first()?};
+                self.put(logger,"logLevel",arg(args,1)?)?;
+                if m.result()=="V"{Null}else{logger}
+            }
+            (CORE_LOGGER|LOGGER_API,"getLevel")=>match self.field(this,"logLevel"){Null=>self.named(LOG_LEVEL,"INFO")?,v=>v},
+            ("org/apache/logging/log4j/LogManager","getLogger")=>{
+                let name=if let Some(&value)=args.first().filter(|&&v|v!=Null){self.text(value)?.replace('/',".")}else{self.vm.plugins[self.owner].info.name.clone()};
+                self.log4j_logger(&name)?
+            }
+            (LOGGER_CONFIG|CORE_LOGGER,"addFilter"|"removeFilter"|"getFilters")=>{
+                let this=if m.class==CORE_LOGGER&&self.text(this)?.is_empty(){self.named(LOGGER_CONFIG,&self.principal.to_string())?}else{this};
+                if m.name=="getFilters"{
+                    let items=self.vm.heap.values(self.field(this,"filters")).unwrap_or_default().into_owned();
+                    return self.iterator_of(items).map(Some);
+                }
                 let filter=first()?;
                 let mut filters=self.field(this,"filters");
                 if filters==Null{
@@ -344,9 +416,7 @@ impl Execution<'_>{
             (LOG_EVENT,"getLoggerName")=>self.field(this,"logger"),
             (LOG_EVENT,"getMessage")=>self.field(this,"message"),
             ("org/apache/logging/log4j/message/Message","getFormattedMessage")=>self.string(self.text(this)?.to_owned())?,
-            (LOG_LEVEL,"intLevel")=>Value::Int(match self.text(this)?{
-                "OFF"=>0,"FATAL"=>100,"ERROR"=>200,"WARN"=>300,"INFO"=>400,"DEBUG"=>500,"TRACE"=>600,_=>i32::MAX,
-            }),
+            (LOG_LEVEL,"intLevel")=>Value::Int(log4j_level(self.text(this)?)),
             _=>return Ok(None)
         };
         Ok(Some(value))
@@ -354,9 +424,12 @@ impl Execution<'_>{
 
     fn permits_log4j(&mut self,logger:Value,level:Log,text:&str)->Result<bool>{
         let key=(LOGGER_CONFIG.to_owned(),self.principal.to_string());
-        let Some(&root)=self.vm.heap.constants.get(&key) else{return Ok(true)};
-        let filters=self.field(root,"filters");
-        if filters==Value::Null{return Ok(true);}
+        let root=self.vm.heap.constants.get(&key).copied().unwrap_or_default();
+        let mut filters=Vec::new();
+        for target in [logger,root]{
+            if let Ok(items)=self.vm.heap.values(self.field(target,"filters")){filters.extend_from_slice(&items);}
+        }
+        if filters.is_empty(){return Ok(true);}
         let event=self.allocate(LOG_EVENT,Data::Empty)?;
         let name=self.string(self.text(logger).unwrap_or_default().to_owned())?;
         let level=self.named(LOG_LEVEL,match level{Log::Error=>"ERROR",Log::Warn=>"WARN",Log::Info=>"INFO"})?;
@@ -364,7 +437,7 @@ impl Execution<'_>{
         self.put(event,"level",level)?;
         self.put(event,"logger",name)?;
         self.put(event,"message",message)?;
-        for filter in self.vm.heap.values(filters)?.to_vec(){
+        for filter in filters{
             let result=self.virtual_call(filter,"filter","(Lorg/apache/logging/log4j/core/LogEvent;)Lorg/apache/logging/log4j/core/Filter$Result;",&[event])?;
             match self.text(result)?{"DENY"=>return Ok(false),"ACCEPT"=>break,_=>{}}
         }

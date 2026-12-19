@@ -7,6 +7,7 @@ use serde_json::Value as Json;
 use super::arg;
 use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 
+pub(super) const UUID_ADAPTER:&str="com/mojang/util/UUIDTypeAdapter";
 const GSON: &str = "com/google/gson/Gson";
 const BUILDER: &str = "com/google/gson/GsonBuilder";
 pub(super) const TYPES:&str="com/google/gson/internal/$Gson$Types";
@@ -19,7 +20,7 @@ const PRIMITIVE: &str = "com/google/gson/JsonPrimitive";
 pub(super) const NULL: &str = "com/google/gson/JsonNull";
 
 pub(super) fn assignable(name: &str, target: &str) -> bool {
-    target == ELEMENT && matches!(name, ARRAY | OBJECT | PRIMITIVE | NULL) || name == ARRAY && target == "java/lang/Iterable"
+    name==UUID_ADAPTER&&target==ADAPTER || target == ELEMENT && matches!(name, ARRAY | OBJECT | PRIMITIVE | NULL) || name == ARRAY && target == "java/lang/Iterable"
 }
 
 impl Execution<'_> {
@@ -77,7 +78,45 @@ impl Execution<'_> {
         use Value::{Int, Null};
         let first = || arg(args, 0);
         let result = match (m.class, m.name) {
-            (GSON | BUILDER | PARSER | writer::ADAPTER, "<init>") => Null,
+            (GSON | BUILDER | PARSER | writer::ADAPTER | UUID_ADAPTER, "<init>") => Null,
+            (BUILDER,"excludeFieldsWithModifiers")=>{
+                let mut mask=0;
+                for flag in self.vm.heap.values(first()?)?.iter(){mask|=flag.int()?;}
+                self.put(this,"modifiers",Int(mask))?;
+                self.put(this,"custom",true.into())?;
+                this
+            }
+            (BUILDER,"setDateFormat") if m.descriptor.starts_with("(Ljava/lang/String;")=>{
+                let pattern=first()?;
+                let formatter=if pattern==Null||self.text(pattern)?.trim().is_empty(){Null}else{
+                    let value=self.new_object("java/text/SimpleDateFormat")?;
+                    self.time_api(Member::new("java/text/SimpleDateFormat","<init>","(Ljava/lang/String;)V"),value,&[pattern])?;
+                    value
+                };
+                self.put(this,"dateFormat",formatter)?;
+                self.put(this,"custom",true.into())?;
+                this
+            }
+            (UUID_ADAPTER|ADAPTER,"read"|"fromString"|"write"|"fromUUID") if m.class==UUID_ADAPTER||self.vm.heap.class(this).ok()==Some(UUID_ADAPTER)=>{
+                if matches!(m.name,"read"|"fromString"){
+                    let value=if m.name=="read"{self.virtual_call(first()?,"nextString","()Ljava/lang/String;",&[])?}else{first()?};
+                    let raw=self.text(value)?;
+                    let id=if raw.len()==32&&raw.bytes().all(|v|v.is_ascii_hexdigit()){u128::from_str_radix(raw,16).ok()}else{calcite_java_core::uuid::uuid_from_string(raw)};
+                    self.uuid(id.ok_or_else(||Fault::new("java/lang/IllegalArgumentException","invalid UUID"))?)?
+                }else{
+                    let value=arg(args,usize::from(m.name=="write"))?;
+                    let text=if value==Null{Null}else{let raw=self.describe(value,"")?.replace('-', "");self.string(raw)?};
+                    if m.name=="write"{
+                        self.virtual_call(first()?,"value","(Ljava/lang/String;)Lcom/google/gson/stream/JsonWriter;",&[text])?;
+                        Null
+                    }else{text}
+                }
+            }
+            (writer::ADAPTER,"write") if self.field(this,"gson")!=Null=>{
+                let tree=self.gson_default_tree(self.field(this,"gson"),arg(args,1)?,self.field(this,"type"),0)?;
+                self.writer_add(first()?,tree)?;
+                Null
+            }
             (reader::READER,_)=>return self.json_reader(m,this,args),
             (BUILDER,"setObjectToNumberStrategy"|"setNumberToNumberStrategy")=>{
                 self.put(this,m.name,first()?)?;

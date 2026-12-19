@@ -10,6 +10,7 @@ pub(crate) mod vectors;
 mod relocate;
 mod variables;
 pub(crate) mod random;
+mod random_access;
 mod signature;
 mod cipher;
 mod bundles;
@@ -86,6 +87,7 @@ const STRING: &str = "java/lang/String";
 
 pub(crate) fn native_class(class: &str) -> bool {
     if matches!(class,data::OBJECT|data::ARRAY|data::PARSER|data::JSON_VALUE|"java/lang/RuntimePermission"|"java/security/BasicPermission"|"java/security/Permission"){return true;}
+    if matches!(class,handles::HANDLE|handles::TYPE|random_access::FILE|random_access::MAP_MODE|logging::CORE_LOGGER|logging::LOGGER_API|gson::UUID_ADAPTER|gson::ADAPTER|loaders::PAPER|jars::ATTRIBUTE_NAME|collections::KEY_VIEW|"java/lang/Package"|"java/util/concurrent/atomic/AtomicMarkableReference"|"java/util/concurrent/atomic/LongAccumulator"|"kotlin/jvm/internal/Intrinsics"|"org/apache/commons/io/FilenameUtils"|"org/apache/commons/lang/ArrayUtils"){return true;}
     if asm::native(class)||beans::native(class){return true;}
     if class.strip_prefix("java/util/function/").and_then(functions::abstract_method).is_some(){return true;}
     if system_info::native(class)||xml::native(class)||object_stream::native(class)||concurrent::builder(class)||matches!(class,unicode_blocks::CLASS|number_format::COMPACT|"java/text/NumberFormat$Style"|"java/text/NumberFormat"|"java/text/DecimalFormat"|"java/text/DecimalFormatSymbols"){return true;}
@@ -117,6 +119,9 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
     if let Some(base)=data::simple_base(name){return base==target||collections::assignable(base,target)||matches!(target,"org/json/simple/JSONAware"|"org/json/simple/JSONStreamAware");}
     if matches!((name,target),("java/lang/RuntimePermission","java/security/BasicPermission"|"java/security/Permission")|("java/security/BasicPermission","java/security/Permission")){return true;}
     if name==signaling::DEFAULT_HEADERS && target==signaling::HEADERS{return true;}
+    if matches!(target,"java/lang/AutoCloseable"|"java/util/stream/BaseStream")&&streams::stream_type(name){return true;}
+    if logging::assignable(name,target){return true;}
+    if name==loaders::PAPER&&matches!(target,loaders::URL_LOADER|"java/lang/ClassLoader"|"java/security/SecureClassLoader"|"java/io/Closeable"|"java/lang/AutoCloseable"){return true;}
     if name==beans::PROPERTY && target==beans::FEATURE{return true;}
     if matches!((name,target),("java/net/Inet4Address"|"java/net/Inet6Address","java/net/InetAddress")|
         ("java/net/InetSocketAddress","java/net/SocketAddress")){return true;}
@@ -190,8 +195,9 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
         "java/nio/channels/ReadableByteChannel" | "java/nio/channels/WritableByteChannel" | "java/nio/channels/ByteChannel" => matches!(name,"java/nio/channels/FileChannel"|"java/nio/channels/SocketChannel"),
         "java/nio/Buffer" => binary::element(name).is_some(),
         _ if xml::assignable(name,target)||object_stream::assignable(name,target)=>true,
-        "java/io/DataInput" => name == "java/io/DataInputStream",
-        "java/io/DataOutput" => name == "java/io/DataOutputStream",
+        "java/nio/ByteBuffer"=>name==random_access::MAPPED,
+        "java/io/DataInput" => matches!(name,"java/io/DataInputStream"|random_access::FILE),
+        "java/io/DataOutput" => matches!(name,"java/io/DataOutputStream"|random_access::FILE),
         "java/util/zip/ZipEntry" => name == jars::ENTRY,
         "java/util/zip/ZipFile" => name == jars::JAR,
         "java/util/zip/ZipInputStream"=>name==jars::JAR_STREAM,
@@ -395,6 +401,8 @@ impl Execution<'_> {
             ("java/lang/Math", "PI") => Value::Double(std::f64::consts::PI),
             ("java/io/File", "separator") => self.vm.heap.intern(std::path::MAIN_SEPARATOR_STR)?,
             ("java/io/File", "separatorChar") => Value::Int(std::path::MAIN_SEPARATOR as i32),
+            ("java/io/File", "pathSeparator") => self.vm.heap.intern(io::PATH_SEPARATOR)?,
+            ("java/io/File", "pathSeparatorChar") => Value::Int(i32::from(io::PATH_SEPARATOR.as_bytes()[0])),
             (format::FIELD,"ARGUMENT")=>self.named(format::FIELD,"ARGUMENT")?,
             (network::cookies::POLICY,"ACCEPT_ALL"|"ACCEPT_NONE"|"ACCEPT_ORIGINAL_SERVER")=>self.named(field.class,field.name)?,
             ("java/net/Proxy","NO_PROXY")=>self.named("java/net/Proxy","DIRECT")?,
@@ -420,7 +428,7 @@ impl Execution<'_> {
                 self.char_block(name)?
             }
             ("java/nio/charset/StandardCharsets" | "com/google/common/base/Charsets", name) => self.charset(name)?,
-            ("com/google/common/collect/BoundType"|"java/text/Normalizer$Form"|"java/nio/charset/CodingErrorAction" | "java/nio/ByteOrder" | "java/nio/file/StandardOpenOption" | "java/nio/file/StandardCopyOption" | "java/nio/file/LinkOption"
+            ("com/google/common/collect/BoundType"|"java/text/Normalizer$Form"|"java/nio/charset/CodingErrorAction" | "java/nio/ByteOrder" | random_access::MAP_MODE | "java/nio/file/StandardOpenOption" | "java/nio/file/StandardCopyOption" | "java/nio/file/LinkOption"
                 | "java/util/logging/Level" | "java/lang/System$Logger$Level"
                 | "java/net/http/HttpClient$Version" | "java/net/http/HttpClient$Redirect"
                 | "java/lang/StackWalker$Option" | "java/util/stream/Collector$Characteristics" , name) => self.named(field.class, name)?,
@@ -446,6 +454,12 @@ impl Execution<'_> {
         if beans::native(m.class){return self.beans(m,this,args);}
         if system_info::native(m.class)&&let Some(value)=self.system_info(m,this)?{return Ok(Some(value));}
         if xml::native(m.class)&&let Some(value)=self.xml_api(m,this,args)?{return Ok(Some(value));}
+        if m.class==random_access::FILE||matches!(m.class,"java/io/DataInput"|"java/io/DataOutput"|"java/io/Closeable"|"java/lang/AutoCloseable")&&self.vm.heap.class(this).ok()==Some(random_access::FILE){
+            return self.random_access(m,this,args);
+        }
+        if m.class==random_access::CHANNEL&&name=="map"&&args.len()==3&&self.text(first()?)?=="READ_ONLY"{
+            return self.map_readonly(this,args[1].long()?,args[2].long()?).map(Some);
+        }
         if object_stream::native(m.class)||m.class.starts_with("java/io/")&&self.vm.heap.class(this).is_ok_and(object_stream::native)
             &&(matches!(m.name,"flush"|"close"|"reset"|"skip"|"available")||name.starts_with("read")||name.starts_with("write")){
             return self.object_stream(m,this,args);
@@ -522,7 +536,7 @@ impl Execution<'_> {
             return self.archive_stream(m,this,args);
         }
         if matches!(m.class, jars::JAR | jars::ENTRY | "java/util/zip/ZipFile" | "java/util/zip/ZipEntry"
-            | "java/util/jar/Manifest" | "java/util/jar/Attributes")
+            | "java/util/jar/Manifest" | "java/util/jar/Attributes" | jars::ATTRIBUTE_NAME)
             || name == "close" && self.vm.heap.class(this).ok() == Some(jars::JAR) {
             return self.jar_method(m,this,args);
         }
@@ -542,7 +556,7 @@ impl Execution<'_> {
         {
             return self.annotations_api(m,this,args).map(Some);
         }
-        if m.class.starts_with("java/util/stream/") || matches!(name, "stream" | "parallelStream" | "chars" | "lines" | "codePoints") &&
+        if m.class=="java/lang/AutoCloseable"&&name=="close"&&self.vm.heap.class(this).is_ok_and(streams::stream_type)||m.class.starts_with("java/util/stream/") || matches!(name, "stream" | "parallelStream" | "chars" | "lines" | "codePoints") &&
             (m.class.starts_with("java/util/") || matches!(m.class, STRING | "java/lang/CharSequence")) {
             return self.streams(m, this, args);
         }
@@ -568,6 +582,43 @@ impl Execution<'_> {
             return self.management(m, this, args);
         }
         let result = match (m.class, name) {
+            (gson::UUID_ADAPTER,_)=>return self.gson(m,this,args),
+            ("kotlin/jvm/internal/Intrinsics","areEqual")=>self.java_equals(first()?,arg(args,1)?)?.into(),
+            ("kotlin/jvm/internal/Intrinsics","checkNotNullParameter"|"checkParameterIsNotNull"|"checkNotNullExpressionValue"|"checkExpressionValueIsNotNull"|"checkNotNull"|"checkReturnedValueIsNotNull"|"checkFieldIsNotNull")=>{
+                if first()?==Null{
+                    let kind=match name{
+                        "checkParameterIsNotNull"=>"java/lang/IllegalArgumentException",
+                        "checkExpressionValueIsNotNull"|"checkReturnedValueIsNotNull"|"checkFieldIsNotNull"=>"java/lang/IllegalStateException",
+                        _=>"java/lang/NullPointerException",
+                    };
+                    let label=args.get(1).and_then(|&v|self.text(v).ok()).unwrap_or_default();
+                    let message=match name{
+                        "checkNotNullParameter"|"checkParameterIsNotNull"=>format!("Parameter specified as non-null is null: parameter {label}"),
+                        "checkNotNull"=>label.to_owned(),
+                        _=>format!("{label} must not be null"),
+                    };
+                    return Err(Fault::new(kind,message));
+                }
+                Null
+            }
+            ("org/apache/commons/io/FilenameUtils","getExtension")=>{
+                if first()?==Null{Null}else{
+                    let leaf=self.text(first()?)?.rsplit(['/', '\\']).next().unwrap_or_default();
+                    self.string(leaf.rsplit_once('.').map_or("",|(_,ext)|ext).to_owned())?
+                }
+            }
+            ("org/apache/commons/lang/ArrayUtils"|"org/apache/commons/lang3/ArrayUtils","addAll") if args.len()==2=>{
+                let (a,b)=(args[0],args[1]);
+                if a==Null&&b==Null{Null}else{
+                    let ty=self.vm.heap.class(if a==Null{b}else{a})?.to_owned();
+                    let n=if a==Null{0}else{self.object(a)?.data.array_len()?};
+                    let count=if b==Null{0}else{self.object(b)?.data.array_len()?};
+                    let array=self.array(&ty,&[Int((n+count) as i32)])?;
+                    if n!=0{self.array_copy(a,0,array,0,n)?;}
+                    if count!=0{self.array_copy(b,0,array,n,count)?;}
+                    array
+                }
+            }
             (ty, _) if ty.starts_with("com/google/gson/") => return self.gson(m, this, args),
             ("java/lang/Object" | "java/lang/Record" | "java/io/OutputStream" | "java/io/InputStream"
                 | "java/io/Reader" | "java/io/Writer", "<init>") => Null,
@@ -628,6 +679,10 @@ impl Execution<'_> {
             }
             (_,"equals"|"hashCode"|"toString") if this!=Null&&crate::api::nbt::tag_class(self.vm.heap.class(this)?)=>return self.nbt_api(m,this,args),
             (_,"equals"|"hashCode"|"toString") if this!=Null&&network::tls::value_identity(self.vm.heap.class(this)?)=>return self.tls_configuration(m,this,args),
+            (_,"equals"|"hashCode") if self.vm.heap.class(this).ok()==Some(jars::ATTRIBUTE_NAME)=>{
+                if name=="hashCode"{Int(calcite_java_core::string_hash(&self.text(this)?.to_ascii_uppercase()))}
+                else{(self.vm.heap.class(first()?).ok()==Some(jars::ATTRIBUTE_NAME)&&self.text(this)?.eq_ignore_ascii_case(self.text(first()?)?)).into()}
+            }
             (_, "equals") if this != Null && args.len() == 1 => self.value_equals(this, first()?)?.into(),
             (_, "hashCode") if this != Null && args.is_empty() => {
                 let object = self.object(this)?;
@@ -776,7 +831,7 @@ impl Execution<'_> {
             ("java/lang/System", "getenv") => Null,
             ("java/lang/System", "lineSeparator") => self.string("\n")?,
             ("java/lang/Package", "getName") => self.string(self.text(this)?.to_owned())?,
-            ("java/lang/ClassLoader" | "java/net/URLClassLoader" | "java/security/SecureClassLoader"
+            (loaders::PAPER | "java/lang/ClassLoader" | "java/net/URLClassLoader" | "java/security/SecureClassLoader"
                 | "java/lang/Package", _) => return self.loaders(m, this, args),
             ("java/security/ProtectionDomain", "getCodeSource") => self.field(this,"code"),
             ("java/security/CodeSource", "getLocation") => self.field(this,"location"),
@@ -867,7 +922,7 @@ impl Execution<'_> {
             ("java/util/UUID", _) => return self.uuid_method(m, this, args),
             ("net/kyori/adventure/text/logger/slf4j/ComponentLogger"
                 | "org/bukkit/plugin/PluginLogger" | "java/util/logging/Logger" | "java/lang/System$Logger" | "org/slf4j/Logger"
-                | "io/netty/util/internal/logging/InternalLogger" | "org/apache/logging/log4j/Logger", _) => return self.logger(m, this, args),
+                | "io/netty/util/internal/logging/InternalLogger" | logging::LOGGER_API | logging::CORE_LOGGER, _) => return self.logger(m, this, args),
             (class,_) if class.starts_with("java/util/logging/")=>return self.log_api(m,this,args),
             (strings::WORDS_LANG|strings::WORDS_TEXT|strings::WORDS_LEGACY,_)=>return self.word_utils(m,args),
             ("org/apache/commons/lang/Validate"|"org/apache/commons/lang3/Validate","notNull"|"notEmpty"|"isTrue")=>{
@@ -883,7 +938,7 @@ impl Execution<'_> {
             (lang3::STRING_UTILS|"org/apache/commons/lang/StringUtils",_)=>return self.string_utils(m,args),
             (lang3::OBJECT_UTILS,_)=>return self.object_utils(m,args),
             ("io/netty/util/internal/logging/InternalLoggerFactory","getInstance") |
-            ("org/slf4j/LoggerFactory" | "org/slf4j/ILoggerFactory" | "org/apache/logging/log4j/LogManager" | "com/mojang/logging/LogUtils", "getLogger") => {
+            ("org/slf4j/LoggerFactory" | "org/slf4j/ILoggerFactory" | "com/mojang/logging/LogUtils", "getLogger") => {
                 let kind = crate::vm::reference_type(m.result()).ok_or_else(|| Fault::missing(&m))?;
                 self.named(kind, &self.vm.plugins[self.owner].info.name.clone())?
             }

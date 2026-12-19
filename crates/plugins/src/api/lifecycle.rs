@@ -4,6 +4,9 @@ use crate::java::arg;
 use crate::vm::{Data, Execution, Fault, Member, Result, Value, reference_type};
 
 pub(super) const TYPES: &str = "io/papermc/paper/plugin/lifecycle/event/types/LifecycleEvents";
+pub(super) const REGISTRY_EVENTS:&str="io/papermc/paper/registry/event/RegistryEvents";
+pub(super) const PROVIDER_TYPE:&str="io/papermc/paper/registry/event/RegistryEventProvider";
+const TAGS:&str="io/papermc/paper/plugin/lifecycle/event/types/TagEventTypeProvider";
 const MANAGER: &str = "io/papermc/paper/plugin/lifecycle/event/LifecycleEventManager";
 pub(super) const REGISTRAR_EVENT: &str = "io/papermc/paper/plugin/lifecycle/event/registrar/RegistrarEvent";
 pub(super) const RELOADABLE: &str = "io/papermc/paper/plugin/lifecycle/event/registrar/ReloadableRegistrarEvent";
@@ -19,7 +22,7 @@ const CONFIG:&str="io/papermc/paper/plugin/lifecycle/event/handler/configuration
 const PRIORITIZED:&str="io/papermc/paper/plugin/lifecycle/event/handler/configuration/PrioritizedLifecycleEventHandlerConfiguration";
 
 pub(super) fn native(name:&str)->bool{
-    matches!(name,TYPES|MANAGER|REGISTRAR_EVENT|RELOADABLE|REGISTRAR|COMMANDS|CONTEXT|PROVIDER|TYPE|PRIORITIZABLE|CONFIG|PRIORITIZED)
+    matches!(name,TAGS|REGISTRY_EVENTS|PROVIDER_TYPE|TYPES|MANAGER|REGISTRAR_EVENT|RELOADABLE|REGISTRAR|COMMANDS|CONTEXT|PROVIDER|TYPE|PRIORITIZABLE|CONFIG|PRIORITIZED)
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
@@ -114,6 +117,10 @@ impl Execution<'_> {
             (CONTEXT | PROVIDER, "getLogger") => {
                 let ty = reference_type(m.result()).ok_or_else(|| Fault::missing(&m))?;
                 self.named(ty, &self.vm.plugins[self.owner].info.name.clone())?
+            }
+            (TAGS,"preFlatten"|"postFlatten")|(REGISTRY_EVENTS|PROVIDER_TYPE,"compose"|"freeze"|"entryAdd")=>{
+                let registry=if m.class==PROVIDER_TYPE{this}else{arg(args,0)?};
+                self.named(PRIORITIZABLE,&format!("{}:{}",m.name,self.text(registry)?))?
             }
             (TYPE|PRIORITIZABLE,"name")=>self.string(self.text(this)?.to_owned())?,
             (TYPE|PRIORITIZABLE,"newHandler")=>{

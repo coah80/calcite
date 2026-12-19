@@ -86,6 +86,8 @@ impl Execution<'_>{
         self.put(formatter,"MinimumFractionDigits",Value::Int(min as i32))?;
         self.put(formatter,"MaximumFractionDigits",Value::Int((min+frac.matches('#').count()) as i32))?;
         self.put(formatter,"MinimumIntegerDigits",Value::Int(whole.matches('0').count() as i32))?;
+        let size=whole.rsplit_once(',').map_or(0,|(_,digits)|digits.matches(['0','#']).count());
+        self.put(formatter,"GroupingSize",Value::Int(size as i32))?;
         self.put(formatter,"GroupingUsed",whole.contains(',').into())?;
         self.put(formatter,"Multiplier",Value::Int(if positive.contains('%'){100}else if positive.contains('‰'){1000}else{1}))?;
         self.object_mut(formatter)?.data=Data::Text(pattern.into());
@@ -108,7 +110,8 @@ impl Execution<'_>{
         let min=self.field(formatter,"MinimumFractionDigits").int()?.clamp(0,340) as usize;
         let max=self.field(formatter,"MaximumFractionDigits").int()?.clamp(0,340) as usize;
         let integer=self.field(formatter,"MinimumIntegerDigits").int()?.clamp(0,309) as usize;
-        let group=self.field(formatter,"GroupingUsed").truth();
+        let size=self.field(formatter,"GroupingSize").int()? as usize;
+        let group=size>0&&self.field(formatter,"GroupingUsed").truth();
         let style=self.text(self.field(formatter,"compact")).unwrap_or_default();
         let (n,suffix)=compact_value(n,self.text(symbols)?,style);
         let raw=calcite_java_core::decimal_format::format_decimal(n.abs(),max);
@@ -121,7 +124,7 @@ impl Execution<'_>{
             let places=integer.max(whole.len());
             let separator=self.format_symbol(symbols,"GroupingSeparator")?;
             for (i,ch) in std::iter::repeat_n('0',places-whole.len()).chain(whole.chars()).enumerate(){
-                if group&&i>0&&(places-i).is_multiple_of(3){out.push(separator);}
+                if group&&i>0&&(places-i).is_multiple_of(size){out.push(separator);}
                 out.push(ch);
             }
             if !frac.is_empty()||min>0||self.field(formatter,"DecimalSeparatorAlwaysShown").truth(){
@@ -251,6 +254,12 @@ impl Execution<'_>{
                 }
                 let pattern=if args.is_empty(){STANDARD}else{self.text(first()?)?}.to_owned();
                 self.number_pattern(this,&pattern)?;
+                Null
+            }
+            (FORMAT,"getGroupingSize")=>self.field(this,"GroupingSize"),
+            (FORMAT,"setGroupingSize")=>{
+                if !(0..=127).contains(&first()?.int()?){return Err(invalid("invalid grouping size"));}
+                self.put(this,"GroupingSize",first()?)?;
                 Null
             }
             (FORMAT,"toPattern")=>self.string(self.text(this)?.to_owned())?,

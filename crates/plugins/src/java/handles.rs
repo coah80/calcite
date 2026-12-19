@@ -178,11 +178,21 @@ impl Execution<'_> {
             }
             (HANDLES,"filterReturnValue"|"dropArguments"|"insertArguments"|"catchException"|"filterArguments")=>
                 self.combine_handles(m.name,first()?,&args[1..])?,
-            (HANDLE,"bindTo"|"asType")=>self.combine_handles(m.name,this,args)?,
+            (HANDLE,"asFixedArity")=>this,
+            (HANDLE,"isVarargsCollector")=>false.into(),
+            (HANDLE,"bindTo"|"asType"|"asSpreader")=>self.combine_handles(m.name,this,args)?,
             (HANDLE,"invoke"|"invokeExact"|"invokeWithArguments") if self.field(this,"operation")!=Null=>{
                 let values=if m.name=="invokeWithArguments"{self.vm.heap.values(first()?)?.to_vec()}else{args.to_vec()};
                 let result=self.invoke_adapter(this,&values)?;
                 self.adapt(result,m.result())?
+            }
+            (TYPE,"genericMethodType")=>{
+                let count=first()?.int()?;
+                let array=args.get(1).is_some_and(|v|v.truth());
+                if !(0..=255-i32::from(array)).contains(&count){return Err(Fault::new("java/lang/IllegalArgumentException","bad parameter count"));}
+                let params="Ljava/lang/Object;".repeat(count as usize);
+                let tail=if array{"[Ljava/lang/Object;"}else{""};
+                self.allocate(TYPE,Data::Text(format!("({params}{tail})Ljava/lang/Object;")))?
             }
             (TYPE, "methodType") => {
                 let mut types = Vec::new();

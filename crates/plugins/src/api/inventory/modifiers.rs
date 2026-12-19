@@ -6,7 +6,9 @@ use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 use super::{material_id,set_tag};
 
 const ATTRIBUTE:&str="org/bukkit/attribute/Attribute";
-const KEY:&str="minecraft:attribute_modifiers";
+pub(super) const ATTRIBUTES:&str="io/papermc/paper/datacomponent/item/ItemAttributeModifiers";
+pub(super) const BUILDER:&str="io/papermc/paper/datacomponent/item/ItemAttributeModifiers$Builder";
+pub(super) const KEY:&str="minecraft:attribute_modifiers";
 const OPERATIONS:&[&str]=&["add_value","add_multiplied_base","add_multiplied_total"];
 
 fn modifier(tag:&Tag)->Result<&Compound>{
@@ -41,6 +43,41 @@ impl Execution<'_>{
         fields.insert("operation".into(),Tag::String(OPERATIONS[modifier.operation as usize].into()));
         fields.insert("slot".into(),Tag::String(self.text(group)?.to_ascii_lowercase()));
         Ok(Tag::Compound(fields))
+    }
+
+    pub(super) fn modifier_component(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        Ok(Some(match m.name{
+            "itemAttributes"=>self.allocate(BUILDER,Data::Map(Vec::new()))?,
+            "addModifier"=>{
+                let attribute=arg(args,0)?;
+                let value=arg(args,1)?;
+                let key=self.modifier_key(value)?;
+                for &(a,other) in self.pairs(this)?{
+                    if a==attribute&&self.modifier_key(other)?==key{return Err(illegal("duplicate attribute modifier"));}
+                }
+                let Data::Map(entries)=&mut self.object_mut(this)?.data else{return Err(illegal("expected attributes"));};
+                entries.push((attribute,value));
+                this
+            }
+            "build"=>self.allocate(ATTRIBUTES,Data::Map(self.pairs(this)?.to_vec()))?,
+            _=>return Ok(None)
+        }))
+    }
+
+    pub(super) fn modifier_component_tag(&mut self,object:Value)->Result<Tag>{
+        let entries=self.pairs(object)?.to_vec();
+        Ok(Tag::List(entries.into_iter().map(|(a,v)|self.modifier_tag(a,v)).collect::<Result<_>>()?))
+    }
+
+    pub(super) fn modifier_component_value(&mut self,tag:&Tag)->Result<Value>{
+        let Tag::List(entries)=tag else{return Err(illegal("invalid attribute list"));};
+        let mut pairs=Vec::with_capacity(entries.len());
+        for entry in entries{
+            let fields=modifier(entry)?;
+            let name=fields.string("type").ok_or_else(||illegal("missing modifier attribute"))?;
+            pairs.push((self.registry_entry(ATTRIBUTE,name)?,self.item_modifier(fields)?));
+        }
+        self.allocate(ATTRIBUTES,Data::Map(pairs))
     }
 
     fn modifier_map(&mut self,entries:&[Tag],args:&[Value],defaults:bool)->Result<Value>{

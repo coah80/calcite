@@ -28,6 +28,7 @@ impl Execution<'_>{
     fn config_class(&self,name:&str)->Option<(usize,String)>{
         match name {
             "Color"|"org.bukkit.Color"=>Some((self.owner,COLOR.into())),
+            "ItemMeta"=>Some((self.owner,super::inventory::CRAFT_META.into())),
             "org.bukkit.inventory.ItemStack"=>Some((self.owner,STACK.into())),
             "org.bukkit.Location"=>Some((self.owner,LOCATION.into())),
             "org.bukkit.util.Vector"|"Vector"=>Some((self.owner,VECTOR.into())),
@@ -106,6 +107,7 @@ impl Execution<'_>{
             self.config_class(alias).ok_or_else(||config_error(format!("unregistered configuration type {alias}")))?
         };
         if matches!(ty.as_str(),STACK|CRAFT_STACK){return self.stack_from_map(map);}
+        if ty==super::inventory::CRAFT_META{return self.legacy_meta(map);}
         if ty==COLOR{return self.deserialize_color(map);}
         if matches!(ty.as_str(),LOCATION|VECTOR) {return self.deserialize_position(&ty,map);}
         let class=self.vm.classes.required(owner,&ty)?;

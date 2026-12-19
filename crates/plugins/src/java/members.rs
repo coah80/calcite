@@ -153,6 +153,10 @@ impl Execution<'_> {
                     }
                 }
             }else if kind==FIELD{
+                if ty==super::vectors::DOUBLE_VECTOR{
+                    for axis in &super::vectors::COMPONENTS[..3]{if include(self,axis,"D",1)?{return Ok(members);}}
+                }
+                if ty==super::loaders::PAPER&&include(self,"libraryLoader","Ljava/net/URLClassLoader;",18)?{return Ok(members);}
                 if crate::api::enum_class(&ty){
                     let desc=format!("L{ty};");
                     if let Some((name,_))=search{

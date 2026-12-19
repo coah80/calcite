@@ -140,8 +140,9 @@ impl Execution<'_> {
                 self.put(codec, "encode", arg(args, 1)?)?;
                 codec
             }
-            (CODEC, "intRange") => {
-                let codec = self.allocate(PRIMITIVE, Data::Text("INT".into()))?;
+            (CODEC, "intRange" | "doubleRange") => {
+                let kind=if m.name=="intRange"{"INT"}else{"DOUBLE"};
+                let codec = self.allocate(PRIMITIVE, Data::Text(kind.into()))?;
                 self.put(codec, "min", first()?)?;
                 self.put(codec, "max", arg(args, 1)?)?;
                 codec
@@ -181,11 +182,12 @@ impl Execution<'_> {
         Ok(self.field(value, "value"))
     }
 
-    fn check_range(&self, codec: Value, value: i32) -> Result<()> {
-        if let Value::Int(min) = self.field(codec, "min")
-            && !(min..=self.field(codec, "max").int()?).contains(&value)
-        {
-            return Err(invalid());
+    fn check_range(&self, codec: Value, tag: &Tag) -> Result<()> {
+        let max=self.field(codec,"max");
+        match (self.field(codec,"min"),tag) {
+            (Value::Int(min),Tag::Int(n)) if !(min..=max.int()?).contains(n)=>return Err(invalid()),
+            (Value::Double(min),Tag::Double(n)) if !(min..=max.double()?).contains(n)=>return Err(invalid()),
+            _=>{}
         }
         Ok(())
     }
@@ -282,17 +284,14 @@ impl Execution<'_> {
             }
             "BYTE" => Tag::Byte(input.byte_value().ok_or_else(invalid)?),
             "SHORT" => Tag::Short(input.int_value().ok_or_else(invalid)? as i16),
-            "INT" => {
-                let i = input.int_value().ok_or_else(invalid)?;
-                self.check_range(codec, i)?;
-                Tag::Int(i)
-            }
+            "INT" => Tag::Int(input.int_value().ok_or_else(invalid)?),
             "LONG" => Tag::Long(input.long_value().ok_or_else(invalid)?),
             "FLOAT" => Tag::Float(input.float_value().ok_or_else(invalid)?),
             "DOUBLE" => Tag::Double(input.double_value().ok_or_else(invalid)?),
             "STRING" if let Tag::String(text) = input => return self.string(text.clone()),
             _ => return Err(invalid()),
         };
+        self.check_range(codec,&tag)?;
         self.tag_object(&tag, true)
     }
 
@@ -372,9 +371,7 @@ impl Execution<'_> {
                 _ => return Err(invalid()),
             };
             let tag = self.primitive_tag(id, value)?;
-            if let Tag::Int(i) = tag {
-                self.check_range(codec, i)?;
-            }
+            self.check_range(codec,&tag)?;
             return Ok(tag);
         }
         Ok(Tag::Compound(data))

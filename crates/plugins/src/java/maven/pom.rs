@@ -10,6 +10,7 @@ pub(super) struct Project{
     parent:Option<Coordinate>,
     properties:Properties,
     dependency_management:Management,
+    distribution_management:Distribution,
     dependencies:Dependencies,
 }
 
@@ -22,7 +23,13 @@ struct Coordinate{
 }
 
 #[derive(Default,Deserialize)]
-#[serde(default,rename_all="camelCase")]
+#[serde(default)]
+struct Distribution{
+    relocation:Option<Coordinate>,
+}
+
+#[derive(Default,Deserialize)]
+#[serde(default)]
 struct Management{
     dependencies:Dependencies,
 }
@@ -73,9 +80,17 @@ impl Library{
 #[derive(Default,Clone)]
 pub(super) struct Model{
     properties:Properties,
-    versions:Properties,
+    managed:HashMap<String,Managed>,
     pub dependencies:Vec<Library>,
 }
+
+#[derive(Clone,Default)]
+struct Managed{
+    version:Option<String>,
+    scope:String,
+}
+
+fn runtime_scope(scope:&str)->bool{matches!(scope,""|"compile"|"runtime")}
 
 fn resolve(input:&str,values:&Properties)->Result<String>{
     let mut value=input.trim().to_owned();
@@ -92,7 +107,7 @@ fn resolve(input:&str,values:&Properties)->Result<String>{
 }
 
 impl Dependency{
-    fn materialize(&self,model:&Model)->Result<Library>{
+    fn key(&self,model:&Model)->Result<String>{
         let value=|s:&str|resolve(s,&model.properties);
         let mut extension=value(&self.extension)?;
         let mut classifier=value(&self.classifier)?;
@@ -103,9 +118,13 @@ impl Dependency{
         }
         let group=value(&self.group_id)?;
         let name=value(&self.artifact_id)?;
-        let key=format!("{group}:{name}:{extension}:{classifier}");
-        let version=if self.version.is_empty(){
-            model.versions.get(&key).cloned().ok_or_else(||error(format!("no managed version for {group}:{name}")))?
+        Ok(format!("{group}:{name}:{extension}:{classifier}"))
+    }
+
+    fn materialize(&self,model:&Model,key:&str)->Result<Library>{
+        let value=|s:&str|resolve(s,&model.properties);
+        let version=if self.version.trim().is_empty(){
+            model.managed.get(key).and_then(|entry|entry.version.clone()).ok_or_else(||error(format!("no managed version for {key}")))?
         }else{value(&self.version)?};
         let artifact=Artifact::parse(&format!("{key}:{version}"))?;
         let exclusions=self.exclusions.exclusion.iter().map(|x|Ok((value(&x.group_id)?,value(&x.artifact_id)?))).collect::<Result<Vec<_>>>()?;
@@ -113,10 +132,22 @@ impl Dependency{
     }
 }
 
+pub(super) fn parse_xml<T:serde::de::DeserializeOwned>(bytes:&[u8])->Result<T>{
+    super::super::xml::scan(bytes,|_|Ok(())).map_err(|e|error(format!("invalid Maven XML: {e}")))?;
+    quick_xml::de::from_reader(bytes).map_err(|e|error(format!("invalid Maven XML: {e}")))
+}
+
 impl Project{
-    pub fn parse(bytes:&[u8])->Result<Self>{
-        super::super::xml::scan(bytes,|_|Ok(())).map_err(|e|error(format!("invalid Maven POM: {e}")))?;
-        quick_xml::de::from_reader(bytes).map_err(|e|error(format!("invalid Maven POM: {e}")))
+    pub fn parse(bytes:&[u8])->Result<Self>{parse_xml(bytes)}
+
+    pub fn relocation(&self,spec:&Artifact)->Result<Option<Artifact>>{
+        let Some(target)=&self.distribution_management.relocation else{return Ok(None)};
+        let mut next=spec.clone();
+        for (field,value) in [(&mut next.group,&target.group_id),(&mut next.name,&target.artifact_id),(&mut next.version,&target.version)]{
+            if !value.trim().is_empty(){*field=resolve(value,&self.properties)?;}
+        }
+        if next==*spec{return Ok(None);}
+        Artifact::parse(&next.to_string()).map(Some)
     }
 
     pub fn parent(&self)->Result<Option<Artifact>>{
@@ -144,22 +175,28 @@ impl Project{
         for dep in self.dependency_management.dependencies.dependency{
             let scope=resolve(&dep.scope,&model.properties)?;
             if scope=="import"{
-                let bom=dep.materialize(&model)?.artifact;
-                for (key,value) in import(&bom)?.versions{model.versions.entry(key).or_insert(value);}
-            }else if matches!(scope.as_str(),""|"compile"|"runtime"){
-                managed.push(dep);
+                let key=dep.key(&model)?;
+                if dep.version.trim().is_empty()&&model.managed.get(&key).is_none_or(|entry|entry.version.is_none()){continue;}
+                let bom=dep.materialize(&model,&key)?.artifact;
+                for (key,value) in import(&bom)?.managed{model.managed.entry(key).or_insert(value);}
+            }else if !dep.version.trim().is_empty()||!scope.is_empty(){
+                managed.push((dep,scope));
             }
         }
-        for dep in managed{
-            let lib=dep.materialize(&model)?;
-            model.versions.insert(lib.artifact.key(),lib.artifact.version);
+        for (dep,scope) in managed{
+            let key=dep.key(&model)?;
+            let entry=model.managed.entry(key).or_default();
+            if !scope.is_empty(){entry.scope=scope;}
+            if !dep.version.trim().is_empty(){entry.version=Some(resolve(&dep.version,&model.properties)?);}
         }
-        if model.versions.len()>8192||model.properties.len()>8192{return Err(error("Maven metadata exceeds limit"));}
+        if model.managed.len()>8192||model.properties.len()>8192{return Err(error("Maven metadata exceeds limit"));}
         let mut dependencies=Vec::new();
         for dep in self.dependencies.dependency{
-            if !matches!(resolve(&dep.scope,&model.properties)?.as_str(),""|"compile"|"runtime")||
-                resolve(&dep.optional,&model.properties)?.eq_ignore_ascii_case("true"){continue;}
-            let lib=dep.materialize(&model)?;
+            let scope=resolve(&dep.scope,&model.properties)?;
+            if !runtime_scope(&scope)||resolve(&dep.optional,&model.properties)?.eq_ignore_ascii_case("true"){continue;}
+            let key=dep.key(&model)?;
+            if scope.is_empty()&&model.managed.get(&key).is_some_and(|entry|!runtime_scope(&entry.scope)){continue;}
+            let lib=dep.materialize(&model,&key)?;
             if lib.exclusions.len()>512||dependencies.len()>=512{return Err(error("Maven dependency limit exceeded"));}
             dependencies.push(lib);
         }

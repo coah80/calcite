@@ -6,6 +6,7 @@ use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 pub(super) const IO:&str="javax/imageio/ImageIO";
 pub(super) const IMAGE:&str="java/awt/image/BufferedImage";
 pub(super) const MODEL:&str="java/awt/image/ColorModel";
+const READER:&str="javax/imageio/ImageReader";
 pub(super) const WRITER:&str="javax/imageio/ImageWriter";
 pub(super) const WRITE_PARAM:&str="javax/imageio/ImageWriteParam";
 pub(super) const IIO_IMAGE:&str="javax/imageio/IIOImage";
@@ -13,7 +14,7 @@ pub(super) const OUT_STREAM:&str="javax/imageio/stream/ImageOutputStream";
 const MAX_PIXELS:usize=4_194_304;
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,IO|IMAGE|MODEL|WRITER|WRITE_PARAM|IIO_IMAGE|OUT_STREAM)
+    matches!(class,IO|IMAGE|MODEL|READER|WRITER|WRITE_PARAM|IIO_IMAGE|OUT_STREAM)
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
@@ -63,7 +64,7 @@ impl Execution<'_>{
         let width=self.field(image,"width").int()?;
         let height=self.field(image,"height").int()?;
         if (width,height)!=(64,64){return Err(Fault::new("java/lang/IllegalArgumentException","server icons must be 64x64"));}
-        let raw=RgbaImage::from_raw(64,64,self.bytes(image)?.to_vec()).ok_or_else(bounds)?;
+        let raw=self.image_pixels(image,64,64)?;
         let bytes=encode(raw,ImageFormat::Png)?;
         Ok(format!("data:image/png;base64,{}",calcite_java_core::base64::encode(&bytes)))
     }
@@ -81,13 +82,31 @@ impl Execution<'_>{
         matches!(self.field(image,"imageType"),Value::Int(1|4|5|8|9|10|11|12|13))
     }
 
+    fn image_layout(&self,image:Value)->Result<(Value,usize,usize)>{
+        let root=match self.field(image,"raster"){Value::Null=>image,root=>root};
+        let offset=self.field(image,"offset").int().unwrap_or_default() as usize;
+        Ok((root,offset,self.field(root,"width").int()? as usize))
+    }
+
+    fn image_pixels(&self,image:Value,width:u32,height:u32)->Result<RgbaImage>{
+        let (root,start,stride)=self.image_layout(image)?;
+        let source=self.bytes(root)?;
+        let mut data=Vec::with_capacity(pixels(width,height)?*4);
+        for row in 0..height as usize{
+            let at=(start+row*stride)*4;
+            data.extend_from_slice(source.get(at..at+width as usize*4).ok_or_else(bounds)?);
+        }
+        RgbaImage::from_raw(width,height,data).ok_or_else(bounds)
+    }
+
     fn pixel(&mut self,image:Value,x:i32,y:i32,replace:Option<i32>)->Result<i32>{
         let w=self.field(image,"width").int()?;
         let h=self.field(image,"height").int()?;
         if !(0..w).contains(&x)||!(0..h).contains(&y){return Err(bounds());}
-        let offset=(y as usize*w as usize+x as usize)*4;
+        let (root,start,stride)=self.image_layout(image)?;
+        let offset=(start+y as usize*stride+x as usize)*4;
         let no_alpha=self.opaque_image(image);
-        let Data::Bytes(bytes)=&mut self.object_mut(image)?.data else{return Err(bounds())};
+        let Data::Bytes(bytes)=&mut self.object_mut(root)?.data else{return Err(bounds())};
         let pixel=bytes.get_mut(offset..offset+4).ok_or_else(bounds)?;
         if let Some(value)=replace{
             let [a,r,g,b]=value.to_be_bytes();
@@ -100,7 +119,7 @@ impl Execution<'_>{
         let width=self.field(image,"width").int()? as u32;
         let height=self.field(image,"height").int()? as u32;
         self.charge(pixels(width,height)?/4)?;
-        let raw=RgbaImage::from_raw(width,height,self.bytes(image)?.to_vec()).ok_or_else(bounds)?;
+        let raw=self.image_pixels(image,width,height)?;
         encode(raw,format)
     }
 
@@ -120,14 +139,16 @@ impl Execution<'_>{
                 let state=self.named(IO,"options")?;
                 if m.name=="setUseCache"{self.put(state,"useCache",first()?)?;Null}else{(self.field(state,"useCache")!=Int(0)).into()}
             }
-            (IO,"getImageWritersByFormatName")=>{
+            (READER,"getFormatName")=>self.string(self.text(this)?.to_owned())?,
+            (READER,"dispose")=>{self.put(this,"input",Null)?;Null}
+            (IO,"getImageReadersByFormatName"|"getImageWritersByFormatName")=>{
                 let name=self.text(first()?)?.to_ascii_lowercase();
                 let mut items=Vec::new();
-                if ImageFormat::from_extension(&name).filter(ImageFormat::writing_enabled).is_some(){
-                    items.push(self.allocate(WRITER,Data::Text(name))?);
+                let reading=m.name=="getImageReadersByFormatName";
+                if ImageFormat::from_extension(&name).is_some_and(|f|if reading{f.reading_enabled()}else{f.writing_enabled()}){
+                    items.push(self.allocate(if reading{READER}else{WRITER},Data::Text(name))?);
                 }
-                let list=self.list(items)?;
-                self.virtual_call(list,"iterator","()Ljava/util/Iterator;",&[])?
+                self.iterator_of(items)?
             }
             (IO,"createImageOutputStream")=>{
                 let stream=self.new_object(OUT_STREAM)?;
@@ -216,6 +237,18 @@ impl Execution<'_>{
                     self.virtual_call(target,m.name,"()V",&[])?;
                 }
                 Null
+            }
+            (IMAGE,"getSubimage")=>{
+                let (x,y,w,h)=(int(0)?,int(1)?,int(2)?,int(3)?);
+                if x<0||y<0||w<=0||h<=0||x>self.field(this,"width").int()?-w||y>self.field(this,"height").int()?-h{
+                    return Err(Fault::new("java/awt/image/RasterFormatException","subimage outside raster"));
+                }
+                let (root,start,stride)=self.image_layout(this)?;
+                let image=self.new_object(IMAGE)?;
+                self.set_image_size(image,w as u32,h as u32,self.field(this,"imageType").int()?)?;
+                self.put(image,"raster",root)?;
+                self.put(image,"offset",Int((start+y as usize*stride+x as usize) as i32))?;
+                image
             }
             (IMAGE,"<init>")=>{
                 let (w,h)=(int(0)? as u32,int(1)? as u32);

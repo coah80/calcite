@@ -1,6 +1,7 @@
 use super::arg;
 use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 
+pub(super) const PAPER:&str="io/papermc/paper/plugin/entrypoint/classloader/PaperPluginClassLoader";
 pub(crate) const URL_PATH:&str="jdk/internal/loader/URLClassPath";
 pub(crate) const URL_LOADER: &str = "java/net/URLClassLoader";
 
@@ -19,7 +20,14 @@ impl Execution<'_> {
             let path=self.vm.classes.loaders[owner].jar.path.clone();
             let url=self.archive_url(owner,&path)?;
             let urls=self.vm.heap.allocate(owner,"java/util/ArrayList",Data::Values(vec![url]))?;
-            instance = self.vm.heap.allocate(owner, URL_LOADER, Data::Empty)?;
+            let paper=self.vm.plugins[owner].info.platform==crate::Platform::Paper;
+            instance = self.vm.heap.allocate(owner, if paper{PAPER}else{URL_LOADER}, Data::Empty)?;
+            if paper{
+                let libraries=self.vm.heap.allocate(owner,URL_LOADER,Data::Empty)?;
+                let entries=self.vm.heap.allocate(owner,"java/util/ArrayList",Data::Values(Vec::new()))?;
+                self.put(libraries,"urls",entries)?;
+                self.put(instance,&format!("{PAPER}.libraryLoader"),libraries)?;
+            }
             self.put(instance,"urls",urls)?;
             self.vm.classes.loaders[owner].instance = instance;
         }
@@ -58,6 +66,14 @@ impl Execution<'_> {
         self.vm.classes.add_library(owner,&path,loader)
     }
 
+    fn loaded_package(&mut self,loader:Value,name:&str,source:&str)->Result<Value>{
+        let package=self.vm.heap.allocate(self.object(loader)?.owner,"java/lang/Package",Data::Text(name.to_owned()))?;
+        let source=self.string(source)?;
+        self.put(package,"sourceClass",source)?;
+        self.put(loader,&format!("package.{name}"),package)?;
+        Ok(package)
+    }
+
     pub(super) fn loaders(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
         use Value::Null;
         let first = || arg(args,0);
@@ -68,10 +84,37 @@ impl Execution<'_> {
                 let attr = if let Some(field) = name.strip_prefix("getImplementation") {
                     format!("implementation-{}",field.to_ascii_lowercase())
                 } else { format!("specification-{}",name["getSpecification".len()..].to_ascii_lowercase()) };
-                let class=self.text(self.field(this,"sourceClass")).unwrap_or_default();
+                let Ok(class)=self.text(self.field(this,"sourceClass"))else{return Ok(Some(Null));};
                 let (jar,_)=self.vm.classes.loaders[owner].definition(class);
                 let value=jar.attributes.get(&attr).cloned();
                 if let Some(value) = value { self.string(value)? } else { Null }
+            }
+            (_,"getPackages"|"getDefinedPackages")=>{
+                let loader=if this==Null{self.loader_object(owner)?}else{this};
+                let mut packages=std::collections::BTreeMap::new();
+                for (key,value) in &self.object(loader)?.fields{
+                    if let Some(name)=key.strip_prefix("package."){packages.insert(name.to_owned(),*value);}
+                }
+                let sources=self.vm.classes.loaders[owner].loaded.keys().cloned().collect::<Vec<_>>();
+                for source in sources{
+                    let Some((prefix,_))=source.rsplit_once('/')else{continue};
+                    let name=prefix.replace('/',".");
+                    if !packages.contains_key(&name){
+                        let package=self.loaded_package(loader,&name,&source)?;
+                        packages.insert(name,package);
+                    }
+                }
+                if m.name=="getPackages"{
+                    let mut platform=vec!["java/lang/Object","java/util/Map","java/io/File","java/net/URI"];
+                    if !self.vm.plugins[owner].info.platform.proxy(){platform.extend(["org/bukkit/Bukkit","org/bukkit/plugin/java/JavaPlugin",PAPER]);}
+                    for source in platform{
+                        if let Some((prefix,_))=source.rsplit_once('/'){
+                            let name=prefix.replace('/',".");
+                            packages.insert(name.clone(),self.named("java/lang/Package",&name)?);
+                        }
+                    }
+                }
+                self.allocate(m.result(),Data::Values(packages.into_values().collect()))?
             }
             ("java/lang/Package","getName")=>self.string(self.text(this)?.to_owned())?,
             ("java/lang/Package","isSealed")=>(self.field(this,"sealBase")!=Null&&(args.is_empty()||self.equal(self.field(this,"sealBase"),first()?))).into(),
@@ -94,11 +137,7 @@ impl Execution<'_> {
                     let source=self.vm.classes.loaders[owner].loaded.keys()
                         .find(|full|full.rsplit_once('/').is_some_and(|(p,_)|p==package)).cloned();
                     if let Some(source)=source{
-                        let package=self.allocate("java/lang/Package",Data::Text(name))?;
-                        let source=self.string(source)?;
-                        self.put(package,"sourceClass",source)?;
-                        self.put(this,&key,package)?;
-                        package
+                        self.loaded_package(this,&name,&source)?
                     }else{Null}
                 }
             }

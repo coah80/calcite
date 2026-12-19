@@ -85,6 +85,17 @@ impl Execution<'_>{
         self.put(adapter,"target",target)?;
         let first=arg(args,0)?;
         match op{
+            "asSpreader"=>{
+                if !matches!(args.len(),2|3){return Err(invalid());}
+                let count=args.last().ok_or_else(invalid)?.int()? as usize;
+                let last=params.len().checked_sub(count).ok_or_else(invalid)?;
+                let index=if args.len()==3{first.int()? as usize}else{last};
+                let array=descriptor(self.text(arg(args,args.len()-2)?)?);
+                if index>last||!array.starts_with('['){return Err(invalid());}
+                params.splice(index..index+count,[array]);
+                self.put(adapter,"index",Value::Int(index as i32))?;
+                self.put(adapter,"count",Value::Int(count as i32))?;
+            }
             "asType"=>{
                 signature=self.text(first)?.to_owned();
                 if split(&signature).0.len()!=params.len(){return Err(invalid());}
@@ -152,6 +163,17 @@ impl Execution<'_>{
         let op=self.text(self.field(this,"operation"))?.to_owned();
         let mut values=args.to_vec();
         match op.as_str(){
+            "asSpreader"=>{
+                let index=self.field(this,"index").int()? as usize;
+                let count=self.field(this,"count").int()? as usize;
+                let array=arg(args,index)?;
+                let items=if count==0&&array==Null{Vec::new()}else{
+                    let data=&self.object(array)?.data;
+                    if data.array_len()?!=count{return Err(Fault::new("java/lang/IllegalArgumentException","wrong array length for spreader"));}
+                    (0..count).map(|i|data.array_get(i)).collect::<Result<Vec<_>>>()?
+                };
+                values.splice(index..=index,items);
+            }
             "asType"=>{}
             "bindTo"=>values.insert(0,self.field(this,"receiver")),
             "filterReturnValue"=>{

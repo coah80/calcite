@@ -27,6 +27,7 @@ const FIXER:&str="com/mojang/datafixers/DataFixer";
 const REFERENCE:&str="com/mojang/datafixers/DSL$TypeReference";
 const DYNAMIC:&str="com/mojang/serialization/Dynamic";
 const PAYLOAD_TYPE:&str="net/minecraft/network/protocol/common/custom/CustomPacketPayload$Type";
+const BUFFERS:&str="net/minecraft/network/codec/ByteBufCodecs";
 pub(super) const STREAM:&str="net/minecraft/network/codec/StreamCodec";
 pub(super) const DECODER:&str="net/minecraft/network/codec/StreamDecoder";
 pub(super) const ENCODER:&str="net/minecraft/network/codec/StreamEncoder";
@@ -37,7 +38,7 @@ const CUSTOM:&str="minecraft:custom_data";
 const PAIR:&str="com/mojang/datafixers/util/Pair";
 
 pub(super) fn native(class:&str)->bool{
-    records::native(class)||saved::native(class)||matches!(class,PATCHED|"net/minecraft/core/component/DataComponentMap"|TYPED|HASH_LOADER|SUCCESS|ERROR|VALUE_DECODER|VALUE_ENCODER|PAYLOAD_TYPE|STREAM|DECODER|ENCODER|FIXERS|FIXER|DYNAMIC|REFERENCE|CODEC|OPS|RESULT|JSON_OPS|NBT_OPS|CUSTOM_DATA|TYPE|REPORTER|PAIR)
+    records::native(class)||saved::native(class)||matches!(class,PATCHED|"net/minecraft/core/component/DataComponentMap"|TYPED|HASH_LOADER|SUCCESS|ERROR|VALUE_DECODER|VALUE_ENCODER|PAYLOAD_TYPE|BUFFERS|STREAM|DECODER|ENCODER|FIXERS|FIXER|DYNAMIC|REFERENCE|CODEC|OPS|RESULT|JSON_OPS|NBT_OPS|CUSTOM_DATA|TYPE|REPORTER|PAIR)
 }
 
 impl Execution<'_>{
@@ -67,6 +68,8 @@ impl Execution<'_>{
 
     pub(super) fn codec_field(&mut self,m:Member<'_>)->Result<Option<Value>>{
         Ok(Some(match (m.class,m.name){
+            (BUFFERS,"STRING_UTF8")=>self.boxed(STREAM,Value::Int(32767))?,
+            (BUFFERS,"BOOL")=>self.named(STREAM,"BOOL")?,
             (super::keys::IDENTIFIER,"CODEC")=>self.named(CODEC,m.class)?,
             (CODEC,"PASSTHROUGH")=>self.named(CODEC,m.name)?,
             (CODEC,name)=>return self.primitive_codec(name),
@@ -285,6 +288,51 @@ impl Execution<'_>{
                 Null
             }
             (PAYLOAD_TYPE,"id")=>self.field(this,"id"),
+            (BUFFERS,"stringUtf8")=>self.boxed(STREAM,first()?)?,
+            (STREAM,"composite") if args.len()>=3&&args.len()%2==1=>{
+                let codec=self.new_object(STREAM)?;
+                let parts=self.list(args.to_vec())?;
+                self.put(codec,"parts",parts)?;
+                codec
+            }
+            (STREAM|DECODER|ENCODER,"decode"|"encode") if self.field(this,"parts")!=Null=>{
+                let parts=self.vm.heap.values(self.field(this,"parts"))?.to_vec();
+                let mut values=Vec::new();
+                for pair in parts.chunks_exact(2){
+                    if m.name=="decode"{
+                        values.push(self.virtual_call(pair[0],"decode","(Ljava/lang/Object;)Ljava/lang/Object;",&[first()?])?);
+                    }else{
+                        let field=self.virtual_call(pair[1],"apply","(Ljava/lang/Object;)Ljava/lang/Object;",&[arg(args,1)?])?;
+                        self.virtual_call(pair[0],"encode","(Ljava/lang/Object;Ljava/lang/Object;)V",&[first()?,field])?;
+                    }
+                }
+                if m.name=="decode"{
+                    let desc=format!("({})Ljava/lang/Object;","Ljava/lang/Object;".repeat(values.len()));
+                    self.virtual_call(parts[parts.len()-1],"apply",&desc,&values)?
+                }else{Null}
+            }
+            (STREAM|DECODER|ENCODER,"decode"|"encode") if self.text(this).ok()==Some("BOOL")=>{
+                if m.name=="decode"{
+                    let value=self.read_packet(first()?,|r|r.bytes(1).map(|v|v[0]!=0).map_err(|_|Fault::invalid("missing boolean")))?;
+                    self.boxed("java/lang/Boolean",value.into())?
+                }else{
+                    self.write_packet_bytes(first()?,&[u8::from(self.field(arg(args,1)?,"value").truth())])?;
+                    Null
+                }
+            }
+            (STREAM|DECODER|ENCODER,"decode"|"encode") if self.vm.heap.class(this)?==STREAM&&let Value::Int(limit)=self.field(this,"value")=>{
+                let limit=usize::try_from(limit).map_err(|_|Fault::invalid("negative string length"))?;
+                if m.name=="decode"{
+                    let text=self.read_packet(first()?,|reader|reader.utf(limit).map(|s|s.to_owned()).map_err(|_|Fault::new("io/netty/handler/codec/DecoderException","invalid UTF-8 string")))?;
+                    self.string(text)?
+                }else{
+                    let mut bytes=Vec::new();
+                    calcite_protocol::write_utf(&mut bytes,self.text(arg(args,1)?)?,limit)
+                        .map_err(|_|Fault::new("io/netty/handler/codec/EncoderException","invalid UTF-8 string"))?;
+                    self.write_packet_bytes(first()?,&bytes)?;
+                    Null
+                }
+            }
             (STREAM,"of"|"ofMember")=>{
                 let codec=self.new_object(STREAM)?;
                 self.put(codec,"member",(m.name=="ofMember").into())?;

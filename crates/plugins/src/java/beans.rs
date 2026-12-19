@@ -82,6 +82,16 @@ impl Execution<'_> {
             (INTROSPECTOR, "getBeanInfo") if args.len() == 1 => self.bean_info(arg(args, 0)?)?,
             (INTROSPECTOR, "decapitalize") => self.string(decapitalize(self.text(arg(args, 0)?)?))?,
             (INFO, "getPropertyDescriptors") => self.field(this, "properties"),
+            (PROPERTY, "<init>") if args.len()==2 => {
+                let info=self.bean_info(args[1])?;
+                let name=self.text(args[0])?.to_owned();
+                let property=self.vm.heap.values(self.field(info,"properties"))?.iter().copied()
+                    .find(|&p|self.text(p).ok()==Some(&name)&&self.field(p,"read")!=Value::Null&&self.field(p,"write")!=Value::Null)
+                    .ok_or_else(||crate::vm::Fault::new("java/beans/IntrospectionException",name.clone()))?;
+                self.object_mut(this)?.data=Data::Text(name);
+                for field in ["type","read","write"]{self.put(this,field,self.field(property,field))?;}
+                Value::Null
+            }
             (PROPERTY | FEATURE, "getName") => self.string(self.text(this)?.to_owned())?,
             (PROPERTY, "getReadMethod") => self.field(this, "read"),
             (PROPERTY, "getWriteMethod") => self.field(this, "write"),

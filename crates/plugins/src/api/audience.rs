@@ -221,7 +221,13 @@ impl Execution<'_>{
                         _=>self.message(value)?
                     };
                     self.charge(recipients.len())?;
-                    for &recipient in &recipients{self.deliver_rich(recipient,&message,overlay)?;}
+                    let consumer=self.field(this,"consumer");
+                    if consumer!=Null{
+                        let component=self.component(message)?;
+                        self.virtual_call(consumer,"accept","(Ljava/lang/Object;)V",&[component])?;
+                    }else{
+                        for &recipient in &recipients{self.deliver_rich(recipient,&message,overlay)?;}
+                    }
                 }
                 if m.result()=="I"{Value::Int(recipients.iter().filter(|s|matches!(s,Sender::Player(_))).count() as i32)}else{Null}
             }

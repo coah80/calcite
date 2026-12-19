@@ -1,5 +1,5 @@
 use crate::java::arg;
-use super::{model,flags};
+use super::{model,flags,modifiers};
 use crate::vm::{Execution,Fault,Member,Result,Value};
 use crate::{Item,Message,message_tag};
 use calcite_items::{Patch,Stored,component_id,decode_component,encode_component};
@@ -14,9 +14,9 @@ const REGISTRY:&str="minecraft:data_component_type";
 
 pub(in crate::api) fn subtype(class:&str)->bool{matches!(class,VALUED|FLAG)}
 
-pub(super) fn native(class:&str)->bool{matches!(class,TYPE|TYPES|LORE)||subtype(class)}
+pub(super) fn native(class:&str)->bool{matches!(class,TYPE|TYPES|LORE|modifiers::ATTRIBUTES|modifiers::BUILDER)||subtype(class)}
 
-pub(super) fn assignable(class:&str,target:&str)->bool{target==TYPE&&subtype(class)}
+pub(super) fn assignable(class:&str,target:&str)->bool{target==TYPE&&subtype(class)||class==modifiers::BUILDER&&target=="io/papermc/paper/datacomponent/DataComponentBuilder"}
 
 pub(in crate::api) fn class_for(key:&str)->&'static str{
     match key {
@@ -53,6 +53,7 @@ impl Execution<'_>{
         let tag=encode_component(id,value);
         let text=||match &tag{Tag::String(s)=>Ok(s.as_str()),_=>Err(illegal(key))};
         Ok(match key{
+            modifiers::KEY=>self.modifier_component_value(&tag)?,
             "minecraft:lore"=>{
                 let Tag::List(lines)=tag else{return Err(illegal(key));};
                 let values=lines.iter().map(|line|self.component(Message::from_tag(line))).collect::<Result<Vec<_>>>()?;
@@ -77,6 +78,7 @@ impl Execution<'_>{
     pub(in crate::api) fn write_component(&mut self,id:u16,object:Value)->Result<calcite_items::Value>{
         let key=calcite_items::component_name(id);
         let tag=match key{
+            modifiers::KEY=>self.modifier_component_tag(object)?,
             "minecraft:lore"=>Tag::List(self.lore_tags(self.field(object,"lines"))?),
             flags::TOOLTIP=>self.display_data(object)?,
             model::KEY=>Tag::Compound(self.model_data(object)?),

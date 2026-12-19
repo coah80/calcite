@@ -96,7 +96,7 @@ impl Execution<'_>{
                 Value::Null
             }
             (BLOCK_ARG | FLAT_ARG | FINE_ARG, "getCoordinates") => self.command_argument(first()?, arg(args, 1)?)?,
-            (UUID_ARG,"uuid")=>self.new_object(UUID_ARG)?,
+            (FACTORY|UUID_ARG,"uuid")=>self.new_object(UUID_ARG)?,
             (BLOCK_ARG|FLAT_ARG|FINE_ARG|FACTORY,"blockPos"|"vec2"|"vec3"|"blockPosition"|"finePosition")=>{
                 let resolver=actual==FACTORY;
                 let ty=if m.name.starts_with("block"){BLOCK_ARG}else if actual==FLAT_ARG{FLAT_ARG}else{FINE_ARG};

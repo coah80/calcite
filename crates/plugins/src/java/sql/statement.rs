@@ -69,13 +69,13 @@ impl Execution<'_>{
         let value=match m.name{
             "getConnection"=>self.field(this,"connection"),
             "getWarnings"|"clearWarnings"=>Null,
-            "setMaxRows"|"setFetchSize"=>{
+            "setMaxRows"|"setFetchSize"|"setQueryTimeout"=>{
                 let n=first()?.int()?;
-                if n<0{return Err(invalid("negative row count"));}
+                if n<0{return Err(invalid("negative statement setting"));}
                 self.put(this,&m.name[3..],Int(n))?;
                 Null
             }
-            "getMaxRows"|"getFetchSize"=>Int(self.field(this,&m.name[3..]).int().unwrap_or_default()),
+            "getMaxRows"|"getFetchSize"|"getQueryTimeout"=>Int(self.field(this,&m.name[3..]).int().unwrap_or_default()),
             "setNull"|"setObject"|"setString"|"setNString"|"setBytes"|"setBoolean"|"setByte"|"setShort"|
             "setInt"|"setLong"|"setFloat"|"setDouble"|"setBigDecimal"|"setTimestamp"|"setDate"|"setTime" if prepared=>{
                 let i=first()?.int()?.checked_sub(1).ok_or_else(||invalid("parameter index out of bounds"))?;

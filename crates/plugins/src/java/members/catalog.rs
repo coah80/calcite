@@ -119,10 +119,28 @@ pub(super) fn methods(class:&str)->Vec<Signature>{
                 add("<init>",&format!("(Lcom/destroystokyo/paper/network/StatusClient;Lnet/kyori/adventure/text/Component;{preview}IILjava/lang/String;ILorg/bukkit/util/CachedServerIcon;)V"),1);
             }
         }
+        "io/papermc/paper/threadedregions/scheduler/GlobalRegionScheduler"=>add(
+            "runAtFixedRate",
+            "(Lorg/bukkit/plugin/Plugin;Ljava/util/function/Consumer;JJ)Lio/papermc/paper/threadedregions/scheduler/ScheduledTask;",
+            1025,
+        ),
+        "io/papermc/paper/ServerBuildInfo"=>{
+            add("buildInfo","()Lio/papermc/paper/ServerBuildInfo;",9);
+            add("minecraftVersionId","()Ljava/lang/String;",1025);
+        }
+        "org/bukkit/configuration/file/YamlConfiguration"=>add("getComments","(Ljava/lang/String;)Ljava/util/List;",1),
         "org/bukkit/Bukkit"|"org/bukkit/Server"|"org/bukkit/event/server/ServerListPingEvent"=>{
             let flags=match class{"org/bukkit/Bukkit"=>9,"org/bukkit/Server"=>1025,_=>1};
             if class!="org/bukkit/event/server/ServerListPingEvent" {
                 add("getEntityFactory","()Lorg/bukkit/entity/EntityFactory;",flags);
+                add("getStructureManager","()Lorg/bukkit/structure/StructureManager;",flags);
+                for (method,scheduler) in [
+                    ("getGlobalRegionScheduler","GlobalRegionScheduler"),
+                    ("getRegionScheduler","RegionScheduler"),
+                    ("getAsyncScheduler","AsyncScheduler"),
+                ]{
+                    add(method,&format!("()Lio/papermc/paper/threadedregions/scheduler/{scheduler};"),flags);
+                }
             }
             add("motd","()Lnet/kyori/adventure/text/Component;",flags);
             add("getMotd","()Ljava/lang/String;",flags);
@@ -131,7 +149,9 @@ pub(super) fn methods(class:&str)->Vec<Signature>{
             add("getAsString","()Ljava/lang/String;",1025);
             add("getAsString","(Z)Ljava/lang/String;",1025);
         }
+        "org/sqlite/JDBC"=>add("<init>","()V",1),
         "io/netty/buffer/Unpooled"=>{
+            add("wrappedBuffer","([B)Lio/netty/buffer/ByteBuf;",9);
             for descriptor in ["()Lio/netty/buffer/ByteBuf;","(I)Lio/netty/buffer/ByteBuf;","(II)Lio/netty/buffer/ByteBuf;"]{
                 add("buffer",descriptor,9);
             }

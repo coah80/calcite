@@ -66,6 +66,30 @@ fn integer(name:&str)->Option<&'static str>{
 }
 
 impl Execution<'_>{
+    pub(in crate::api) fn legacy_meta(&mut self,map:Value)->Result<Value>{
+        let mut data=Compound::new();
+        let text=|value|->Result<Tag>{
+            let raw=self.text(value)?;
+            Ok(serde_json::from_str(raw).map(|json|calcite_nbt::json_to_tag(&json))
+                .unwrap_or_else(|_|message_tag(&Message::legacy(raw,'§'))))
+        };
+        for (name,key) in [("display-name",CUSTOM_NAME),("item-name",ITEM_NAME)]{
+            let value=self.section_value(map,name);
+            if value!=Value::Null{data.insert(key.into(),text(value)?);}
+        }
+        let lore=self.section_value(map,"lore");
+        if lore!=Value::Null{
+            let lines=self.vm.heap.values(lore)?.iter().map(|&v|text(v)).collect::<Result<_>>()?;
+            data.insert(LORE.into(),Tag::List(lines));
+        }
+        if self.field(self.section_value(map,"Unbreakable"),"value").truth(){
+            data.insert(UNBREAKABLE.into(),Tag::Compound(Compound::new()));
+        }
+        let mut item=Item{kind:"minecraft:stone".into(),amount:1,encoded:Vec::new()};
+        item.set_components(&data)?;
+        self.meta_value(item)
+    }
+
     fn meta_value(&mut self,item:Item)->Result<Value>{
         if item.kind=="minecraft:air"{return Ok(Value::Null);}
         self.allocate(meta_class(&item),Data::Item(Box::new(item)))
@@ -92,6 +116,12 @@ impl Execution<'_>{
         };
         let first=||arg(args,0);
         let value=match m.name{
+            "createItemStack"=>{
+                let input=self.text(first()?)?;
+                let (item,used)=self.server()?.parse_item(input).map_err(invalid)?;
+                if used!=input.len(){return Err(invalid("trailing item data"));}
+                self.item_value(item)?
+            }
             "getItemMeta"=>self.meta_value(arg_item(self,first()?)?)?,
             "isApplicable"|"asMetaFor"=>{
                 let source=self.item_data(first()?)?.clone();

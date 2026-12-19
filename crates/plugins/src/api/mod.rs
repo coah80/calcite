@@ -44,6 +44,7 @@ mod keys;
 pub(crate) mod inventory;
 pub use inventory::{InventoryClick,InventoryInput,MenuAction};
 mod worlds;
+mod structures;
 mod scoreboards;
 mod bossbars;
 mod rules;
@@ -187,7 +188,7 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
         profiles::API_PROFILE=>name==profiles::PROFILE,
         keys::ADVENTURE_KEY => name == keys::KEY,
         recipes::RECIPE if matches!(name,recipes::SHAPED|recipes::SHAPELESS)=>true,
-        recipes::CHOICE=>name==recipes::MATERIAL_CHOICE,
+        recipes::CHOICE=>matches!(name,recipes::MATERIAL_CHOICE|recipes::EXACT_CHOICE),
         serialization::SERIALIZABLE => matches!(name,location::LOCATION|location::VECTOR|color::COLOR|inventory::STACK|inventory::CRAFT_STACK)||inventory::assignable(name,target),
         "java/lang/Enum" => enum_class(name),
         "io/papermc/paper/entity/TeleportFlag"=>matches!(name,"io/papermc/paper/entity/TeleportFlag$EntityState"|"io/papermc/paper/entity/TeleportFlag$Relative"),
@@ -225,7 +226,15 @@ impl Execution<'_> {
             | enums::BUNGEE_COLOR | commands::tab::STRING_UTIL | commands::tab::ASYNC | commands::tab::COMPLETE | commands::tab::ENTRY | events::PAPER_CHAT | events::INITIAL_SPAWN | events::CONFIGURATION | events::OPEN_SIGN | events::ADVANCEMENT_GRANT | events::PRE_CREATURE_SPAWN | events::PLAYER_SET_SPAWN | events::PLAYER_SPAWN_CHANGE | events::ENTITY_PORTAL_READY | audience::PLAYER_SPIGOT | audience::SENDER_SPIGOT | settings::GLOBAL | settings::PROXIES | settings::BUNGEE_CONFIG | settings::VELOCITY_CONFIG | settings::EXTENSIONS | settings::PAPER | settings::SPIGOT | events::MOUNT | events::DISMOUNT | events::SNEAK | events::SWIM | events::HANDLERS | events::REGISTERED | interact::EVENT | events::FOOD | events::REGAIN | potions::EFFECT | potions::MOB_EFFECT | potions::EFFECTS | potions::INSTANCE | tags::TAG | "org/bukkit/UnsafeValues" | color::AWT | color::COLOR | effects::SOUND_GROUP | location::BLOCK | location::CRAFT_BLOCK | worlds::ACCESSOR | worlds::WORLD_API | worlds::WORLD | worlds::LEVEL | worlds::LEVEL_DATA | worlds::RESPAWN_DATA | worlds::PALETTES | worlds::STRATEGY | "org/bukkit/Material" | "org/bukkit/Location" | "org/bukkit/ChatColor"
             | "org/bukkit/command/Command" | commands::FORMATTED | commands::PLUGIN_COMMAND | "org/bukkit/command/SimpleCommandMap"
             | "org/bukkit/help/HelpMap" | "org/bukkit/help/HelpTopic" | "org/bukkit/help/HelpTopicFactory" | "org/bukkit/Keyed" | "org/bukkit/event/Listener" | "org/bukkit/event/server/ServerLoadEvent"
-            | registry::KEY | registry::TYPED | registry::ACCESS | registry::REGISTRY | registry::SOUND | keys::CRAFT_KEY | keys::KEY | keys::ADVENTURE_KEY
+            | registry::KEY | registry::TAG | registry::TYPED | registry::ACCESS | registry::REGISTRY | registry::SOUND | keys::CRAFT_KEY | keys::KEY | keys::ADVENTURE_KEY
+            | "io/papermc/paper/event/packet/PlayerChunkLoadEvent"
+            | "com/destroystokyo/paper/event/server/ServerTickEndEvent"
+            | "io/papermc/paper/configuration/PaperConfigurations" | "io/papermc/paper/configuration/Configuration"
+            | "io/papermc/paper/threadedregions/scheduler/RegionScheduler"
+            | adventure::MINI | adventure::PLAIN | adventure::PLAIN_BUILDER | adventure::PACK_INFO
+            | "org/bukkit/generator/ChunkGenerator" | "org/bukkit/util/NumberConversions"
+            | "org/bukkit/conversations/ConversationFactory" | "org/bukkit/conversations/Conversable"
+            | "org/bukkit/plugin/PluginLoader" | structures::MANAGER | structures::STRUCTURE
             | CONFIGURATION | keys::BUILD_INFO | PAPER_META | messaging::MESSENGER | "org/bukkit/command/CommandMap" | "co/aikar/timings/TimingsManager"
             | entities::FACTORY | entities::SNAPSHOT | "org/bukkit/event/Event" | "org/bukkit/entity/Entity" | "org/bukkit/entity/LivingEntity")
     }
@@ -291,9 +300,21 @@ impl Execution<'_> {
             effects::ADVENTURE_SOURCE => self.named(field.class, field.name)?,
             class if registry::entry_type(class)&&!matches!(class,"org/bukkit/Material"|"org/bukkit/entity/EntityType") => self.registry_constant(field.class, field.name)?,
             brigadier::SYNTAX if field.name == "BUILT_IN_EXCEPTIONS" => self.named(brigadier::EXCEPTIONS, "exceptions")?,
+            lifecycle::REGISTRY_EVENTS=>{
+                let registry=self.registry_key(field.name)?;
+                self.named(lifecycle::PROVIDER_TYPE,&self.text(registry)?.to_owned())?
+            }
+            worlds::LEVEL if field.name=="END_SPAWN_POINT"=>self.native_block_pos([100,50,0])?,
+            "net/minecraft/commands/CommandPermissionLevels"=>{
+                let level=match field.name{
+                    "LEVEL_ALL"=>0,"LEVEL_MODERATORS"=>1,"LEVEL_GAMEMASTERS"=>2,
+                    "LEVEL_ADMINS"=>3,"LEVEL_OWNERS"=>4,_=>return Ok(None)
+                };
+                self.boxed("net/minecraft/server/permissions/PermissionCheck",Value::Int(level))?
+            }
             keys::BUILD_INFO if field.name == "BRAND_PAPER_ID" => self.key("papermc:paper")?,
             keys::BUILD_INFO if field.name == "BRAND_FOLIA_ID" => self.key("papermc:folia")?,
-            lifecycle::TYPES if matches!(field.name, "DATAPACK_DISCOVERY" | "COMMANDS") => {
+            lifecycle::TYPES if matches!(field.name, "DATAPACK_DISCOVERY" | "COMMANDS" | "TAGS") => {
                 let ty = reference_type(field.descriptor).ok_or_else(|| Fault::missing(&field))?;
                 self.named(ty, field.name)?
             }
@@ -323,7 +344,7 @@ impl Execution<'_> {
     }
 
     fn is_plugin(&self, this: Value) -> bool {
-        this != Value::Null && self.vm.plugins[self.module(this)].instance == this
+        this != Value::Null && self.vm.plugins.get(self.module(this)).is_some_and(|p|p.instance == this)
     }
 
     fn plugin_metadata(&mut self, m: Member<'_>, this: Value) -> Result<Option<Value>> {
@@ -410,7 +431,7 @@ impl Execution<'_> {
         if (dialogs::native(m.class) || dialogs::native(&ty)) && let Some(value) = self.dialog_api(m, this, args)? { return Ok(Some(value)); }
         if matches!(ty.as_str(),login::PRE|login::LOGIN)&&let Some(v)=self.login_api(m,this,args)?{return Ok(Some(v));}
         let server = matches!(m.class, BUKKIT | SERVER | CRAFT_SERVER) || matches!(ty.as_str(),SERVER|CRAFT_SERVER);
-        if recipes::native(m.class)||server&&matches!(m.name,"addRecipe"|"removeRecipe"|"getRecipe"|"getRecipesFor"){
+        if recipes::native(m.class)||server&&matches!(m.name,"addRecipe"|"removeRecipe"|"getRecipe"|"getRecipesFor"|"recipeIterator"){
             return self.recipe_api(m,this,args);
         }
         if bossbars::native(m.class)||server&&matches!(m.name,"createBossBar"|"getBossBar"|"getBossBars"|"removeBossBar")||m.name=="getKey"&&ty==bossbars::KEYED {
@@ -442,6 +463,18 @@ impl Execution<'_> {
             return self.help_api(m,this,args);
         }
         let result = match (m.class, m.name) {
+            ("net/minecraft/util/RandomSource","createThreadSafe"|"create")=>{
+                let source=self.new_object("net/minecraft/util/RandomSource")?;
+                let rng=self.new_object("java/util/Random")?;
+                let descriptor=if args.is_empty(){"()V"}else{"(J)V"};
+                self.library(Member::new("java/util/Random","<init>",descriptor),rng,args)?;
+                self.put(source,"random",rng)?;
+                source
+            }
+            ("net/minecraft/util/RandomSource","nextInt"|"nextLong"|"nextFloat"|"nextDouble"|"nextBoolean"|"setSeed")=>{
+                return self.library(Member::new("java/util/Random",if m.name=="setSeed"{"<init>"}else{m.name},m.descriptor),self.field(this,"random"),args)
+            }
+            (structures::MANAGER|structures::STRUCTURE,_)=>return self.structure_api(m,this,args),
             (rules::RULE,_)=>return self.rule_api(m,this,args),
             (tags::TAG,_)=>return self.tag_api(m,this,args),
             (_,"getTag"|"getTags") if server=>return self.tag_api(m,this,args),
@@ -467,7 +500,7 @@ impl Execution<'_> {
             (ty,_) if effects::particles::native(ty)||m.name=="spawnParticle"=>return self.particles_api(m,this,args),
             (effects::SOUND_GROUP | effects::EMITTER | effects::EFFECT | effects::ADVENTURE_SOUND | effects::SOUND_BUILDER, _) | (_, "playEffect" | "playSound") => return self.effects(m, this, args),
             (entities::ENTITY_TYPE,"getEntityClass"|"getName"|"fromName"|"isAlive"|"isSpawnable")=>return self.entity_type_api(m,this,args).map(Some),
-            (class,_) if matches!(class,registry::REGISTRY|registry::KEY|registry::TYPED|registry::ACCESS) || (registry::entry_type(class) && class!="org/bukkit/Material" && matches!(m.name,"name"|"getKey"|"getDataType"|"key"|"values"|"valueOf")) => return self.registry_api(m, this, args),
+            (class,_) if matches!(class,registry::REGISTRY|registry::KEY|registry::TAG|registry::TYPED|registry::ACCESS) || (registry::entry_type(class) && class!="org/bukkit/Material" && matches!(m.name,"name"|"getKey"|"getDataType"|"key"|"values"|"valueOf")) => return self.registry_api(m, this, args),
             (_, "selectEntities") if server=>{
                 let sender=self.as_sender(first()?).ok_or_else(Fault::null)?;
                 self.select_entities(sender,arg(args,1)?,false,false,false)?
@@ -481,7 +514,7 @@ impl Execution<'_> {
             (registry::game::RESOURCE_KEY,_)=>return self.resource_key_api(m,this,args),
             (registry::game::HOLDER|registry::game::REFERENCE,_)=>return self.holder_api(m,this,args),
             (registry::game::REGISTRY|registry::game::DEFAULTED|registry::game::LOOKUP|registry::game::HOLDER_LOOKUP,_)=>return self.game_registry_api(m,this,args),
-            (keys::KEY | keys::CRAFT_KEY | keys::ADVENTURE_KEY | keys::BUILD_INFO | keys::IDENTIFIER, _) => return self.keys(m, this, args),
+            (keys::KEY | keys::CRAFT_KEY | keys::ADVENTURE_KEY | keys::BUILD_INFO | keys::IDENTIFIER | keys::RESOURCE_LOCATION, _) => return self.keys(m, this, args),
             (services::MANAGER | services::REGISTRATION, _) => return self.services(m, this, args),
             (METADATA | PAPER_META, _) => return self.plugin_metadata(m, this),
             (_, "getDescription" | "getPluginMeta") if plugin => {
@@ -557,12 +590,14 @@ impl Execution<'_> {
                     _ => version.to_owned(),
                 })?
             }
-            (_, "getPluginsFolder") if server=>{
+            (_, "getUpdateFolder") if server=>self.string("update")?,
+            (_, "getUpdateFolderFile" | "getPluginsFolder") if server=>{
                 let path=self.vm.plugins[self.owner].data_dir.parent().ok_or_else(Fault::null)?;
+                let path=if m.name=="getUpdateFolderFile"{path.join("update")}else{path.to_owned()};
                 self.allocate("java/io/File",Data::Text(path.to_string_lossy().into_owned()))?
             }
             (_, "getPluginManager") if server => self.named(SIMPLE_MANAGER, "plugins")?,
-            (_, "getServicesManager" | "getScheduler" | "getGlobalRegionScheduler" | "getRegionScheduler"
+            (_, "getStructureManager" | "getServicesManager" | "getScheduler" | "getGlobalRegionScheduler" | "getRegionScheduler"
                 | "getAsyncScheduler" | "getMessenger") if server => {
                 let class = reference_type(m.result()).ok_or_else(|| Fault::missing(&m))?;
                 self.named(class, m.name)?
@@ -580,6 +615,27 @@ impl Execution<'_> {
             (CONFIGURATION,"isProxyOnlineMode")=>self.server()?.online_mode().into(),
             (_, "getOnlineMode") if server => self.server()?.online_mode().into(),
             (_, "isPrimaryThread") if server => (!self.background && self.active_worker().is_none()).into(),
+            (_, "createCommandSender") if server=>{
+                let sender=self.allocate(CONSOLE,Data::Text("CONSOLE".into()))?;
+                self.put(sender,"consumer",first()?)?;
+                sender
+            }
+            ("org/bukkit/generator/ChunkGenerator","<init>")=>Null,
+            ("org/bukkit/conversations/ConversationFactory","<init>")=>{
+                self.put(this,"plugin",first()?)?;
+                Null
+            }
+            ("org/bukkit/conversations/Conversable"|PLAYER_API|CONSOLE|REMOTE,"isConversing")=>(self.field(this,"conversation")!=Null).into(),
+            ("org/bukkit/util/NumberConversions","toInt")=>{
+                let input=first()?;
+                Int(match self.field(input,"value"){
+                    Int(n) if !matches!(self.vm.heap.class(input)?, "java/lang/Boolean"|"java/lang/Character")=>n,
+                    Value::Long(n)=>n as i32,
+                    Value::Float(n)=>n as i32,
+                    Value::Double(n)=>n as i32,
+                    _=>self.text(input).ok().and_then(|s|s.parse().ok()).unwrap_or_default()
+                })
+            }
             (_, "getConsoleSender") if server => self.sender(Sender::Console)?,
             (_, "getOnlinePlayers") if server => {
                 let online = self.server()?.online().into_iter()
@@ -589,13 +645,13 @@ impl Execution<'_> {
             (_, "dispatchCommand") if server => {
                 let sender = self.as_sender(first()?).ok_or_else(|| Fault::missing(&m))?;
                 let command = self.text(arg(args, 1)?)?.to_owned();
-                self.dispatch_command(sender, &command)?.into()
+                self.dispatch_as(sender,&command,Some(first()?))?.into()
             }
             (PLAYER,"addChannel"|"removeChannel")|(messaging::MESSENGER | messaging::REGISTRATION, _) | (_, "sendPluginMessage" | "getListeningPluginChannels") =>
                 return self.messaging(m, this, args),
             (MANAGER, "isPluginEnabled" | "getPlugin") => {
                 let input = first()?;
-                let plugin = if self.is_plugin(input) {
+                let plugin = if input == Null { None } else if self.is_plugin(input) {
                     Some(&self.vm.plugins[self.module(input)])
                 } else {
                     let key = self.text(input)?.to_ascii_lowercase();
@@ -611,7 +667,8 @@ impl Execution<'_> {
                 let plugins = self.vm.plugins.iter().filter(|p|!p.info.platform.proxy()).map(|p| p.instance).filter(|&v| v != Null).collect();
                 self.allocate("[Lorg/bukkit/plugin/Plugin;", Data::Values(plugins))?
             }
-            (MANAGER,"disablePlugin"|"enablePlugin")=>{
+            (_, "getPluginLoader") if plugin=>self.named("org/bukkit/plugin/PluginLoader","java")?,
+            (MANAGER|"org/bukkit/plugin/PluginLoader","disablePlugin"|"enablePlugin")=>{
                 let plugin=first()?;
                 if !self.is_plugin(plugin){return Err(Fault::new("java/lang/IllegalArgumentException","not a plugin"));}
                 self.change_enabled(self.module(plugin),m.name=="enablePlugin")?;

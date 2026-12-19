@@ -411,7 +411,17 @@ impl<'a> Execution<'a> {
             let text=self.describe(this,"")?;
             return self.string(text);
         }
-        if let Some(value) = self.library(member, this, args)? {
+        if self.server.is_none() && member.class=="org/bukkit/Bukkit" && member.name=="getServer"
+            && member.descriptor=="()Lorg/bukkit/Server;" {
+            return Ok(Value::Null);
+        }
+        let library=if member.class=="java/lang/reflect/Field" && member.descriptor.starts_with("(Ljava/lang/Object;")
+            && (member.name.starts_with("get")||member.name.starts_with("set")){
+            let declaring=self.field(this,"class");
+            let owner=if Classes::platform(self.text(declaring)?){self.owner}else{self.object(declaring)?.owner};
+            self.in_loader(owner,|exec|exec.library(member,this,args))?
+        }else{self.library(member,this,args)?};
+        if let Some(value) = library {
             return Ok(value);
         }
         if let Some(value) = self.api(member, this, args)? {

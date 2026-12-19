@@ -94,22 +94,28 @@ impl Execution<'_> {
         self.registry_entry(MATERIAL,id)
     }
 
-    pub(super) fn material_constant(&mut self,name:&str)->Result<Value>{
-        let id=material_id(name);
-        if !self.vm.environment.is_material(&id){
-            return Err(Fault::new("java/lang/NoSuchFieldError",name));
+    fn material_lookup(&mut self,name:&str)->Result<Option<Value>>{
+        let mut id=material_id(name);
+        match id.as_str(){
+            "minecraft:chain"=>id="minecraft:iron_chain".into(),
+            "minecraft:grass"=>id="minecraft:short_grass".into(),
+            _=>{}
         }
-        self.material(&id)
+        if !self.vm.environment.is_material(&id){return Ok(None);}
+        self.material(&id).map(Some)
+    }
+
+    pub(super) fn material_constant(&mut self,name:&str)->Result<Value>{
+        self.material_lookup(name)?.ok_or_else(||Fault::new("java/lang/NoSuchFieldError",name))
     }
 
     fn material_api(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
         let entry = self.vm.environment.entry_id;
         let result = match m.name {
             "getMaterial" | "matchMaterial" | "valueOf" => {
-                let name = self.text(arg(args, 0)?)?;
-                let id = material_id(name);
-                if self.vm.environment.is_material(&id) {
-                    self.material(&id)?
+                let name = self.text(arg(args, 0)?)?.to_owned();
+                if let Some(material)=self.material_lookup(&name)? {
+                    material
                 } else if m.name == "valueOf" {
                     return Err(Fault::new("java/lang/IllegalArgumentException", name));
                 } else { Value::Null }
@@ -122,8 +128,11 @@ impl Execution<'_> {
                 self.allocate("[Lorg/bukkit/Material;", Data::Values(materials))?
             }
             "getKey" | "key" => self.field(this,"registryKey"),
-            "getTranslationKey"|"translationKey"=>{
-                let key=crate::items::translation_key(&material_id(self.text(this)?),false);
+            "getBlockTranslationKey"|"getTranslationKey"|"translationKey"=>{
+                let id=material_id(self.text(this)?);
+                let block=m.name=="getBlockTranslationKey";
+                if block&&entry(BLOCKS,&id).is_none(){return Ok(Some(Value::Null));}
+                let key=crate::items::translation_key(&id,block);
                 self.string(key)?
             }
             "getDefaultAttributeModifiers"=>self.default_modifiers(this,args)?,
@@ -208,6 +217,12 @@ impl Execution<'_> {
                     Null
                 }
             }
+            "addUnsafeEnchantments"=>{
+                for (enchantment,level) in self.map_items(arg(args,0)?)?{
+                    self.item_meta(Member::new(STACK,"addUnsafeEnchantment","(Lorg/bukkit/enchantments/Enchantment;I)V"),this,&[enchantment,self.field(level,"value")])?;
+                }
+                Null
+            }
             "damage"=>{
                 let item=self.item_data(this)?.clone();
                 if item.is_empty(){return Ok(Some(this));}
@@ -266,12 +281,18 @@ impl Execution<'_> {
         match class {
             ty if m.name=="getPersistentDataContainer" && self.is_entity_class(ty) => return self.holder_data_view(this).map(Some),
             magic::MAGIC=>return self.magic_numbers(m,args),
+            "org/bukkit/inventory/ItemType"|"org/bukkit/inventory/ItemType$Typed" if m.name=="createItemStack"=>{
+                let amount=args.first().copied().unwrap_or(Int(1)).int()?;
+                let kind=self.text(self.field(this,"registryKey"))?.to_owned();
+                return self.item_value(Item{kind,amount,encoded:Vec::new()}).map(Some);
+            }
             MATERIAL => return self.material_api(m, this, args),
             STACK => return self.item_api(m, this, args),
             meta::FACTORY => return self.item_factory(m,this,args),
             super::SERVER|super::BUKKIT|super::CRAFT_SERVER if m.name=="getItemFactory"=>return Ok(Some(self.named(meta::FACTORY,"items")?)),
             ty if meta::is_meta(ty)=>return self.item_meta(m,this,args),
             ty if persistent::native(ty)=>return self.persistent_data(m,this,args),
+            modifiers::ATTRIBUTES|modifiers::BUILDER=>return self.modifier_component(m,this,args),
             components::LORE=>return match m.name{
                 "lore" if args.len()==1=>self.item_lore(args[0]).map(Some),
                 "lines"=>self.copy_object(self.field(this,"lines"),"java/util/ArrayList").map(Some),

@@ -105,17 +105,30 @@ impl Execution<'_>{
         use Value::Null;
         if depth>64{return Err(state("JSON nesting exceeds 64"));}
         self.charge(1)?;
-        if value==Null{return self.named(NULL,"null");}
+        let mut ty=ty;
         if let Value::Ref(_)=value{
             let class=self.vm.heap.class(value)?;
             if super::assignable(class,ELEMENT){return Ok(value);}
             let class=class.to_owned();
-            let ty=if ty==Null{self.vm.heap.class_object(self.module(value),&class)?}else{ty};
+            if ty==Null{ty=self.vm.heap.class_object(self.module(value),&class)?;}
             let registered=self.field(gson,&format!("writer:{}",self.text(ty)?));
             let adapter=if registered==Null{self.gson_adapter(gson,ty)?}else{registered};
             if adapter!=Null&&(!self.is_instance(adapter,"com/google/gson/JsonDeserializer")?
                 ||self.is_instance(adapter,"com/google/gson/JsonSerializer")?){
                 return self.adapter_tree(gson,adapter,value,ty);
+            }
+        }
+        self.gson_default_tree(gson,value,ty,depth)
+    }
+
+    pub(super) fn gson_default_tree(&mut self,gson:Value,value:Value,ty:Value,depth:usize)->Result<Value>{
+        use Value::Null;
+        if value==Null{return self.named(NULL,"null");}
+        if let Value::Ref(_)=value{
+            let class=self.vm.heap.class(value)?.to_owned();
+            if class=="java/util/Date"&&self.field(gson,"dateFormat")!=Null{
+                let text=self.format_date(self.field(gson,"dateFormat"),value)?;
+                return self.json_element(serde_json::Value::String(self.text(text)?.to_owned()),0);
             }
             if matches!(self.object(value)?.data,Data::Map(_)){return self.gson_map(gson,value,ty,depth);}
             if matches!(self.object(value)?.data,Data::Empty)&&let Some(class)=self.vm.classes.find(self.module(value),&class)?

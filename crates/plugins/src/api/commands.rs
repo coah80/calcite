@@ -49,7 +49,7 @@ impl Plugins {
             return false;
         };
         if self.attempt(Some(server), cmd.owner, &format!("/{label}"), |exec| {
-            exec.run_command(sender, line, cmd)
+            exec.run_command(sender, line, cmd, None)
         }).is_none() {
             server.send(sender, &format!("Plugin command /{label} failed. See the server log for details."));
         }
@@ -110,9 +110,13 @@ impl Execution<'_> {
     }
 
     pub(super) fn dispatch_command(&mut self, from: Sender, line: &str) -> Result<bool> {
+        self.dispatch_as(from,line,None)
+    }
+
+    pub(super) fn dispatch_as(&mut self,from:Sender,line:&str,sender:Option<Value>)->Result<bool>{
         let key = line.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
         if let Some(cmd) = self.vm.bindings.commands.get(&key).copied() {
-            self.as_plugin(cmd.owner,|exec|exec.run_command(from,line,cmd)).map(|_|true)
+            self.as_plugin(cmd.owner,|exec|exec.run_command(from,line,cmd,sender)).map(|_|true)
         } else {
             Ok(self.server_mut()?.dispatch(from, line))
         }
@@ -132,7 +136,7 @@ impl Execution<'_> {
         self.has_command_permission(object,from)
     }
 
-    fn run_command(&mut self, from: Sender, line: &str, command: Command) -> Result<()> {
+    fn run_command(&mut self, from: Sender, line: &str, command: Command, supplied: Option<Value>) -> Result<()> {
         let mut words = line.split_whitespace();
         let label = words.next().ok_or_else(|| Fault::invalid("empty command"))?;
         let object = command.object;
@@ -147,7 +151,7 @@ impl Execution<'_> {
         }
         if proxy{return self.proxy_execute(object,from,label,rest);}
         let executor = self.field(object, "executor");
-        let sender = self.sender(from)?;
+        let sender=match supplied{Some(sender)=>sender,None=>self.sender(from)?};
         if self.run_paper_command(object,label,sender,line)? { return Ok(()); }
         let name = self.string(label)?;
         let args = self.strings_array(words)?;

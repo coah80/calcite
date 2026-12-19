@@ -626,6 +626,12 @@ impl Execution<'_> {
                 }
                 Null
             }
+            (HANDLERS,"getHandlerLists")=>{
+                let mut groups=self.vm.bindings.events.handlers.keys().cloned().collect::<Vec<_>>();
+                groups.sort();
+                let lists=groups.iter().map(|name|self.named(HANDLERS,name)).collect::<Result<_>>()?;
+                self.list(lists)?
+            }
             (HANDLERS,"getRegisteredListeners")=>{
                 if this==Null{
                     let owner=self.module(first()?);

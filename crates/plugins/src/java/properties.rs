@@ -19,7 +19,7 @@ const DEFAULTS:&[(&str,&str)]=&[
     ("user.timezone","UTC"),
     ("line.separator","\n"),
     ("file.separator",std::path::MAIN_SEPARATOR_STR),
-    ("path.separator",if cfg!(windows){";"}else{":"}),
+    ("path.separator",super::io::PATH_SEPARATOR),
     ("file.encoding","UTF-8"),
     ("native.encoding","UTF-8"),
     ("java.version","25"),

@@ -440,6 +440,20 @@ impl Execution<'_> {
         let result = match m.name {
             "getPersistentDataContainer"=>self.holder_data_view(this)?,
             "getChunkSnapshot"=>self.chunk_snapshot(index,x,z,args)?,
+            "getEntities"=>{
+                let ids=self.server()?.entities(index);
+                self.charge(ids.len())?;
+                let mut entries=Vec::new();
+                for id in ids {
+                    if let Some(loc)=self.server()?.location(id)
+                        && (loc.position[0].floor() as i32 >> 4)==x
+                        && (loc.position[2].floor() as i32 >> 4)==z {
+                        let entity=self.entity_value(id)?;
+                        if entity!=Value::Null {entries.push(entity);}
+                    }
+                }
+                self.allocate(m.result(),Data::Values(entries))?
+            }
             "getTileEntities"=>{
                 self.charge(8192)?;
                 let tiles=self.server_mut()?.block_entities(index,x,z);

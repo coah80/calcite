@@ -272,7 +272,7 @@ impl Execution<'_> {
         Ok(Zoned::new(at,rules))
     }
 
-    fn format_date(&mut self, formatter: Value, date: Value) -> Result<Value> {
+    pub(super) fn format_date(&mut self, formatter: Value, date: Value) -> Result<Value> {
         let date=match self.field(date,"value"){
             Value::Long(millis)=>self.date_value(DATE,millis)?,
             Value::Int(millis)=>self.date_value(DATE,millis.into())?,
@@ -363,14 +363,27 @@ impl Execution<'_> {
         use Value::{Long, Null};
         let first = || arg(args, 0);
         let result = match (m.class, m.name) {
-            (FORMAT,"parse") if args.len()==1&&self.text(this)?=="ISO_OFFSET_DATE_TIME"=>{
+            (LOCAL,"parse")=>{
+                let input=self.text(first()?)?;
+                let spec=if let Some(&f)=args.get(1){self.text(f)?}else{"ISO_LOCAL_DATE_TIME"};
+                let parsed=if matches!(spec,"ISO_LOCAL_DATE_TIME"|"ISO_DATE_TIME"){input.parse::<jiff::civil::DateTime>()}
+                    else{jiff::civil::DateTime::strptime(spec,input)}
+                    .map_err(|e|Fault::new("java/time/format/DateTimeParseException",e.to_string()))?;
+                self.local_date_time(LOCAL,parsed.date(),parsed.time())?
+            }
+            (OFFSET_DATE,"parse")|(FORMAT,"parse") if m.class==OFFSET_DATE||args.len()==1&&self.text(this)?=="ISO_OFFSET_DATE_TIME"=>{
                 let text=self.text(first()?)?;
-                let invalid_date=||Fault::new("java/time/format/DateTimeParseException","invalid ISO offset date-time");
-                let (_,time)=text.split_once(['T','t']).ok_or_else(invalid_date)?;
-                let start=time.find(['+','-','Z','z']).ok_or_else(invalid_date)?;
-                let offset=&time[start..];
-                let zone=if offset.eq_ignore_ascii_case("Z"){"UTC"}else{offset};
-                let parsed=format!("{text}[{zone}]").parse::<Zoned>().map_err(|_|invalid_date())?;
+                let invalid_date=||Fault::new("java/time/format/DateTimeParseException","invalid offset date-time");
+                let spec=if let Some(&f)=args.get(1){self.text(f)?}else{"ISO_OFFSET_DATE_TIME"};
+                let parsed=if !spec.starts_with("ISO_"){
+                    Zoned::strptime(spec,text).map_err(|_|invalid_date())?
+                }else{
+                    let (_,time)=text.split_once(['T','t']).ok_or_else(invalid_date)?;
+                    let start=time.find(['+','-','Z','z']).ok_or_else(invalid_date)?;
+                    let offset=&time[start..];
+                    let zone=if offset.eq_ignore_ascii_case("Z"){"UTC"}else{offset};
+                    format!("{text}[{zone}]").parse::<Zoned>().map_err(|_|invalid_date())?
+                };
                 let offset=self.named(OFFSET,&parsed.offset().to_string())?;
                 self.put(offset,"seconds",Value::Int(parsed.offset().seconds()))?;
                 let value=self.date_value(OFFSET_DATE,parsed.timestamp().as_millisecond())?;
@@ -464,6 +477,22 @@ impl Execution<'_> {
                 let offset=self.named(OFFSET,&time.offset().to_string())?;
                 self.put(offset,"seconds",Value::Int(time.offset().seconds()))?;
                 offset
+            }
+            (OFFSET,"of")=>{
+                let input=self.text(first()?)?;
+                let offset=if input=="Z"{jiff::tz::Offset::UTC}else{
+                    let normalized=if input.len()==2&&input.starts_with(['+','-'])&&input.is_ascii(){format!("{}0{}",&input[..1],&input[1..])}else{input.to_owned()};
+                    let bad=||Fault::new("java/time/DateTimeException","invalid zone offset");
+                    if !normalized.starts_with(['+','-'])||!matches!(normalized.len(),3|5|6|7|9){return Err(bad());}
+                    let spec=if normalized.contains(':'){"%:z"}else{"%z"};
+                    let normalized=if normalized.len()==3{format!("{normalized}00")}else{normalized};
+                    strtime::parse(spec,&normalized).map_err(|_|bad())?.offset().ok_or_else(bad)?
+                };
+                if offset.seconds().abs()>64800{return Err(Fault::new("java/time/DateTimeException","offset outside +/-18 hours"));}
+                let name=if offset.seconds()==0{"Z".to_owned()}else{offset.to_string()};
+                let zone=self.named(OFFSET,&name)?;
+                self.put(zone,"seconds",Value::Int(offset.seconds()))?;
+                zone
             }
             (OFFSET,"getTotalSeconds")=>self.field(this,"seconds"),
             (ZONE|OFFSET, "getId") => self.string(self.text(this)?.to_owned())?,
@@ -812,6 +841,11 @@ impl Execution<'_> {
                 self.duration(n+if name.starts_with("plus"){number*scale}else{-number*scale})?
             }
             (DURATION, "isNegative")=>(self.field(this,"seconds").long()?<0).into(),
+            (DURATION,"get")=>match self.text(first()?)?{
+                "SECONDS"=>self.field(this,"seconds"),
+                "NANOS"=>Long(i64::from(self.field(this,"nano").int()?)),
+                unit=>return Err(Fault::new("java/time/temporal/UnsupportedTemporalTypeException",unit.to_owned()))
+            },
             (DURATION, "getSeconds") => self.field(this, "seconds"),
             (DURATION, "getNano") => self.field(this, "nano"),
             (DURATION, "isZero") => (self.field(this, "seconds") == Long(0) && self.field(this, "nano") == Value::Int(0)).into(),

@@ -13,6 +13,7 @@ use crate::java::arg;
 use crate::vm::{Data, Execution, Fault, Member, Result, Value, reference_type};
 
 pub(super) const COMMANDS: &str = "io/papermc/paper/command/brigadier/Commands";
+const PERMISSION_PREDICATE:&str="net/minecraft/server/permissions/PermissionProviderCheck";
 const MESSAGE_SERIALIZER:&str="io/papermc/paper/command/brigadier/MessageComponentSerializer";
 const BASIC: &str = "io/papermc/paper/command/brigadier/BasicCommand";
 pub(crate) const VANILLA_WRAPPER:&str="org/bukkit/craftbukkit/command/VanillaCommandWrapper";
@@ -54,6 +55,7 @@ pub(super) fn native(class: &str) -> bool {
 }
 
 pub(super) fn assignable(name: &str, target: &str) -> bool {
+    if name==PERMISSION_PREDICATE&&target=="java/util/function/Predicate"{return true;}
     if exceptions::assignable(name,target)||coordinates::assignable(name,target)||selectors::assignable(name,target){return true;}
     match target {
         "com/mojang/brigadier/Message"=>name==super::inventory::NATIVE_COMPONENT,
@@ -224,6 +226,15 @@ impl Execution<'_> {
         let result = match (m.class,m.name) {
             (class,_) if exceptions::native(class)||matches!(class,SYNTAX|SIMPLE_EXCEPTION)=>return self.brigadier_exception(m,this,args),
             ("net/minecraft/commands/arguments/SerializableArgument","toBrigadier") if self.is_instance(this,"com/mojang/brigadier/arguments/ArgumentType")?=>this,
+            ("net/minecraft/commands/Commands","hasPermission")=>self.boxed(PERMISSION_PREDICATE,self.field(first()?,"value"))?,
+            (PERMISSION_PREDICATE,"test")=>{
+                let sender=self.as_sender(self.field(first()?,"sender")).ok_or_else(Fault::null)?;
+                let level=match sender{
+                    crate::Sender::Player(id)=>self.server()?.op_level(id),
+                    _=>4,
+                };
+                (i32::from(level)>=self.field(this,"value").int()?).into()
+            }
             (MESSAGE_SERIALIZER,"message")=>self.named(MESSAGE_SERIALIZER,"message")?,
             (MESSAGE_SERIALIZER,"serialize")=>{
                 let message=self.message(first()?)?;
@@ -297,7 +308,7 @@ impl Execution<'_> {
                 self.advance_command_reader(reader,consumed)?;
                 self.item_value(item)?
             }
-            (ty,_) if coordinates::native(ty)||coordinates::native(self.vm.heap.class(this).unwrap_or_default())||ty==selectors::FACTORY&&matches!(m.name,"blockPosition"|"finePosition")=>return self.coordinate_argument(m,this,args),
+            (ty,_) if coordinates::native(ty)||coordinates::native(self.vm.heap.class(this).unwrap_or_default())||ty==selectors::FACTORY&&matches!(m.name,"blockPosition"|"finePosition"|"uuid")=>return self.coordinate_argument(m,this,args),
             (ty,_) if selectors::native(ty)||selectors::native(self.vm.heap.class(this).unwrap_or_default())=>return self.selector_argument(m,this,args),
             (dispatcher::DISPATCHER|dispatcher::RESULTS,_)=>return self.command_dispatcher(m,this,args),
             (LITERAL_NODE|ARGUMENT_NODE|COMMAND,"<init>")=>self.init_node(m,this,args)?,

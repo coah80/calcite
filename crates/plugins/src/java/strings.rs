@@ -324,7 +324,7 @@ impl Execution<'_> {
                 let end=args.get(1).map(|v|v.int().map(|n|n as usize)).transpose()?;
                 self.string(substring(self.text(this)?,start,end)?)?
             }
-            "getChars"=>{
+            "getChars" | "getBytes" if args.len()==4=>{
                 let start=arg(args,0)?.int()? as usize;
                 let end=arg(args,1)?.int()? as usize;
                 let offset=arg(args,3)?.int()? as usize;
@@ -333,9 +333,15 @@ impl Execution<'_> {
                 if units.len()!=length || length==0&&start>self.text(this)?.encode_utf16().count(){
                     return Err(index_error());
                 }
-                let target=self.vm.heap.values_mut(arg(args,2)?)?.get_mut(offset..offset.saturating_add(length))
-                    .ok_or_else(index_error)?;
-                for (slot,c) in target.iter_mut().zip(units){*slot=Int(i32::from(c));}
+                let destination=arg(args,2)?;
+                if m.name=="getBytes"{
+                    let bytes=units.into_iter().map(|unit|unit as u8).collect::<Vec<_>>();
+                    self.write_slice(destination,offset,&bytes)?;
+                }else{
+                    let target=self.vm.heap.values_mut(destination)?.get_mut(offset..offset.saturating_add(length))
+                        .ok_or_else(index_error)?;
+                    for (slot,c) in target.iter_mut().zip(units){*slot=Int(i32::from(c));}
+                }
                 Null
             }
             "toCharArray" => {

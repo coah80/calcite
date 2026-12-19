@@ -17,6 +17,7 @@ use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 
 const MAX_FILE: usize = crate::archive::MAX_ENTRY;
 pub(crate) const MAX_TRANSFER: usize = 64 << 20;
+pub(super) const PATH_SEPARATOR:&str=if cfg!(windows){";"}else{":"};
 const FILE: &str = "java/io/File";
 const PATH: &str = "java/nio/file/Path";
 const FILES: &str = "java/nio/file/Files";
@@ -58,6 +59,22 @@ fn append_path(base: &mut PathBuf, child: &str) {
         let child = child.trim_start_matches(std::path::is_separator);
         if !child.is_empty() { base.push(child); }
     }
+}
+
+fn config_file(path:&Path)->bool{
+    path.components().count()==1&&path.extension().and_then(|s|s.to_str())
+        .is_some_and(|s|matches!(s,"yml"|"yaml"|"json"|"json5"|"properties"|"toml"|"conf"|"txt"|"csv"))
+}
+
+fn world_relative<'a>(path:&'a Path,level:Option<&Path>,folder:&Path,name:&str)->Option<&'a Path>{
+    let named=folder.with_file_name(name);
+    if path==named&&path!=folder{return Some(Path::new(""));}
+    for base in [Some(folder),Some(named.as_path()),level].into_iter().flatten(){
+        if let Ok(relative)=path.strip_prefix(base)&&(relative.starts_with("datapacks")||config_file(relative)){
+            return Some(relative);
+        }
+    }
+    None
 }
 
 fn region_name(path:&Path)->bool{
@@ -158,6 +175,20 @@ impl Execution<'_> {
         None
     }
 
+    fn world_storage(&self,path:&Path)->Result<Option<PathBuf>>{
+        let Some(server)=self.server.as_deref() else{return Ok(None)};
+        let level=absolute(server.world_directory())?;
+        if !path.starts_with(&level){return Ok(None);}
+        for i in 0..self.loaded_world_count()?{
+            let Some(world)=server.world(i) else{continue};
+            let folder=absolute(world.folder)?;
+            if let Some(relative)=world_relative(path,(i==0).then_some(&level),&folder,&world.name){
+                return Ok(Some(PathBuf::from(".worlds").join(format!("{:032x}",world.uid)).join(relative)));
+            }
+        }
+        Ok(None)
+    }
+
     fn input_path(&self,value:Value)->Result<(PathBuf,bool)>{
         if let Ok(path) = self.file_path(value) {
             return Ok((path, false));
@@ -178,9 +209,12 @@ impl Execution<'_> {
 
     fn metadata_path(&self,value:Value)->Result<(PathBuf,bool)>{
         if let Ok(path)=self.input_path(value){return Ok(path);}
+        let path=absolute(self.text(value)?)?;
+        if absolute(&self.vm.plugins[self.principal].data_dir)?.parent()==Some(&path){
+            return Ok((checked_path(&path,&path)?,true));
+        }
         if let Ok(server)=self.server(){
             let root=absolute(server.world_directory())?;
-            let path=absolute(self.text(value)?)?;
             if path==root||path.starts_with(root.join("dimensions"))&&(0..self.loaded_world_count()?).any(|i|server.world(i).is_some_and(|w|absolute(w.folder).is_ok_and(|folder|folder.starts_with(&path)))){
                 return Ok((checked_path(&root,&path)?,true));
             }
@@ -196,6 +230,11 @@ impl Execution<'_> {
         self.resolve_file_path(value, false)
     }
 
+    fn storage_path(&self,value:Value)->PathBuf{
+        let root=&self.vm.plugins[self.principal].data_dir;
+        self.file_path(value).ok().filter(|p|p.exists()).or_else(||checked_path(root,root).ok()).unwrap_or_else(||PathBuf::from("."))
+    }
+
     fn resolve_file_path(&self, value: Value, inspect_link: bool) -> Result<PathBuf> {
         if self.field(value,archive::PROVIDER)!=Value::Null{return Err(Fault::new("java/nio/file/ReadOnlyFileSystemException","archive paths are read-only"));}
         let checked_path = |root:&Path,path:&Path| resolve_path(root, path, inspect_link);
@@ -208,20 +247,29 @@ impl Execution<'_> {
         }
         let parent=root.parent().ok_or_else(denied)?;
         let plugin=&self.vm.plugins[self.principal];
+        if let Some(relative)=self.world_storage(&path)?{
+            return checked_path(&root,&root.join(relative));
+        }
+        if let Ok(config)=path.strip_prefix(parent.join("..").join("config")){
+            return checked_path(&root,&root.join("config").join(config));
+        }
         if !path.starts_with(parent)&&let Ok(relative)=path.strip_prefix(std::env::current_dir()?){
             if let Some(Component::Normal(name))=relative.components().next()
                 && name.to_str().is_some_and(|s|s.eq_ignore_ascii_case(&plugin.info.name)) {
                 return checked_path(&root,&root.join(relative.strip_prefix(name).map_err(|_|denied())?));
             }
-            let root_config=relative.components().count()==1&&relative.extension().and_then(|s|s.to_str())
-                .is_some_and(|s|matches!(s,"yml"|"yaml"|"json"|"properties"|"toml"|"conf"|"txt"|"csv"));
-            if plugin.info.platform.proxy()||root_config||["logs","crash-reports","debug"].iter().any(|folder|relative.starts_with(folder)){
+            if plugin.info.platform.proxy()||config_file(relative)||relative.starts_with(format!("{}-Data",plugin.info.name))
+                ||["config","logs","crash-reports","debug"].iter().any(|folder|relative.starts_with(folder)){
                 return checked_path(&root,&root.join(relative));
             }
         }
         let relative = path.strip_prefix(parent).map_err(|_| denied())?;
         let Some(Component::Normal(name)) = relative.components().next() else { return Err(denied()) };
         let name = name.to_str().ok_or_else(denied)?;
+        if relative.components().count()==1&&relative.extension().is_some_and(|ext|ext=="jar")
+            && !self.vm.classes.loaders.iter().any(|loader|absolute(&loader.jar.path).is_ok_and(|jar|jar==path)){
+            return checked_path(&root,&root.join(".updates").join(relative));
+        }
         if plugin.info.platform.proxy()&&(name.eq_ignore_ascii_case(&plugin.info.name)
             ||plugin.info.metadata["name"].as_str().is_some_and(|display|name.eq_ignore_ascii_case(display))){
             return checked_path(&root,&root.join(relative.strip_prefix(name).map_err(|_|denied())?));
@@ -371,6 +419,13 @@ impl Execution<'_> {
         if matches!(self.object(stream)?.data,Data::File(_)){return self.write_channel(stream,None,bytes);}
         if !matches!(self.object(stream)?.data,Data::Bytes(_)){
             self.charge(bytes.len())?;
+            if self.is_instance(stream,"java/io/Writer")?{
+                let chars=String::from_utf8_lossy(bytes).encode_utf16().map(|c|Value::Int(i32::from(c))).collect::<Vec<_>>();
+                let count=Value::Int(chars.len() as i32);
+                let buf=self.allocate("[C",Data::Values(chars))?;
+                self.override_call(stream,"write","([CII)V",&[buf,Value::Int(0),count])?.ok_or_else(||Fault::invalid("expected character writer"))?;
+                return Ok(());
+            }
             let data=self.allocate("[B",Data::Bytes(bytes.to_vec()))?;
             if self.override_call(stream,"write","([BII)V",&[data,Value::Int(0),Value::Int(bytes.len() as i32)])?.is_none(){
                 for &byte in bytes{
@@ -540,17 +595,14 @@ impl Execution<'_> {
                 | ("java/nio/file/attribute/BasicFileAttributes" | "java/nio/file/attribute/FileTime" | "java/nio/file/attribute/PosixFilePermissions",_) =>
                 return self.file_attributes(m, this, args),
             (FILES, "getFileStore") => {
-                let target = self
-                    .resolve_file_path(first()?, false)
-                    .ok()
-                    .filter(|p| p.exists())
-                    .unwrap_or_else(|| self.vm.plugins[self.principal].data_dir.clone());
+                let target=self.storage_path(first()?);
                 self.allocate(FILE_STORE, Data::Text(path_string(&target)))?
             }
-            (FILE_STORE, "getTotalSpace" | "getUsableSpace" | "getUnallocatedSpace") => {
+            (FILE_STORE, "getTotalSpace" | "getUsableSpace" | "getUnallocatedSpace")
+            | (FILE, "getTotalSpace" | "getUsableSpace" | "getFreeSpace") => {
                 #[cfg(unix)]
                 let bytes = {
-                    let path = PathBuf::from(self.text(this)?);
+                    let path=if m.class==FILE{self.storage_path(this)}else{PathBuf::from(self.text(this)?)};
                     let probe = path.ancestors().find(|p| p.exists()).unwrap_or(Path::new("."));
                     let stats = rustix::fs::statvfs(probe).map_err(std::io::Error::from)?;
                     let frsize = stats.f_frsize as u64;
@@ -645,7 +697,7 @@ impl Execution<'_> {
                     "getAbsoluteFile" | "getAbsolutePath" | "toAbsolutePath" => absolute(path)?,
                     "getCanonicalFile" | "getCanonicalPath" => self.file_path(this)?,
                     "toRealPath" => {
-                        let resolved=self.file_path(this)?;
+                        let (resolved,_)=self.metadata_path(this)?;
                         fs::metadata(&resolved).map_err(|error| if error.kind()==ErrorKind::NotFound {
                             Fault::new("java/nio/file/NoSuchFileException",path_string(&resolved))
                         } else { error.into() })?;
@@ -759,8 +811,8 @@ impl Execution<'_> {
                 let directory=target()?;
                 let players=self.is_player_directory(directory);
                 let requested=absolute(self.text(directory)?)?;
-                let plugins=m.class==FILE && absolute(&self.vm.plugins[self.principal].data_dir)?.parent()==Some(&requested);
                 let walk = m.name == "walk";
+                let plugins=!walk && absolute(&self.vm.plugins[self.principal].data_dir)?.parent()==Some(&requested);
                 let depth = if walk { args.get(1).and_then(|v| v.int().ok()).unwrap_or(i32::MAX) } else { 1 };
                 let ty = if m.class == FILES { PATH } else if m.name == "listFiles" { FILE } else { "java/lang/String" };
                 if m.class == FILE && !plugins && !players && !self.input_path(directory)?.0.is_dir() { return Ok(Some(Null)); }
@@ -817,6 +869,10 @@ impl Execution<'_> {
                 else { self.allocate(&crate::vm::array_type(ty), Data::Values(entries))? }
             }
             (FILES | FILE, "createDirectories" | "createDirectory" | "mkdir" | "mkdirs") => {
+                if m.name=="createDirectories"&&self.field(first()?,archive::PROVIDER)==Null
+                    &&let Ok((path,true))=self.metadata_path(first()?)&&path.is_dir(){
+                    return Ok(Some(first()?));
+                }
                 let path = self.file_path(target()?)?;
                 self.charge(1024)?;
                 let existed = path.exists();
@@ -1155,12 +1211,7 @@ impl Execution<'_> {
                     text = String::from_utf16_lossy(units.get(start..end).ok_or_else(index_error)?);
                 }
                 if matches!(m.name, "println" | "newLine") { text.push('\n'); }
-                if class=="java/io/Writer"&&m.descriptor!="([CII)V"&&matches!(self.object(this)?.data,Data::Empty){
-                    let chars=text.encode_utf16().map(|unit|Int(i32::from(unit))).collect::<Vec<_>>();
-                    let count=Int(chars.len() as i32);
-                    let buf=self.allocate("[C",Data::Values(chars))?;
-                    self.virtual_call(this,"write","([CII)V",&[buf,Int(0),count])?;
-                }else{self.stream_write(this,text.as_bytes())?;}
+                self.stream_write(this,text.as_bytes())?;
                 if m.result() == "V" { Null } else { this }
             }
             (class, "write") if class.ends_with("OutputStream") || matches!(class, "java/io/PrintStream" | "java/io/DataOutput") => {

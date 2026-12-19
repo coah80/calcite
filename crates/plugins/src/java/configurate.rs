@@ -1,6 +1,8 @@
 use super::{arg, yaml::parse_yaml};
 use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 
+const REFLECTOR:&str="io/leangen/geantyref/GenericTypeReflector";
+const TOKEN:&str="io/leangen/geantyref/TypeToken";
 const YAML: &str = "org/spongepowered/configurate/yaml/YamlConfigurationLoader";
 const BUILDER: &str = "org/spongepowered/configurate/yaml/YamlConfigurationLoader$Builder";
 const OPTIONS: &str = "org/spongepowered/configurate/ConfigurationOptions";
@@ -10,7 +12,7 @@ const SERIALIZERS: &str =
 pub(super) const STYLE: &str = "org/spongepowered/configurate/yaml/NodeStyle";
 
 pub(super) fn native(class: &str) -> bool {
-    matches!(class, YAML | BUILDER | OPTIONS | NODE | SERIALIZERS | STYLE)
+    matches!(class, REFLECTOR | TOKEN | YAML | BUILDER | OPTIONS | NODE | SERIALIZERS | STYLE)
 }
 
 impl Execution<'_> {
@@ -58,6 +60,19 @@ impl Execution<'_> {
                 .unwrap_or_else(|| Value::zero(m.result()))
         };
         let result = match (m.class, m.name) {
+            (REFLECTOR,"box")=>return self.guava(Member::new("com/google/common/primitives/Primitives","wrap","(Ljava/lang/Class;)Ljava/lang/Class;"),this,args),
+            (REFLECTOR,"erase")=>self.raw_type(first()?)?,
+            (TOKEN,"get")=>{
+                let token=self.new_object(TOKEN)?;
+                self.token_type(token,arg(args,0)?)?
+            }
+            (TOKEN,"<init>")=>{
+                let ty=self.captured_type(this)?;
+                self.token_type(this,ty)?;
+                Value::Null
+            }
+            (TOKEN,"getType")=>self.field(this,"type"),
+            (TOKEN,"getRawType")=>self.raw_type(self.field(this,"type"))?,
             (YAML, "builder") => self.new_object(BUILDER)?,
             (BUILDER, "path" | "indent" | "nodeStyle") => {
                 self.put(this, m.name, first()?)?;

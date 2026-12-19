@@ -6,6 +6,7 @@ use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 
 pub(crate) const REGISTRY: &str = "org/bukkit/Registry";
 pub(super) const KEY:&str="io/papermc/paper/registry/RegistryKey";
+pub(super) const TAG:&str="io/papermc/paper/registry/tag/TagKey";
 pub(super) const TYPED:&str="io/papermc/paper/registry/TypedKey";
 pub(super) const ACCESS:&str="io/papermc/paper/registry/RegistryAccess";
 pub(super) const SOUND: &str = "org/bukkit/Sound";
@@ -15,6 +16,7 @@ pub(crate) const TYPES: &[(&str, &str, &str)] = &[
     ("ENTITY_TYPE", "minecraft:entity_type", "org/bukkit/entity/EntityType"),
     ("MATERIAL", "minecraft:item", MATERIAL),
     ("ITEM", "minecraft:item", "org/bukkit/inventory/ItemType"),
+    ("LOOT_TABLES","minecraft:loot_table","org/bukkit/loot/LootTable"),
     ("BLOCK", "minecraft:block", "org/bukkit/block/BlockType"),
     ("BANNER_PATTERN","minecraft:banner_pattern","org/bukkit/block/banner/PatternType"),
     ("ENCHANTMENT", "minecraft:enchantment", "org/bukkit/enchantments/Enchantment"),
@@ -173,6 +175,7 @@ impl Execution<'_> {
     pub(super) fn registry_constant(&mut self, class: &str, name: &str) -> Result<Value> {
         let id = TYPES.iter().find(|t| t.2 == class).ok_or_else(|| Fault::invalid("unknown registry type"))?.1;
         let name = match id {
+            "minecraft:entity_type" if name=="ENDER_CRYSTAL"=>"END_CRYSTAL",
             "minecraft:enchantment" => enchantment_symbol(name),
             "minecraft:attribute" => ["GENERIC_", "PLAYER_", "ZOMBIE_"].iter()
                 .find_map(|prefix| name.strip_prefix(prefix)).unwrap_or(name),
@@ -188,11 +191,12 @@ impl Execution<'_> {
         let first = || arg(args, 0);
         match (m.class,m.name) {
             (ACCESS,"registryAccess")=>return self.named(ACCESS,"server").map(Some),
-            (KEY|TYPED,"key")=>return self.key(&self.text(this)?.to_owned()).map(Some),
-            (TYPED,"registryKey")=>return Ok(Some(self.field(this,"registryKey"))),
-            (TYPED,"create")|(KEY,"typedKey")=>{
+            (KEY|TYPED|TAG,"key")=>return self.key(&self.text(this)?.to_owned()).map(Some),
+            (TYPED|TAG,"registryKey")=>return Ok(Some(self.field(this,"registryKey"))),
+            (TYPED|TAG,"create")|(KEY,"typedKey"|"tagKey")=>{
                 let (registry,value)=if m.class==KEY{(this,first()?)}else{(first()?,arg(args,1)?)};
-                let key=self.key_class(&self.text(value)?.to_owned(),TYPED)?;
+                let class=if m.class==TAG||m.name=="tagKey"{TAG}else{TYPED};
+                let key=self.key_class(&self.text(value)?.to_owned(),class)?;
                 self.put(key,"registryKey",registry)?;
                 return Ok(Some(key))
             }

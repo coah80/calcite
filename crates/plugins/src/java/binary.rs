@@ -8,7 +8,7 @@ const ORDER: &str = "java/nio/ByteOrder";
 
 pub(super) fn element(class:&str)->Option<&'static str>{
     Some(match class{
-        BUFFER=>"Byte",
+        BUFFER|super::random_access::MAPPED=>"Byte",
         "java/nio/LongBuffer"=>"Long",
         "java/nio/IntBuffer"=>"Int",
         "java/nio/ShortBuffer"=>"Short",
@@ -375,6 +375,22 @@ impl Execution<'_> {
             }
             "order" if args.is_empty() => self.named(ORDER, if little { "LITTLE_ENDIAN" } else { "BIG_ENDIAN" })?,
             "order" => { self.put(this, "little", (self.text(first()?)? == "LITTLE_ENDIAN").into())?; this }
+            "put" if element=="Char"&&m.descriptor.starts_with("(Ljava/lang/String;")=>{
+                if readonly{return Err(read_only());}
+                let text=self.text(first()?)?;
+                let length=text.encode_utf16().count();
+                let start=args.get(1).map_or(Ok(0),|v|v.int())? as usize;
+                let end=args.get(2).map_or(Ok(length as i32),|v|v.int())? as usize;
+                if start>end||end>length{return Err(bounds());}
+                let count=end-start;
+                if count>(limit-pos) as usize{return Err(Fault::new("java/nio/BufferOverflowException","put"));}
+                let encode=if little{u16::to_le_bytes}else{u16::to_be_bytes};
+                let bytes=text.encode_utf16().skip(start).take(count).flat_map(encode).collect::<Vec<_>>();
+                self.charge(bytes.len()/8+1)?;
+                self.write_slice(array,base+pos as usize*unit,&bytes)?;
+                self.put(this,"position",Int(pos+count as i32))?;
+                this
+            }
             "put" if m.descriptor.starts_with("(Ljava/nio/")=>{
                 if readonly{return Err(read_only());}
                 let src=first()?;

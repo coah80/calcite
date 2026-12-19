@@ -133,6 +133,31 @@ impl Execution<'_> {
 
     fn atomic(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
         use Value::{Int, Long, Null};
+        if m.class.ends_with("/AtomicMarkableReference"){
+            let reference=self.field(this,"reference");
+            let mark=self.field(this,"mark");
+            let result=match m.name{
+                "isMarked"=>mark,
+                "getReference"=>reference,
+                "get"=>{self.object_mut(arg(args,0)?)?.data.array_set(0,mark)?;reference}
+                "set"|"<init>"=>{
+                    self.put(this,"reference",arg(args,0)?)?;
+                    self.put(this,"mark",arg(args,1)?)?;
+                    Null
+                }
+                "attemptMark"|"compareAndSet"|"weakCompareAndSet"=>{
+                    let attempt=m.name=="attemptMark";
+                    let matched=reference==arg(args,0)?&&(attempt||mark==arg(args,2)?);
+                    if matched{
+                        if !attempt{self.put(this,"reference",arg(args,1)?)?;}
+                        self.put(this,"mark",arg(args,if attempt{1}else{3})?)?;
+                    }
+                    matched.into()
+                }
+                _=>return Ok(None)
+            };
+            return Ok(Some(result));
+        }
         let array=m.class.ends_with("Array");
         if array&&m.name=="<init>"{
             let values=match arg(args,0)?{
@@ -458,7 +483,7 @@ impl Execution<'_> {
         use Value::{Int, Null};
         let first = || arg(args, 0);
         let listening=matches!(self.vm.heap.class(this).ok(),Some(super::guava::LISTENING|super::guava::LISTENING_SCHEDULED));
-        let this=if listening{self.object(this)?.get("executor").unwrap_or(this)}else{this};
+        let this=if listening||self.vm.heap.class(this).ok()==Some(DELAYED){self.object(this)?.get("executor").unwrap_or(this)}else{this};
         let result = match (m.class, m.name) {
             (EXECUTOR_COMPLETION,"<init>")=>{
                 self.object(first()?)?;
@@ -564,6 +589,32 @@ impl Execution<'_> {
             }
             (UNIT, "convert") => convert(m, self.text(arg(args, 1)?)?, first()?.long()?, Some(self.text(this)?))?,
             (UNIT, name) if name.starts_with("to") => convert(m, self.text(this)?, first()?.long()?, None)?,
+            ("java/util/concurrent/atomic/LongAccumulator",name)=>{
+                let value=self.field(this,"value");
+                match name{
+                    "<init>"=>{
+                        self.object(first()?)?;
+                        self.put(this,"operator",first()?)?;
+                        self.put(this,"identity",arg(args,1)?)?;
+                        self.put(this,"value",arg(args,1)?)?;
+                        Null
+                    }
+                    "accumulate"=>{
+                        let next=self.virtual_call(self.field(this,"operator"),"applyAsLong","(JJ)J",&[value,first()?])?;
+                        self.put(this,"value",next)?;
+                        Null
+                    }
+                    "reset"|"getThenReset"=>{
+                        self.put(this,"value",self.field(this,"identity"))?;
+                        if name=="reset"{Null}else{value}
+                    }
+                    "longValue"|"get"=>value,
+                    "intValue"=>Int(value.long()? as i32),
+                    "floatValue"=>Value::Float(value.long()? as f32),
+                    "doubleValue"=>Value::Double(value.long()? as f64),
+                    _=>return Ok(None)
+                }
+            }
             (class, _) if class.starts_with("java/util/concurrent/atomic/Atomic") => return self.atomic(m, this, args),
             (EXECUTORS,"newThreadPerTaskExecutor"|"newVirtualThreadPerTaskExecutor")=>{
                 let factory=if m.name=="newVirtualThreadPerTaskExecutor"{
@@ -574,6 +625,47 @@ impl Execution<'_> {
                 let executor=self.new_object(SERVICE)?;
                 self.put(executor,"factory",factory)?;
                 executor
+            }
+            (EXECUTORS,"unconfigurableScheduledExecutorService")=>{
+                self.object(first()?)?;
+                let wrapper=self.new_object(DELAYED)?;
+                self.put(wrapper,"executor",first()?)?;
+                wrapper
+            }
+            (SERVICE|DELAYED|ABSTRACT|POOL|SCHEDULED|FORK,"invokeAll")=>{
+                let worker=self.current_thread()?;
+                let mut list=self.field(worker,"pendingInvokeAll");
+                if list!=Null{self.put(worker,"pendingInvokeAll",Null)?;}
+                if list==Null{
+                    let timeout=if args.len()==3{time_nanos(self.text(args[2])?,args[1].long()?)?}else{i128::MAX};
+                    let deadline=i128::from(super::monotonic_nanos()).saturating_add(timeout).clamp(0,i128::from(i64::MAX)) as i64;
+                    let mut tasks=Vec::new();
+                    for callable in self.iterable_items(first()?)?{
+                        self.object(callable)?;
+                        tasks.push(self.future_task(callable,None,listening)?);
+                    }
+                    list=self.list(tasks.clone())?;
+                    self.put(list,"deadline",Value::Long(deadline))?;
+                    for task in tasks{
+                        if super::monotonic_nanos()>=deadline{break;}
+                        self.virtual_call(this,"execute","(Ljava/lang/Runnable;)V",&[task])?;
+                    }
+                }
+                let deadline=self.field(list,"deadline").long()?;
+                for task in self.vm.heap.values(list)?.into_owned(){
+                    while !self.field(task,"done").truth(){
+                        if super::monotonic_nanos()>=deadline{
+                            self.virtual_call(task,"cancel","(Z)Z",&[true.into()])?;
+                            break;
+                        }
+                        if !self.step_worker(0)?{
+                            let pause=self.pause_worker(1,true);
+                            if self.suspended.is_some(){self.put(worker,"pendingInvokeAll",list)?;}
+                            return Err(pause);
+                        }
+                    }
+                }
+                list
             }
             (EXECUTORS,"newWorkStealingPool")=>{
                 let size=args.first().copied().unwrap_or(Int(1));

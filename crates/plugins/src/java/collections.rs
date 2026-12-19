@@ -1,4 +1,5 @@
 mod views;
+pub(super) const KEY_VIEW:&str="java/util/concurrent/ConcurrentHashMap$KeySetView";
 use super::arg;
 use crate::vm::{Data, Execution, Fault, Member, Result, Value, reference_type};
 
@@ -13,7 +14,7 @@ pub(super) fn kind(ty: &str) -> &str {
         "AbstractMap$SimpleEntry"|"AbstractMap$SimpleImmutableEntry"=>"Map$Entry",
         "AbstractCollection" | "SequencedCollection" => "Collection",
         "AbstractList" | "AbstractSequentialList" | "List" | "ArrayList" | "LinkedList" | "Vector" | "CopyOnWriteArrayList" | "Stack" => "List",
-        "Collections$SetFromMap" | "AbstractSet" | "SequencedSet" | "SortedSet" | "NavigableSet" | "Set" | "EnumSet" | "HashSet" | "LinkedHashSet" | "TreeSet" | "ConcurrentSkipListSet" | "CopyOnWriteArraySet" => "Set",
+        "ConcurrentHashMap$KeySetView" | "Collections$SetFromMap" | "AbstractSet" | "SequencedSet" | "SortedSet" | "NavigableSet" | "Set" | "EnumSet" | "HashSet" | "LinkedHashSet" | "TreeSet" | "ConcurrentSkipListSet" | "CopyOnWriteArraySet" => "Set",
         "AbstractMap" | "SequencedMap" | "SortedMap" | "NavigableMap" | "Map" | "EnumMap" | "HashMap" | "LinkedHashMap" | "TreeMap" | "IdentityHashMap"
         | "ConcurrentSkipListMap" | "ConcurrentHashMap" | "ConcurrentMap" | "WeakHashMap" | "Properties" | "Hashtable" => "Map",
         "AbstractQueue" | "BlockingQueue" | "BlockingDeque" | "SynchronousQueue" | "LinkedBlockingQueue" | "LinkedBlockingDeque" | "ArrayBlockingQueue" | "ConcurrentLinkedDeque"
@@ -373,6 +374,13 @@ impl Execution<'_> {
         Ok(Err(low))
     }
 
+    fn neighbor_index(&mut self,collection:Value,key:Value,name:&str)->Result<Option<usize>>{
+        let position=self.ordered_index(collection,key)?;
+        let i=position.unwrap_or_else(|n|n);
+        Ok(if name.starts_with("lower")||name.starts_with("floor")&&position.is_err(){i.checked_sub(1)}
+            else if name.starts_with("higher")&&position.is_ok(){Some(i+1)}else{Some(i)})
+    }
+
     fn ordered(&self,map:Value)->bool{
         matches!(self.vm.heap.class(map),Ok("java/util/TreeSet"|"java/util/concurrent/ConcurrentSkipListSet"|"java/util/TreeMap"|"java/util/concurrent/ConcurrentSkipListMap"
             |"com/google/common/collect/ImmutableSortedSet"|"com/google/common/collect/ImmutableSortedSet$Builder"
@@ -538,10 +546,7 @@ impl Execution<'_> {
             }
             "headMap"|"tailMap"|"subMap"=>self.range_map(this,m.name,args)?,
             "floorKey"|"ceilingKey"|"lowerKey"|"higherKey"|"floorEntry"|"ceilingEntry"|"lowerEntry"|"higherEntry"=>{
-                let position=self.ordered_index(this,first()?)?;
-                let i=position.unwrap_or_else(|n|n);
-                let selected=if m.name.starts_with("lower")||m.name.starts_with("floor")&&position.is_err(){i.checked_sub(1)}
-                    else if m.name.starts_with("higher")&&position.is_ok(){Some(i+1)}else{Some(i)};
+                let selected=self.neighbor_index(this,first()?,m.name)?;
                 if let Some(&(key,value))=selected.and_then(|n|self.pairs(this).ok()?.get(n)){
                     if m.name.ends_with("Entry"){self.entry(key,value)?}else{key}
                 }else{Null}
@@ -599,9 +604,12 @@ impl Execution<'_> {
                 self.pairs_mut(this)?.clear();
                 Null
             }
+            "keys"|"elements"=>self.enumeration(map.iter().map(|&(key,value)|if m.name=="keys"{key}else{value}).collect())?,
             "keySet" | "stringPropertyNames" | "values" | "entrySet" => {
                 let mode=match m.name{"values"=>2,"entrySet"=>3,_=>1};
-                let view=if mode==2{self.list(Vec::new())?}else{self.set(Vec::new())?};
+                let view=if mode==2{self.list(Vec::new())?}
+                    else if mode==1&&self.vm.heap.class(this)?=="java/util/concurrent/ConcurrentHashMap"{self.allocate(KEY_VIEW,Data::Values(Vec::new()))?}
+                    else{self.set(Vec::new())?};
                 self.put(view,"map",this)?;
                 if m.name!="stringPropertyNames"{self.put(view,"mapView",Int(mode))?;}
                 self.refresh_map_view(view,this,mode)?;
@@ -926,6 +934,21 @@ impl Execution<'_> {
                 }else{self.object_mut(this)?.data = Data::Values(items);}
                 Null
             }
+            ("Set","ceiling"|"higher"|"floor"|"lower")=>{
+                let index=self.neighbor_index(this,first()?,m.name)?;
+                index.and_then(|i|self.vm.heap.values(this).ok()?.get(i).copied()).unwrap_or(Null)
+            }
+            ("Arrays","compare") if m.descriptor=="([I[I)I"=>{
+                let (a,b)=(first()?,second()?);
+                if a==b{Int(0)}else if a==Null{Int(-1)}else if b==Null{Int(1)}else{
+                    let (a,b)=(self.vm.heap.values(a)?,self.vm.heap.values(b)?);
+                    let mut result=a.len() as i32-b.len() as i32;
+                    for (&x,&y) in a.iter().zip(b.iter()){
+                        if x!=y{result=x.int()?.cmp(&y.int()?) as i32;break;}
+                    }
+                    Int(result)
+                }
+            }
             ("Arrays","hashCode"|"deepHashCode")=>Int(self.array_hash(first()?,m.name=="deepHashCode",0)?),
             ("Arrays","setAll"|"parallelSetAll")=>{
                 let array=first()?;
@@ -1161,7 +1184,7 @@ impl Execution<'_> {
                 self.put(set,"setMap",map)?;
                 set
             }
-            ("Map","newKeySet")=>self.set(Vec::new())?,
+            ("Map","newKeySet")=>self.allocate(KEY_VIEW,Data::Values(Vec::new()))?,
             ("Map$Entry","<init>")=>{
                 let (key,value)=if args.len()==1{
                     (self.virtual_call(first()?,"getKey","()Ljava/lang/Object;",&[])?,

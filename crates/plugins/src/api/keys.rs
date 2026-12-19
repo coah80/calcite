@@ -1,6 +1,7 @@
 use crate::java::arg;
 use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 
+pub(super) const RESOURCE_LOCATION:&str="net/minecraft/resources/ResourceLocation";
 pub(crate) const IDENTIFIER:&str="net/minecraft/resources/Identifier";
 pub(super) const CRAFT_KEY: &str = "org/bukkit/craftbukkit/util/CraftNamespacedKey";
 pub(super) const KEY: &str = "org/bukkit/NamespacedKey";
@@ -71,7 +72,7 @@ impl Execution<'_> {
                         _ => input.to_owned(),
                     }
                 };
-                let class=if m.class==IDENTIFIER{IDENTIFIER}else{KEY};
+                let class=if matches!(m.class,IDENTIFIER|RESOURCE_LOCATION){m.class}else{KEY};
                 let key = match self.key_class(&name,class) {
                     Err(_) if matches!(m.name,"fromString"|"tryParse"|"tryBuild") => return Ok(Some(Value::Null)),
                     result => result?,

@@ -31,14 +31,16 @@ const GETTER:&str="net/kyori/adventure/text/format/StyleGetter";
 const TEXT: &str = "net/kyori/adventure/text/TextComponent";
 const BUILDER: &str = "net/kyori/adventure/text/TextComponent$Builder";
 const MINI_BUILDER:&str="net/kyori/adventure/text/minimessage/MiniMessage$Builder";
-const MINI: &str = "net/kyori/adventure/text/minimessage/MiniMessage";
+pub(super) const MINI: &str = "net/kyori/adventure/text/minimessage/MiniMessage";
 const RESOLVER: &str = "net/kyori/adventure/text/minimessage/tag/resolver/TagResolver";
 const SINGLE: &str = "net/kyori/adventure/text/minimessage/tag/resolver/TagResolver$Single";
 const RESOLVER_BUILDER: &str = "net/kyori/adventure/text/minimessage/tag/resolver/TagResolver$Builder";
 const PLACEHOLDER: &str = "net/kyori/adventure/text/minimessage/tag/resolver/Placeholder";
 const LEGACY: &str = "net/kyori/adventure/text/serializer/legacy/LegacyComponentSerializer";
 const LEGACY_BUILDER: &str = "net/kyori/adventure/text/serializer/legacy/LegacyComponentSerializer$Builder";
-const PLAIN: &str = "net/kyori/adventure/text/serializer/plain/PlainTextComponentSerializer";
+pub(super) const PACK_INFO:&str="net/kyori/adventure/resource/ResourcePackInfo";
+pub(super) const PLAIN_BUILDER:&str="net/kyori/adventure/text/serializer/plain/PlainTextComponentSerializer$Builder";
+pub(super) const PLAIN: &str = "net/kyori/adventure/text/serializer/plain/PlainTextComponentSerializer";
 pub(super) const CLICK_PAYLOAD: &str = "net/kyori/adventure/text/event/ClickEvent$Payload";
 pub(super) const CLICK_TEXT: &str = "net/kyori/adventure/text/event/ClickEvent$Payload$Text";
 const CLICK: &str = "net/kyori/adventure/text/event/ClickEvent";
@@ -442,7 +444,7 @@ impl Execution<'_> {
                 self.put(this,"formats",list)?;
                 this
             }
-            (LEGACY_BUILDER,"flattener")=>{self.put(this,"flattener",first()?)?;this}
+            (LEGACY_BUILDER|PLAIN_BUILDER,"flattener")=>{self.put(this,"flattener",first()?)?;this}
             (LEGACY_BUILDER,"extractUrls")=>{
                 self.put(this,"extractUrls",true.into())?;
                 if let Some(pattern)=args.first().copied()&&self.vm.heap.class(pattern).ok()==Some("java/util/regex/Pattern"){
@@ -468,6 +470,14 @@ impl Execution<'_> {
             (LEGACY, "legacySection" | "legacyAmpersand") => self.named(LEGACY, if m.name == "legacySection" { "§" } else { "&" })?,
             (MINI, "miniMessage") | (PLAIN, "plainText") =>
                 self.named(m.class, m.name)?,
+            (PACK_INFO,"resourcePackInfo") if args.len()==3=>{
+                let pack=self.new_object(PACK_INFO)?;
+                for (name,&value) in ["id","uri","hash"].into_iter().zip(args){self.put(pack,name,value)?;}
+                pack
+            }
+            (PACK_INFO,"id"|"uri"|"hash")=>self.field(this,m.name),
+            (PLAIN,"builder")=>self.new_object(PLAIN_BUILDER)?,
+            (PLAIN_BUILDER,"build")=>self.copy_object(this,PLAIN)?,
             (MINI,"builder")=>self.new_object(MINI_BUILDER)?,
             (MINI,"toBuilder")=>self.copy_object(this,MINI_BUILDER)?,
             (MINI_BUILDER,"editTags")=>{
@@ -516,7 +526,12 @@ impl Execution<'_> {
                 if first()? == Null { Null } else if m.class == MINI {
                     let message = self.message(first()?)?;
                     self.string(message.serialize_mini())?
-                } else { self.string(self.text(first()?)?.to_owned())? }
+                } else {
+                    let flattener=self.field(this,"flattener");
+                    let message=self.message(first()?)?;
+                    let message=if flattener==Null{message}else{self.flatten_message(flattener,&message,0)?};
+                    self.string(message.text())?
+                }
             }
             (MINI, "stripTags") => {
                 let message = self.mini_with(this,&self.text(first()?)?.to_owned(), &args[1..])?;
@@ -557,6 +572,7 @@ impl Execution<'_> {
                 let groups=match m.name{
                     "defaults"|"standard"=>-1,
                     "color"=>TagGroup::Color as i32,
+                    "shadowColor"=>TagGroup::Shadow as i32,
                     "decorations"|"decoration"=>TagGroup::Decoration as i32,
                     "newline"=>TagGroup::Newline as i32,
                     "reset"=>TagGroup::Reset as i32,
@@ -785,6 +801,15 @@ impl Execution<'_> {
                 let result=self.allocate("java/util/EnumMap",Data::Map(entries))?;
                 self.put(result,"immutable",true.into())?;
                 result
+            }
+            (_,"decorations") if m.descriptor.starts_with("(Ljava/util/Set;Z)")=>{
+                let mut message=self.message(this)?;
+                let enabled=arg(args,1)?.truth();
+                for decoration in self.iterable_items(first()?)?{
+                    let key=self.text(decoration)?.to_ascii_lowercase();
+                    message.style(|style|{style.decorate(&key,enabled);});
+                }
+                self.build_component(this,message)?
             }
             (_,"decorations")=>{
                 let mut message=self.message(this)?;

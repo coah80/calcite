@@ -34,17 +34,51 @@ fn split(value:&str,sep:char)->(&str,Option<&str>) {
 
 fn normalized(path:&str)->String {
     let mut parts=Vec::new();
+    let mut popped=false;
     for part in path.split('/') {
+        popped=false;
         match part {
             "" | "."=>(),
-            ".." if parts.last().is_some_and(|p|*p!="..")=>{parts.pop();}
+            ".." if parts.last().is_some_and(|p|*p!="..")=>{parts.pop();popped=true;}
             _=>parts.push(part),
         }
     }
     let mut result=if path.starts_with('/') {"/".to_owned()}else{String::new()};
     result.push_str(&parts.join("/"));
-    if !result.is_empty()&&!result.ends_with('/')&&(path.ends_with('/')||path.ends_with("/.")||path.ends_with("/..")) {result.push('/');}
+    if !result.is_empty()&&!result.ends_with('/')&&(path.ends_with('/')||path.ends_with("/.")||popped) {result.push('/');}
     result
+}
+
+fn hierarchy(text:&str)->Option<(&str,&str,&str,&str)>{
+    let (head,suffix)=text.split_at(text.find(['?','#']).unwrap_or(text.len()));
+    let (protocol,rest)=if scheme(head).ok().flatten().is_some(){
+        let (scheme,rest)=head.split_once(':')?;
+        if !rest.starts_with('/'){return None;}
+        (scheme,rest)
+    }else{("",head)};
+    let (authority,path)=rest.split_at(rest.strip_prefix("//").map_or(0,|s|2+s.find('/').unwrap_or(s.len())));
+    Some((protocol,authority,path,suffix))
+}
+
+fn normalized_uri(text:&str,base:Option<&str>)->Option<String>{
+    let (scheme,authority,path,suffix)=hierarchy(text)?;
+    let child=normalized(path);
+    let mut result=if let Some(base)=base{
+        let (protocol,host,parent,_)=hierarchy(base)?;
+        if !scheme.eq_ignore_ascii_case(protocol)||host!=authority{return None;}
+        let parent=normalized(parent);
+        if child==parent{String::new()}else{
+            let tail=child.strip_prefix(&parent)?;
+            if parent.ends_with('/'){tail.to_owned()}else{tail.strip_prefix('/')?.to_owned()}
+        }
+    }else{
+        if path==child{return None;}
+        let prefix=&text[..text.len()-path.len()-suffix.len()];
+        format!("{prefix}{child}")
+    };
+    if (base.is_some()||scheme.is_empty())&&result.split('/').next()?.contains(':'){result.insert_str(0,"./");}
+    result.push_str(suffix);
+    Some(result)
 }
 
 pub(super) fn resolve(base:&str,other:&str)->Result<String> {
@@ -210,6 +244,13 @@ impl Execution<'_>{
                 let text=self.uri_input(m,args)?;
                 if this==Null { self.allocate(m.class,Data::Text(text))? }
                 else {self.object_mut(this)?.data=Data::Text(text); Null}
+            }
+            (URI,"normalize"|"relativize")=>{
+                let (target,base)=if m.name=="relativize"{(first()?,Some(self.text(this)?))}else{(this,None)};
+                match normalized_uri(self.text(target)?,base){
+                    Some(text)=>self.allocate(URI,Data::Text(text))?,
+                    None=>target
+                }
             }
             (URI,"resolve")=>{
                 let text=resolve(self.text(this)?,self.text(first()?)?)?;

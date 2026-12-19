@@ -23,6 +23,7 @@ pub(crate) struct Class {
     pub file: ClassFile<'static>,
     pub slot: usize,
     pub size: usize,
+    decoded: std::sync::OnceLock<HashMap<u16,String>>,
     field_order: Box<[u16]>,
     method_order: Box<[u16]>,
 }
@@ -57,6 +58,7 @@ impl Class {
             slot,
             size: bytes.len(),
             method_order: Box::default(),
+            decoded: Default::default(),
             field_order: Box::default(),
         };
         class.method_order=class.index(true);
@@ -94,8 +96,15 @@ impl Class {
     }
 
     pub fn utf8(&self, index: u16) -> Result<&str> {
-        self.file.constant_pool.try_get_utf8(index)?.as_str()
-            .ok_or_else(|| Fault::invalid("invalid JVM identifier"))
+        let pool=&self.file.constant_pool;
+        if let Some(text)=pool.try_get_utf8(index)?.as_str(){return Ok(text);}
+        let decoded=self.decoded.get_or_init(||{
+            (1..=pool.len() as u16).filter_map(|i|{
+                let Constant::Utf8(value)=pool.try_get(i).ok()? else{return None};
+                value.as_str().is_none().then(||(i,value.to_rust_string()))
+            }).collect()
+        });
+        decoded.get(&index).map(String::as_str).ok_or_else(||Fault::invalid("invalid JVM string"))
     }
 
     pub fn class_name(&self, index: u16) -> Result<&str> {

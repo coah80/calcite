@@ -13,6 +13,7 @@ pub(super) const ENTRY: &str = "java/util/jar/JarEntry";
 const FILE_TIME:&str="java/nio/file/attribute/FileTime";
 pub(super) const ZIP_ENTRY: &str = "java/util/zip/ZipEntry";
 const MANIFEST: &str = "java/util/jar/Manifest";
+pub(super) const ATTRIBUTE_NAME:&str="java/util/jar/Attributes$Name";
 const ATTRS: &str = "java/util/jar/Attributes";
 
 pub(super) fn zip_error(error:impl ToString)->Fault{
@@ -183,6 +184,14 @@ impl Execution<'_> {
                 Null
             }
             (MANIFEST, "getMainAttributes") => self.field(this,"attributes"),
+            (ATTRIBUTE_NAME,"<init>")=>{
+                let name=self.text(first()?)?;
+                if !(1..=70).contains(&name.len())||!name.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_')){
+                    return Err(Fault::new("java/lang/IllegalArgumentException",name.to_owned()));
+                }
+                self.object_mut(this)?.data=Data::Text(name.to_owned());
+                Null
+            }
             (ATTRS, "getValue") => {
                 let name = self.text(first()?)?.to_ascii_lowercase();
                 self.pairs(this)?.iter().find(|(key,_)|self.text(*key).ok() == Some(&name)).map_or(Null,|(_,v)|*v)

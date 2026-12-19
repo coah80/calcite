@@ -7,13 +7,14 @@ use calcite_items::ItemStack;
 
 pub(super) const SHAPED: &str = "org/bukkit/inventory/ShapedRecipe";
 pub(super) const CHOICE: &str = "org/bukkit/inventory/RecipeChoice";
+pub(super) const EXACT_CHOICE: &str = "org/bukkit/inventory/RecipeChoice$ExactChoice";
 pub(super) const MATERIAL_CHOICE: &str = "org/bukkit/inventory/RecipeChoice$MaterialChoice";
 
 pub(super) const SHAPELESS: &str = "org/bukkit/inventory/ShapelessRecipe";
 pub(super) const RECIPE: &str = "org/bukkit/inventory/Recipe";
 
 pub(super) fn native(class: &str) -> bool {
-    matches!(class, SHAPED | SHAPELESS | RECIPE | CHOICE | MATERIAL_CHOICE | super::entities::OFFER)
+    matches!(class, SHAPED | SHAPELESS | RECIPE | CHOICE | MATERIAL_CHOICE | EXACT_CHOICE | super::entities::OFFER)
 }
 
 impl Execution<'_> {
@@ -70,14 +71,43 @@ impl Execution<'_> {
         Ok(recipe)
     }
 
-    fn single_material(&mut self, material: Value) -> Result<Value> {
+    fn ingredient_id(&self, material: Value) -> Result<Value> {
         let id = calcite_data::entry_id("minecraft:item", &self.material_key(material)?)
             .filter(|id| *id != 0)
             .ok_or_else(|| illegal("invalid ingredient"))?;
-        self.material_choice(&[id])
+        Ok(Value::Int(id as i32))
+    }
+
+    fn single_material(&mut self,material:Value)->Result<Value>{
+        self.allocate(MATERIAL_CHOICE,Data::Values(vec![self.ingredient_id(material)?]))
+    }
+
+    fn choice_stack(&mut self,choice:Value)->Result<Value>{
+        if choice==Value::Null{return Ok(choice);}
+        let first=arg(&self.vm.heap.values(choice)?,0)?;
+        if self.vm.heap.class(choice)?==EXACT_CHOICE {
+            return self.item_value(self.item_data(first)?.clone());
+        }
+        let stack=ItemStack::new(first.int()? as u32,1,Default::default());
+        self.item_value(Item::from_stack(&stack).ok_or_else(||illegal("invalid ingredient"))?)
+    }
+
+    fn choice_values(&mut self,choice:Value)->Result<Vec<Value>>{
+        let entries=self.vm.heap.values(choice)?.to_vec();
+        if self.vm.heap.class(choice)?==EXACT_CHOICE {
+            return entries.into_iter().map(|v|self.item_value(self.item_data(v)?.clone())).collect();
+        }
+        let all=(self.vm.environment.registry)("minecraft:item");
+        entries.into_iter().map(|v|self.material(all.get(v.int()? as usize).ok_or_else(||illegal("invalid ingredient"))?)).collect()
     }
 
     fn recipe_ingredient(&self, choice: Value) -> Result<Ingredient> {
+        if self.vm.heap.class(choice)?==EXACT_CHOICE {
+            let ids=self.vm.heap.values(choice)?.iter().map(|&v|{
+                self.item_data(v)?.stack().map(|s|s.item).ok_or_else(||illegal("invalid exact ingredient"))
+            }).collect::<Result<Vec<_>>>()?;
+            return Ok(ids.into());
+        }
         let ids = self.vm.heap.values(choice)?.iter()
             .map(|value| value.int().map(|id| id as u32)).collect::<Result<Vec<_>>>()?;
         Ok(Ingredient::from(ids))
@@ -120,9 +150,26 @@ impl Execution<'_> {
                 self.put(this, "ingredients", ingredients)?;
                 Value::Null
             }
-            "<init>" if m.class == MATERIAL_CHOICE && m.descriptor == "(Lorg/bukkit/Material;)V" => {
-                let choice = self.single_material(first()?)?;
-                self.object_mut(this)?.data = std::mem::take(&mut self.object_mut(choice)?.data);
+            "<init>" if matches!(m.class,MATERIAL_CHOICE|EXACT_CHOICE) => {
+                let source=first()?;
+                let choices=match self.vm.heap.class(source)?{
+                    super::inventory::MATERIAL|super::inventory::STACK|super::inventory::CRAFT_STACK=>vec![source],
+                    super::tags::TAG=>{
+                        let set=self.virtual_call(source,"getValues","()Ljava/util/Set;",&[])?;
+                        self.iterable_items(set)?
+                    }
+                    _=>self.iterable_items(source)?,
+                };
+                if choices.is_empty(){return Err(illegal("recipe choice is empty"));}
+                let mut values=Vec::with_capacity(choices.len());
+                for choice in choices{
+                    values.push(if m.class==EXACT_CHOICE{
+                        self.item_value(self.item_data(choice)?.clone())?
+                    }else{
+                        self.ingredient_id(choice)?
+                    });
+                }
+                self.object_mut(this)?.data=Data::Values(values);
                 Value::Null
             }
             "shape" if m.class == SHAPED => {
@@ -158,7 +205,7 @@ impl Execution<'_> {
                 }
                 let material = arg(args,1)?;
                 let choice = match self.vm.heap.class(material)? {
-                    MATERIAL_CHOICE => material,
+                    MATERIAL_CHOICE|EXACT_CHOICE => material,
                     super::inventory::MATERIAL => self.single_material(material)?,
                     super::inventory::STACK | super::inventory::CRAFT_STACK => {
                         let stack = self.item_data(material)?.stack().ok_or_else(|| illegal("invalid ingredient"))?;
@@ -175,38 +222,52 @@ impl Execution<'_> {
                 let Some(id) = data.id_of(self.text(key)?) else { return Ok(Some(Value::Null)) };
                 self.crafting_recipe(&data.recipe(id).name, data.rule(id), None)?
             }
-            "getRecipesFor" => {
-                let item = self.item_data(first()?)?.stack().ok_or_else(|| illegal("invalid recipe result"))?;
+            "getRecipesFor"|"recipeIterator" => {
+                let item=if m.name=="recipeIterator"{None}else{
+                    Some(self.item_data(first()?)?.stack().ok_or_else(||illegal("invalid recipe result"))?.item)
+                };
                 let data = calcite_data::recipes();
                 self.charge(data.rules.len())?;
                 let mut found = Vec::new();
                 for (entry, rule) in data.recipes.iter().zip(&data.rules) {
-                    let recipe = self.crafting_recipe(&entry.name, rule, Some(item.item))?;
+                    let recipe = self.crafting_recipe(&entry.name, rule, item)?;
                     if recipe != Value::Null {
                         found.push(recipe);
                     }
                 }
-                self.list(found)?
+                if item.is_none(){self.iterator_of(found)?}else{self.list(found)?}
             }
             "getChoiceList" => self.list(self.vm.heap.values(self.field(this, "ingredients"))?.to_vec())?,
-            "getChoiceMap" => {
-                let choices = self.pairs(self.field(this, "ingredients"))?.to_vec();
+            "getChoiceMap"|"getIngredientMap" => {
+                let mut choices = self.pairs(self.field(this, "ingredients"))?.to_vec();
+                if m.name=="getIngredientMap"{
+                    for (_,choice) in &mut choices{*choice=self.choice_stack(*choice)?;}
+                }
                 self.allocate("java/util/LinkedHashMap", Data::Map(choices))?
             }
             "getShape" => {
                 let shape = self.vm.heap.values(self.field(this, "shape"))?.to_vec();
                 self.allocate("[Ljava/lang/String;", Data::Values(shape))?
             }
-            "getItemStack" if self.vm.heap.class(this)? == MATERIAL_CHOICE => {
-                let id = arg(&self.vm.heap.values(this)?, 0)?.int()? as u32;
-                let stack = ItemStack::new(id, 1, Default::default());
-                self.item_value(Item::from_stack(&stack).ok_or_else(|| illegal("invalid ingredient"))?)?
+            "getItemStack"=>self.choice_stack(this)?,
+            "getChoices"=>{
+                let choices=self.choice_values(this)?;
+                self.list(choices)?
+            }
+            "test" if matches!(self.vm.heap.class(this)?,MATERIAL_CHOICE|EXACT_CHOICE)=>{
+                let item=self.item_data(first()?)?;
+                if self.vm.heap.class(this)?==EXACT_CHOICE{
+                    self.vm.heap.values(this)?.iter().any(|&v|self.item_data(v).is_ok_and(|other|other.similar(item))).into()
+                }else{
+                    let ids=self.vm.heap.values(this)?;
+                    item.stack().is_some_and(|s|ids.contains(&Value::Int(s.item as i32))).into()
+                }
             }
             "getUses" => self.field(this, "uses"),
             "getMaxUses" => self.field(this, "maxUses"),
             "getKey" => self.field(this, "key"),
             "getResult" => self.item_value(self.item_data(self.field(this, "result"))?.clone())?,
-            "addIngredient" if m.descriptor.contains("Lorg/bukkit/Material;") => {
+            "addIngredient" if m.descriptor.contains("Lorg/bukkit/Material;")||m.descriptor.contains("Lorg/bukkit/inventory/RecipeChoice;") => {
                 let (count, material) = match args {
                     [material] => (1, *material),
                     [Value::Int(count), material] => (*count, *material),
@@ -219,7 +280,7 @@ impl Execution<'_> {
                     return Err(illegal("invalid shapeless recipe size"));
                 }
                 for _ in 0..count {
-                    let choice = self.single_material(material)?;
+                    let choice=if matches!(self.vm.heap.class(material)?,EXACT_CHOICE|MATERIAL_CHOICE){material}else{self.single_material(material)?};
                     self.add_element(list, choice, false)?;
                 }
                 this
@@ -235,7 +296,17 @@ impl Execution<'_> {
                 self.charge(patch.len() + 9)?;
                 let result = CraftedStack { item: stack.item, count: stack.count, patch };
                 let choices = self.field(recipe, "ingredients");
-                let rule = if self.vm.heap.class(recipe)? == SHAPED {
+                let shaped=self.vm.heap.class(recipe)?==SHAPED;
+                let inputs=if shaped{
+                    self.pairs(choices)?.iter().map(|&(_,choice)|choice).collect::<Vec<_>>()
+                }else{self.vm.heap.values(choices)?.to_vec()};
+                for choice in inputs{
+                    if self.vm.heap.class(choice).ok()==Some(EXACT_CHOICE)
+                        && self.vm.heap.values(choice)?.iter().any(|&stack|self.item_data(stack).is_ok_and(|item|!item.encoded.is_empty())){
+                        return Ok(Some(false.into()));
+                    }
+                }
+                let rule = if shaped {
                     self.shaped_rule(recipe, choices, result)?
                 } else {
                     let ingredients = self.vm.heap.values(choices)?.iter()

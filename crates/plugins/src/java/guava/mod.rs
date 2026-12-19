@@ -533,6 +533,11 @@ impl Execution<'_> {
                 self.stream_write(arg(args,1)?,&data)?;
                 Value::Long(if kind=="io/CharStreams" {String::from_utf8_lossy(&data).encode_utf16().count()} else {data.len()} as i64)
             }
+            ("base/Throwables","lazyStackTrace")=>{
+                let trace=self.virtual_call(first()?,"getStackTrace","()[Ljava/lang/StackTraceElement;",&[])?;
+                self.list(self.vm.heap.values(trace)?.to_vec())?
+            }
+            ("base/Throwables","lazyStackTraceIsLazy")=>false.into(),
             ("base/Throwables","getStackTraceAsString")=>self.string(self.throwable_text(first()?)?)?,
             ("base/Throwables","getRootCause"|"getCausalChain")=>{
                 let mut chain=vec![first()?];

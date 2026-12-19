@@ -77,6 +77,7 @@ pub(crate) enum TagGroup {
     Transition=65536,
     Head=131072,
     Sprite=262144,
+    Shadow=524288,
 }
 
 impl Style {
@@ -337,6 +338,10 @@ impl Message {
         for (text, style) in self.parts() {
             if !result.is_empty() { result.push_str("<reset>"); }
             if let Some(color) = &style.color { result.push_str(&format!("<{color}>")); }
+            if let Some(shadow)=style.shadow_color {
+                let alpha=(shadow as u32 >> 24) as f32 / 255.;
+                result.push_str(&format!("<shadow:#{:06x}:{alpha}>",shadow&0xffffff));
+            }
             for name in DECORATIONS {
                 if let Some(state) = style.decoration(name) {
                     let negation = if state { "" } else { "!" };
