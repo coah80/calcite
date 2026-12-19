@@ -10,6 +10,47 @@ pub(super) fn millis(time: SystemTime) -> i64 {
     time.duration_since(UNIX_EPOCH).map_or_else(|err| -(err.duration().as_millis() as i64), |d| d.as_millis() as i64)
 }
 
+#[cfg(unix)]
+pub(super) fn executable(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+pub(super) fn executable(meta: &fs::Metadata) -> bool {
+    meta.is_file()
+}
+
+fn refused() -> std::io::Error {
+    std::io::Error::from(std::io::ErrorKind::PermissionDenied)
+}
+
+#[cfg(unix)]
+pub(super) fn set_permission(path: &std::path::Path, operation: &str, enable: bool) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let owner = match operation {
+        "setWritable" => 0o200,
+        "setReadable" => 0o400,
+        _ if enable => return Err(refused()),
+        _ => 0o100,
+    };
+    let mut permissions = fs::metadata(path)?.permissions();
+    let mode = permissions.mode();
+    permissions.set_mode(if enable { mode | owner } else { mode & !(owner | owner >> 3 | owner >> 6) });
+    fs::set_permissions(path, permissions)
+}
+
+#[cfg(not(unix))]
+pub(super) fn set_permission(path: &std::path::Path, operation: &str, enable: bool) -> std::io::Result<()> {
+    let mut permissions = fs::metadata(path)?.permissions();
+    match operation {
+        "setWritable" => permissions.set_readonly(!enable),
+        "setReadable" if enable => return Ok(()),
+        _ => return Err(refused()),
+    }
+    fs::set_permissions(path, permissions)
+}
+
 impl Execution<'_> {
     pub(super) fn file_attributes(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
         use Value::{Long,Null};

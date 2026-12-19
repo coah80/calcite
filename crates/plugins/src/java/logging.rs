@@ -359,6 +359,16 @@ impl Execution<'_>{
             ("org/apache/logging/log4j/LogManager","getRootLogger")=>self.log4j_logger("")?,
             ("org/apache/logging/log4j/LogManager","getContext")=>self.named(LOG_CONTEXT,&self.principal.to_string())?,
             (LOG_CONTEXT,"getConfiguration")=>self.named(CONFIGURATION,&self.principal.to_string())?,
+            (LOGGER_CONFIG|CORE_LOGGER,"setLevel")=>{
+                self.put(this,"logLevel",first()?)?;
+                Null
+            }
+            (LOG_CONTEXT,"updateLoggers")=>{
+                let config=self.named(LOGGER_CONFIG,&self.principal.to_string())?;
+                let root=self.log4j_logger("")?;
+                self.put(root,"logLevel",self.field(config,"logLevel"))?;
+                Null
+            }
             (CONFIGURATION,"getLoggerConfig"|"getRootLogger")=>self.named(LOGGER_CONFIG,&self.principal.to_string())?,
             ("org/apache/logging/log4j/message/ParameterizedMessage","format")=>{
                 let params=arg(args,1)?;
@@ -382,7 +392,7 @@ impl Execution<'_>{
                 self.put(logger,"logLevel",arg(args,1)?)?;
                 if m.result()=="V"{Null}else{logger}
             }
-            (CORE_LOGGER|LOGGER_API,"getLevel")=>match self.field(this,"logLevel"){Null=>self.named(LOG_LEVEL,"INFO")?,v=>v},
+            (LOGGER_CONFIG|CORE_LOGGER|LOGGER_API,"getLevel")=>match self.field(this,"logLevel"){Null=>self.named(LOG_LEVEL,"INFO")?,v=>v},
             ("org/apache/logging/log4j/LogManager","getLogger")=>{
                 let name=if let Some(&value)=args.first().filter(|&&v|v!=Null){self.text(value)?.replace('/',".")}else{self.vm.plugins[self.owner].info.name.clone()};
                 self.log4j_logger(&name)?

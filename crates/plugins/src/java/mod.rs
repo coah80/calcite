@@ -48,6 +48,7 @@ mod image_io;
 pub(crate) mod numbers;
 mod number_format;
 mod members;
+mod tick_data;
 pub(crate) use members::PRIMITIVES;
 mod handles;
 mod method_types;
@@ -85,12 +86,26 @@ use crate::Log;
 
 const STRING: &str = "java/lang/String";
 
+fn core_language_class(class: &str) -> bool {
+    matches!(class, STRING | "java/lang/StringBuilder" | "java/lang/StringBuffer" | "java/lang/CharSequence"
+        | "java/lang/Object" | "java/lang/Character" | "java/lang/Math" | "java/lang/StrictMath")
+}
+
+fn direct_library_class(class: &str) -> bool {
+    match class.strip_prefix("java/util/") {
+        Some(ty) => !ty.starts_with("zip/") && !ty.starts_with("jar/") && !bundles::native(class)
+            && !matches!(class, strings::TOKENIZER | service_loader::LOADER | service_loader::PROVIDER | service_loader::ITERATOR),
+        None => core_language_class(class),
+    }
+}
+
 pub(crate) fn native_class(class: &str) -> bool {
     if matches!(class,data::OBJECT|data::ARRAY|data::PARSER|data::JSON_VALUE|"java/lang/RuntimePermission"|"java/security/BasicPermission"|"java/security/Permission"){return true;}
     if matches!(class,handles::HANDLE|handles::TYPE|random_access::FILE|random_access::MAP_MODE|logging::CORE_LOGGER|logging::LOGGER_API|gson::UUID_ADAPTER|gson::ADAPTER|loaders::PAPER|jars::ATTRIBUTE_NAME|collections::KEY_VIEW|"java/lang/Package"|"java/util/concurrent/atomic/AtomicMarkableReference"|"java/util/concurrent/atomic/LongAccumulator"|"kotlin/jvm/internal/Intrinsics"|"org/apache/commons/io/FilenameUtils"|"org/apache/commons/lang/ArrayUtils"){return true;}
+    if tick_data::native(class){return true;}
     if asm::native(class)||beans::native(class){return true;}
     if class.strip_prefix("java/util/function/").and_then(functions::abstract_method).is_some(){return true;}
-    if system_info::native(class)||xml::native(class)||object_stream::native(class)||concurrent::builder(class)||matches!(class,unicode_blocks::CLASS|number_format::COMPACT|"java/text/NumberFormat$Style"|"java/text/NumberFormat"|"java/text/DecimalFormat"|"java/text/DecimalFormatSymbols"){return true;}
+    if system_info::native(class)||xml::native(class)||object_stream::native(class)||concurrent::builder(class)||matches!(class,unicode_blocks::SCRIPT|unicode_blocks::CLASS|number_format::COMPACT|"java/text/NumberFormat$Style"|"java/text/NumberFormat"|"java/text/DecimalFormat"|"java/text/DecimalFormatSymbols"){return true;}
     if class==io::matcher::MATCHER||class==loaders::URL_PATH||locks::native(class)||matches!(class,random::SPLIT|random::RANDOM|"java/util/Random"|"java/util/random/RandomGenerator"|"java/util/zip/InflaterInputStream"|io::zlib::INFLATER|io::zlib::DEFLATER|"java/util/zip/GZIPInputStream"|io::compression::GZIP|io::compression::DEFLATE)||netty::native(class)||collections::fastutil(class).is_some()||sql::native(class)||class=="java/lang/annotation/Annotation"||annotations::native(class)||class==strings::TOKENIZER||vectors::native(class)||maven::native(class)||class==maven::version::COMPARABLE||binary::element(class).is_some(){return true;}
     matches!(class,locale::LOCALE|locale::BUILDER)||bundles::native(class)||geometry::native(class)||yaml::native(class)||configurate::native(class)||image_io::native(class)||matches!(class, STRING | "java/lang/Object" | "java/lang/StringBuilder" | "java/lang/CharSequence"
         | "java/lang/Class" | "java/lang/ClassValue" | "java/lang/ClassLoader" | "java/lang/Thread" | "java/lang/ThreadLocal" | concurrent::FAST_LOCAL | scoped::KEY | scoped::CARRIER
@@ -119,13 +134,17 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
     if let Some(base)=data::simple_base(name){return base==target||collections::assignable(base,target)||matches!(target,"org/json/simple/JSONAware"|"org/json/simple/JSONStreamAware");}
     if matches!((name,target),("java/lang/RuntimePermission","java/security/BasicPermission"|"java/security/Permission")|("java/security/BasicPermission","java/security/Permission")){return true;}
     if name==signaling::DEFAULT_HEADERS && target==signaling::HEADERS{return true;}
+    if matches!((name,target),
+        ("java/nio/file/Path","java/lang/Iterable") |
+        ("java/time/temporal/ChronoUnit","java/time/temporal/TemporalUnit") |
+        (unicode_blocks::SCRIPT,"java/lang/Enum")){return true;}
     if matches!(target,"java/lang/AutoCloseable"|"java/util/stream/BaseStream")&&streams::stream_type(name){return true;}
     if logging::assignable(name,target){return true;}
     if name==loaders::PAPER&&matches!(target,loaders::URL_LOADER|"java/lang/ClassLoader"|"java/security/SecureClassLoader"|"java/io/Closeable"|"java/lang/AutoCloseable"){return true;}
     if name==beans::PROPERTY && target==beans::FEATURE{return true;}
     if matches!((name,target),("java/net/Inet4Address"|"java/net/Inet6Address","java/net/InetAddress")|
         ("java/net/InetSocketAddress","java/net/SocketAddress")){return true;}
-    if cipher::assignable(name,target)||locks::assignable(name,target)||maven::assignable(name,target)||netty::assignable(name,target)||sql::assignable(name,target){return true;}
+    if configurate::assignable(name,target)||cipher::assignable(name,target)||locks::assignable(name,target)||maven::assignable(name,target)||netty::assignable(name,target)||sql::assignable(name,target){return true;}
     if name==strings::TOKENIZER&&target=="java/util/Enumeration"{return true;}
     if vectors::native(name)&&target.strip_suffix('c')==Some(name){return true;}
     if image_io::assignable(name,target){return true;}
@@ -381,6 +400,16 @@ impl Execution<'_> {
             ("org/apache/logging/log4j/util/Strings","EMPTY")=>self.string("")?,
             ("org/yaml/snakeyaml/DumperOptions$LineBreak"|"org/yaml/snakeyaml/DumperOptions$FlowStyle"|"org/yaml/snakeyaml/DumperOptions$ScalarStyle"|"org/yaml/snakeyaml/nodes/Tag",name)=>self.named(field.class,name)?,
             ("com/google/gson/JsonNull", "INSTANCE") => self.named(field.class, "null")?,
+            ("java/lang/System","in")=>{
+                let system=self.named("java/lang/System","streams")?;
+                let input=self.field(system,"in");
+                if input!=Value::Null{input}else{
+                    let stream=self.stream("java/io/ByteArrayInputStream",Vec::new())?;
+                    self.put(system,"in",stream)?;
+                    stream
+                }
+            }
+            (unicode_blocks::SCRIPT,name)=>self.unicode_script(name)?,
             ("java/lang/System", "out" | "err") => self.named("java/io/PrintStream", field.name)?,
             (decimal::CONTEXT | decimal::DECIMAL | decimal::INTEGER,_)=>return self.decimal_field(field),
             ("java/lang/String","CASE_INSENSITIVE_ORDER")=>self.named("java/util/Comparator","caseInsensitive")?,
@@ -445,14 +474,22 @@ impl Execution<'_> {
 
 
     pub fn library(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
-        use Value::{Int, Long, Null};
+        use Value::Null;
         let name = m.name;
+        let spliterator = matches!(name, "spliterator" | "tryAdvance" | "trySplit" | "forEachRemaining" | "estimateSize" | "characteristics")
+            || m.class.starts_with("java/util/Spliterator");
+        if direct_library_class(m.class) && !spliterator && !matches!(name, "forEach" | "close")
+            && (this == Null || self.vm.heap.class(this).is_ok_and(|ty| ty == m.class || direct_library_class(ty)))
+        {
+            return self.standard_library(m, this, args);
+        }
         let first = || arg(args, 0);
         if m.class.starts_with("org/apache/logging/log4j/")&&let Some(value)=self.log4j(m,this,args)?{return Ok(Some(value));}
         if matches!(m.class,data::OBJECT|data::ARRAY|data::PARSER|data::JSON_VALUE){return self.simple_json(m,this,args);}
         if asm::native(m.class){return self.asm(m,this,args);}
         if beans::native(m.class){return self.beans(m,this,args);}
         if system_info::native(m.class)&&let Some(value)=self.system_info(m,this)?{return Ok(Some(value));}
+        if let Some(value)=self.tick_data_api(m,this)?{return Ok(Some(value));}
         if xml::native(m.class)&&let Some(value)=self.xml_api(m,this,args)?{return Ok(Some(value));}
         if m.class==random_access::FILE||matches!(m.class,"java/io/DataInput"|"java/io/DataOutput"|"java/io/Closeable"|"java/lang/AutoCloseable")&&self.vm.heap.class(this).ok()==Some(random_access::FILE){
             return self.random_access(m,this,args);
@@ -491,9 +528,7 @@ impl Execution<'_> {
             || m.class=="java/lang/Number"&&self.vm.heap.class(this).is_ok_and(decimal::is_numeric){
             return self.decimal_api(m,this,args);
         }
-        if (name=="spliterator" || m.class.starts_with("java/util/Spliterator") ||
-            matches!(name, "tryAdvance" | "trySplit" | "forEachRemaining" | "estimateSize" | "characteristics"))
-            && let Some(value)=self.spliterator(m,this,args)? { return Ok(Some(value)); }
+        if spliterator && let Some(value)=self.spliterator(m,this,args)? { return Ok(Some(value)); }
         if this!=Null && name=="forEach" && m.descriptor=="(Ljava/util/function/Consumer;)V"
             && (m.class=="java/lang/Iterable"||self.is_instance(this,"java/lang/Iterable")?){
             for item in self.iterable_items(this)?{
@@ -540,7 +575,14 @@ impl Execution<'_> {
             || name == "close" && self.vm.heap.class(this).ok() == Some(jars::JAR) {
             return self.jar_method(m,this,args);
         }
-        if this != Null && self.field(this, "annotationType") != Null && matches!(name,"equals"|"hashCode"){
+        self.standard_library(m, this, args)
+    }
+
+    fn standard_library(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
+        use Value::{Int, Long, Null};
+        let name = m.name;
+        let first = || arg(args, 0);
+        if this != Null && matches!(name,"equals"|"hashCode") && self.field(this, "annotationType") != Null {
             return self.annotation_contract(this,args.first().copied()).map(Some);
         }
         if this != Null && args.is_empty() && self.field(this, "annotationType") != Null
@@ -560,13 +602,16 @@ impl Execution<'_> {
             (m.class.starts_with("java/util/") || matches!(m.class, STRING | "java/lang/CharSequence")) {
             return self.streams(m, this, args);
         }
+        if core_language_class(m.class) {
+            return self.object_library(m, this, args);
+        }
         if (m.class.starts_with("java/util/function/") || matches!(m.class, "java/util/Comparator"|"java/util/Map$Entry") ||
             (matches!(name,"sort"|"parallelSort"|"min"|"max"|"binarySearch"|"reverseOrder") && m.class.starts_with("java/util/"))) && let Some(result) = self.functions(m, this, args)? {
             return Ok(Some(result));
         }
-        if matches!(m.class, futures::FUTURE | futures::TASK | futures::STAGE | "java/util/concurrent/CompletableFuture$Completion")
-            || matches!(m.class,"java/util/concurrent/Future"|"java/util/concurrent/RunnableFuture"|"java/lang/Runnable") &&
-                matches!(self.vm.heap.class(this).ok(),Some(futures::FUTURE|futures::TASK|guava::LISTENABLE)) {
+        if matches!(m.class, futures::FUTURE | futures::TASK | futures::SCHEDULED | futures::STAGE | "java/util/concurrent/CompletableFuture$Completion")
+            || matches!(m.class,"java/util/concurrent/Future"|"java/util/concurrent/ScheduledFuture"|"java/util/concurrent/RunnableFuture"|"java/lang/Runnable") &&
+                matches!(self.vm.heap.class(this).ok(),Some(futures::FUTURE|futures::TASK|futures::SCHEDULED|guava::LISTENABLE)) {
             return self.future_api(m, this, args);
         }
         if m.class.starts_with("java/util/concurrent/") && let Some(result) = self.locks(m, this, args)? {
@@ -577,6 +622,9 @@ impl Execution<'_> {
             && let Some(value) = self.concurrent(m, this, args)?
         {
             return Ok(Some(value));
+        }
+        if m.class.starts_with("java/util/") {
+            return self.object_library(m, this, args);
         }
         if management::native(m.class) {
             return self.management(m, this, args);
@@ -601,10 +649,26 @@ impl Execution<'_> {
                 }
                 Null
             }
-            ("org/apache/commons/io/FilenameUtils","getExtension")=>{
+            (unicode_blocks::SCRIPT,"values")=>{
+                let scripts=unicode_blocks::SCRIPTS.iter().map(|name|self.unicode_script(name)).collect::<Result<_>>()?;
+                self.allocate("[Ljava/lang/Character$UnicodeScript;",Data::Values(scripts))?
+            }
+            (unicode_blocks::SCRIPT,"valueOf")=>self.unicode_script(&self.text(first()?)?.to_owned())?,
+            ("com/mojang/brigadier/context/ParsedArgument","getResult")=>self.field(this,"result"),
+            ("com/mojang/brigadier/context/ParsedArgument","getRange")=>self.field(this,"range"),
+            ("kotlin/io/FilesKt","writeText$default"|"writeText")=>{
+                let path=self.file_path(first()?)?;
+                let charset=if name=="writeText$default"&&arg(args,3)?.int()?&2!=0{"UTF-8"}else{self.text(arg(args,2)?)?};
+                let bytes=charset::encode(self.text(arg(args,1)?)?,charset)?;
+                self.write_file(&path,&bytes)?;
+                Null
+            }
+            ("org/apache/commons/io/FilenameUtils","getExtension"|"getBaseName")=>{
                 if first()?==Null{Null}else{
                     let leaf=self.text(first()?)?.rsplit(['/', '\\']).next().unwrap_or_default();
-                    self.string(leaf.rsplit_once('.').map_or("",|(_,ext)|ext).to_owned())?
+                    let parts=leaf.rsplit_once('.');
+                    let text=if name=="getBaseName"{parts.map_or(leaf,|(base,_)|base)}else{parts.map_or("",|(_,ext)|ext)};
+                    self.string(text.to_owned())?
                 }
             }
             ("org/apache/commons/lang/ArrayUtils"|"org/apache/commons/lang3/ArrayUtils","addAll") if args.len()==2=>{
@@ -620,8 +684,6 @@ impl Execution<'_> {
                 }
             }
             (ty, _) if ty.starts_with("com/google/gson/") => return self.gson(m, this, args),
-            ("java/lang/Object" | "java/lang/Record" | "java/io/OutputStream" | "java/io/InputStream"
-                | "java/io/Reader" | "java/io/Writer", "<init>") => Null,
             ("java/lang/System","mapLibraryName")=>{
                 let name=self.text(first()?)?;
                 self.string(format!("{}{}{}",std::env::consts::DLL_PREFIX,name,std::env::consts::DLL_SUFFIX))?
@@ -667,6 +729,18 @@ impl Execution<'_> {
                 self.put(this, "ordinal", arg(args, 1)?)?;
                 Null
             }
+            _ => return self.object_library(m, this, args),
+        };
+        Ok(Some(result))
+    }
+
+    fn object_library(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
+        use Value::{Int, Long, Null};
+        let name = m.name;
+        let first = || arg(args, 0);
+        let result = match (m.class, name) {
+            ("java/lang/Object" | "java/lang/Record" | "java/io/OutputStream" | "java/io/InputStream"
+                | "java/io/Reader" | "java/io/Writer", "<init>") => Null,
             (_, "wait") if this!=Null=>{
                 return self.monitor_wait(this,args.first().copied().unwrap_or(Long(0)).long()?,args.get(1).copied().unwrap_or(Int(0)).int()?).map(Some)
             }
@@ -727,6 +801,16 @@ impl Execution<'_> {
                 Int(self.field(this,"ordinal").int()?.wrapping_sub(self.field(other,"ordinal").int()?))
             }
             (_, "ordinal") if this != Null && self.object(this)?.get("ordinal").is_some() => self.field(this, "ordinal"),
+            ("java/lang/CharSequence",_) if self.vm.heap.class(this).ok()==Some("java/nio/CharBuffer")=>return self.byte_buffer(m,this,args),
+            (STRING | "java/lang/StringBuilder" | "java/lang/StringBuffer" | "java/lang/CharSequence", _) =>
+                return self.strings(m, this, args),
+            ("java/lang/Math" | "java/lang/StrictMath" | "java/lang/Character", _) =>
+                return self.numbers(m, this, args),
+            ("java/lang/Object", _) => return Ok(None),
+            ("java/util/List" | "java/util/ArrayList" | "java/util/Map" | "java/util/HashMap"
+                | "java/util/LinkedHashMap" | "java/util/Set" | "java/util/HashSet" | "java/util/LinkedHashSet"
+                | "java/util/Iterator" | "java/util/Collection" | "java/util/Collections" | "java/util/Arrays"
+                | "java/util/Optional" | "java/util/Random", _) => return self.collections(m, this, args),
             ("java/lang/ref/Cleaner","create")=>{
                 let cleaner=self.new_object(m.class)?;
                 let queue=self.allocate("java/lang/ref/ReferenceQueue",Data::Values(Vec::new()))?;
@@ -1029,11 +1113,8 @@ impl Execution<'_> {
                 }
             }
             (regex::PATTERN | regex::MATCHER | "java/util/regex/MatchResult", _) => return self.regex_api(m, this, args),
-            ("java/lang/CharSequence",_) if self.vm.heap.class(this).ok()==Some("java/nio/CharBuffer")=>return self.byte_buffer(m,this,args),
-            (STRING | "java/lang/StringBuilder" | "java/lang/StringBuffer" | "java/lang/CharSequence", _) =>
-                return self.strings(m, this, args),
             (unicode_blocks::CLASS,"of"|"forName")=>self.char_block(arg(args,0)?)?,
-            ("java/lang/Math" | "java/lang/StrictMath" | "java/lang/Character" | "java/lang/Boolean", _) =>
+            ("java/lang/Boolean", _) =>
                 return self.numbers(m, this, args),
             ("java/lang/Number","<init>") if args.is_empty()=>Null,
             (ty, _) if numbers::is_number(ty) => return self.numbers(m, this, args),

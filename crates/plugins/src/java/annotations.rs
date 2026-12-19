@@ -163,7 +163,22 @@ impl Execution<'_> {
                     continue;
                 }
                 if m.name == "isAnnotationPresent" { return Ok(true.into()); }
-                results.push(self.annotation_proxy(&class,annotation,0)?);
+                let declaring = self.vm.heap.class_object(class.owner, &class.name)?;
+                let descriptor = class.utf8(annotation.type_index)?;
+                let key = if self.vm.heap.class(this)? == "java/lang/Class" {
+                    format!("annotation:{descriptor}")
+                } else {
+                    let name = self.text(self.field(method, "name"))?;
+                    let signature = self.text(method)?;
+                    let parameter = if method == this { -1 } else { self.field(this, "index").int()? };
+                    format!("annotation:{name}:{signature}:{parameter}:{descriptor}")
+                };
+                let mut proxy = self.field(declaring, &key);
+                if proxy == Value::Null {
+                    proxy = self.annotation_proxy(&class, annotation, 0)?;
+                    self.put(declaring, &key, proxy)?;
+                }
+                results.push(proxy);
             }
         }
         if m.name == "isAnnotationPresent" { return Ok(false.into()); }

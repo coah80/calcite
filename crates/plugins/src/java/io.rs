@@ -62,7 +62,9 @@ fn append_path(base: &mut PathBuf, child: &str) {
 }
 
 fn config_file(path:&Path)->bool{
-    path.components().count()==1&&path.extension().and_then(|s|s.to_str())
+    let Some(name)=path.to_str().filter(|_|path.components().count()==1)else{return false};
+    let name=["~",".tmp",".bak",".old",".new"].iter().find_map(|suffix|name.strip_suffix(suffix)).unwrap_or(name);
+    Path::new(name).extension().and_then(|s|s.to_str())
         .is_some_and(|s|matches!(s,"yml"|"yaml"|"json"|"json5"|"properties"|"toml"|"conf"|"txt"|"csv"))
 }
 
@@ -201,9 +203,7 @@ impl Execution<'_> {
         }
         if let Some(region)=self.region_path(&path){return Ok((region,true));}
         let jar = absolute(&self.vm.classes.loaders[self.principal].jar.path)?;
-        if absolute(self.text(value)?)? == jar {
-            return Ok((checked_path(&jar, &jar)?, true));
-        }
+        if path == jar { return Ok((jar, true)); }
         Err(denied())
     }
 
@@ -244,6 +244,11 @@ impl Execution<'_> {
         if self.owner!=self.principal && self.vm.requires_classpath(self.principal,self.owner) {
             let library=absolute(&self.vm.plugins[self.owner].data_dir)?;
             if path.starts_with(&library){return checked_path(&library,&path);}
+        }
+        for (id,addon) in self.vm.plugins.iter().enumerate(){
+            if id==self.principal||!self.vm.requires_classpath(id,self.principal){continue;}
+            let folder=absolute(&addon.data_dir)?;
+            if path.starts_with(&folder){return checked_path(&folder,&path);}
         }
         let parent=root.parent().ok_or_else(denied)?;
         let plugin=&self.vm.plugins[self.principal];
@@ -792,7 +797,7 @@ impl Execution<'_> {
             }
             (PATH | FILE, "isAbsolute") => Path::new(self.text(this)?).is_absolute().into(),
             (FILES | FILE, "exists" | "notExists" | "isDirectory" | "isFile" | "isRegularFile" | "canRead"
-                | "canWrite" | "isReadable" | "isWritable" | "length" | "lastModified") => {
+                | "canWrite" | "isReadable" | "isWritable" | "canExecute" | "isExecutable" | "length" | "lastModified") => {
                 let value = target()?;
                 let path = self.metadata_path(value);
                 let readonly = path.as_ref().is_ok_and(|(_, readonly)| *readonly);
@@ -804,8 +809,15 @@ impl Execution<'_> {
                     "isDirectory" => file.is_some_and(|m| m.is_dir()).into(),
                     "notExists" => (path.is_ok() && file.is_none()).into(),
                     "canWrite" | "isWritable" => (!readonly && file.is_some_and(|m| !m.permissions().readonly())).into(),
+                    "canExecute" | "isExecutable" => file.is_some_and(|m| attributes::executable(&m)).into(),
                     _ => file.is_some().into(),
                 }
+            }
+            (FILE, "setWritable" | "setReadable" | "setExecutable") => {
+                let enable = first()?.truth();
+                let Ok(path) = self.file_path(this) else { return Ok(Some(false.into())) };
+                self.charge(1024)?;
+                attributes::set_permission(&path, m.name, enable).is_ok().into()
             }
             (FILES, "list" | "walk") | (FILE, "list" | "listFiles") => {
                 let directory=target()?;
@@ -877,7 +889,11 @@ impl Execution<'_> {
                 self.charge(1024)?;
                 let existed = path.exists();
                 let result = match m.name {
-                    "mkdir" | "createDirectory" => create_directory(path,false),
+                    "mkdir" | "createDirectory" => {
+                        let logical=absolute(self.text(target()?)?)?;
+                        let mapped=path.parent().filter(|parent|!parent.exists()&&logical.parent().is_some_and(Path::is_dir));
+                        mapped.map_or(Ok(()),|parent|create_directory(parent,true)).and_then(|()|create_directory(&path,false))
+                    }
                     _ => create_directory(path,true),
                 };
                 if m.class == FILES {

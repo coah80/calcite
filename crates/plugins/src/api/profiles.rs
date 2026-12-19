@@ -5,6 +5,7 @@ pub(super) use textures::{TEXTURES,MODEL};
 pub(super) mod auth;
 pub(super) mod storage;
 pub(super) use identity::{PROFILE,PROPERTY,API_PROFILE};
+pub(super) use skull::{PROFILE_COMPONENT,RESOLVABLE,RESOLVABLE_BUILDER};
 
 use super::PLAYER;
 use crate::{Sender,Plugins,Server};

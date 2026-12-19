@@ -58,6 +58,15 @@ impl Execution<'_> {
         use Value::Int;
         let value = match m.name {
             "get" if m.class==GLOBAL=>self.global_configuration()?,
+            "isProxyOnlineMode" if m.class==PROXIES=>{
+                let global=self.global_configuration()?;
+                let proxies=self.field(global,"proxies");
+                let mut online=self.server()?.online_mode();
+                for (name,enabled) in [("velocity",VELOCITY),("bungeeCord",BUNGEE)]{
+                    online|=enabled&&self.field(self.field(proxies,name),"onlineMode").truth();
+                }
+                online.into()
+            }
             "spigot"=>self.named(EXTENSIONS,"server")?,
             "getPaperConfig" if m.class==EXTENSIONS=>self.legacy_configuration(PAPER)?,
             "getConfig"|"getSpigotConfig" if m.class==EXTENSIONS=>self.legacy_configuration(SPIGOT)?,

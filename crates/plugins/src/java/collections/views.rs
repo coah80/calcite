@@ -45,6 +45,16 @@ impl Execution<'_>{
         Ok(view)
     }
 
+    pub(in crate::java) fn reversed_list(&mut self,list:Value)->Result<Value>{
+        if self.field(list,"reversed").truth(){return Ok(self.field(list,"sliceParent"));}
+        self.refresh_list(list)?;
+        let size=self.vm.heap.values(list)?.len();
+        let view=self.list_view(list,0,size,false)?;
+        self.vm.heap.values_mut(view)?.reverse();
+        self.put(view,"reversed",true.into())?;
+        Ok(view)
+    }
+
     fn list_chain(&mut self,mut view:Value)->Result<Vec<Slice>>{
         let mut chain=Vec::new();
         loop{
@@ -55,13 +65,20 @@ impl Execution<'_>{
             let start=self.field(view,"start").int()? as usize;
             let end=self.field(view,"end").int()? as usize;
             let expected=self.field(view,"expected").int()? as usize;
-            if self.object(parent)?.data.array_len()?!=expected{return Err(stale());}
+            if !self.field(view,"reversed").truth()&&self.object(parent)?.data.array_len()?!=expected{return Err(stale());}
             chain.push(Slice{view,parent,start,end,expected});
             view=parent;
         }
-        for &Slice{view,parent,start,end,..} in chain.iter().rev(){
-            self.charge(end.saturating_sub(start))?;
-            let data=self.slice_items(parent,start,end)?;
+        for slice in chain.iter_mut().rev(){
+            let Slice{view,parent,start,..}=*slice;
+            let reverse=self.field(view,"reversed").truth();
+            if reverse{
+                slice.end=self.object(parent)?.data.array_len()?;
+                slice.expected=slice.end;
+            }
+            self.charge(slice.end.saturating_sub(start))?;
+            let mut data=self.slice_items(parent,start,slice.end)?;
+            if reverse{data.reverse();}
             *self.vm.heap.values_mut(view)?=data;
         }
         Ok(chain)
@@ -101,10 +118,10 @@ impl Execution<'_>{
                 }
                 break;
             }
-            let items=self.vm.heap.values(view)?;
-            if self.vm.heap.values(parent)?.get(start..end)==Some(&items){break;}
-            let size=items.len();
-            let data=items.to_vec();
+            let mut data=self.vm.heap.values(view)?.into_owned();
+            if self.field(view,"reversed").truth(){data.reverse();}
+            if self.vm.heap.values(parent)?.get(start..end)==Some(&data){break;}
+            let size=data.len();
             self.vm.heap.reserve(size.saturating_sub(end-start)*size_of::<Value>())?;
             let target=self.vm.heap.values_mut(parent)?;
             target.splice(start..end,data);

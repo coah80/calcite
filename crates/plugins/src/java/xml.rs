@@ -3,6 +3,9 @@ use quick_xml::{Reader, XmlVersion, events::Event};
 use super::arg;
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 
+const DATATYPE:&str="javax/xml/datatype/DatatypeFactory";
+const XPATH_FACTORY:&str="javax/xml/xpath/XPathFactory";
+const XPATH:&str="javax/xml/xpath/XPath";
 const FACTORY:&str="javax/xml/parsers/DocumentBuilderFactory";
 const BUILDER:&str="javax/xml/parsers/DocumentBuilder";
 const DOCUMENT:&str="org/w3c/dom/Document";
@@ -16,7 +19,7 @@ const SAX:&str="org/xml/sax/SAXException";
 const PARSE:&str="org/xml/sax/SAXParseException";
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,FACTORY|BUILDER|DOCUMENT|ELEMENT|NODE|LIST|TEXT|CDATA|COMMENT|SAX|PARSE|"javax/xml/parsers/ParserConfigurationException")
+    matches!(class,DATATYPE|XPATH_FACTORY|XPATH|FACTORY|BUILDER|DOCUMENT|ELEMENT|NODE|LIST|TEXT|CDATA|COMMENT|SAX|PARSE|"javax/xml/parsers/ParserConfigurationException")
 }
 
 pub(super) fn assignable(class:&str,target:&str)->bool{
@@ -170,7 +173,8 @@ impl Execution<'_>{
         use Value::{Null,Int};
         let first=||arg(args,0);
         let result=match (m.class,m.name){
-            (FACTORY,"newInstance"|"newDefaultInstance")=>self.new_object(FACTORY)?,
+            (FACTORY|DATATYPE|XPATH_FACTORY,"newInstance"|"newDefaultInstance")=>self.new_object(m.class)?,
+            (XPATH_FACTORY,"newXPath")=>self.new_object(XPATH)?,
             (FACTORY,"setNamespaceAware")=>{self.put(this,"namespaceAware",first()?)?;Null}
             (FACTORY|BUILDER,"isNamespaceAware")=>self.field(this,"namespaceAware").truth().into(),
             (FACTORY,"newDocumentBuilder")=>{

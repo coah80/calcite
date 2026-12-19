@@ -304,18 +304,32 @@ impl Execution<'_> {
                 if self.is_instance(item,&ty)? {item}else{args.get(2).copied().unwrap_or_default()}
             }
             "getList" => if list.is_some() { item } else { fallback.unwrap_or_default() },
-            "getStringList" | "getIntegerList" | "getDoubleList" | "getLongList" | "getBooleanList" | "getMapList" => {
+            "getStringList" | "getIntegerList" | "getDoubleList" | "getLongList" | "getBooleanList" | "getMapList"
+            | "getShortList" | "getByteList" | "getFloatList" | "getCharacterList" => {
                 let mut result = Vec::new();
                 for &value in &list.unwrap_or_default().to_vec() {
-                    let ty = self.vm.heap.class(value).unwrap_or_default();
+                    let ty = self.vm.heap.class(value).unwrap_or_default().to_owned();
                     if m.name == "getMapList" {
                         if self.pairs(value).is_ok() { result.push(value); }
                     } else if ty.starts_with("java/lang/") {
                         let text = self.describe(value, "")?;
+                        let whole = text.parse::<i64>().ok().or_else(|| text.parse::<f64>().ok().map(|n| n as i64));
                         let entry = match m.name {
                             "getIntegerList" => text.parse::<i32>().ok().map(|n| self.boxed("java/lang/Integer", Int(n))),
                             "getLongList" => text.parse::<i64>().ok().map(|n| self.boxed("java/lang/Long", Long(n))),
+                            "getShortList" => whole.map(|n| self.boxed("java/lang/Short", Int(i32::from(n as i16)))),
+                            "getByteList" => whole.map(|n| self.boxed("java/lang/Byte", Int(i32::from(n as i8)))),
                             "getDoubleList" => text.parse::<f64>().ok().map(|n| self.boxed("java/lang/Double", Double(n))),
+                            "getFloatList" => text.parse::<f32>().ok().map(|n| self.boxed("java/lang/Float", Value::Float(n))),
+                            "getCharacterList" => {
+                                let mut chars = text.encode_utf16();
+                                let code = match (&*ty, chars.next(), chars.next()) {
+                                    ("java/lang/Character" | "java/lang/String", Some(c), None) => Some(i32::from(c)),
+                                    ("java/lang/String", ..) => None,
+                                    _ => whole.map(|n| i32::from(n as u16)),
+                                };
+                                code.map(|c| self.boxed("java/lang/Character", Int(c)))
+                            }
                             "getBooleanList" => text.parse::<bool>().ok().map(|b| self.boxed("java/lang/Boolean", b.into())),
                             _ => Some(self.string(text)),
                         };

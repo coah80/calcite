@@ -63,7 +63,7 @@ impl Execution<'_>{
         while let Some((parent,child))=pending.pop(){
             count+=1;
             self.charge(4)?;
-            if count>8192||parent==child||self.vm.heap.class(child)?==dispatcher::ROOT_NODE{
+            if count>8192||parent==child||dispatcher::is_root(self.vm.heap.class(child)?){
                 return Err(Fault::new("java/lang/UnsupportedOperationException","invalid or cyclic command child"));
             }
             let name=self.field(child,"name");

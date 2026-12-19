@@ -97,7 +97,7 @@ impl Execution<'_> {
     pub(super) fn command_tree(&mut self, root: Value, label: &str, source: Value) -> Result<CommandTree> {
         let mut tree = Tree::default();
         let mut nodes = vec![Value::Null];
-        let dispatcher=self.vm.heap.class(root)?==dispatcher::ROOT_NODE;
+        let dispatcher=dispatcher::is_root(self.vm.heap.class(root)?);
         let mut pending=if dispatcher{
             self.child_nodes(root)?.into_iter().rev().map(|obj|(obj,ROOT,0)).collect::<Vec<_>>()
         }else{vec![(root,ROOT,0)]};

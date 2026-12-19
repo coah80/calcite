@@ -213,7 +213,8 @@ impl Execution<'_> {
                 self.put(this,"custom",true.into())?;
                 this
             }
-            (BUILDER, "setLenient" | "enableComplexMapKeySerialization" | "setPrettyPrinting" | "disableHtmlEscaping" | "serializeNulls") => {
+            (BUILDER, "setLenient" | "enableComplexMapKeySerialization" | "setPrettyPrinting" | "disableHtmlEscaping" | "serializeNulls" | "excludeFieldsWithoutExposeAnnotation") => {
+                if m.name=="excludeFieldsWithoutExposeAnnotation"{self.put(this,"custom",true.into())?;}
                 self.put(this, m.name, true.into())?;
                 this
             }

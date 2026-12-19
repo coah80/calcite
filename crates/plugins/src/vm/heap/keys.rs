@@ -4,7 +4,7 @@ use super::{Data,Fault,Heap,Result,Value};
 
 const THRESHOLD:usize=128;
 const JAVA_THRESHOLD:usize=12;
-const MAX_KEYS:usize=131_072;
+const MAX_KEYS:usize=1<<20;
 
 #[derive(Hash,PartialEq,Eq)]
 enum Scalar<'a>{
@@ -17,46 +17,87 @@ enum Scalar<'a>{
     Uuid(u128)
 }
 
+trait Index{
+    fn size(&self)->usize;
+    fn used(&self)->u64;
+}
+
 #[derive(Default)]
 struct JavaIndex{
     head:HashMap<i32,u32>,
     previous:Vec<u32>,
+    used:u64,
+}
+
+impl Index for JavaIndex{
+    fn size(&self)->usize{self.previous.len()}
+    fn used(&self)->u64{self.used}
+}
+
+struct ScalarIndex{
+    positions:HashMap<u64,usize>,
+    used:u64,
+}
+
+impl Index for ScalarIndex{
+    fn size(&self)->usize{self.positions.len()}
+    fn used(&self)->u64{self.used}
+}
+
+fn make_room<T:Index>(indexes:&mut HashMap<usize,T>,count:&mut usize,keep:usize,needed:usize)->bool{
+    if needed>MAX_KEYS{return false;}
+    if *count+needed<=MAX_KEYS{return true;}
+    let mut cold=indexes.iter().filter(|&(&id,_)|id!=keep).map(|(&id,index)|(index.used(),id)).collect::<Vec<_>>();
+    cold.sort_unstable();
+    for (_,id) in cold{
+        if let Some(index)=indexes.remove(&id){*count-=index.size();}
+        if *count+needed<=MAX_KEYS{return true;}
+    }
+    false
 }
 
 #[derive(Default)]
 pub(super) struct KeyIndexes{
     hashes:RandomState,
-    maps:HashMap<usize,HashMap<u64,usize>>,
+    maps:HashMap<usize,ScalarIndex>,
     count:usize,
     hashed:HashMap<usize,JavaIndex>,
     hashed_count:usize,
+    clock:u64,
 }
 
 impl KeyIndexes{
     pub(super) fn remove(&mut self,id:usize){
-        if self.hashed_count!=0&&let Some(index)=self.hashed.remove(&id){self.hashed_count-=index.previous.len();}
-        if self.count!=0&&let Some(entries)=self.maps.remove(&id){self.count-=entries.len();}
+        if self.hashed_count!=0&&let Some(index)=self.hashed.remove(&id){self.hashed_count-=index.size();}
+        if self.count!=0&&let Some(index)=self.maps.remove(&id){self.count-=index.size();}
     }
 
+    fn tick(&mut self)->u64{
+        self.clock+=1;
+        self.clock
+    }
 }
 
 impl Heap{
     pub(crate) fn first_missing_key(&self,collection:Value,size:usize)->Option<usize>{
-        if size<JAVA_THRESHOLD{return None;}
-        let done=self.keys.hashed.get(&collection.index().ok()?).map_or(0,|index|index.previous.len());
-        (size>=done&&size-done<=MAX_KEYS.saturating_sub(self.keys.hashed_count)).then_some(done)
+        if size<JAVA_THRESHOLD||size>MAX_KEYS{return None;}
+        let done=self.keys.hashed.get(&collection.index().ok()?).map_or(0,JavaIndex::size);
+        (size>=done).then_some(done)
     }
 
     pub(crate) fn index_java_keys(&mut self,collection:Value,from:usize,hashes:&[i32],lookup:i32)->Result<Option<Vec<usize>>>{
         let id=collection.index()?;
-        if hashes.len()>MAX_KEYS.saturating_sub(self.keys.hashed_count){return Ok(None);}
-        let index=self.keys.hashed.entry(id).or_default();
+        let keys=&mut self.keys;
+        if !make_room(&mut keys.hashed,&mut keys.hashed_count,id,hashes.len()){return Ok(None);}
+        let used=keys.tick();
+        let index=keys.hashed.entry(id).or_default();
         if index.previous.len()!=from{return Ok(None);}
+        index.used=used;
         for &hash in hashes{
             let position=index.previous.len() as u32;
             index.previous.push(index.head.insert(hash,position).unwrap_or(u32::MAX));
         }
-        self.keys.hashed_count+=hashes.len();
+        keys.hashed_count+=hashes.len();
         let mut matches=Vec::new();
         let mut current=index.head.get(&lookup).copied();
         while let Some(position)=current{
@@ -99,7 +140,7 @@ impl Heap{
             Data::Values(entries)=>entries.len(),
             _=>return None,
         };
-        if len<THRESHOLD{return None;}
+        if !(THRESHOLD..=MAX_KEYS).contains(&len){return None;}
         let at=|i:usize|match data {
             Data::Map(entries)=>entries.get(i).map(|pair|pair.0),
             Data::Values(entries)=>entries.get(i).copied(),
@@ -107,26 +148,36 @@ impl Heap{
         };
         let hash=self.keys.hashes.hash_one(self.scalar(key,identity)?);
         if !self.keys.maps.contains_key(&id){
-            if len>MAX_KEYS.saturating_sub(self.keys.count){return None;}
-            let mut index=HashMap::with_capacity(len);
+            let mut positions=HashMap::with_capacity(len);
             for i in 0..len{
-                if let Some(value)=self.scalar(at(i)?,identity){index.entry(self.keys.hashes.hash_one(value)).or_insert(i);}
+                if let Some(value)=self.scalar(at(i)?,identity){positions.entry(self.keys.hashes.hash_one(value)).or_insert(i);}
             }
-            self.keys.count+=index.len();
-            self.keys.maps.insert(id,index);
+            let keys=&mut self.keys;
+            if !make_room(&mut keys.maps,&mut keys.count,id,positions.len()){return None;}
+            keys.count+=positions.len();
+            keys.maps.insert(id,ScalarIndex{positions,used:0});
         }
-        let Some(&index)=self.keys.maps.get(&id)?.get(&hash)else{return Some(None);};
-        let stored=at(index)?;
+        let used=self.keys.tick();
+        let index=self.keys.maps.get_mut(&id)?;
+        index.used=used;
+        let Some(&index)=index.positions.get(&hash)else{return Some(None);};
+        let object=self.objects.get(id)?.as_ref()?;
+        let stored=match &object.data {
+            Data::Map(entries)=>entries.get(index).map(|pair|pair.0),
+            Data::Values(entries)=>entries.get(index).copied(),
+            _=>None,
+        }?;
         (stored==key||self.scalar(stored,identity)?==self.scalar(key,identity)?).then_some(Some(index))
     }
 
     fn appended(&mut self,id:usize,position:usize,key:Value){
         if !self.keys.maps.contains_key(&id){return;}
-        if self.keys.count==MAX_KEYS{self.keys.remove(id);return;}
+        let keys=&mut self.keys;
+        if !make_room(&mut keys.maps,&mut keys.count,id,1){keys.remove(id);return;}
         let identity=self.class(Value::Ref(id)).ok()==Some("java/util/IdentityHashMap");
         if let Some(hash)=self.scalar(key,identity).map(|k|self.keys.hashes.hash_one(k))
             && let Some(index)=self.keys.maps.get_mut(&id)
-            && let std::collections::hash_map::Entry::Vacant(entry)=index.entry(hash){
+            && let std::collections::hash_map::Entry::Vacant(entry)=index.positions.entry(hash){
             entry.insert(position);
             self.keys.count+=1;
         }

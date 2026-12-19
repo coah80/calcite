@@ -15,6 +15,7 @@ pub(super) const CAUSE:&str="io/papermc/paper/plugin/lifecycle/event/registrar/R
 use super::brigadier::COMMANDS;
 const CONTEXT: &str = "io/papermc/paper/plugin/bootstrap/BootstrapContext";
 const PROVIDER: &str = "io/papermc/paper/plugin/bootstrap/PluginProviderContext";
+const OWNER: &str = "io/papermc/paper/plugin/lifecycle/event/LifecycleEventOwner";
 
 const TYPE:&str="io/papermc/paper/plugin/lifecycle/event/types/LifecycleEventType";
 const PRIORITIZABLE:&str="io/papermc/paper/plugin/lifecycle/event/types/LifecycleEventType$Prioritizable";
@@ -22,11 +23,12 @@ const CONFIG:&str="io/papermc/paper/plugin/lifecycle/event/handler/configuration
 const PRIORITIZED:&str="io/papermc/paper/plugin/lifecycle/event/handler/configuration/PrioritizedLifecycleEventHandlerConfiguration";
 
 pub(super) fn native(name:&str)->bool{
-    matches!(name,TAGS|REGISTRY_EVENTS|PROVIDER_TYPE|TYPES|MANAGER|REGISTRAR_EVENT|RELOADABLE|REGISTRAR|COMMANDS|CONTEXT|PROVIDER|TYPE|PRIORITIZABLE|CONFIG|PRIORITIZED)
+    matches!(name,TAGS|REGISTRY_EVENTS|PROVIDER_TYPE|TYPES|MANAGER|REGISTRAR_EVENT|RELOADABLE|REGISTRAR|COMMANDS|CONTEXT|PROVIDER|OWNER|TYPE|PRIORITIZABLE|CONFIG|PRIORITIZED)
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
-    matches!((name,target),(PRIORITIZABLE,TYPE)|(PRIORITIZED,CONFIG)|(CONTEXT,PROVIDER)|(RELOADABLE,REGISTRAR_EVENT))
+    matches!((name,target),(PRIORITIZABLE,TYPE)|(PRIORITIZED,CONFIG)|(CONTEXT,PROVIDER)|(RELOADABLE,REGISTRAR_EVENT)|(CONTEXT,OWNER))
+        ||target==OWNER&&matches!(name,super::JAVA_PLUGIN|super::PLUGIN|"org/bukkit/plugin/PluginBase")
 }
 
 pub(super) struct Handler {
@@ -103,7 +105,7 @@ impl Execution<'_> {
             ("io/papermc/paper/plugin/bootstrap/PluginBootstrap", "createPlugin") => {
                 self.default_plugin(&self.vm.plugins[self.owner].info.main.clone())?
             }
-            (_, "getLifecycleManager") if plugin || matches!(m.class, CONTEXT | PROVIDER) =>
+            (_, "getLifecycleManager") if plugin || matches!(m.class, CONTEXT | PROVIDER | OWNER) =>
                 self.allocate(MANAGER, Data::Empty)?,
             (CONTEXT | PROVIDER, "getConfiguration" | "getPluginMeta") => self.allocate(PAPER_META, Data::Empty)?,
             (CONTEXT | PROVIDER, "getDataDirectory" | "getPluginSource") => {

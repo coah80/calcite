@@ -89,6 +89,15 @@ impl Execution<'_> {
             };
             return self.split_values(ty,values,flags).map(Some);
         }
+        if m.class=="java/util/Spliterators"&&m.name=="iterator"{
+            let source=arg(args,0)?;
+            let cursor=self.field(source,"cursor").int()?;
+            let values=self.vm.heap.values(source)?;
+            let items=values.get(cursor as usize..).ok_or_else(||illegal("invalid spliterator cursor"))?.to_vec();
+            let end=values.len() as i32;
+            self.put(source,"cursor",Int(end))?;
+            return self.iterator_of(items).map(Some);
+        }
         let flags=self.field(this,"splitFlags");
         if flags==Null{return Ok(None);}
         let flags=flags.int()?;

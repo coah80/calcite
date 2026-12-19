@@ -7,6 +7,9 @@ use crate::java::arg;
 use crate::vm::{Execution,Fault,Member,Result,Value};
 
 const PROFILE:&str="minecraft:profile";
+pub(in crate::api) const PROFILE_COMPONENT:&str=PROFILE;
+pub(in crate::api) const RESOLVABLE:&str="io/papermc/paper/datacomponent/item/ResolvableProfile";
+pub(in crate::api) const RESOLVABLE_BUILDER:&str="io/papermc/paper/datacomponent/item/ResolvableProfile$Builder";
 const SOUND:&str="minecraft:note_block_sound";
 
 impl Execution<'_>{
@@ -40,7 +43,48 @@ impl Execution<'_>{
         Ok(profile)
     }
 
-    fn profile_tag(&self,profile:Value)->Result<Tag>{
+    fn resolvable_copy(&mut self,source:Value,class:&str)->Result<Value>{
+        let copy=self.copy_object(source,class)?;
+        let properties=self.iterable_items(self.field(source,"properties"))?;
+        let properties=self.set(properties)?;
+        self.put(copy,"properties",properties)?;
+        Ok(copy)
+    }
+
+    pub(in crate::api) fn resolvable_profile_value(&mut self,tag:&Tag)->Result<Value>{
+        let profile=self.stored_profile(tag)?;
+        self.resolvable_copy(profile,RESOLVABLE)
+    }
+
+    pub(in crate::api) fn resolvable_profile_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        let class=self.vm.heap.class(this).unwrap_or(m.class);
+        Ok(Some(match (class,m.name){
+            (RESOLVABLE,"resolvableProfile") if args.is_empty()=>{
+                let profile=self.new_profile(Value::Null,Value::Null)?;
+                self.resolvable_copy(profile,RESOLVABLE_BUILDER)?
+            }
+            (RESOLVABLE,"resolvableProfile")=>self.resolvable_copy(arg(args,0)?,RESOLVABLE)?,
+            (RESOLVABLE_BUILDER,"name"|"uuid")=>{
+                self.put(this,m.name,arg(args,0)?)?;
+                this
+            }
+            (RESOLVABLE_BUILDER,"addProperty"|"addProperties")=>{
+                let added=if m.name=="addProperty"{vec![arg(args,0)?]}else{self.iterable_items(arg(args,0)?)?};
+                let properties=self.field(this,"properties");
+                for property in added{self.vm.heap.append_element(properties,property)?;}
+                this
+            }
+            (RESOLVABLE_BUILDER,"build")=>self.resolvable_copy(this,RESOLVABLE)?,
+            (RESOLVABLE,"name"|"uuid")=>self.field(this,m.name),
+            (RESOLVABLE,"properties")=>{
+                let properties=self.iterable_items(self.field(this,"properties"))?;
+                self.set(properties)?
+            }
+            _=>return Ok(None),
+        }))
+    }
+
+    pub(in crate::api) fn profile_tag(&self,profile:Value)->Result<Tag>{
         let mut data=Compound::new();
         let id=self.field(profile,if self.vm.heap.class(profile)?==super::auth::GAME_PROFILE{"id"}else{"uuid"});
         let name=self.field(profile,"name");

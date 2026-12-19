@@ -63,6 +63,7 @@ impl Execution<'_>{
         let first=||arg(args,0);
         let result=match(class,m.name){
             (TYPE,"getName")=>self.string(self.text(this)?.to_owned())?,
+            (TYPE,"isInstant")=>calcite_data::mob_effects().get(self.potion_id(this)?).is_some_and(|effect|effect.instantaneous).into(),
             (TYPE,"getByName")=>{
                 let key=material_id(legacy(&self.text(first()?)?.to_ascii_uppercase()));
                 if (self.vm.environment.entry_id)(REGISTRY,&key).is_some(){self.registry_entry(TYPE,&key)?}else{Value::Null}

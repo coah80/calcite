@@ -21,6 +21,12 @@ fn index_error() -> Fault {
 }
 
 pub(super) fn compare_strings(left:&str,right:&str)->i32{
+    if left.is_ascii()&&right.is_ascii(){
+        return match left.bytes().zip(right.bytes()).find(|(a,b)|a!=b){
+            Some((a,b))=>i32::from(a)-i32::from(b),
+            None=>left.len() as i32-right.len() as i32,
+        };
+    }
     let mut a=left.encode_utf16();
     let mut b=right.encode_utf16();
     loop{
@@ -34,15 +40,37 @@ pub(super) fn compare_strings(left:&str,right:&str)->i32{
     }
 }
 
-fn substring(text:&str,start:usize,end:Option<usize>)->Result<String>{
-    if text.is_ascii(){
+fn substring(text:&str,ascii:bool,start:usize,end:Option<usize>)->Result<String>{
+    if ascii{
         return text.get(start..end.unwrap_or(text.len())).map(str::to_owned).ok_or_else(index_error);
     }
     let units:Vec<_>=text.encode_utf16().collect();
     Ok(String::from_utf16_lossy(units.get(start..end.unwrap_or(units.len())).ok_or_else(index_error)?))
 }
 
+fn locate<T:PartialEq>(haystack:&[T],needle:&[T],forward:bool,from:Option<i32>,end:i32)->Result<Option<usize>>{
+    let len=haystack.len() as i32;
+    Ok(if forward {
+        let start = from.unwrap_or(0).clamp(0, len);
+        if end < start || end > len { return Err(index_error()); }
+        if needle.is_empty() { Some(start as usize) } else {
+            haystack[start as usize..end as usize].windows(needle.len())
+                .position(|part| part == needle).map(|i| i + start as usize)
+        }
+    } else {
+        let last = from.unwrap_or(len).min(len);
+        if last < 0 { None } else if needle.is_empty() { Some(last as usize) } else {
+            let end = haystack.len().min(last as usize + needle.len());
+            haystack[..end].windows(needle.len()).rposition(|part| part == needle)
+        }
+    })
+}
+
 impl Execution<'_> {
+    fn ascii(&mut self,value:Value)->Result<bool>{
+        Ok(self.vm.heap.utf16_len(value)?==self.text(value)?.len())
+    }
+
     pub(super) fn tokenizer(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::{Int,Null};
         if m.name=="<init>"{
@@ -272,7 +300,7 @@ impl Execution<'_> {
                     self.char_array_text(args)?
                 }else if args.len()==3{
                     let text=self.describe(first()?,"")?;
-                    substring(&text,args[1].int()? as usize,Some(args[2].int()? as usize))?
+                    substring(&text,text.is_ascii(),args[1].int()? as usize,Some(args[2].int()? as usize))?
                 }else if m.name == "appendCodePoint" {
                     char::from_u32(first()?.int()? as u32).ok_or_else(index_error)?.to_string()
                 } else {
@@ -300,7 +328,7 @@ impl Execution<'_> {
             }
             "intern" => self.vm.heap.intern(&self.text(this)?.to_owned())?,
             "length" if matches!(self.field(this,"unitCount"),Int(_))=>self.field(this,"unitCount"),
-            "length" => Int(self.text(this)?.encode_utf16().count() as i32),
+            "length" => Int(self.vm.heap.utf16_len(this)? as i32),
             "isEmpty" => self.text(this)?.is_empty().into(),
             "isBlank" => self.text(this)?.trim().is_empty().into(),
             "trim" => self.string(self.text(this)?.trim_matches(|c| c <= '\u{20}').to_owned())?,
@@ -317,12 +345,18 @@ impl Execution<'_> {
             "codePointCount"|"offsetByCodePoints"=>{
                 return self.numbers(Member::new("java/lang/Character",m.name,"(Ljava/lang/CharSequence;II)I"),Null,&[this,first()?,arg(args,1)?]);
             }
-            "charAt" => Int(i32::from(self.text(this)?.encode_utf16()
-                .nth(first()?.int()? as usize).ok_or_else(index_error)?)),
+            "charAt" => {
+                let index=usize::try_from(first()?.int()?).map_err(|_|index_error())?;
+                let ascii=self.ascii(this)?;
+                let text=self.text(this)?;
+                Int(i32::from(if ascii{u16::from(*text.as_bytes().get(index).ok_or_else(index_error)?)}
+                    else{text.encode_utf16().nth(index).ok_or_else(index_error)?}))
+            }
             "substring" | "subSequence" => {
                 let start=first()?.int()? as usize;
                 let end=args.get(1).map(|v|v.int().map(|n|n as usize)).transpose()?;
-                self.string(substring(self.text(this)?,start,end)?)?
+                let ascii=self.ascii(this)?;
+                self.string(substring(self.text(this)?,ascii,start,end)?)?
             }
             "getChars" | "getBytes" if args.len()==4=>{
                 let start=arg(args,0)?.int()? as usize;
@@ -373,11 +407,18 @@ impl Execution<'_> {
                     (left==right||ignore_case&&calcite_java_core::character::equals_ignore_case(&String::from_utf16_lossy(&left),&String::from_utf16_lossy(&right))).into()
                 }
             }
+            "startsWith" if self.ascii(this)? => {
+                let offset = usize::try_from(args.get(1).map_or(Ok(0), |v| v.int())?).ok();
+                let prefix = self.text(first()?)?.as_bytes();
+                let text = self.text(this)?.as_bytes();
+                offset.and_then(|offset|text.get(offset..)).is_some_and(|rest|rest.starts_with(prefix)).into()
+            }
             "startsWith" => {
+                let units = self.vm.heap.utf16_len(this)?;
                 let prefix = self.text(first()?)?;
-                let offset = args.get(1).map_or(Ok(0), |v| v.int())?;
+                let offset = usize::try_from(args.get(1).map_or(Ok(0), |v| v.int())?).ok().filter(|&offset| offset <= units);
                 let s = self.text(this)?;
-                (offset >= 0 && s.encode_utf16().skip(offset as usize).take(prefix.encode_utf16().count())
+                offset.is_some_and(|offset| s.encode_utf16().skip(offset).take(prefix.encode_utf16().count())
                     .eq(prefix.encode_utf16())).into()
             }
             "endsWith" => self.text(this)?.ends_with(self.text(first()?)?).into(),
@@ -394,26 +435,21 @@ impl Execution<'_> {
                     },
                     value => self.text(value)?.encode_utf16().collect::<Vec<_>>(),
                 };
-                let s = self.text(this)?;
-                let haystack = s.encode_utf16().collect::<Vec<_>>();
-                let len = haystack.len() as i32;
+                let len = self.vm.heap.utf16_len(this)? as i32;
                 let from = args.get(1).map(|a| a.int()).transpose()?;
                 let end = args.get(2).map_or(Ok(len), |v| v.int())?;
-                let i = if m.name == "indexOf" {
-                    let start = from.unwrap_or(0).clamp(0, len);
-                    if end < start || end > len { return Err(index_error()); }
-                    if needle.is_empty() { Some(start as usize) } else {
-                        haystack[start as usize..end as usize].windows(needle.len())
-                            .position(|part| part == needle).map(|i| i + start as usize)
+                let forward = m.name == "indexOf";
+                let text = self.text(this)?;
+                let found = if len as usize == text.len() {
+                    let narrow = needle.iter().map(|&unit| u8::try_from(unit).ok().filter(u8::is_ascii)).collect::<Option<Vec<_>>>();
+                    match narrow {
+                        Some(narrow) => locate(text.as_bytes(), &narrow, forward, from, end)?,
+                        None => locate(text.as_bytes(), &[], forward, from, end)?.and(None),
                     }
                 } else {
-                    let last = from.unwrap_or(len).min(len);
-                    if last < 0 { None } else if needle.is_empty() { Some(last as usize) } else {
-                        let end = haystack.len().min(last as usize + needle.len());
-                        haystack[..end].windows(needle.len()).rposition(|part| part == needle)
-                    }
+                    locate(&text.encode_utf16().collect::<Vec<_>>(), &needle, forward, from, end)?
                 };
-                Int(i.map_or(-1, |v| v as i32))
+                Int(found.map_or(-1, |v| v as i32))
             }
             "replace" => {
                 let from = self.describe(first()?, m.arguments().next().unwrap_or_default())?;

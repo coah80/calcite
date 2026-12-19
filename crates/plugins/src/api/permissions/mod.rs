@@ -174,13 +174,13 @@ impl Execution<'_>{
         self.update_manager_rule(&name,object,false)
     }
 
-    pub(crate) fn register_permissions(&mut self)->Result<()> {
-        let metadata=&self.vm.plugins[self.owner].info.metadata;
+    pub(in crate::api) fn declared_permissions(&mut self,id:usize)->Result<Vec<Value>> {
+        let metadata=&self.vm.plugins[id].info.metadata;
         let default=text(&metadata["default-permission"]).as_deref().and_then(Policy::parse).unwrap_or(Policy::Op);
-        let Some(nodes)=metadata["permissions"].as_object() else {return Ok(())};
+        let Some(nodes)=metadata["permissions"].as_object() else {return Ok(Vec::new())};
         let mut pending=nodes.clone().into_iter().collect::<Vec<_>>();
+        let mut declared=Vec::new();
         while let Some((name,details))=pending.pop() {
-            if self.vm.bindings.permissions.rules.contains_key(&name.to_ascii_lowercase()){continue;}
             let policy=text(&details["default"]).as_deref().and_then(Policy::parse).unwrap_or(default);
             let default=self.enum_value(DEFAULT,policy.id())?;
             let description=self.string(text(&details["description"]).unwrap_or_default())?;
@@ -200,6 +200,14 @@ impl Execution<'_>{
             let children=self.allocate("java/util/LinkedHashMap",Data::Map(children))?;
             let object=self.new_object(PERMISSION)?;
             self.make_permission(object,&name,description,default,children)?;
+            declared.push(object);
+        }
+        Ok(declared)
+    }
+
+    pub(crate) fn register_permissions(&mut self)->Result<()> {
+        for object in self.declared_permissions(self.owner)? {
+            if self.vm.bindings.permissions.rules.contains_key(&self.text(object)?.to_ascii_lowercase()){continue;}
             self.insert_permission(object,false)?;
         }
         self.recalculate_permissions();

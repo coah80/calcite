@@ -17,6 +17,7 @@ pub(super) mod json;
 mod options;
 mod replacement;
 mod hover;
+pub(super) mod translator;
 use crate::message::Hover;
 pub(super) const ORDER:&str="net/kyori/adventure/text/ComponentIteratorType";
 pub(super) const FLATTENER:&str="net/kyori/adventure/text/flattener/ComponentFlattener";
@@ -242,6 +243,7 @@ impl Execution<'_> {
         use Value::Null;
         let first = || arg(args, 0);
         if join::applies(m){return self.join_api(m,this,args);}
+        if translator::native(m.class)&&let Some(value)=self.translator_api(m,this,args)?{return Ok(Some(value));}
         if pointers::native(m.class){return self.pointer_method(m,this,args);}
         if let Some(value)=self.replacement_method(m,this,args)?{return Ok(Some(value));}
         if let Some(value)=self.hover_method(m,this,args)?{return Ok(Some(value));}
@@ -589,6 +591,7 @@ impl Execution<'_> {
                     "gradient"=>TagGroup::Gradient as i32,
                     "rainbow"=>TagGroup::Rainbow as i32,
                     "transition"=>TagGroup::Transition as i32,
+                    "pride"=>TagGroup::Pride as i32,
                     "head"=>TagGroup::Head as i32,
                     "sprite"=>TagGroup::Sprite as i32,
                     _=>return Ok(None),
@@ -767,7 +770,7 @@ impl Execution<'_> {
                 }
                 self.component(message)?
             }
-            (_, "build") if matches!(self.vm.heap.class(this)?,BUILDER|TRANSLATION_BUILDER|OBJECT_BUILDER|KEYBIND_BUILDER) => {
+            (_, "build" | "asComponent") if matches!(self.vm.heap.class(this)?,BUILDER|TRANSLATION_BUILDER|OBJECT_BUILDER|KEYBIND_BUILDER) => {
                 let message = self.message(this)?;
                 let value=self.component(message)?;
                 if self.vm.heap.class(this)?==OBJECT_BUILDER{

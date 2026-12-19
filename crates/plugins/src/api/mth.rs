@@ -3,6 +3,7 @@ use crate::java::arg;
 use crate::vm::{Execution,Fault,Member,Result,Value};
 
 pub(super) const MTH:&str="net/minecraft/util/Mth";
+pub(super) const CONVERSIONS:&str="org/bukkit/util/NumberConversions";
 
 fn wrap_degrees_long(angle:i64)->f32{
     let normalized=(angle%360) as f32;
@@ -181,6 +182,48 @@ impl Execution<'_>{
                 let input=arg(args,0)?;
                 let parsed=if input==Value::Null{None}else{self.text(input)?.parse::<i32>().ok()};
                 Int(parsed.unwrap_or(int(1)?))
+            }
+            _=>return Ok(None),
+        }))
+    }
+
+    pub(super) fn number_conversions(&mut self,m:Member<'_>,args:&[Value])->Result<Option<Value>>{
+        use Value::{Int,Long,Float,Double};
+        let floats=m.arguments().next()==Some("F");
+        let double=|i|arg(args,i).and_then(Value::double);
+        Ok(Some(match m.name{
+            "floor"=>Int(double(0)?.floor() as i32),
+            "ceil"=>Int(double(0)?.ceil() as i32),
+            "round"=>Int((double(0)?+0.5).floor() as i32),
+            "square"=>{let n=double(0)?;Double(n*n)}
+            "isFinite" if floats=>arg(args,0)?.float()?.is_finite().into(),
+            "isFinite"=>double(0)?.is_finite().into(),
+            "checkFinite"=>{
+                let finite=if floats{arg(args,0)?.float()?.is_finite()}else{double(0)?.is_finite()};
+                if !finite{
+                    let message=self.describe(arg(args,1)?,"null")?;
+                    return Err(Fault::new("java/lang/IllegalArgumentException",&message));
+                }
+                Value::Null
+            }
+            "toInt"|"toFloat"|"toDouble"|"toLong"|"toShort"|"toByte"=>{
+                let input=arg(args,0)?;
+                let class=self.vm.heap.class(input).unwrap_or_default();
+                let number=match self.field(input,"value"){
+                    value@(Int(_)|Long(_)|Float(_)|Double(_)) if !matches!(class,"java/lang/Boolean"|"java/lang/Character")=>Some(value),
+                    _=>None,
+                };
+                let text=if number.is_none()&&input!=Value::Null{self.describe(input,"")?}else{String::new()};
+                let whole=|value:Value|match value{Int(n)=>i64::from(n),Long(n)=>n,Float(n)=>n as i64,Double(n)=>n as i64,_=>0};
+                let real=|value:Value|match value{Int(n)=>f64::from(n),Long(n)=>n as f64,Float(n)=>f64::from(n),Double(n)=>n,_=>0.};
+                match m.name{
+                    "toFloat"=>Float(number.map_or_else(||text.trim().parse().unwrap_or_default(),|v|real(v) as f32)),
+                    "toDouble"=>Double(number.map_or_else(||text.trim().parse().unwrap_or_default(),real)),
+                    "toLong"=>Long(number.map_or_else(||text.parse().unwrap_or_default(),whole)),
+                    "toShort"=>Int(number.map_or_else(||text.parse::<i16>().unwrap_or_default(),|v|whole(v) as i16).into()),
+                    "toByte"=>Int(number.map_or_else(||text.parse::<i8>().unwrap_or_default(),|v|whole(v) as i8).into()),
+                    _=>Int(number.map_or_else(||text.parse().unwrap_or_default(),|v|whole(v) as i32)),
+                }
             }
             _=>return Ok(None),
         }))

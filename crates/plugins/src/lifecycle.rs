@@ -154,6 +154,7 @@ impl Plugins {
 
     pub fn disable(&mut self, server: &mut dyn Server) {
         self.stopping=true;
+        let mut disabled=Vec::new();
         for id in std::mem::take(&mut self.activation_order).into_iter().rev() {
             if self.plugins[id].enabled {
                 if !self.plugins[id].info.platform.proxy(){self.plugin_event(server, id, "org/bukkit/event/server/PluginDisableEvent");}
@@ -161,9 +162,10 @@ impl Plugins {
                 for hook in std::mem::take(&mut self.plugins[id].shutdown_hooks) {
                     self.attempt(Some(server),id,"shutdown hook",|exec|exec.virtual_call(hook,"run","()V",&[]));
                 }
-                self.release(id);
+                disabled.push(id);
             }
         }
+        for id in disabled{self.release(id);}
         calcite_physics::shape_fields::BAMBOO_COLLISION.set(None);
         calcite_physics::shape_fields::DRIP_SPACE.set(None);
     }

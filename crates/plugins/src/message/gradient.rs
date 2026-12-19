@@ -12,6 +12,32 @@ pub(crate) fn rgb(color: &str) -> Option<u32> {
     else { Some(PALETTE[COLORS.iter().position(|name| *name == color)?]) }
 }
 
+fn pride_flag(name: &str) -> Option<&'static [u32]> {
+    Some(match name {
+        "pride" => &[0xe50000,0xff8d00,0xffee00,0x028121,0x004cff,0x770088],
+        "progress" => &[0xffffff,0xffafc7,0x73d7ee,0x613915,0x000000,0xe50000,0xff8d00,0xffee00,0x028121,0x004cff,0x770088],
+        "trans" => &[0x5bcffb,0xf5abb9,0xffffff,0xf5abb9,0x5bcffb],
+        "bi" => &[0xd60270,0x9b4f96,0x0038a8],
+        "pan" => &[0xff1c8d,0xffd700,0x1ab3ff],
+        "nb" => &[0xfcf431,0xfcfcfc,0x9d59d2,0x282828],
+        "lesbian" => &[0xd62800,0xff9b56,0xffffff,0xd462a6,0xa40062],
+        "ace" => &[0x000000,0xa4a4a4,0xffffff,0x810081],
+        "agender" => &[0x000000,0xbababa,0xffffff,0xbaf484,0xffffff,0xbababa,0x000000],
+        "demisexual" => &[0x000000,0xffffff,0x6e0071,0xd3d3d3],
+        "genderqueer" => &[0xb57fdd,0xffffff,0x49821e],
+        "genderfluid" => &[0xfe76a2,0xffffff,0xbf12d7,0x000000,0x303cbe],
+        "intersex" => &[0xffd800,0x7902aa,0xffd800],
+        "aro" => &[0x3ba740,0xa8d47a,0xffffff,0xababab,0x000000],
+        "baker" => &[0xcd66ff,0xff6599,0xfe0000,0xfe9900,0xffff01,0x009900,0x0099cb,0x350099,0x990099],
+        "philly" => &[0x000000,0x784f17,0xfe0000,0xfd8c00,0xffe500,0x119f0b,0x0644b3,0xc22edc],
+        "queer" => &[0x000000,0x9ad9ea,0x00a3e8,0xb5e51d,0xffffff,0xffc90d,0xfc6667,0xfeaec9,0x000000],
+        "gay" => &[0x078e70,0x26ceaa,0x98e8c1,0xffffff,0x7bade2,0x5049cb,0x3d1a78],
+        "bigender" => &[0xc479a0,0xeca6cb,0xd5c7e8,0xffffff,0xd5c7e8,0x9ac7e8,0x6c83cf],
+        "demigender" => &[0x7f7f7f,0xc3c3c3,0xfbff74,0xffffff,0xfbff74,0xc3c3c3,0x7f7f7f],
+        _ => return None,
+    })
+}
+
 fn interpolate(from: Rgb, to: Rgb, mix: f64) -> Rgb {
     std::array::from_fn(|i| (f64::from(from[i]) + (f64::from(to[i])-f64::from(from[i]))*mix).round() as u8)
 }
@@ -31,6 +57,7 @@ impl Gradient {
             "gradient" => TagGroup::Gradient,
             "rainbow" => TagGroup::Rainbow,
             "transition" => TagGroup::Transition,
+            "pride" => TagGroup::Pride,
             _ => return None,
         };
         if groups & group as i32 == 0 { return None; }
@@ -42,6 +69,18 @@ impl Gradient {
             if let Some(arg) = args.first() {
                 let number = if let Some(value) = arg.strip_prefix('!') { palette.reverse(); value } else { arg };
                 if !number.is_empty() { phase = f64::from(number.parse::<i32>().ok()?); }
+            }
+        } else if name == "pride" {
+            if args.len() > 2 { return None; }
+            let named = args.first().and_then(|flag| pride_flag(&flag.to_ascii_lowercase()));
+            let colors = match named { Some(colors) => colors, None if args.len() < 2 => pride_flag("pride")?, None => return None };
+            palette = colors.iter().map(|color| {
+                let [_,r,g,b] = color.to_be_bytes();
+                [r,g,b]
+            }).collect();
+            if let Some(number) = args.get(usize::from(named.is_some())) {
+                phase = number.parse::<f64>().ok().filter(|n| (-1.0..=1.0).contains(n))?;
+                if phase < 0.0 { palette.reverse(); phase += 1.0; }
             }
         } else {
             let mut args = args;

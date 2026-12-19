@@ -62,8 +62,65 @@ pub(crate) const TYPES: &[(&str, &str, &str)] = &[
     ("GAME_RULE","minecraft:game_rule","org/bukkit/GameRule"),
 ];
 
+const ENUM_TYPES: &[(&str, &str)] = &[("STATISTIC", super::players::STAT)];
+
 pub(crate) fn entry_type(ty: &str) -> bool {
     super::inventory::components::subtype(ty)||TYPES.iter().any(|t| t.2 == ty)
+}
+
+fn legacy_symbol(registry:&str,name:&str)->Option<&'static str>{
+    Some(match (registry,name){
+        ("minecraft:entity_type","DROPPED_ITEM")=>"ITEM",
+        ("minecraft:entity_type","LEASH_HITCH")=>"LEASH_KNOT",
+        ("minecraft:entity_type","ENDER_SIGNAL")=>"EYE_OF_ENDER",
+        ("minecraft:entity_type","THROWN_EXP_BOTTLE")=>"EXPERIENCE_BOTTLE",
+        ("minecraft:entity_type","PRIMED_TNT")=>"TNT",
+        ("minecraft:entity_type","FIREWORK")=>"FIREWORK_ROCKET",
+        ("minecraft:entity_type","MINECART_COMMAND")=>"COMMAND_BLOCK_MINECART",
+        ("minecraft:entity_type","MINECART_CHEST")=>"CHEST_MINECART",
+        ("minecraft:entity_type","MINECART_FURNACE")=>"FURNACE_MINECART",
+        ("minecraft:entity_type","MINECART_TNT")=>"TNT_MINECART",
+        ("minecraft:entity_type","MINECART_HOPPER")=>"HOPPER_MINECART",
+        ("minecraft:entity_type","MINECART_MOB_SPAWNER")=>"SPAWNER_MINECART",
+        ("minecraft:entity_type","MUSHROOM_COW")=>"MOOSHROOM",
+        ("minecraft:entity_type","SNOWMAN")=>"SNOW_GOLEM",
+        ("minecraft:entity_type","ENDER_CRYSTAL")=>"END_CRYSTAL",
+        ("minecraft:entity_type","FISHING_HOOK")=>"FISHING_BOBBER",
+        ("minecraft:entity_type","LIGHTNING")=>"LIGHTNING_BOLT",
+        ("minecraft:entity_type","BOAT")=>"OAK_BOAT",
+        ("minecraft:entity_type","CHEST_BOAT")=>"OAK_CHEST_BOAT",
+        ("minecraft:particle_type","EXPLOSION_NORMAL")=>"POOF",
+        ("minecraft:particle_type","EXPLOSION_LARGE")=>"EXPLOSION",
+        ("minecraft:particle_type","EXPLOSION_HUGE")=>"EXPLOSION_EMITTER",
+        ("minecraft:particle_type","FIREWORKS_SPARK")=>"FIREWORK",
+        ("minecraft:particle_type","WATER_BUBBLE")=>"BUBBLE",
+        ("minecraft:particle_type","WATER_SPLASH")=>"SPLASH",
+        ("minecraft:particle_type","WATER_WAKE")=>"FISHING",
+        ("minecraft:particle_type","SUSPENDED"|"SUSPENDED_DEPTH")=>"UNDERWATER",
+        ("minecraft:particle_type","CRIT_MAGIC")=>"ENCHANTED_HIT",
+        ("minecraft:particle_type","SMOKE_NORMAL")=>"SMOKE",
+        ("minecraft:particle_type","SMOKE_LARGE")=>"LARGE_SMOKE",
+        ("minecraft:particle_type","SPELL")=>"EFFECT",
+        ("minecraft:particle_type","SPELL_INSTANT")=>"INSTANT_EFFECT",
+        ("minecraft:particle_type","SPELL_MOB"|"SPELL_MOB_AMBIENT")=>"ENTITY_EFFECT",
+        ("minecraft:particle_type","SPELL_WITCH")=>"WITCH",
+        ("minecraft:particle_type","DRIP_WATER")=>"DRIPPING_WATER",
+        ("minecraft:particle_type","DRIP_LAVA")=>"DRIPPING_LAVA",
+        ("minecraft:particle_type","VILLAGER_ANGRY")=>"ANGRY_VILLAGER",
+        ("minecraft:particle_type","VILLAGER_HAPPY")=>"HAPPY_VILLAGER",
+        ("minecraft:particle_type","TOWN_AURA")=>"MYCELIUM",
+        ("minecraft:particle_type","ENCHANTMENT_TABLE")=>"ENCHANT",
+        ("minecraft:particle_type","REDSTONE")=>"DUST",
+        ("minecraft:particle_type","SNOWBALL"|"SNOW_SHOVEL")=>"ITEM_SNOWBALL",
+        ("minecraft:particle_type","SLIME")=>"ITEM_SLIME",
+        ("minecraft:particle_type","ITEM_CRACK")=>"ITEM",
+        ("minecraft:particle_type","BLOCK_CRACK"|"BLOCK_DUST")=>"BLOCK",
+        ("minecraft:particle_type","WATER_DROP")=>"RAIN",
+        ("minecraft:particle_type","MOB_APPEARANCE")=>"ELDER_GUARDIAN",
+        ("minecraft:particle_type","TOTEM")=>"TOTEM_OF_UNDYING",
+        ("minecraft:particle_type","GUST_EMITTER")=>"GUST_EMITTER_LARGE",
+        _=>return None,
+    })
 }
 
 fn enchantment_symbol(name:&str)->&str{
@@ -140,7 +197,7 @@ impl Execution<'_> {
             "ENTITY_TYPES"=>"ENTITY_TYPE",
             _=>field
         };
-        if !TYPES.iter().any(|t| t.0 == field) {
+        if !TYPES.iter().any(|t| t.0 == field) && !ENUM_TYPES.iter().any(|t| t.0 == field) {
             return Err(Fault::new("java/lang/NoSuchFieldError", field));
         }
         self.named(REGISTRY, field)
@@ -175,15 +232,42 @@ impl Execution<'_> {
     pub(super) fn registry_constant(&mut self, class: &str, name: &str) -> Result<Value> {
         let id = TYPES.iter().find(|t| t.2 == class).ok_or_else(|| Fault::invalid("unknown registry type"))?.1;
         let name = match id {
-            "minecraft:entity_type" if name=="ENDER_CRYSTAL"=>"END_CRYSTAL",
             "minecraft:enchantment" => enchantment_symbol(name),
             "minecraft:attribute" => ["GENERIC_", "PLAYER_", "ZOMBIE_"].iter()
                 .find_map(|prefix| name.strip_prefix(prefix)).unwrap_or(name),
             _ => name,
         };
-        let key = (self.vm.environment.registry)(id).iter().find(|key| symbol(key) == name)
+        let keys = (self.vm.environment.registry)(id);
+        let key = keys.iter().find(|key| symbol(key) == name)
+            .or_else(|| legacy_symbol(id, name).and_then(|renamed| keys.iter().find(|key| symbol(key) == renamed)))
             .ok_or_else(|| Fault::new("java/lang/IllegalArgumentException", name))?;
         self.registry_entry(class, key)
+    }
+
+    fn enum_registry(&mut self, m: Member<'_>, class: &str, args: &[Value]) -> Result<Option<Value>> {
+        const KEY_OF: &str = "()Lorg/bukkit/NamespacedKey;";
+        let names = super::enums::variants(class).unwrap_or_default();
+        let values = names.iter().map(|name| self.enum_value(class, name)).collect::<Result<Vec<_>>>()?;
+        Ok(Some(match m.name {
+            "get" | "getOrThrow" | "getOrNull" | "match" => {
+                let id = material_id(self.text(arg(args, 0)?)?);
+                let mut found = Value::Null;
+                for value in values {
+                    let key = self.virtual_call(value, "getKey", KEY_OF, &[])?;
+                    if self.text(key)? == id { found = value; break; }
+                }
+                if found == Value::Null && m.name == "getOrThrow" { return Err(Fault::new("java/util/NoSuchElementException", id)); }
+                found
+            }
+            "getKey" | "getKeyOrThrow" => self.virtual_call(arg(args, 0)?, "getKey", KEY_OF, &[])?,
+            "keyStream" | "stream" | "iterator" => {
+                let items = if m.name == "keyStream" {
+                    values.into_iter().map(|value| self.virtual_call(value, "getKey", KEY_OF, &[])).collect::<Result<Vec<_>>>()?
+                } else { values };
+                self.registry_elements(m.name, items)?
+            }
+            _ => return Ok(None),
+        }))
     }
 
     pub(super) fn registry_api(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
@@ -233,6 +317,9 @@ impl Execution<'_> {
             return Ok(Some(value));
         }
         let name = self.text(this)?;
+        if let Some(&(_, class)) = ENUM_TYPES.iter().find(|t| t.0 == name) {
+            return self.enum_registry(m, class, args);
+        }
         let &(_, registry, class) = TYPES.iter().find(|t| t.0 == name).ok_or_else(|| Fault::missing(&m))?;
         let result = match m.name {
             "get" | "getOrThrow" | "getOrNull" | "match" => {

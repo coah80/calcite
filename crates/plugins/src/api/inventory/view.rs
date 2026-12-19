@@ -8,7 +8,8 @@ pub(super) const TYPE:&str="org/bukkit/event/inventory/InventoryType";
 pub(super) const OPEN:&str="org/bukkit/event/inventory/InventoryOpenEvent";
 pub(super) const CLOSE:&str="org/bukkit/event/inventory/InventoryCloseEvent";
 pub(super) const CLICK:&str="org/bukkit/event/inventory/InventoryClickEvent";
-pub(super) const CUSTOM:&str="org/bukkit/craftbukkit/inventory/CraftInventoryCustom";
+pub(in crate::api) const CUSTOM:&str="org/bukkit/craftbukkit/inventory/CraftInventoryCustom";
+pub(in crate::api) const MINECRAFT_INVENTORY:&str="org/bukkit/craftbukkit/inventory/CraftInventoryCustom$MinecraftInventory";
 
 pub(super) fn inventory_type(name:&str)->(i32,&'static str,&'static str,Option<&'static str>){
     match name{
@@ -47,12 +48,13 @@ pub(super) fn inventory_type(name:&str)->(i32,&'static str,&'static str,Option<&
 }
 
 pub(super) fn recognized(name:&str)->bool{
-    matches!(name,VIEW|CRAFT_VIEW|CUSTOM|OPEN|CLOSE|CLICK)
+    matches!(name,VIEW|CRAFT_VIEW|CUSTOM|MINECRAFT_INVENTORY|OPEN|CLOSE|CLICK)
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
     match target{
         VIEW=>name==CRAFT_VIEW,
+        "net/minecraft/world/Container"=>name==MINECRAFT_INVENTORY,
         INVENTORY|"org/bukkit/craftbukkit/inventory/CraftInventory"=>name==CUSTOM,
         "org/bukkit/event/inventory/InventoryEvent"=>matches!(name,OPEN|CLOSE|CLICK),
         "org/bukkit/event/Cancellable"=>matches!(name,OPEN|CLICK),
@@ -62,6 +64,26 @@ pub(super) fn assignable(name:&str,target:&str)->bool{
 }
 
 impl Execution<'_>{
+    pub(in crate::api) fn inventory_handle(&mut self,this:Value)->Result<Value>{
+        let handle=self.field(this,"inventory");
+        if handle!=Value::Null||self.vm.heap.class(this)?!=CUSTOM{return Ok(handle);}
+        let cached=self.field(this,"minecraftInventory");
+        if cached!=Value::Null{return Ok(cached);}
+        let handle=self.new_object(MINECRAFT_INVENTORY)?;
+        self.put(handle,"bukkit",this)?;
+        self.put(this,"minecraftInventory",handle)?;
+        Ok(handle)
+    }
+
+    pub(in crate::api) fn custom_title(&mut self,handle:Value,write:Option<Value>)->Result<Value>{
+        let inventory=self.field(handle,"bukkit");
+        if let Some(title)=write{self.put(inventory,"title",title)?;}
+        let title=self.field(inventory,"title");
+        if title==Value::Null||self.vm.heap.class(title)?=="java/lang/String"{return Ok(title);}
+        let message=self.message(title)?;
+        self.string(message.serialize_legacy('§',true,true))
+    }
+
     pub(super) fn build_view(&mut self, player:Value,top:Value,title:Value)->Result<Value>{
         let view=self.new_object(CRAFT_VIEW)?;
         let bottom=self.virtual_call(player,"getInventory","()Lorg/bukkit/inventory/PlayerInventory;",&[])?;

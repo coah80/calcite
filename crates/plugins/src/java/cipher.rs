@@ -1,3 +1,5 @@
+mod des;
+
 use aes_gcm::{
     Aes128Gcm, Aes256Gcm, AesGcm, KeyInit, Nonce,
     aead::{Aead, consts::U12},
@@ -15,6 +17,9 @@ const MAC: &str = "javax/crypto/Mac";
 const CIPHER: &str = "javax/crypto/Cipher";
 const GENERATOR: &str = "javax/crypto/KeyGenerator";
 const SECRET: &str = "javax/crypto/SecretKey";
+const DES_SPEC: &str = "javax/crypto/spec/DESKeySpec";
+const FACTORY: &str = "javax/crypto/SecretKeyFactory";
+const DES: &str = "DES/CBC/PKCS5PADDING";
 const KEY: &str = "javax/crypto/spec/SecretKeySpec";
 const IV: &str = "javax/crypto/spec/IvParameterSpec";
 const PARAMETERS: &str = "javax/crypto/spec/GCMParameterSpec";
@@ -22,14 +27,15 @@ const PARAMETERS: &str = "javax/crypto/spec/GCMParameterSpec";
 pub(super) fn native(class: &str) -> bool {
     matches!(
         class,
-        MGF | SPECIFIED | SOURCE | OAEP | MAC | CIPHER | GENERATOR | SECRET | KEY | PARAMETERS | IV
+        FACTORY | DES_SPEC | MGF | SPECIFIED | SOURCE | OAEP | MAC | CIPHER | GENERATOR | SECRET | KEY | PARAMETERS | IV
     )
 }
 
 pub(super) fn assignable(name: &str, target: &str) -> bool {
     match target {
         "java/security/Key" | "java/io/Serializable" => matches!(name, KEY | SECRET),
-        SECRET | "java/security/spec/KeySpec" => name == KEY,
+        SECRET => name == KEY,
+        "java/security/spec/KeySpec" => matches!(name, KEY | DES_SPEC),
         "java/security/spec/AlgorithmParameterSpec" => matches!(name, MGF | OAEP | PARAMETERS | IV),
         SOURCE => name == SPECIFIED,
         _ => false,
@@ -372,14 +378,16 @@ impl Execution<'_> {
                 }
                 Int(i32::MAX)
             }
-            (GENERATOR | CIPHER, "getInstance") => {
+            (GENERATOR | CIPHER | FACTORY, "getInstance") => {
                 let algorithm = self.text(first()?)?.to_ascii_uppercase();
-                let supported = if m.class == GENERATOR {
+                let supported = if m.class == FACTORY {
+                    algorithm == "DES"
+                } else if m.class == GENERATOR {
                     algorithm == "AES"
                 } else {
                     matches!(
                         algorithm.as_str(),
-                        "AES/GCM/NOPADDING" | "AES/CTR/NOPADDING" | "AES/CFB8/NOPADDING" | "RSA" | "RSA/ECB/PKCS1PADDING"
+                        DES | "AES/GCM/NOPADDING" | "AES/CTR/NOPADDING" | "AES/CFB8/NOPADDING" | "RSA" | "RSA/ECB/PKCS1PADDING"
                     )
                 };
                 if !supported || args.len() != 1 {
@@ -392,7 +400,7 @@ impl Execution<'_> {
                 self.put(service, "algorithm", first()?)?;
                 service
             }
-            (MAC | GENERATOR | CIPHER | KEY, "getAlgorithm") => self.field(this, "algorithm"),
+            (MAC | GENERATOR | CIPHER | KEY | FACTORY, "getAlgorithm") => self.field(this, "algorithm"),
             (GENERATOR, "init") => {
                 let (bits, rng) = match first()? {
                     Int(n) => (n, args.get(1).copied().unwrap_or(Null)),
@@ -420,6 +428,26 @@ impl Execution<'_> {
                 self.put(key, "algorithm", self.field(this, "algorithm"))?;
                 key
             }
+            (DES_SPEC, "<init>") => {
+                let start = args.get(1).copied().unwrap_or(Int(0)).int()? as usize;
+                let key = self.bytes(first()?)?.get(start..start.saturating_add(8))
+                    .ok_or_else(||Fault::new("java/security/InvalidKeyException","DES requires 8 bytes"))?;
+                self.object_mut(this)?.data = Data::Bytes(key.to_vec());
+                Null
+            }
+            (FACTORY, "generateSecret") => {
+                let spec = first()?;
+                if self.vm.heap.class(spec)? != DES_SPEC {
+                    return Err(Fault::new("java/security/spec/InvalidKeySpecException","expected DESKeySpec"));
+                }
+                let mut bytes = self.bytes(spec)?.to_vec();
+                for byte in &mut bytes {
+                    if byte.count_ones().is_multiple_of(2) { *byte ^= 1; }
+                }
+                let key = self.allocate(KEY, Data::Bytes(bytes))?;
+                self.put(key,"algorithm",self.field(this,"algorithm"))?;
+                key
+            }
             (KEY, "<init>") => {
                 let (algorithm, range) = args.split_last().ok_or_else(invalid_key)?;
                 let bytes = self.digest_slice(range)?;
@@ -434,7 +462,7 @@ impl Execution<'_> {
                 Null
             }
             (KEY, "getFormat") => self.string("RAW")?,
-            (KEY, "getEncoded") | (PARAMETERS | IV, "getIV") => {
+            (DES_SPEC, "getKey") | (KEY, "getEncoded") | (PARAMETERS | IV, "getIV") => {
                 self.allocate("[B", Data::Bytes(self.bytes(this)?.to_vec()))?
             }
             (IV, "<init>") => {
@@ -479,18 +507,23 @@ impl Execution<'_> {
                         "unsupported cipher mode",
                     ));
                 }
-                if !self.is_instance(key, KEY)?
+                let algorithm = self.text(self.field(this, "algorithm"))?.to_ascii_uppercase();
+                if algorithm == DES {
+                    if !self.is_instance(key, KEY)? || self.bytes(key)?.len()!=8
+                        || !self.text(self.field(key,"algorithm"))?.eq_ignore_ascii_case("DES") {
+                        return Err(Fault::new("java/security/InvalidKeyException","expected an 8-byte DES key"));
+                    }
+                    if self.vm.heap.class(spec)? != IV || self.bytes(spec)?.len()!=8 {
+                        return Err(Fault::new("java/security/InvalidAlgorithmParameterException","DES requires an 8-byte IV"));
+                    }
+                } else if !self.is_instance(key, KEY)?
                     || !self
                         .text(self.field(key, "algorithm"))?
                         .eq_ignore_ascii_case("AES")
                     || !matches!(self.bytes(key)?.len(), 16 | 24 | 32)
                 {
                     return Err(invalid_key());
-                }
-                let algorithm = self
-                    .text(self.field(this, "algorithm"))?
-                    .to_ascii_uppercase();
-                if algorithm != "AES/GCM/NOPADDING" {
+                } else if algorithm != "AES/GCM/NOPADDING" {
                     if self.vm.heap.class(spec)? != IV || self.bytes(spec)?.len() != 16 {
                         return Err(Fault::new(
                             "java/security/InvalidAlgorithmParameterException",
@@ -513,7 +546,7 @@ impl Execution<'_> {
                 self.put(this, "mode", first()?)?;
                 Null
             }
-            (CIPHER, "getBlockSize") => Int(16),
+            (CIPHER, "getBlockSize") => Int(if self.text(self.field(this,"algorithm"))?.eq_ignore_ascii_case(DES){8}else{16}),
             (CIPHER, "getIV") => {
                 let spec = self.field(this, "spec");
                 if spec == Null {
@@ -541,11 +574,16 @@ impl Execution<'_> {
                 }
                 let key = self.field(this, "key");
                 let spec = self.field(this, "spec");
-                let input = if args.is_empty() {
-                    &[][..]
-                } else {
-                    self.digest_slice(args)?
-                };
+                let des = self.text(self.field(this,"algorithm"))?.eq_ignore_ascii_case(DES);
+                if des {
+                    let length = if args.is_empty() { 0 } else { self.digest_slice(args)?.len() };
+                    self.charge(length * 8 + 128)?;
+                }
+                let input = if args.is_empty() { &[][..] } else { self.digest_slice(args)? };
+                if des {
+                    let output = des::cbc(self.bytes(key)?, self.bytes(spec)?, input, mode==Int(1))?;
+                    return self.allocate("[B",Data::Bytes(output)).map(Some);
+                }
                 let output = transform(self.bytes(key)?, self.bytes(spec)?, input, mode == Int(1))?;
                 self.charge(output.len() / 4 + 32)?;
                 if mode == Int(1) {

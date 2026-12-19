@@ -486,6 +486,8 @@ impl Execution<'_> {
         if multimap::supported(base) { return self.guava_multimap(m,this,args,base,builder); }
         if matches!(kind,"Iterables"|"Iterators"|"Collections2") { return self.guava_iterables(m,args); }
         if kind=="UnmodifiableIterator" {
+            if m.name=="<init>"{return Ok(Some(Null));}
+            if m.name=="remove"{return Err(Fault::new("java/lang/UnsupportedOperationException","unmodifiable iterator"));}
             if self.field(this,"delegate")!=Null{
                 return self.unmodifiable_iterator(m,this,args);
             }
@@ -614,12 +616,17 @@ impl Execution<'_> {
                 let map=self.allocate("java/util/IdentityHashMap",Data::Map(Vec::new()))?;
                 self.invoke(Member::new("java/util/Collections","newSetFromMap","(Ljava/util/Map;)Ljava/util/Set;"),None,&[map],false)?
             }
-            "newConcurrentLinkedQueue" | "newArrayDeque" | "newArrayList" | "newLinkedList" | "newCopyOnWriteArrayList" | "newArrayListWithCapacity"
+            "newEnumMap" | "newCopyOnWriteArraySet" | "newConcurrentLinkedQueue" | "newArrayDeque" | "newArrayList" | "newLinkedList" | "newCopyOnWriteArrayList" | "newArrayListWithCapacity"
             | "newArrayListWithExpectedSize" | "newHashSet" | "newHashSetWithExpectedSize" | "newLinkedHashSet"
             | "newTreeSet" | "newConcurrentHashSet" | "newHashMap" | "newIdentityHashMap" | "newLinkedHashMap"
             | "newHashMapWithExpectedSize" | "newLinkedHashMapWithExpectedSize" | "newTreeMap" | "newConcurrentMap" => {
                 let class = reference_type(m.result()).ok_or_else(||Fault::missing(&m))?;
                 let target = self.allocate(class,data())?;
+                if m.name=="newEnumMap"&&m.descriptor.starts_with("(Ljava/lang/Class;"){
+                    self.object(first()?)?;
+                    self.put(target,"keyType",first()?)?;
+                    return Ok(Some(target));
+                }
                 if let Some(&v @ Value::Ref(_)) = args.first() {
                     if ty==MAP {
                         if let Ok(pairs) = self.pairs(v) { self.object_mut(target)?.data=Data::Map(pairs.to_vec()); }
@@ -635,9 +642,7 @@ impl Execution<'_> {
                 copy
             }
             "reverse" if kind=="Lists" => {
-                let mut list = self.vm.heap.values(first()?)?.to_vec();
-                list.reverse();
-                self.list(list)?
+                self.reversed_list(first()?)?
             }
             "transform" if kind=="Lists" => return self.guava_iterables(m,args),
             "stream" | "parallelStream" if this != Null => return self.streams(Member::new(ty,m.name,m.descriptor),this,args),

@@ -151,6 +151,8 @@ pub(crate) fn fields(class:&str)->&'static [(&'static str,&'static str,u16)]{
         super::codecs::PATCHED=>&[("patch","Lit/unimi/dsi/fastutil/objects/Reference2ObjectMap;",2)],
         super::inventory::NMS_STACK=>&[("components","Lnet/minecraft/core/component/PatchedDataComponentMap;",18)],
         super::inventory::CRAFT_STACK=>&[("handle","Lnet/minecraft/world/item/ItemStack;",1)],
+        super::inventory::CRAFT_INVENTORY=>&[("inventory","Lnet/minecraft/world/Container;",20)],
+        super::inventory::MINECRAFT_INVENTORY=>&[("title","Ljava/lang/String;",2)],
         crate::java::loaders::URL_LOADER=>&[("ucp","Ljdk/internal/loader/URLClassPath;",18)],
         crate::java::loaders::URL_PATH=>&[("path","Ljava/util/ArrayList;",18),("unopenedUrls","Ljava/util/ArrayDeque;",18)],
         "java/lang/invoke/MethodHandles$Lookup"=>&[("IMPL_LOOKUP","Ljava/lang/invoke/MethodHandles$Lookup;",24)],
@@ -171,6 +173,7 @@ pub(crate) fn fields(class:&str)->&'static [(&'static str,&'static str,u16)]{
         super::worlds::LEVEL=>&[("entityManager","Lnet/minecraft/world/level/entity/PersistentEntitySectionManager;",18)],
         super::packets::entity::ENTITY=>&[("vehicle","Lnet/minecraft/world/entity/Entity;",2),("passengers","Lcom/google/common/collect/ImmutableList;",1),("persist","Z",1),("yRotO","F",1),("xRotO","F",1)],
         super::help::TOPIC=>&[("name","Ljava/lang/String;",4),("shortText","Ljava/lang/String;",4),("fullText","Ljava/lang/String;",4),("amendedPermission","Ljava/lang/String;",4)],
+        super::help::SIMPLE=>&[("helpTopics","Ljava/util/Map;",18)],
         super::help::INDEX=>&[("allTopics","Ljava/util/Collection;",4),("preamble","Ljava/lang/String;",4)],
         super::packets::channel::COMMON=>&[("connection","Lnet/minecraft/network/Connection;",20)],
         NETWORK=>&[("channel","Lio/netty/channel/Channel;",1),("address","Ljava/net/SocketAddress;",1),("spoofedUUID","Ljava/util/UUID;",1)],
@@ -373,6 +376,11 @@ impl Execution<'_>{
                 if write.is_some(){return Err(readonly());}
                 self.component_map(this)?
             }
+            (super::inventory::CRAFT_INVENTORY|super::inventory::CUSTOM,"inventory")=>{
+                if write.is_some(){return Err(readonly());}
+                self.inventory_handle(this)?
+            }
+            (super::inventory::MINECRAFT_INVENTORY,"title")=>self.custom_title(this,write)?,
             (super::inventory::CRAFT_STACK,"handle")=>{
                 if let Some(handle)=write{
                     let item=if handle==Value::Null{crate::Item::empty()}else{self.item_data(handle)?.clone()};
@@ -417,6 +425,10 @@ impl Execution<'_>{
             (super::help::TOPIC|super::help::GENERIC|super::help::INDEX,"name"|"shortText"|"fullText"|"amendedPermission"|"allTopics"|"preamble")=>{
                 if let Some(value)=write{self.put(this,m.name,value)?;}
                 self.field(this,m.name)
+            }
+            (super::help::SIMPLE,"helpTopics")=>{
+                if write.is_some(){return Err(readonly());}
+                self.help_topic_map()?
             }
             (super::profiles::auth::PROPERTY_MAP,"properties")=>{
                 if write.is_some(){return Err(readonly());}

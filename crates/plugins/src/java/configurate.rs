@@ -3,6 +3,10 @@ use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 
 const REFLECTOR:&str="io/leangen/geantyref/GenericTypeReflector";
 const TOKEN:&str="io/leangen/geantyref/TypeToken";
+const GEYSER_YAML:&str="org/geysermc/configurate/yaml/YamlConfigurationLoader";
+const GEYSER_BUILDER:&str="org/geysermc/configurate/yaml/YamlConfigurationLoader$Builder";
+const ABSTRACT:&str="org/spongepowered/configurate/loader/AbstractConfigurationLoader";
+const ABSTRACT_BUILDER:&str="org/spongepowered/configurate/loader/AbstractConfigurationLoader$Builder";
 const YAML: &str = "org/spongepowered/configurate/yaml/YamlConfigurationLoader";
 const BUILDER: &str = "org/spongepowered/configurate/yaml/YamlConfigurationLoader$Builder";
 const OPTIONS: &str = "org/spongepowered/configurate/ConfigurationOptions";
@@ -11,8 +15,12 @@ const SERIALIZERS: &str =
     "org/spongepowered/configurate/serialize/TypeSerializerCollection$Builder";
 pub(super) const STYLE: &str = "org/spongepowered/configurate/yaml/NodeStyle";
 
+pub(super) fn assignable(class:&str,target:&str)->bool{
+    matches!((class,target),(GEYSER_YAML|YAML,ABSTRACT|"org/spongepowered/configurate/loader/ConfigurationLoader")|(GEYSER_BUILDER|BUILDER,ABSTRACT_BUILDER))
+}
+
 pub(super) fn native(class: &str) -> bool {
-    matches!(class, REFLECTOR | TOKEN | YAML | BUILDER | OPTIONS | NODE | SERIALIZERS | STYLE)
+    matches!(class, GEYSER_YAML | GEYSER_BUILDER | ABSTRACT | ABSTRACT_BUILDER | REFLECTOR | TOKEN | YAML | BUILDER | OPTIONS | NODE | SERIALIZERS | STYLE)
 }
 
 impl Execution<'_> {
@@ -60,6 +68,13 @@ impl Execution<'_> {
                 .unwrap_or_else(|| Value::zero(m.result()))
         };
         let result = match (m.class, m.name) {
+            (REFLECTOR,"isMissingTypeParameters")=>{
+                let ty=first()?;
+                if self.vm.heap.class(ty)?=="java/lang/Class"{
+                    let params=self.type_variables(ty,ty,None)?;
+                    (!self.vm.heap.values(params)?.is_empty()).into()
+                }else{false.into()}
+            }
             (REFLECTOR,"box")=>return self.guava(Member::new("com/google/common/primitives/Primitives","wrap","(Ljava/lang/Class;)Ljava/lang/Class;"),this,args),
             (REFLECTOR,"erase")=>self.raw_type(first()?)?,
             (TOKEN,"get")=>{
@@ -71,14 +86,15 @@ impl Execution<'_> {
                 self.token_type(this,ty)?;
                 Value::Null
             }
+            (TOKEN,"getAnnotatedType")=>self.annotated_type(self.field(this,"type"))?,
             (TOKEN,"getType")=>self.field(this,"type"),
             (TOKEN,"getRawType")=>self.raw_type(self.field(this,"type"))?,
-            (YAML, "builder") => self.new_object(BUILDER)?,
-            (BUILDER, "path" | "indent" | "nodeStyle") => {
+            (YAML|GEYSER_YAML, "builder") => self.new_object(if m.class==YAML{BUILDER}else{GEYSER_BUILDER})?,
+            (BUILDER|GEYSER_BUILDER|ABSTRACT_BUILDER, "path" | "indent" | "nodeStyle") => {
                 self.put(this, m.name, first()?)?;
                 this
             }
-            (BUILDER, "defaultOptions") => {
+            (BUILDER|GEYSER_BUILDER|ABSTRACT_BUILDER, "defaultOptions") => {
                 let options = self.new_object(OPTIONS)?;
                 let options = self.apply_fn(first()?, options)?;
                 self.put(this, "options", options)?;
@@ -90,13 +106,18 @@ impl Execution<'_> {
                 self.put(this, "serializers", builder)?;
                 this
             }
+            (SERIALIZERS,"registerAll")=>{
+                let entries=self.object(first()?)?.fields.clone();
+                for (name,value) in entries{self.put(this,&name,value)?;}
+                this
+            }
             (SERIALIZERS, "register") => {
                 let name = self.text(first()?)?.to_owned();
                 self.put(this, &name, arg(args, 1)?)?;
                 this
             }
-            (BUILDER, "build") => self.copy_object(this, YAML)?,
-            (YAML, "load") => {
+            (BUILDER|GEYSER_BUILDER|ABSTRACT_BUILDER, "build") => self.copy_object(this, if self.vm.heap.class(this)?==GEYSER_BUILDER{GEYSER_YAML}else{YAML})?,
+            (YAML|GEYSER_YAML|ABSTRACT, "load") => {
                 let path = self.file_path(self.field(this, "path"))?;
                 let data = if path.try_exists()? {
                     let bytes = self.read_file(&path)?;

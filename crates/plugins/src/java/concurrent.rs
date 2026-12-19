@@ -33,13 +33,15 @@ const EXECUTORS: &str = "java/util/concurrent/Executors";
 pub(super) fn assignable(name: &str, target: &str) -> bool {
     match target {
         BUILDER=>matches!(name,PLATFORM|VIRTUAL),
+        "java/util/concurrent/ScheduledFuture"|"java/util/concurrent/Delayed"|"java/util/concurrent/RunnableScheduledFuture"|super::futures::TASK
+            if name==super::futures::SCHEDULED=>true,
         ABSTRACT=>matches!(name,FORK|POOL|SCHEDULED),
         EXEC | SERVICE => matches!(name, ABSTRACT | FORK | POOL | SCHEDULED | SERVICE | DELAYED),
         DELAYED | POOL => name == SCHEDULED,
         "java/lang/Runnable" if name==TIMER_TASK=>true,
-        "java/lang/Runnable"|"java/util/concurrent/RunnableFuture" if name==super::futures::TASK=>true,
+        "java/lang/Runnable"|"java/util/concurrent/RunnableFuture" if matches!(name,super::futures::TASK|super::futures::SCHEDULED)=>true,
         COMPLETION=>name==EXECUTOR_COMPLETION,
-        "java/util/concurrent/Future" => matches!(name, FORK_TASK|super::futures::TASK|"java/util/concurrent/ScheduledFuture" | "java/util/concurrent/CompletableFuture"),
+        "java/util/concurrent/Future" => matches!(name, FORK_TASK|super::futures::TASK|super::futures::SCHEDULED|"java/util/concurrent/ScheduledFuture" | "java/util/concurrent/CompletableFuture"),
         super::futures::STAGE => name == super::futures::FUTURE,
         RUNNABLE => name == THREAD || name == "java/util/concurrent/CompletableFuture$Completion",
         _ => false,
@@ -479,6 +481,53 @@ impl Execution<'_> {
         self.put(pool,"keepAlive",Value::Long(nanos.min(i128::from(i64::MAX)) as i64))
     }
 
+    fn executor_time(&mut self)->Result<i64>{
+        let tick=self.invoke(Member::new("org/bukkit/Bukkit","getCurrentTick","()I"),None,&[],false)?;
+        Ok(i64::from(tick.int()? as u32)*50_000_000)
+    }
+
+    fn drain_executor(&mut self,pool:Value,timeout:i128)->Result<()>{
+        self.check_interrupted()?;
+        if timeout<=0{return Ok(());}
+        let now=self.executor_time()?;
+        let deadline=i128::from(now)+timeout;
+        let mut delayed=Vec::new();
+        for (id,action,repeating) in self.pool_tasks(pool){
+            if repeating{continue;}
+            if let Value::Long(due)=self.field(action,"executorDue"){
+                if i128::from(due)>deadline{continue;}
+                delayed.push((due,id,action));
+            }else{
+                delayed.push((0,id,action));
+            }
+        }
+        delayed.sort_by_key(|&(due,id,_)|(due,id));
+        for (due,id,action) in delayed{
+            let mut id=id;
+            if due>now.saturating_add(50_000_000){
+                let future=match self.field(action,"executorFuture"){
+                    Value::Null=>action,
+                    value=>value,
+                };
+                let scheduled=self.field(future,"scheduled");
+                if self.field(future,"running").truth()||self.field(scheduled,"id")!=Value::Int(id)
+                    ||!self.cancel_task(id)?{continue;}
+                let ready=self.defer(action,1,None)?;
+                self.put(ready,"pool",pool)?;
+                self.put(ready,"channelTask",self.field(scheduled,"channelTask"))?;
+                self.put(action,"executorDue",Value::Null)?;
+                self.put(future,"scheduled",ready)?;
+                if action!=future{
+                    self.put(ready,"thread",action)?;
+                    self.put(action,"task",ready)?;
+                }
+                id=self.field(ready,"id").int()?;
+            }
+            self.step_pool(id-1,Some(pool))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn concurrent(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
         use Value::{Int, Null};
         let first = || arg(args, 0);
@@ -816,9 +865,13 @@ impl Execution<'_> {
                     (delay, period)
                 } else { (self.field(this,"delay").long().unwrap_or(1) as u64, None) };
                 let factory = self.field(this, "factory");
-                let action=if m.name=="submit" || m.name=="schedule"&&m.descriptor.starts_with("(Ljava/util/concurrent/Callable;"){
-                    let default=m.descriptor.starts_with("(Ljava/lang/Runnable;").then(||args.get(1).copied().unwrap_or_default());
-                    self.future_task(first()?,default,listening)?
+                let action=if matches!(m.name,"submit"|"schedule"){
+                    let default=m.descriptor.starts_with("(Ljava/lang/Runnable;").then(||{
+                        if m.name=="schedule"{Null}else{args.get(1).copied().unwrap_or_default()}
+                    });
+                    if m.name=="schedule"&&!listening{
+                        self.future_task_as(first()?,default,super::futures::SCHEDULED)?
+                    }else{self.future_task(first()?,default,listening)?}
                 }else{first()?};
                 if self.field(this,"direct").truth(){
                     self.virtual_call(action,"run","()V",&[])?;
@@ -832,6 +885,13 @@ impl Execution<'_> {
                     task
                 };
                 self.put(task, "pool", this)?;
+                if m.name=="schedule"{
+                    let delay=time_nanos(self.text(arg(args,2)?)?,arg(args,1)?.long()?)?.clamp(0,i128::from(i64::MAX));
+                    let due=self.executor_time()?.saturating_add(delay as i64);
+                    let worker=if factory==Null{action}else{self.field(task,"thread")};
+                    self.put(worker,"executorDue",Value::Long(due))?;
+                    if worker!=action{self.put(worker,"executorFuture",action)?;}
+                }
                 if self.channel_loop != Null
                     || self
                         .active_worker()
@@ -850,7 +910,8 @@ impl Execution<'_> {
             (SERVICE | DELAYED | FORK | POOL | SCHEDULED, "isShutdown") => self.field(this, "shutdown").truth().into(),
             (SERVICE | DELAYED | FORK | POOL | SCHEDULED, "isTerminated" | "awaitTermination") =>{
                 if m.name=="awaitTermination" && self.field(this,"shutdown").truth(){
-                    while self.step_pool(0,Some(this))?{}
+                    let timeout=time_nanos(self.text(arg(args,1)?)?,first()?.long()?)?;
+                    self.drain_executor(this,timeout)?;
                 }
                 (self.field(this, "shutdown").truth() && self.pool_tasks(this).is_empty()).into()
             }
@@ -863,6 +924,11 @@ impl Execution<'_> {
                         else { self.field(this, "ExecuteExistingDelayedTasksAfterShutdownPolicy") == Int(0) };
                     if cancel || m.name == "shutdownNow" {
                         self.cancel_task(id)?;
+                        let future=self.field(action,"executorFuture");
+                        let future=if future==Null{action}else{future};
+                        if self.vm.heap.class(future)?==super::futures::SCHEDULED{
+                            self.virtual_call(future,"cancel","(Z)Z",&[false.into()])?;
+                        }
                         cancelled.push(action);
                     }
                 }

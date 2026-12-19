@@ -184,7 +184,8 @@ impl Execution<'_>{
             return Ok(Some(match m.name{
                 "getConnection"=>connection,
                 "getURL"=>self.field(connection,"url"),
-                "getColumns"=>self.column_metadata(connection,args)?,
+                "getUserName"=>Null,
+                "getColumns"|"getTables"=>self.schema_metadata(connection,m.name,args)?,
                 "getDatabaseProductName"=>self.string("SQLite")?,
                 "getDriverName"=>self.string("Calcite SQLite")?,
                 "supportsTransactions"|"supportsBatchUpdates"|"supportsGetGeneratedKeys"=>true.into(),

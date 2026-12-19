@@ -457,6 +457,27 @@ impl Execution<'_> {
         Ok(())
     }
 
+    fn sync_attachment_map(&mut self,map:Value,attachment:Value,write:bool)->Result<()>{
+        let current=self.virtual_call(attachment,"getPermissions","()Ljava/util/Map;",&[])?;
+        if !write{
+            let entries=self.pairs(current)?.to_vec();
+            *self.pairs_mut(map)?=entries;
+            return Ok(());
+        }
+        for (key,_) in self.pairs(current)?.to_vec(){
+            if !self.pairs(map)?.iter().any(|&(other,_)|self.equal(key,other)){
+                self.virtual_call(attachment,"unsetPermission","(Ljava/lang/String;)V",&[key])?;
+            }
+        }
+        for (key,value) in self.pairs(map)?.to_vec(){
+            if !self.pairs(current)?.iter().any(|&(other,old)|self.equal(key,other)&&self.equal(value,old)){
+                let enabled=self.adapt(value,"Z")?;
+                self.virtual_call(attachment,"setPermission","(Ljava/lang/String;Z)V",&[key,enabled])?;
+            }
+        }
+        Ok(())
+    }
+
     fn sync_linked_map(&mut self,map:Value,write:bool)->Result<()>{
         let source=self.field(map,"persistentSource");
         let cache=self.field(map,"cacheSource");
@@ -466,6 +487,8 @@ impl Execution<'_> {
             self.sync_range_map(map,write)?;
         }else if source!=Value::Null{
             self.sync_persistent_map(map,source,write)?;
+        }else if let attachment=self.field(map,"permissionAttachment")&&attachment!=Value::Null{
+            self.sync_attachment_map(map,attachment,write)?;
         }else if self.field(map,"commandView").truth(){
             self.sync_command_map(map,write)?;
         }
@@ -473,7 +496,7 @@ impl Execution<'_> {
     }
 
     fn map_method(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
-        if self.field(this,"cacheSource")==Value::Null&&self.field(this,"rangeSource")==Value::Null&&self.field(this,"persistentSource")==Value::Null&&!self.field(this,"commandView").truth(){
+        if self.field(this,"cacheSource")==Value::Null&&self.field(this,"rangeSource")==Value::Null&&self.field(this,"persistentSource")==Value::Null&&self.field(this,"permissionAttachment")==Value::Null&&!self.field(this,"commandView").truth(){
             return self.map_operation(m,this,args)
         }
         self.sync_linked_map(this,false)?;
@@ -790,7 +813,8 @@ impl Execution<'_> {
             return self.collection_operation(m,self.field(this,"collectionSource"),args);
         }
         let value = match (k, m.name) {
-            ("Random" | "ThreadLocalRandom", "<init>") => {
+            ("Random" | "ThreadLocalRandom", "<init>") | ("Random", "setSeed")
+                if m.name == "<init>" || m.descriptor == "(J)V" => {
                 let seed = args.first().copied().map_or_else(
                     || super::numbers::random_unit().map(|v| (v * i64::MAX as f64) as i64), Value::long)?;
                 self.put(this, "seed", Value::Long((seed ^ 0x5deece66d) & ((1 << 48) - 1)))?;
@@ -1373,6 +1397,7 @@ impl Execution<'_> {
                     "size" => Int(list.len() as i32),
                     "isEmpty" => list.is_empty().into(),
                     "clear" => { self.vm.heap.values_mut(this)?.clear(); Null }
+                    "reversed" if k=="List"=>self.reversed_list(this)?,
                     "subList" => {
                         let start=first()?.int()? as usize;
                         let end=arg(args,1)?.int()? as usize;

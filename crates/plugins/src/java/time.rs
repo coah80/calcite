@@ -571,8 +571,17 @@ impl Execution<'_> {
             (LOCAL|ZONED|OFFSET_DATE,"toLocalTime")|(SQL_TIME,"toLocalTime")=>self.local_time(self.local_nanos(this)?)?,
             (TIME,"ofNanoOfDay")=>self.local_time(first()?.long()?)?,
             (TIME,"ofSecondOfDay")=>self.local_time(first()?.long()?.checked_mul(1_000_000_000).ok_or_else(||invalid("invalid second"))?)?,
-            (TIME,"of")=>{
-                let time=self.civil_time(args)?;
+            (TIME,"of")|(TIME,"parse") if m.name=="of"||args.len()==1=>{
+                let time=if m.name=="of"{self.civil_time(args)?}else{
+                    let text=self.text(first()?)?;
+                    let invalid=||Fault::new("java/time/format/DateTimeParseException",text);
+                    let (clock,fraction)=text.split_once('.').unwrap_or((text,""));
+                    if !matches!(clock.len(),5|8)||clock.as_bytes()[2]!=b':'||clock.len()==8&&clock.as_bytes()[5]!=b':'
+                        ||fraction.len()>9||clock.len()==5&&text.contains('.')||!fraction.bytes().all(|c|c.is_ascii_digit()){
+                        return Err(invalid());
+                    }
+                    text.trim_end_matches('.').parse::<jiff::civil::Time>().map_err(|_|invalid())?
+                };
                 let nanos=((i64::from(time.hour())*60+i64::from(time.minute()))*60+i64::from(time.second()))*1_000_000_000+i64::from(time.subsec_nanosecond());
                 self.local_time(nanos)?
             }
@@ -679,6 +688,10 @@ impl Execution<'_> {
             }
             ("java/time/Month"|"java/time/DayOfWeek","of")=>self.enum_at(m.class,first()?.int()?.saturating_sub(1))?,
             ("java/time/Month"|"java/time/DayOfWeek","getValue")=>Value::Int(self.field(this,"ordinal").int()?+1),
+            (TIMEZONE,"getOffset") if args.len()==1=>{
+                let instant=Timestamp::from_millisecond(first()?.long()?).map_err(invalid)?;
+                Value::Int(self.zone_rules(this)?.to_offset(instant).seconds()*1000)
+            }
             (TIMEZONE,"getDefault")=>self.named(TIMEZONE,TimeZone::system().iana_name().unwrap_or("UTC"))?,
             (TIMEZONE,"getTimeZone")=>{
                 let name=self.text(first()?)?.to_owned();

@@ -23,7 +23,8 @@ impl Execution<'_>{
     }
 
     fn bind_named(&mut self,object:Value,namespace:&str,label:&str,aliases:&[String])->Result<bool>{
-        if !valid_name(label)||!valid_name(namespace){return Err(Fault::new("java/lang/IllegalArgumentException","invalid command label"));}
+        if !valid_name(namespace){return Err(Fault::new("java/lang/IllegalArgumentException","invalid command namespace"));}
+        if !valid_name(label){return Ok(false);}
         let command=Command{owner:self.owner,object};
         let namespace=namespace.to_ascii_lowercase();
         let key=label.to_ascii_lowercase();

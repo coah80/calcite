@@ -1,10 +1,14 @@
 use calcite_nbt::{Compound,Tag};
 use crate::api::potions::{EFFECT,REGISTRY};
 use crate::java::arg;
+use crate::PotionEffect;
 use crate::vm::{Execution,Fault,Member,Result,Value};
 use super::set_tag;
 
-const CONTENTS:&str="minecraft:potion_contents";
+pub(super) const CONTENTS:&str="minecraft:potion_contents";
+pub(super) const CONTENTS_VALUE:&str="io/papermc/paper/datacomponent/item/PotionContents";
+pub(super) const CONTENTS_BUILDER:&str="io/papermc/paper/datacomponent/item/PotionContents$Builder";
+const CONTENTS_FIELDS:[&str;3]=["potion","customColor","customName"];
 const BASE:&str="org/bukkit/potion/PotionType";
 const EFFECTS:&str="custom_effects";
 
@@ -97,5 +101,87 @@ impl Execution<'_>{
         set_tag(data,CONTENTS,(!potion.is_empty()).then_some(Tag::Compound(potion)));
         self.set_item_data(this,data)?;
         Ok(Some(result))
+    }
+
+    fn stored_effect(&self,tag:&Tag)->Option<PotionEffect>{
+        let Tag::Compound(tag)=tag else{return None};
+        let id=(self.vm.environment.entry_id)(REGISTRY,tag.string("id")?)? as usize;
+        let particles=tag.boolean("show_particles").unwrap_or(true);
+        Some(PotionEffect{
+            id,
+            duration:tag.int("duration").unwrap_or(0),
+            amplifier:tag.int("amplifier").unwrap_or(0),
+            ambient:tag.boolean("ambient").unwrap_or(false),
+            particles,
+            icon:tag.boolean("show_icon").unwrap_or(particles),
+        })
+    }
+
+    fn contents_object(&mut self,class:&str,fields:[Value;3],effects:Vec<Value>)->Result<Value>{
+        let object=self.new_object(class)?;
+        for (name,value) in CONTENTS_FIELDS.into_iter().zip(fields){self.put(object,name,value)?;}
+        let effects=self.list(effects)?;
+        self.put(object,"customEffects",effects)?;
+        Ok(object)
+    }
+
+    pub(super) fn potion_contents_value(&mut self,tag:&Tag)->Result<Value>{
+        let empty=Compound::new();
+        let (potion,fields)=match tag{
+            Tag::String(potion)=>(Some(potion.as_str()),&empty),
+            Tag::Compound(fields)=>(fields.string("potion"),fields),
+            _=>return Err(Fault::invalid("malformed potion contents")),
+        };
+        let potion=potion.map(|key|self.registry_entry(BASE,key)).transpose()?.unwrap_or_default();
+        let color=fields.int("custom_color").map(|color|self.color(color|!0xffffff)).transpose()?.unwrap_or_default();
+        let name=fields.string("custom_name").map(|name|self.string(name)).transpose()?.unwrap_or_default();
+        let mut effects=Vec::new();
+        let stored=fields.list(EFFECTS).unwrap_or_default().iter().filter_map(|tag|self.stored_effect(tag)).collect::<Vec<_>>();
+        for effect in stored{
+            let value=self.new_object(EFFECT)?;
+            effects.push(self.potion_fields(value,effect)?);
+        }
+        self.contents_object(CONTENTS_VALUE,[potion,color,name],effects)
+    }
+
+    pub(super) fn potion_contents_tag(&mut self,value:Value)->Result<Tag>{
+        let mut contents=Compound::new();
+        let potion=self.field(value,"potion");
+        if potion!=Value::Null{contents.insert("potion".into(),Tag::String(self.text(self.field(potion,"registryKey"))?.into()));}
+        let color=self.field(value,"customColor");
+        if color!=Value::Null{contents.insert("custom_color".into(),Tag::Int(self.field(color,"value").int()?&0xffffff));}
+        let effects=self.iterable_items(self.field(value,"customEffects"))?;
+        if !effects.is_empty(){
+            let effects=effects.into_iter().map(|effect|self.potion_effect_tag(effect)).collect::<Result<_>>()?;
+            contents.insert(EFFECTS.into(),Tag::List(effects));
+        }
+        let name=self.field(value,"customName");
+        if name!=Value::Null{contents.insert("custom_name".into(),Tag::String(self.text(name)?.into()));}
+        Ok(Tag::Compound(contents))
+    }
+
+    pub(super) fn potion_contents_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        let class=self.vm.heap.class(this).unwrap_or(m.class);
+        Ok(Some(match (class,m.name){
+            (CONTENTS_VALUE,"potionContents")=>self.contents_object(CONTENTS_BUILDER,[Value::Null;3],Vec::new())?,
+            (CONTENTS_BUILDER,name) if args.len()==1&&CONTENTS_FIELDS.contains(&name)=>{
+                self.put(this,name,arg(args,0)?)?;
+                this
+            }
+            (CONTENTS_BUILDER,"addCustomEffect"|"addCustomEffects")=>{
+                let added=if m.name=="addCustomEffect"{vec![arg(args,0)?]}else{self.iterable_items(arg(args,0)?)?};
+                let effects=self.field(this,"customEffects");
+                for effect in added{self.vm.heap.append_element(effects,effect)?;}
+                this
+            }
+            (CONTENTS_BUILDER,"build")=>{
+                let fields=CONTENTS_FIELDS.map(|name|self.field(this,name));
+                let effects=self.iterable_items(self.field(this,"customEffects"))?;
+                self.contents_object(CONTENTS_VALUE,fields,effects)?
+            }
+            (CONTENTS_VALUE,name) if args.is_empty()&&CONTENTS_FIELDS.contains(&name)=>self.field(this,name),
+            (CONTENTS_VALUE,"customEffects")=>self.copy_object(self.field(this,"customEffects"),"java/util/ArrayList")?,
+            _=>return Ok(None),
+        }))
     }
 }

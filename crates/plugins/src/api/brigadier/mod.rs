@@ -32,6 +32,14 @@ pub(super) const SYNTAX: &str = "com/mojang/brigadier/exceptions/CommandSyntaxEx
 pub(super) const EXCEPTIONS: &str = "com/mojang/brigadier/exceptions/BuiltInExceptionProvider";
 const NAMESPACED_KEY:&str="io/calcite/brigadier/NamespacedKeyArgument";
 const HEX_COLOR:&str="net/minecraft/commands/arguments/HexColorArgument";
+const NMS_COMMANDS:&str="net/minecraft/commands/Commands";
+const SINGLETON_ARGUMENTS:&[(&str,&str)]=&[
+    ("net/minecraft/commands/arguments/ComponentArgument","textComponent"),
+    ("net/minecraft/commands/arguments/item/ItemArgument","item"),
+    ("net/minecraft/commands/arguments/blocks/BlockStateArgument","block"),
+    ("net/minecraft/commands/arguments/CompoundTagArgument","compoundTag"),
+    ("net/minecraft/commands/arguments/UuidArgument","uuid"),
+];
 const DIMENSION:&str="net/minecraft/commands/arguments/DimensionArgument";
 const BLOCK_PREDICATE:&str="net/minecraft/commands/arguments/blocks/BlockPredicateArgument";
 const ITEM_PREDICATE:&str="net/minecraft/commands/arguments/item/ItemPredicateArgument";
@@ -45,7 +53,7 @@ const CONVERTED_ARGUMENT:&str="io/papermc/paper/command/brigadier/argument/Custo
 pub(super) fn native(class: &str) -> bool {
     class==registry::INFOS||exceptions::native(class)||coordinates::native(class)||selectors::native(class)||matches!(class, MESSAGE_SERIALIZER | CUSTOM_ARGUMENT | CONVERTED_ARGUMENT | NAMESPACED_KEY | ITEM_STACK | VANILLA_WRAPPER|NATIVE_SOURCE| COMMANDS | BASIC | SOURCE | LITERAL | REQUIRED | BUILDER | COMMAND | LITERAL_NODE
         | ARGUMENT_NODE | CONTEXT | RANGE | PARSED | SYNTAX | EXCEPTIONS | SIMPLE_EXCEPTION
-        | dispatcher::DISPATCHER | dispatcher::ROOT_NODE | dispatcher::RESULTS | reader::READER
+        | dispatcher::DISPATCHER | dispatcher::ROOT_NODE | dispatcher::MIRROR_ROOT | dispatcher::RESULTS | reader::READER
         | suggestions::BUILDER | suggestions::RESULT | suggestions::ENTRY
         | "com/mojang/brigadier/Command" | "com/mojang/brigadier/Message"
         | "com/mojang/brigadier/suggestion/SuggestionProvider")
@@ -62,9 +70,10 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
         "net/kyori/adventure/text/serializer/ComponentSerializer"=>name==MESSAGE_SERIALIZER,
         BUILDER => matches!(name, LITERAL | REQUIRED),
         SOURCE=>name==NATIVE_SOURCE,
-        COMMAND => matches!(name, LITERAL_NODE | ARGUMENT_NODE | dispatcher::ROOT_NODE),
+        COMMAND => matches!(name, LITERAL_NODE | ARGUMENT_NODE | dispatcher::ROOT_NODE | dispatcher::MIRROR_ROOT),
+        dispatcher::ROOT_NODE => name == dispatcher::MIRROR_ROOT,
         CUSTOM_ARGUMENT=>name==CONVERTED_ARGUMENT,
-        "com/mojang/brigadier/arguments/ArgumentType" =>matches!(name,CUSTOM_ARGUMENT|CONVERTED_ARGUMENT|NAMESPACED_KEY|ITEM_STACK|HEX_COLOR|DIMENSION|BLOCK_PREDICATE|ITEM_PREDICATE)||name.starts_with("com/mojang/brigadier/arguments/"),
+        "com/mojang/brigadier/arguments/ArgumentType" =>matches!(name,CUSTOM_ARGUMENT|CONVERTED_ARGUMENT|NAMESPACED_KEY|ITEM_STACK|HEX_COLOR|DIMENSION|BLOCK_PREDICATE|ITEM_PREDICATE)||name.starts_with("com/mojang/brigadier/arguments/")||SINGLETON_ARGUMENTS.iter().any(|&(class,_)|class==name),
         _ => false,
     }
 }
@@ -196,7 +205,7 @@ impl Execution<'_> {
             "getRedirect" => self.field(this,"redirect"),
             "getRedirectModifier" => self.field(this,"modifier"),
             "isFork" => self.field(this,"fork").truth().into(),
-            "getCustomSuggestions"=>self.field(this,"suggests"),
+            "getCustomSuggestions"|"getSuggestionsProvider"=>self.field(this,"suggests"),
             "getType" => self.field(this,"parser"),
             "getChildren" | "getArguments" => self.list(self.child_nodes(this)?)?,
             "removeCommand"=>{
@@ -226,6 +235,8 @@ impl Execution<'_> {
         let result = match (m.class,m.name) {
             (class,_) if exceptions::native(class)||matches!(class,SYNTAX|SIMPLE_EXCEPTION)=>return self.brigadier_exception(m,this,args),
             ("net/minecraft/commands/arguments/SerializableArgument","toBrigadier") if self.is_instance(this,"com/mojang/brigadier/arguments/ArgumentType")?=>this,
+            (super::MINECRAFT_SERVER,"getCommands")=>self.named(NMS_COMMANDS,"server")?,
+            (class,name) if m.descriptor.starts_with("()")&&SINGLETON_ARGUMENTS.contains(&(class,name))=>self.named(class,"INSTANCE")?,
             ("net/minecraft/commands/Commands","hasPermission")=>self.boxed(PERMISSION_PREDICATE,self.field(first()?,"value"))?,
             (PERMISSION_PREDICATE,"test")=>{
                 let sender=self.as_sender(self.field(first()?,"sender")).ok_or_else(Fault::null)?;
@@ -261,6 +272,15 @@ impl Execution<'_> {
                     .ok_or_else(||Fault::new(SYNTAX,"argument.hexcolor.invalid"))?;
                 self.advance_command_reader(reader,token.len())?;
                 self.boxed("java/lang/Integer",Value::Int(color))?
+            }
+            (_,"parse") if self.vm.heap.class(this).ok()==Some("net/minecraft/commands/arguments/UuidArgument")=>{
+                let reader=first()?;
+                let end=self.command_remaining(reader)?.bytes().take_while(|c|c.is_ascii_hexdigit()||*c==b'-').count();
+                let token=self.advance_command_reader(reader,end)?;
+                if token.len()!=36{return Err(Fault::new(SYNTAX,"argument.uuid.invalid"));}
+                let text=self.string(token)?;
+                self.invoke(Member::new("java/util/UUID","fromString","(Ljava/lang/String;)Ljava/util/UUID;"),None,&[text],true)
+                    .map_err(|_|Fault::new(SYNTAX,"argument.uuid.invalid"))?
             }
             (DIMENSION,"dimension")=>self.new_object(DIMENSION)?,
             (_,"parse") if matches!(self.vm.heap.class(this).ok(),Some(DIMENSION|NAMESPACED_KEY))=>{
@@ -312,6 +332,7 @@ impl Execution<'_> {
             (ty,_) if selectors::native(ty)||selectors::native(self.vm.heap.class(this).unwrap_or_default())=>return self.selector_argument(m,this,args),
             (dispatcher::DISPATCHER|dispatcher::RESULTS,_)=>return self.command_dispatcher(m,this,args),
             (LITERAL_NODE|ARGUMENT_NODE|COMMAND,"<init>")=>self.init_node(m,this,args)?,
+            (dispatcher::MIRROR_ROOT,"getDispatcher")=>self.field(this,"dispatcher"),
             (dispatcher::ROOT_NODE,"<init>")=>{
                 self.object_mut(this)?.data=Data::Values(Vec::new());
                 Null
@@ -323,7 +344,7 @@ impl Execution<'_> {
             (COMMANDS,"getDispatcher")=>self.paper_dispatcher(this)?,
             (COMMANDS, "register"|"registerWithFlags") => self.register_paper_command(m,args)?,
             (_, "registerCommand") if plugin => self.register_paper_command(m,args)?,
-            (COMMANDS | LITERAL | BUILDER | REQUIRED | COMMAND | ARGUMENT_NODE | LITERAL_NODE | dispatcher::ROOT_NODE, _) =>
+            (COMMANDS | LITERAL | BUILDER | REQUIRED | COMMAND | ARGUMENT_NODE | LITERAL_NODE | dispatcher::ROOT_NODE | dispatcher::MIRROR_ROOT, _) =>
                 return self.command_builder(m,this,args),
             (ty, "integer" | "longArg" | "floatArg" | "doubleArg" | "bool" | "word" | "string" | "greedyString")
                 if (ty.starts_with("com/mojang/brigadier/arguments/")||ty.starts_with("net/minecraft/commands/arguments/")) => {
@@ -338,9 +359,11 @@ impl Execution<'_> {
             }
             (VANILLA_WRAPPER,"getListener")=>self.command_source(first()?)?,
             (NATIVE_SOURCE,"getServer")=>self.named(super::MINECRAFT_SERVER,"Calcite")?,
-            (NATIVE_SOURCE,"sendSystemMessage")=>{
+            (NATIVE_SOURCE,"sendSystemMessage"|"sendSuccess"|"sendFailure")=>{
                 let to=self.as_sender(self.field(this,"sender")).ok_or_else(Fault::null)?;
-                let text=self.message(first()?)?;
+                let message=if m.name=="sendSuccess"{self.virtual_call(first()?,"get","()Ljava/lang/Object;",&[])?}else{first()?};
+                let mut text=self.message(message)?;
+                if m.name=="sendFailure"{text.style(|style|{if style.color.is_none(){style.color=Some("red".into());}});}
                 self.server_mut()?.send_rich(to,&text,false);
                 Null
             }

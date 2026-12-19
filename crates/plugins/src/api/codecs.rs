@@ -69,7 +69,7 @@ impl Execution<'_>{
     pub(super) fn codec_field(&mut self,m:Member<'_>)->Result<Option<Value>>{
         Ok(Some(match (m.class,m.name){
             (BUFFERS,"STRING_UTF8")=>self.boxed(STREAM,Value::Int(32767))?,
-            (BUFFERS,"BOOL")=>self.named(STREAM,"BOOL")?,
+            (BUFFERS,"BOOL"|"BYTE_ARRAY")=>self.named(STREAM,m.name)?,
             (super::keys::IDENTIFIER,"CODEC")=>self.named(CODEC,m.class)?,
             (CODEC,"PASSTHROUGH")=>self.named(CODEC,m.name)?,
             (CODEC,name)=>return self.primitive_codec(name),
@@ -320,6 +320,26 @@ impl Execution<'_>{
                     Null
                 }
             }
+            (STREAM|DECODER|ENCODER,"decode"|"encode") if self.text(this).ok()==Some("BYTE_ARRAY")=>{
+                if m.name=="decode"{
+                    let bytes=self.read_packet(first()?,|reader|{
+                        let length=usize::try_from(reader.varint().map_err(|_|Fault::new("io/netty/handler/codec/DecoderException","missing byte array length"))?)
+                            .map_err(|_|Fault::new("io/netty/handler/codec/DecoderException","negative byte array length"))?;
+                        if length>reader.remaining(){
+                            return Err(Fault::new("io/netty/handler/codec/DecoderException",format!("ByteArray with size {length} is bigger than allowed {}",reader.remaining())));
+                        }
+                        reader.bytes(length).map(<[u8]>::to_vec).map_err(|_|Fault::new("io/netty/handler/codec/DecoderException","truncated byte array"))
+                    })?;
+                    self.allocate("[B",Data::Bytes(bytes))?
+                }else{
+                    let mut bytes=Vec::new();
+                    let data=self.bytes(arg(args,1)?)?;
+                    calcite_protocol::write_varint(&mut bytes,i32::try_from(data.len()).map_err(|_|Fault::invalid("byte array too large"))?);
+                    bytes.extend_from_slice(data);
+                    self.write_packet_bytes(first()?,&bytes)?;
+                    Null
+                }
+            }
             (STREAM|DECODER|ENCODER,"decode"|"encode") if self.vm.heap.class(this)?==STREAM&&let Value::Int(limit)=self.field(this,"value")=>{
                 let limit=usize::try_from(limit).map_err(|_|Fault::invalid("negative string length"))?;
                 if m.name=="decode"{
@@ -435,6 +455,7 @@ impl Execution<'_>{
                 wrapper
             }
             (JSON_OPS,"emptyMap")=>self.json_element(serde_json::json!({}),0)?,
+            (JSON_OPS,"empty")=>self.json_element(serde_json::Value::Null,0)?,
             (NBT_OPS,"emptyMap")=>self.native_tag(&Tag::Compound(Compound::new()))?,
             (CODEC|VALUE_ENCODER,"encodeStart"|"encode")=>{
                 let (ops,stack)=if m.name=="encodeStart"{(first()?,arg(args,1)?)}else{(arg(args,1)?,first()?)};

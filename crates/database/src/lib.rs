@@ -154,6 +154,9 @@ impl Connection {
                 let timeout=numeric_pragma(body)?.clamp(0,50);
                 return self.inner.prepare(&format!("PRAGMA busy_timeout = {timeout}"));
             }
+            Stmt::Pragma { name, body: Some(_) } if name.name.as_str().eq_ignore_ascii_case("temp_store") => {
+                return self.inner.prepare("PRAGMA temp_store = MEMORY");
+            }
             Stmt::Pragma { name, body: Some(_) } => matches!(name.name.as_str().to_ascii_lowercase().as_str(),
                 "application_id" | "foreign_keys" | "foreign_key_list" | "foreign_key_check" |
                 "recursive_triggers" | "table_info" | "table_xinfo" | "index_list" | "index_info" |

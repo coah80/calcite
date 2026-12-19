@@ -78,6 +78,7 @@ pub(crate) enum TagGroup {
     Head=131072,
     Sprite=262144,
     Shadow=524288,
+    Pride=1048576,
 }
 
 impl Style {

@@ -6,6 +6,7 @@ mod native;
 mod magic;
 pub(super) mod vanilla;
 mod view;
+pub(super) use view::{CUSTOM,MINECRAFT_INVENTORY};
 mod storage;
 pub(super) mod containers;
 mod click;
@@ -15,6 +16,7 @@ pub(super) use windows::Window;
 mod menu;
 pub(super) use menu::{MENU_TYPE,SLOT,ABSTRACT};
 pub(crate) use native::CRAFT_STACK;
+pub(super) use native::CRAFT as CRAFT_INVENTORY;
 pub(super) use native::{COMPONENT as NATIVE_COMPONENT,NMS_STACK,NMS_PLAYER,HUMAN,MAIN};
 mod meta;
 pub(crate) const CRAFT_META:&str="org/bukkit/craftbukkit/inventory/CraftMetaItem";
@@ -136,6 +138,11 @@ impl Execution<'_> {
                 self.string(key)?
             }
             "getDefaultAttributeModifiers"=>self.default_modifiers(this,args)?,
+            "asItemType"|"asBlockType"=>{
+                let (registry,class)=if m.name=="asItemType"{(ITEMS,"org/bukkit/inventory/ItemType")}else{(BLOCKS,"org/bukkit/block/BlockType")};
+                let id=material_id(self.text(this)?);
+                if entry(registry,&id).is_none(){Value::Null}else{self.registry_entry(class,&id)?}
+            }
             "isLegacy"=>self.text(this)?.starts_with("LEGACY_").into(),
             "isAir" => matches!(self.text(this)?, "AIR" | "CAVE_AIR" | "VOID_AIR").into(),
             "isItem" | "isBlock" => {
@@ -293,11 +300,9 @@ impl Execution<'_> {
             ty if meta::is_meta(ty)=>return self.item_meta(m,this,args),
             ty if persistent::native(ty)=>return self.persistent_data(m,this,args),
             modifiers::ATTRIBUTES|modifiers::BUILDER=>return self.modifier_component(m,this,args),
-            components::LORE=>return match m.name{
-                "lore" if args.len()==1=>self.item_lore(args[0]).map(Some),
-                "lines"=>self.copy_object(self.field(this,"lines"),"java/util/ArrayList").map(Some),
-                _=>Ok(None),
-            },
+            components::LORE|components::LORE_BUILDER=>return self.lore_api(m,this,args),
+            potion::CONTENTS_VALUE|potion::CONTENTS_BUILDER=>return self.potion_contents_api(m,this,args),
+            super::profiles::RESOLVABLE|super::profiles::RESOLVABLE_BUILDER=>return self.resolvable_profile_api(m,this,args),
             flags::DISPLAY|flags::BUILDER=>return self.display_api(m,this,args),
             ty if model::native(ty)=>return self.custom_model(m,this,args),
             firework::BUILDER|firework::EFFECT=>return self.firework(m,this,args),
@@ -311,6 +316,7 @@ impl Execution<'_> {
             }
             PLAYER if matches!(m.name, "getItemInHand" | "setItemInHand" | "updateInventory") => (),
             PLAYER_INVENTORY | INVENTORY | view::CUSTOM => (),
+            _ if m.class == STACK => return self.item_api(m, this, args),
             _ => return Ok(None),
         }
         self.storage_api(m,this,args)

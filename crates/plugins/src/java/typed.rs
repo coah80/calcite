@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ristretto_classfile::{ClassAccessFlags, FieldAccessFlags, attributes::AnnotationElement};
+use ristretto_classfile::{ClassAccessFlags, FieldAccessFlags, attributes::{Annotation, AnnotationElement}};
 use serde_json::Value as Json;
 
 use crate::api::registry::game::{IDENTIFIER, RESOURCE_KEY};
@@ -10,6 +10,7 @@ const OBJECT: &str = "java/lang/Object";
 
 struct Field {
     key: String,
+    exposed:[bool;2],
     flags:u16,
     property: String,
     ty: String,
@@ -20,6 +21,7 @@ struct Field {
 
 impl Field {
     fn excluded(&self,exec:&mut Execution<'_>,gson:Value,writing:bool)->Result<bool>{
+        if exec.field(gson,"excludeFieldsWithoutExposeAnnotation").truth()&&!self.exposed[usize::from(writing)]{return Ok(true);}
         let (class,name)=self.key.rsplit_once('.').ok_or_else(||syntax("missing field name"))?;
         let ty=super::members::PRIMITIVES.iter().find(|(_,sig,_)|*sig==self.descriptor).map(|(name,_,_)|*name)
             .or_else(||crate::vm::reference_type(&self.descriptor)).unwrap_or(&self.descriptor);
@@ -56,6 +58,29 @@ fn json_adapter(class:&Class,attributes:&[ristretto_classfile::attributes::Attri
         }
     }
     Ok((adapter,null_safe))
+}
+
+fn serialized_names<'a>(class: &'a Class, annotation: &Annotation) -> Result<(Option<&'a str>, Vec<&'a str>)> {
+    let mut primary = None;
+    let mut aliases = Vec::new();
+    if class.utf8(annotation.type_index)? == "Lcom/google/gson/annotations/SerializedName;" {
+        for element in &annotation.elements {
+            match (class.utf8(element.name_index)?, &element.value) {
+                ("value", AnnotationElement::String { const_value_index }) => {
+                    primary = Some(class.utf8(*const_value_index)?);
+                }
+                ("alternate", AnnotationElement::Array { values }) => {
+                    for value in values {
+                        if let AnnotationElement::String { const_value_index } = value {
+                            aliases.push(class.utf8(*const_value_index)?);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok((primary, aliases))
 }
 
 fn property_name(name:&str,policy:&str)->String{
@@ -108,20 +133,25 @@ fn fields(class: &Class, policy: &str, version: Value, modifiers:u16) -> Result<
         let name = class.utf8(field.name_index)?;
         let mut property = property_name(name,policy);
         let (adapter,null_safe)=json_adapter(class,&field.attributes)?;
+        let mut exposed=[false;2];
         for annotation in class.annotations(&field.attributes) {
-            if class.utf8(annotation.type_index)? == "Lcom/google/gson/annotations/SerializedName;" {
-                for element in &annotation.elements {
-                    if class.utf8(element.name_index)? == "value"
-                        && let AnnotationElement::String { const_value_index } = element.value
-                    {
-                        property = class.utf8(const_value_index)?.to_owned();
+            if class.utf8(annotation.type_index)?=="Lcom/google/gson/annotations/Expose;"{
+                exposed=[true;2];
+                for element in &annotation.elements{
+                    if let AnnotationElement::Boolean{const_value_index}=element.value{
+                        let writing=class.utf8(element.name_index)?=="serialize";
+                        exposed[usize::from(writing)]=*class.file.constant_pool.try_get_integer(const_value_index).map_err(|e|syntax(e.to_string()))?!=0;
                     }
                 }
+            }
+            if let (Some(name), _) = serialized_names(class, annotation)? {
+                property = name.to_owned();
             }
         }
         let descriptor = class.utf8(field.descriptor_index)?;
         let ty = class.generic_signature(&field.attributes).unwrap_or(descriptor);
         fields.push(Field {
+            exposed,
             flags:field.access_flags.bits(),
             key: format!("{}.{name}", class.name),
             property,
@@ -400,7 +430,25 @@ impl Execution<'_> {
         };
         if class.file.access_flags.contains(ClassAccessFlags::ENUM) {
             let name = data.as_str().ok_or_else(|| syntax("expected an enum name"))?;
-            return self.static_field(Member::new(ty, name, sig), None);
+            self.initialize(&class)?;
+            let mut constants = Vec::new();
+            for field in &class.file.fields {
+                if !field.access_flags.contains(FieldAccessFlags::ENUM) { continue; }
+                let key = class.utf8(field.name_index)?;
+                let Some(&value) = self.vm.classes.runtime[class.slot].statics.get(key) else { continue };
+                if value == Value::Null { continue; }
+                if self.text(self.field(value, "name"))? == name { return Ok(value); }
+                for annotation in class.annotations(&field.attributes) {
+                    let (primary, aliases) = serialized_names(&class, annotation)?;
+                    if primary == Some(name) || aliases.contains(&name) { return Ok(value); }
+                }
+                constants.push(value);
+            }
+            for value in constants {
+                let text = self.virtual_call(value, "toString", "()Ljava/lang/String;", &[])?;
+                if text != Value::Null && self.text(text)? == name { return Ok(value); }
+            }
+            return Ok(Value::Null);
         }
         if version_excluded(&class, &class.file.attributes, self.field(gson, "version"))? || self.gson_skip(gson,false,ty,None)?{return Ok(Value::Null);}
         let Json::Object(mut map) = data else { return Err(syntax("expected an object")) };

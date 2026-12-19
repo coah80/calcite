@@ -5,12 +5,17 @@ use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 pub(super) const DISPATCHER:&str="com/mojang/brigadier/CommandDispatcher";
 pub(super) const ROOT_NODE:&str="com/mojang/brigadier/tree/RootCommandNode";
 pub(super) const RESULTS:&str="com/mojang/brigadier/ParseResults";
+pub(super) const MIRROR_ROOT:&str="io/papermc/paper/command/brigadier/ApiMirrorRootNode";
+
+pub(super) fn is_root(class:&str)->bool{
+    matches!(class,ROOT_NODE|MIRROR_ROOT)
+}
 
 impl Execution<'_>{
     pub(super) fn paper_dispatcher(&mut self,registrar:Value)->Result<Value>{
         let existing=self.field(registrar,"dispatcher");
         if existing!=Value::Null{return Ok(existing);}
-        let root=self.allocate(ROOT_NODE,Data::Values(Vec::new()))?;
+        let root=self.allocate(MIRROR_ROOT,Data::Values(Vec::new()))?;
         let mut commands=self.vm.bindings.commands.iter().map(|(k,c)|(k.clone(),c.object)).collect::<Vec<_>>();
         commands.sort_unstable_by(|a,b|a.0.cmp(&b.0));
         for (name,object) in commands{
@@ -33,6 +38,7 @@ impl Execution<'_>{
         self.put(root,"liveRoot",true.into())?;
         let dispatcher=self.new_object(DISPATCHER)?;
         self.put(dispatcher,"root",root)?;
+        self.put(root,"dispatcher",dispatcher)?;
         self.put(registrar,"dispatcher",dispatcher)?;
         Ok(dispatcher)
     }

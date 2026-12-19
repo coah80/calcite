@@ -65,6 +65,7 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
     matches!(
         (name, target),
         (GC, EMITTER)
+            | (GC | RUNTIME | MEMORY | THREAD | SUN_THREAD | OS | SUN_OS | POOL, "java/lang/management/PlatformManagedObject")
             | (THREAD | SUN_THREAD, THREAD | SUN_THREAD)
             | (OS | SUN_OS, OS | SUN_OS)
             | (MBEAN_SERVER, MBEAN_CONN)
@@ -195,6 +196,16 @@ impl Execution<'_> {
         use Value::{Int, Long, Null};
         let first = || arg(args, 0);
         let result = match (m.class, m.name) {
+            (FACTORY, "getPlatformMXBean") if args.len()==1 => {
+                let bean=match self.text(first()?)?{
+                    RUNTIME=>RUNTIME,
+                    MEMORY=>MEMORY,
+                    THREAD|SUN_THREAD=>SUN_THREAD,
+                    OS|SUN_OS=>SUN_OS,
+                    _=>return Err(Fault::new("java/lang/IllegalArgumentException","not a singleton platform MXBean")),
+                };
+                self.named(bean,"Calcite")?
+            }
             (FACTORY, "getPlatformMBeanServer") => self.named(MBEAN_SERVER, "platform")?,
             (FACTORY, "getRuntimeMXBean") => self.named(RUNTIME, "Calcite")?,
             (FACTORY, "getMemoryMXBean") => self.named(MEMORY, "Calcite")?,

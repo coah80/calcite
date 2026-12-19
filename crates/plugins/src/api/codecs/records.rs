@@ -140,8 +140,8 @@ impl Execution<'_> {
                 self.put(codec, "encode", arg(args, 1)?)?;
                 codec
             }
-            (CODEC, "intRange" | "doubleRange") => {
-                let kind=if m.name=="intRange"{"INT"}else{"DOUBLE"};
+            (CODEC, "intRange" | "floatRange" | "doubleRange") => {
+                let kind=match m.name{"intRange"=>"INT","floatRange"=>"FLOAT",_=>"DOUBLE"};
                 let codec = self.allocate(PRIMITIVE, Data::Text(kind.into()))?;
                 self.put(codec, "min", first()?)?;
                 self.put(codec, "max", arg(args, 1)?)?;
@@ -186,6 +186,7 @@ impl Execution<'_> {
         let max=self.field(codec,"max");
         match (self.field(codec,"min"),tag) {
             (Value::Int(min),Tag::Int(n)) if !(min..=max.int()?).contains(n)=>return Err(invalid()),
+            (Value::Float(min),Tag::Float(n)) if !(min..=max.float()?).contains(n)=>return Err(invalid()),
             (Value::Double(min),Tag::Double(n)) if !(min..=max.double()?).contains(n)=>return Err(invalid()),
             _=>{}
         }

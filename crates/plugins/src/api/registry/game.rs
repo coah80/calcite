@@ -33,9 +33,10 @@ pub(in crate::api) const ENTITY_TYPE:&str="net/minecraft/world/entity/EntityType
 pub(in crate::api) const HOLDER:&str="net/minecraft/core/Holder";
 pub(in crate::api) const REFERENCE:&str="net/minecraft/core/Holder$Reference";
 pub(in crate::api) const ITEM:&str="net/minecraft/world/item/Item";
+pub(in crate::api) const ITEMS:&str="net/minecraft/world/item/Items";
 
 pub(in crate::api) fn native(class:&str)->bool{
-    matches!(class,CRAFT_SPAWN_CATEGORY|CRAFT_REGISTRY|BUILTIN|REGISTRY|DEFAULTED|ITEM|ENTITY_TYPE|ENTITY_TYPES|ATTRIBUTES|GAME_EVENT|HOLDER|REFERENCE|IDENTIFIER|REGISTRIES|ACCESS|FROZEN|PROVIDER|LOOKUP|HOLDER_LOOKUP|RESOURCE_KEY)
+    matches!(class,CRAFT_SPAWN_CATEGORY|CRAFT_REGISTRY|BUILTIN|REGISTRY|DEFAULTED|ITEM|ITEMS|ENTITY_TYPE|ENTITY_TYPES|ATTRIBUTES|GAME_EVENT|HOLDER|REFERENCE|IDENTIFIER|REGISTRIES|ACCESS|FROZEN|PROVIDER|LOOKUP|HOLDER_LOOKUP|RESOURCE_KEY)
 }
 
 fn entry_class(registry:&str)->Option<&'static str>{
@@ -129,6 +130,9 @@ impl Execution<'_>{
         }
         if field.class==ATTRIBUTES&&matches!(class,HOLDER|REFERENCE)&&(self.vm.environment.entry_id)("minecraft:attribute",&id).is_some(){
             return self.attribute_holder(&id);
+        }
+        if field.class==ITEMS&&class==ITEM&&(self.vm.environment.entry_id)("minecraft:item",&id).is_some(){
+            return self.named(ITEM,&id);
         }
         if matches!(field.class,ENTITY_TYPES|ENTITY_TYPE)&&class==ENTITY_TYPE&&
             (self.vm.environment.entry_id)("minecraft:entity_type",&id).is_some(){

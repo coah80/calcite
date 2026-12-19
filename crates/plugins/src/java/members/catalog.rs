@@ -2,9 +2,66 @@ use super::PRIMITIVES;
 
 pub(super) type Signature=(&'static str,String,u16);
 
+use super::super::tick_data;
+use crate::vm::{Data,Execution,Member,Result,Value};
+
+pub(in crate::java) fn fields(class:&str)->&'static [(&'static str,&'static str,u16)]{
+    match class{
+        crate::api::MINECRAFT_SERVER=>tick_data::FIELDS,
+        "org/bukkit/configuration/file/YamlConfiguration"=>&[("yamlOptions","Lorg/yaml/snakeyaml/DumperOptions;",18)],
+        "org/bukkit/permissions/PermissionAttachment"=>&[("permissions","Ljava/util/Map;",18)],
+        "com/mojang/brigadier/context/CommandContext"=>&[("arguments","Ljava/util/Map;",18)],
+        _=>&[]
+    }
+}
+
+impl Execution<'_>{
+    pub(super) fn catalog_field(&mut self,m:Member<'_>,this:Value,write:Option<Value>)->Result<Option<Value>>{
+        if !fields(m.class).iter().any(|entry|entry.0==m.name)
+            ||crate::api::internals::fields(m.class).iter().any(|entry|entry.0==m.name){return Ok(None);}
+        self.object(this)?;
+        if let Some(value)=write{self.put(this,m.name,value)?;return Ok(Some(value));}
+        let existing=self.field(this,m.name);
+        if existing!=Value::Null{return Ok(Some(existing));}
+        let value=match m.name{
+            "yamlOptions"=>self.new_object("org/yaml/snakeyaml/DumperOptions")?,
+            "permissions"=>{
+                let map=self.virtual_call(this,"getPermissions","()Ljava/util/Map;",&[])?;
+                self.put(map,"permissionAttachment",this)?;
+                map
+            }
+            "arguments"=>{
+                let mut entries=Vec::new();
+                for (key,value) in self.object(this)?.fields.clone(){
+                    if let Some(name)=key.strip_prefix("arg."){
+                        let arg=self.new_object("com/mojang/brigadier/context/ParsedArgument")?;
+                        self.put(arg,"result",value)?;
+                        self.put(arg,"range",self.field(this,"range"))?;
+                        entries.push((self.string(name)?,arg));
+                    }
+                }
+                self.allocate("java/util/LinkedHashMap",Data::Map(entries))?
+            }
+            _=>self.named(tick_data::DATA,m.name)?,
+        };
+        self.put(this,m.name,value)?;
+        Ok(Some(value))
+    }
+}
+
 pub(super) fn methods(class:&str)->Vec<Signature>{
     let mut entries=Vec::new();
     let mut add=|name,desc:&str,flags|entries.push((name,desc.to_owned(),flags));
+    match class{
+        "net/minecraft/network/codec/IdDispatchCodec$Entry"=>{
+            add("serializer","()Lnet/minecraft/network/codec/StreamCodec;",1);
+            add("type","()Ljava/lang/Object;",1);
+        }
+        tick_data::DATA=>add("generateTickReport","(Lca/spottedleaf/moonrise/common/time/TickTime;JJ)Lca/spottedleaf/moonrise/common/time/TickData$TickReportData;",1),
+        tick_data::REPORT=>add("timePerTickData","()Lca/spottedleaf/moonrise/common/time/TickData$SegmentedAverage;",1),
+        tick_data::AVERAGE=>add("rawData","()[J",1),
+        _=>{}
+    }
     if class == super::super::variables::MEMORY {
         add("allocateInstance", "(Ljava/lang/Class;)Ljava/lang/Object;", 257);
     }
@@ -119,16 +176,29 @@ pub(super) fn methods(class:&str)->Vec<Signature>{
                 add("<init>",&format!("(Lcom/destroystokyo/paper/network/StatusClient;Lnet/kyori/adventure/text/Component;{preview}IILjava/lang/String;ILorg/bukkit/util/CachedServerIcon;)V"),1);
             }
         }
-        "io/papermc/paper/threadedregions/scheduler/GlobalRegionScheduler"=>add(
-            "runAtFixedRate",
-            "(Lorg/bukkit/plugin/Plugin;Ljava/util/function/Consumer;JJ)Lio/papermc/paper/threadedregions/scheduler/ScheduledTask;",
-            1025,
-        ),
+        "io/papermc/paper/threadedregions/scheduler/GlobalRegionScheduler"
+        | "io/papermc/paper/threadedregions/scheduler/RegionScheduler" => {
+            let regions: &[(&str, u16)] = if class.ends_with("/GlobalRegionScheduler") {
+                &[("", 1025)]
+            } else {
+                &[("Lorg/bukkit/World;II", 1025), ("Lorg/bukkit/Location;", 1)]
+            };
+            for &(region, flags) in regions {
+                let params = format!("(Lorg/bukkit/plugin/Plugin;{region}");
+                add("execute", &format!("{params}Ljava/lang/Runnable;)V"), flags);
+                for (name, ticks) in [("run", ""), ("runDelayed", "J"), ("runAtFixedRate", "JJ")] {
+                    add(name, &format!("{params}Ljava/util/function/Consumer;{ticks})Lio/papermc/paper/threadedregions/scheduler/ScheduledTask;"), flags);
+                }
+            }
+        }
         "io/papermc/paper/ServerBuildInfo"=>{
             add("buildInfo","()Lio/papermc/paper/ServerBuildInfo;",9);
             add("minecraftVersionId","()Ljava/lang/String;",1025);
         }
-        "org/bukkit/configuration/file/YamlConfiguration"=>add("getComments","(Ljava/lang/String;)Ljava/util/List;",1),
+        "org/bukkit/configuration/file/YamlConfiguration"=>{
+            add("getComments","(Ljava/lang/String;)Ljava/util/List;",1);
+            add("setComments","(Ljava/lang/String;Ljava/util/List;)V",1);
+        }
         "org/bukkit/Bukkit"|"org/bukkit/Server"|"org/bukkit/event/server/ServerListPingEvent"=>{
             let flags=match class{"org/bukkit/Bukkit"=>9,"org/bukkit/Server"=>1025,_=>1};
             if class!="org/bukkit/event/server/ServerListPingEvent" {
@@ -157,6 +227,7 @@ pub(super) fn methods(class:&str)->Vec<Signature>{
             }
         }
         "io/netty/buffer/ByteBuf"=>{
+            add("readableBytes","()I",1025);
             for name in ["writeByte","writeShort","writeShortLE","writeMedium","writeMediumLE","writeInt","writeIntLE","writeChar"]{
                 add(name,"(I)Lio/netty/buffer/ByteBuf;",1025);
             }

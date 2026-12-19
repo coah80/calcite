@@ -40,12 +40,13 @@ impl Execution<'_> {
                 Null
             }
             (MANAGER, "getRegistration" | "load" | "isProvidedFor") => {
-                let service = self.text(first()?)?;
-                let entry = self.vm.bindings.services.iter().find(|r| r.service == service);
+                let service = self.text(first()?)?.to_owned();
+                let entry = self.vm.bindings.services.iter().find(|r| r.service == service).map(|r| r.object);
+                let entry = if entry.is_some() { entry } else { self.bundled_service(&service)? };
                 match m.name {
-                    "load" => entry.map_or(Null, |r| self.field(r.object, "provider")),
+                    "load" => entry.map_or(Null, |r| self.field(r, "provider")),
                     "isProvidedFor" => entry.is_some().into(),
-                    _ => entry.map_or(Null, |r| r.object),
+                    _ => entry.unwrap_or(Null),
                 }
             }
             (MANAGER, "getRegistrations") => {

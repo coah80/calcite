@@ -30,6 +30,17 @@ impl Execution<'_> {
             _ if is_static => ReferenceKind::InvokeStatic,
             _ => ReferenceKind::InvokeVirtual,
         };
+        if matches!(kind,ReferenceKind::GetField|ReferenceKind::PutField)
+            &&super::members::catalog::fields(&class).iter().any(|entry|entry.0==name){
+            let getter=kind==ReferenceKind::GetField;
+            let (method,desc)=if getter{("get","(Ljava/lang/Object;)Ljava/lang/Object;")}else{("set","(Ljava/lang/Object;Ljava/lang/Object;)V")};
+            let target=Handle{method:None,class:FIELD.into(),name:method.into(),descriptor:desc.into(),kind:ReferenceKind::InvokeVirtual};
+            let handle=self.allocate(HANDLE,Data::Lambda(Arc::new(target),vec![reflected]))?;
+            let signature=if getter{format!("(L{class};){descriptor}")}else{format!("(L{class};{descriptor})V")};
+            let ty=self.allocate(TYPE,Data::Text(signature))?;
+            self.put(handle,"type",ty)?;
+            return Ok(handle);
+        }
         let handle = Arc::new(Handle { method: None, class, name, descriptor, kind });
         self.allocate(HANDLE, Data::Lambda(handle, Vec::new()))
     }

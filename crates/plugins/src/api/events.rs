@@ -84,6 +84,9 @@ struct Listener {
 }
 
 const WORLD_SAVE:&str="org/bukkit/event/world/WorldSaveEvent";
+const CHUNK:&str="org/bukkit/event/world/ChunkEvent";
+const CHUNK_LOAD:&str="org/bukkit/event/world/ChunkLoadEvent";
+const CHUNK_UNLOAD:&str="org/bukkit/event/world/ChunkUnloadEvent";
 
 #[derive(Default)]
 pub(super) struct Events {
@@ -162,6 +165,7 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
         super::block_events::EXP=>name==super::block_events::BREAK,
         "org/bukkit/event/block/BlockEvent" => name.starts_with("org/bukkit/event/block/"),
         "org/bukkit/event/world/WorldEvent" =>name.starts_with("org/bukkit/event/world/"),
+        CHUNK=>matches!(name,CHUNK_LOAD|CHUNK_UNLOAD),
         "org/bukkit/event/server/ServerEvent" => name==super::ping::PAPER||name.starts_with("org/bukkit/event/server/")||name==super::commands::tab::ASYNC,
         "org/bukkit/event/Cancellable" => matches!(name, super::signs::CHANGE|OPEN_SIGN|AT|MANIPULATE|INTERACT|ATTACK|BY_ENTITY|BY_BLOCK|DEATH|PLAYER_DEATH|KICK|TELEPORT|SPRINT|FLIGHT|HELD|super::ping::PAPER| super::commands::tab::ASYNC|super::commands::tab::COMPLETE| MOUNT | DISMOUNT | SNEAK | SWIM | FOOD | REGAIN | PLAYER_COMMAND | CHAT | PAPER_CHAT | chat::BASE | chat::SYNC | "org/bukkit/event/player/PlayerChatEvent" | SERVER_COMMAND | REMOTE_COMMAND | ADVANCEMENT_GRANT | PRE_CREATURE_SPAWN | PLAYER_SET_SPAWN | PLAYER_SPAWN_CHANGE | ENTITY_PORTAL_READY)
             || name.ends_with("GameModeChangeEvent") || name.ends_with("BreakEvent") || name.ends_with("PlaceEvent") || name.ends_with("MoveEvent")
@@ -596,6 +600,8 @@ impl Execution<'_> {
                 self.register_event_handler(&event, Listener { owner, handler, ignore_cancelled, priority, listener,registration })?;
                 Null
             }
+            ("org/bukkit/event/EventHandler","ignoreCancelled")=>false.into(),
+            ("org/bukkit/event/EventHandler","priority")=>self.enum_at("org/bukkit/event/EventPriority",priority("NORMAL"))?,
             (REGISTERED,"<init>")=>{
                 for (i,key) in ["listener","executor","priority","plugin","ignoreCancelled"].into_iter().enumerate(){
                     self.put(this,key,arg(args,i)?)?;
@@ -730,6 +736,22 @@ impl Execution<'_> {
             (REGAIN,"getRegainReason")=>self.field(this,"reason"),
             (REGAIN,"isFastRegen")=>self.field(this,"fast"),
             (REGAIN,"setAmount")=>{self.put(this,"amount",first()?)?;Null}
+            (CHUNK|CHUNK_LOAD|CHUNK_UNLOAD,"<init>")=>{
+                let chunk=first()?;
+                let world=self.virtual_call(chunk,"getWorld","()Lorg/bukkit/World;",&[])?;
+                self.put(this,"chunk",chunk)?;
+                self.put(this,"world",world)?;
+                match m.class{
+                    CHUNK_LOAD=>self.put(this,"newChunk",arg(args,1)?)?,
+                    CHUNK_UNLOAD=>self.put(this,"saveChunk",args.get(1).copied().unwrap_or(true.into()))?,
+                    _=>(),
+                }
+                Null
+            }
+            (CHUNK|CHUNK_LOAD|CHUNK_UNLOAD,"getChunk")=>self.field(this,"chunk"),
+            (CHUNK_LOAD,"isNewChunk")=>self.field(this,"newChunk"),
+            (CHUNK_UNLOAD,"isSaveChunk")=>self.field(this,"saveChunk"),
+            (CHUNK_UNLOAD,"setSaveChunk")=>{self.put(this,"saveChunk",first()?)?;Null}
             ("org/bukkit/event/Event", "<init>") => {
                 self.put(this, "async", args.first().copied().unwrap_or_default())?;
                 Null

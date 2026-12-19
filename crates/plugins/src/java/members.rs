@@ -1,4 +1,4 @@
-mod catalog;
+pub(super) mod catalog;
 
 use crate::vm::{Data, Execution, Fault, Member, Result, Value, reference_type};
 use super::{arg,types};
@@ -45,6 +45,8 @@ fn api_method(class: &str, name: &str) -> Option<(&'static str, u16)> {
         ("net/minecraft/server/level/ServerPlayer","getBukkitEntity")=>return Some(("()Lorg/bukkit/craftbukkit/entity/CraftPlayer;",1)),
         (crate::api::brigadier::selectors::ENTITY,"parse")=>return Some(("(Lcom/mojang/brigadier/StringReader;ZZ)Lnet/minecraft/commands/arguments/selector/EntitySelector;",1)),
         ("net/minecraft/world/entity/Entity","getEncodeId")=>return Some(("()Ljava/lang/String;",1)),
+        (MINECRAFT_SERVER,"tickRateManager")=>return Some(("()Lnet/minecraft/server/ServerTickRateManager;",1)),
+        (crate::java::tick_data::MANAGER,"nanosecondsPerTick")=>return Some(("()J",1)),
         (MINECRAFT_SERVER | CRAFT_SERVER, "getServer") => "()Lnet/minecraft/server/MinecraftServer;",
         (CRAFT_SERVER,"syncCommands")=>return Some(("()V",1)),
         ("org/bukkit/entity/Player","updateCommands")=>return Some(("()V",1)),
@@ -119,6 +121,12 @@ impl Execution<'_> {
                 members.push(exec.reflected(target,kind,name,desc,flags)?);
                 Ok(search.is_some())
             };
+            if kind==FIELD{
+                for &(name,desc,flags) in catalog::fields(&ty){
+                    if !crate::api::internals::fields(&ty).iter().any(|entry|entry.0==name)
+                        &&include(self,name,desc,flags)?{return Ok(members);}
+                }
+            }
             if let Some(info)=info{
                 if kind==FIELD{
                     for field in &info.file.fields{
@@ -391,7 +399,9 @@ impl Execution<'_> {
             }
             "get" | "getInt" | "getByte" | "getShort" | "getChar" | "getFloat" | "getLong" | "getBoolean" | "getDouble" | "set" | "setInt" | "setByte" | "setShort" | "setChar" | "setFloat" | "setLong" | "setDouble" | "setBoolean" => {
                 let write = if m.name.starts_with("set") { Some(self.adapt(arg(args, 1)?, &desc)?) } else { None };
-                let value = if is_static { self.static_field(member, write)? } else { self.instance_field(member, first()?, write)? };
+                let value = if is_static { self.static_field(member, write)? }
+                    else if let Some(value)=self.catalog_field(member,first()?,write)?{value}
+                    else { self.instance_field(member, first()?, write)? };
                 self.adapt_result(value,&desc,m.result())?
             }
             "invoke" | "newInstance" => {

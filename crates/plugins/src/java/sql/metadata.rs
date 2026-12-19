@@ -31,7 +31,7 @@ fn columns(db: &Connection, table: &str, column: &str) -> Result<ResultSet> {
 }
 
 impl Execution<'_> {
-    pub(super) fn column_metadata(&mut self, connection: Value, args: &[Value]) -> Result<Value> {
+    pub(super) fn schema_metadata(&mut self, connection: Value, method: &str, args: &[Value]) -> Result<Value> {
         let pattern = |index| -> Result<&str> {
             let value = arg(args, index)?;
             if value == Value::Null {
@@ -41,7 +41,24 @@ impl Execution<'_> {
             }
         };
         let db = self.database(connection)?;
-        let result = columns(&db, pattern(2)?, pattern(3)?)?;
+        let result = if method == "getTables" {
+            let mut result = db.execute(
+                "SELECT NULL AS TABLE_CAT, NULL AS TABLE_SCHEM, name AS TABLE_NAME,
+                 upper(type) AS TABLE_TYPE, NULL AS REMARKS, NULL AS TYPE_CAT, NULL AS TYPE_SCHEM,
+                 NULL AS TYPE_NAME, NULL AS SELF_REFERENCING_COL_NAME, NULL AS REF_GENERATION
+                 FROM sqlite_schema WHERE type IN ('table','view') AND name LIKE ?
+                 ORDER BY TABLE_TYPE, TABLE_NAME",
+                vec![Cell::Text(pattern(2)?.into())], 0
+            ).map_err(sql_error)?;
+            let types = arg(args, 3)?;
+            if types != Value::Null {
+                let allowed = self.vm.heap.values(types)?;
+                result.rows.retain(|row| matches!(&row[3],Cell::Text(name) if allowed.iter().any(|&ty|self.text(ty).is_ok_and(|t|t.eq_ignore_ascii_case(name)))));
+            }
+            result
+        } else {
+            columns(&db, pattern(2)?, pattern(3)?)?
+        };
         self.charge(128 + result.rows.len() * 24)?;
         let statement =
             self.virtual_call(connection, "createStatement", "()Ljava/sql/Statement;", &[])?;

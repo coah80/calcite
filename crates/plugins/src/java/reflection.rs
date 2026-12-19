@@ -4,6 +4,16 @@ use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 use super::arg;
 use super::members::{CONSTRUCTOR, METHOD, FIELD};
 
+fn native_members(class:&str)->&'static [&'static str]{
+    match class{
+        "net/minecraft/network/codec/IdDispatchCodec"=>&[
+            "net/minecraft/network/codec/IdDispatchCodec$Entry",
+            "net/minecraft/network/codec/IdDispatchCodec$Builder",
+        ],
+        _=>crate::api::internals::nested(class),
+    }
+}
+
 impl Execution<'_> {
     pub(super) fn class_value(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         if m.name=="<init>"{self.object_mut(this)?.data=Data::Map(Vec::new());return Ok(Some(Value::Null));}
@@ -50,7 +60,30 @@ impl Execution<'_> {
                 self.string(format!("{}/0x{suffix}",name.replace('/',".")))?
             }
             "getCanonicalName" if class.starts_with("<hidden>/")=>Value::Null,
-            "getNestHost" if self.field(this,"nestHost")!=Value::Null=>self.field(this,"nestHost"),
+            "getNestHost"|"getNestMembers"=>{
+                let host=self.nest_host(this)?;
+                if m.name=="getNestHost"{host}else{
+                    let owner=self.object(host)?.owner;
+                    let name=self.text(host)?.to_owned();
+                    let mut members=vec![host];
+                    if let Some(info)=self.vm.classes.metadata(owner,&name)?{
+                        for attribute in &info.file.attributes{
+                            if let Attribute::NestMembers{class_indexes,..}=attribute{
+                                self.charge(class_indexes.len())?;
+                                for &index in class_indexes{
+                                    let member=self.vm.heap.class_object(info.owner,info.class_name(index)?)?;
+                                    if self.nest_host(member)?==host{members.push(member);}
+                                }
+                            }
+                        }
+                    }else{
+                        for &member in native_members(&name){
+                            members.push(self.vm.heap.class_object(owner,member)?);
+                        }
+                    }
+                    self.allocate("[Ljava/lang/Class;",Data::Values(members))?
+                }
+            }
             "getName" | "getTypeName" => self.string(class.replace('/', "."))?,
             "getSimpleName" => self.string(class.rsplit(['/', '$']).next().unwrap_or_default())?,
             "getCanonicalName" => self.string(class.replace(['/', '$'], "."))?,
@@ -62,6 +95,7 @@ impl Execution<'_> {
             }
             "getPackageName" => self.string(class.rsplit_once('/').map_or("", |p| p.0).replace('/', "."))?,
             "desiredAssertionStatus" => false.into(),
+            "isRecord" if class=="net/minecraft/network/codec/IdDispatchCodec$Entry"=>true.into(),
             "isRecord" => self.vm.classes.metadata(owner,&class)?.is_some_and(|info|
                 info.parent.as_deref()==Some("java/lang/Record") && info.file.attributes.iter().any(|attribute|matches!(attribute,Attribute::Record{..}))
             ).into(),
@@ -188,7 +222,7 @@ impl Execution<'_> {
                     });
                     i32::from(inner.unwrap_or(info.file.access_flags.bits()) & !0x20)
                 }else if class.starts_with('[')||super::members::PRIMITIVES.iter().any(|(name,_,_)|class==*name){0x411}
-                else if crate::api::enum_class(&class){0x4011}
+                else if class==super::unicode_blocks::SCRIPT||crate::api::enum_class(&class){0x4011}
                 else if super::annotations::native(&class){0x2601}
                 else if crate::api::internals::interface(&class)||self.vm.classes.entities.contains(&class)||class.starts_with("java/util/function/")||matches!(class.as_str(),
                     "java/lang/annotation/Annotation"|"java/lang/CharSequence"|"java/lang/Iterable"|"java/lang/Comparable"|"java/lang/AutoCloseable"|"java/lang/Cloneable"|
@@ -232,6 +266,26 @@ impl Execution<'_> {
         Ok(Some(value))
     }
 
+    fn nest_host(&mut self,class:Value)->Result<Value>{
+        let hidden=self.field(class,"nestHost");
+        if hidden!=Value::Null{return Ok(hidden);}
+        let owner=self.object(class)?.owner;
+        let name=self.text(class)?.to_owned();
+        if let Some(info)=self.vm.classes.metadata(owner,&name)?{
+            for attribute in &info.file.attributes{
+                if let Attribute::NestHost{host_class_index,..}=attribute{
+                    let host=info.class_name(*host_class_index)?;
+                    if host.rsplit_once('/').map(|s|s.0)==name.rsplit_once('/').map(|s|s.0){
+                        return self.vm.heap.class_object(info.owner,host);
+                    }
+                }
+            }
+        }else if let Some((host,_))=name.split_once('$')&&native_members(host).contains(&name.as_str()){
+            return self.vm.heap.class_object(owner,host);
+        }
+        Ok(class)
+    }
+
     fn member_classes(&mut self,owner:usize,class:&str,public:bool)->Result<Value>{
         let mut values=Vec::new();
         let mut seen=std::collections::HashSet::new();
@@ -251,7 +305,7 @@ impl Execution<'_> {
                 }
                 if public{current=info.parent.clone();}
             }else{
-                for &inner in crate::api::internals::nested(&name){
+                for &inner in native_members(&name){
                     values.push(self.vm.heap.class_object(owner,inner)?);
                 }
                 if public{current=crate::api::internals::superclass(&name).map(str::to_owned);}

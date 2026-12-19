@@ -21,7 +21,7 @@ impl TickRates {
         }
     }
 
-    fn read(&self, seconds: usize)->f64 {
+    pub(super) fn read(&self, seconds: usize)->f64 {
         let count=self.samples.len().min(seconds);
         let elapsed=self.samples.iter().rev().take(count).sum::<Duration>().as_secs_f64();
         let duration=elapsed+(seconds-count) as f64;

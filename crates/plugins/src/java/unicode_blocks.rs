@@ -4,6 +4,46 @@ use unicode_blocks::{UnicodeBlock,find_unicode_block};
 use unicode_general_category::{GeneralCategory,get_general_category};
 use crate::vm::{Execution,Fault,Result,Value};
 
+pub(super) const SCRIPT:&str="java/lang/Character$UnicodeScript";
+pub(super) const SCRIPTS:&[&str]=&[
+    "COMMON","LATIN","GREEK","CYRILLIC","ARMENIAN","HEBREW","ARABIC","SYRIAC",
+    "THAANA","DEVANAGARI","BENGALI","GURMUKHI","GUJARATI","ORIYA","TAMIL","TELUGU",
+    "KANNADA","MALAYALAM","SINHALA","THAI","LAO","TIBETAN","MYANMAR","GEORGIAN",
+    "HANGUL","ETHIOPIC","CHEROKEE","CANADIAN_ABORIGINAL","OGHAM","RUNIC","KHMER","MONGOLIAN",
+    "HIRAGANA","KATAKANA","BOPOMOFO","HAN","YI","OLD_ITALIC","GOTHIC","DESERET",
+    "INHERITED","TAGALOG","HANUNOO","BUHID","TAGBANWA","LIMBU","TAI_LE","LINEAR_B",
+    "UGARITIC","SHAVIAN","OSMANYA","CYPRIOT","BRAILLE","BUGINESE","COPTIC","NEW_TAI_LUE",
+    "GLAGOLITIC","TIFINAGH","SYLOTI_NAGRI","OLD_PERSIAN","KHAROSHTHI","BALINESE","CUNEIFORM","PHOENICIAN",
+    "PHAGS_PA","NKO","SUNDANESE","BATAK","LEPCHA","OL_CHIKI","VAI","SAURASHTRA",
+    "KAYAH_LI","REJANG","LYCIAN","CARIAN","LYDIAN","CHAM","TAI_THAM","TAI_VIET",
+    "AVESTAN","EGYPTIAN_HIEROGLYPHS","SAMARITAN","MANDAIC","LISU","BAMUM","JAVANESE","MEETEI_MAYEK",
+    "IMPERIAL_ARAMAIC","OLD_SOUTH_ARABIAN","INSCRIPTIONAL_PARTHIAN","INSCRIPTIONAL_PAHLAVI","OLD_TURKIC","BRAHMI","KAITHI","MEROITIC_HIEROGLYPHS",
+    "MEROITIC_CURSIVE","SORA_SOMPENG","CHAKMA","SHARADA","TAKRI","MIAO","CAUCASIAN_ALBANIAN","BASSA_VAH",
+    "DUPLOYAN","ELBASAN","GRANTHA","PAHAWH_HMONG","KHOJKI","LINEAR_A","MAHAJANI","MANICHAEAN",
+    "MENDE_KIKAKUI","MODI","MRO","OLD_NORTH_ARABIAN","NABATAEAN","PALMYRENE","PAU_CIN_HAU","OLD_PERMIC",
+    "PSALTER_PAHLAVI","SIDDHAM","KHUDAWADI","TIRHUTA","WARANG_CITI","AHOM","ANATOLIAN_HIEROGLYPHS","HATRAN",
+    "MULTANI","OLD_HUNGARIAN","SIGNWRITING","ADLAM","BHAIKSUKI","MARCHEN","NEWA","OSAGE",
+    "TANGUT","MASARAM_GONDI","NUSHU","SOYOMBO","ZANABAZAR_SQUARE","HANIFI_ROHINGYA","OLD_SOGDIAN","SOGDIAN",
+    "DOGRA","GUNJALA_GONDI","MAKASAR","MEDEFAIDRIN","ELYMAIC","NANDINAGARI","NYIAKENG_PUACHUE_HMONG","WANCHO",
+    "YEZIDI","CHORASMIAN","DIVES_AKURU","KHITAN_SMALL_SCRIPT","VITHKUQI","OLD_UYGHUR","CYPRO_MINOAN","TANGSA",
+    "TOTO","KAWI","NAG_MUNDARI","TODHRI","GARAY","TULU_TIGALARI","SUNUWAR","GURUNG_KHEMA",
+    "KIRAT_RAI","OL_ONAL","UNKNOWN",
+];
+
+impl Execution<'_>{
+    pub(super) fn unicode_script(&mut self,name:&str)->Result<Value>{
+        let ordinal=SCRIPTS.iter().position(|&script|script==name)
+            .ok_or_else(||Fault::new("java/lang/IllegalArgumentException",name))?;
+        let script=self.named(SCRIPT,name)?;
+        if self.field(script,"ordinal")==Value::Null{
+            let name=self.string(name)?;
+            self.put(script,"name",name)?;
+            self.put(script,"ordinal",Value::Int(ordinal as i32))?;
+        }
+        Ok(script)
+    }
+}
+
 pub(super) const CLASS:&str="java/lang/Character$UnicodeBlock";
 
 fn java_name(name:&str)->String{

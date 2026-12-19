@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 use crate::java::arg;
-use crate::vm::{Execution,Member,Result,Value,Fault};
+use crate::vm::{Data,Execution,Member,Result,Value,Fault};
 use crate::{Plugins,Server,Sender};
 
 pub(super) const COMPARATOR:&str="org/bukkit/help/HelpTopicComparator";
 pub(super) const NAME_COMPARATOR:&str="org/bukkit/help/HelpTopicComparator$TopicNameComparator";
-const MAP:&str="org/bukkit/help/HelpMap";
+pub(super) const MAP:&str="org/bukkit/help/HelpMap";
+pub(super) const SIMPLE:&str="org/bukkit/craftbukkit/help/SimpleHelpMap";
 pub(super) const GENERIC:&str="org/bukkit/help/GenericCommandHelpTopic";
 pub(super) const INDEX:&str="org/bukkit/help/IndexHelpTopic";
 pub(super) const TOPIC:&str="org/bukkit/help/HelpTopic";
@@ -76,6 +77,26 @@ impl Execution<'_>{
         Ok(())
     }
 
+    pub(super) fn help_topic_map(&mut self)->Result<Value>{
+        let map=self.named(SIMPLE,"server")?;
+        let existing=self.field(map,"helpTopics");
+        if existing!=Value::Null{return Ok(existing);}
+        let topics=self.vm.bindings.help.topics.values().map(|v|v.1).collect::<Vec<_>>();
+        let mut pairs=Vec::new();
+        for topic in topics{
+            let name=self.virtual_call(topic,"getName","()Ljava/lang/String;",&[])?;
+            pairs.push((name,topic));
+        }
+        let value=self.allocate("java/util/TreeMap",Data::Map(pairs))?;
+        self.put(map,"helpTopics",value)?;
+        Ok(value)
+    }
+
+    fn mirrored_topics(&mut self)->Result<Value>{
+        let map=self.named(SIMPLE,"server")?;
+        Ok(self.field(map,"helpTopics"))
+    }
+
     pub(super) fn help_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::Null;
         let first=||arg(args,0);
@@ -90,26 +111,42 @@ impl Execution<'_>{
                 let (a,b)=(self.text(names[0])?,self.text(names[1])?);
                 Value::Int(a.starts_with('/').cmp(&b.starts_with('/')).then_with(||calcite_java_core::character::compare_ignore_case(a,b)) as i32)
             }
-            (_,"getHelpMap")=>self.named(MAP,"server")?,
-            (MAP,"registerHelpTopicFactory")=>{
+            (_,"getHelpMap")=>self.named(SIMPLE,"server")?,
+            (MAP|SIMPLE,"registerHelpTopicFactory")=>{
                 let class=self.text(first()?)?.to_owned();
                 self.vm.bindings.help.factories.insert(class,(self.owner,arg(args,1)?));
                 Null
             }
-            (MAP,"addTopic")=>{
+            (MAP|SIMPLE,"addTopic")=>{
                 let name=self.virtual_call(first()?,"getName","()Ljava/lang/String;",&[])?;
                 let key=self.text(name)?.to_ascii_lowercase();
-                self.vm.bindings.help.topics.entry(key).or_insert((self.owner,first()?));
+                if self.vm.bindings.help.topics.contains_key(&key){return Ok(Some(Null));}
+                self.vm.bindings.help.topics.insert(key,(self.owner,first()?));
+                let mirror=self.mirrored_topics()?;
+                if mirror!=Null{
+                    self.virtual_call(mirror,"put","(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",&[name,first()?])?;
+                }
                 Null
             }
-            (MAP,"getHelpTopic")=>{
+            (MAP|SIMPLE,"getHelpTopic")=>{
                 let key=self.text(first()?)?.to_ascii_lowercase();
+                let mirror=self.mirrored_topics()?;
                 if let Some(&(_,topic))=self.vm.bindings.help.topics.get(&key){topic}
+                else if mirror!=Null&&self.virtual_call(mirror,"containsKey","(Ljava/lang/Object;)Z",&[first()?])?.truth(){
+                    self.virtual_call(mirror,"get","(Ljava/lang/Object;)Ljava/lang/Object;",&[first()?])?
+                }
                 else if let Some(cmd)=key.strip_prefix('/').and_then(|k|self.vm.bindings.commands.get(k)){self.help_for_command(cmd.object)?}
                 else{Null}
             }
-            (MAP,"getHelpTopics")=>{
+            (MAP|SIMPLE,"getHelpTopics")=>{
                 let mut topics=self.vm.bindings.help.topics.values().map(|v|v.1).collect::<Vec<_>>();
+                let mirror=self.mirrored_topics()?;
+                if mirror!=Null{
+                    let values=self.virtual_call(mirror,"values","()Ljava/util/Collection;",&[])?;
+                    for topic in self.iterable_items(values)?{
+                        if !topics.contains(&topic){topics.push(topic);}
+                    }
+                }
                 let mut commands=self.vm.bindings.commands.values().map(|c|c.object).collect::<Vec<_>>();
                 commands.sort_by_key(|v|v.index().unwrap_or(0));
                 commands.dedup();
@@ -120,8 +157,13 @@ impl Execution<'_>{
                 }
                 self.list(topics)?
             }
-            (MAP,"getIgnoredPlugins")=>self.list(Vec::new())?,
-            (MAP,"clear")=>{self.vm.bindings.help.topics.clear();Null}
+            (MAP|SIMPLE,"getIgnoredPlugins")=>self.list(Vec::new())?,
+            (MAP|SIMPLE,"clear")=>{
+                self.vm.bindings.help.topics.clear();
+                let mirror=self.mirrored_topics()?;
+                if mirror!=Null{self.virtual_call(mirror,"clear","()V",&[])?;}
+                Null
+            }
             (INDEX,"<init>")=>{
                 for (&value,field) in args.iter().zip(["name","shortText","amendedPermission","allTopics","preamble"]){
                     self.put(this,field,value)?;

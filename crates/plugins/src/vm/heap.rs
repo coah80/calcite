@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::{Data, Fault, Object, Result, Value};
+use super::value::UNMEASURED;
 
 const MAX_OBJECTS: usize = 8_388_608;
 const MAX_STORAGE: usize = (512 << 20) + crate::java::io::MAX_TRANSFER;
@@ -72,6 +73,7 @@ impl Heap {
         if matches!(object.data, Data::Map(_) | Data::Values(_)) {
             keys.remove(id);
         }
+        object.units = UNMEASURED;
         Ok(object)
     }
 
@@ -132,7 +134,7 @@ impl Heap {
             return Err(Fault::invalid("plugin object limit reached"));
         }
         let class = self.symbol(class);
-        let object = Object { owner, class, fields: Default::default(), data };
+        let object = Object { owner, class, fields: Default::default(), data, units: UNMEASURED };
         self.allocations += 1;
         let reference=if let Some(index) = self.free.pop() {
             self.objects[index] = Some(object);
@@ -188,6 +190,17 @@ impl Heap {
     pub fn text(&self, value: Value) -> Result<&str> {
         let object = self.object(value)?;
         object.string().ok_or_else(|| Fault::invalid(format!("expected a string, got {}", object.class)))
+    }
+
+    pub fn utf16_len(&mut self, value: Value) -> Result<usize> {
+        let object = self.objects.get_mut(value.index()?).and_then(Option::as_mut)
+            .ok_or_else(|| Fault::invalid("stale object"))?;
+        if object.units == UNMEASURED {
+            let text = object.string().ok_or_else(|| Fault::invalid(format!("expected a string, got {}", object.class)))?;
+            let units = if text.is_ascii() { text.len() } else { text.encode_utf16().count() };
+            object.units = u32::try_from(units).map_err(|_| Fault::invalid("plugin string too long"))?;
+        }
+        Ok(object.units as usize)
     }
 
     pub fn values(&self, value: Value) -> Result<std::borrow::Cow<'_,[Value]>> {

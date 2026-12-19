@@ -6,6 +6,7 @@ use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 pub(super) const IO:&str="javax/imageio/ImageIO";
 pub(super) const IMAGE:&str="java/awt/image/BufferedImage";
 pub(super) const MODEL:&str="java/awt/image/ColorModel";
+const REGISTRY:&str="javax/imageio/spi/IIORegistry";
 const READER:&str="javax/imageio/ImageReader";
 pub(super) const WRITER:&str="javax/imageio/ImageWriter";
 pub(super) const WRITE_PARAM:&str="javax/imageio/ImageWriteParam";
@@ -14,7 +15,7 @@ pub(super) const OUT_STREAM:&str="javax/imageio/stream/ImageOutputStream";
 const MAX_PIXELS:usize=4_194_304;
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,IO|IMAGE|MODEL|READER|WRITER|WRITE_PARAM|IIO_IMAGE|OUT_STREAM)
+    matches!(class,REGISTRY|IO|IMAGE|MODEL|READER|WRITER|WRITE_PARAM|IIO_IMAGE|OUT_STREAM)
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
@@ -135,6 +136,16 @@ impl Execution<'_>{
         let first=||arg(args,0);
         let int=|i|arg(args,i)?.int();
         let value=match (m.class,m.name){
+            (REGISTRY,"getDefaultInstance")=>self.named(REGISTRY,"default")?,
+            (REGISTRY,"registerServiceProvider"|"deregisterServiceProvider")=>{
+                let provider=first()?;
+                let class=self.vm.heap.class(provider)?.to_owned();
+                let old=self.field(this,&class);
+                let register=m.name=="registerServiceProvider";
+                if register||old==provider{self.put(this,&class,if register{provider}else{Null})?;}
+                if m.result()=="V"{Null}else{(if register{old==Null}else{old==provider}).into()}
+            }
+            (REGISTRY,"getServiceProviderByClass")=>self.field(this,self.text(first()?)?),
             (IO,"setUseCache"|"getUseCache")=>{
                 let state=self.named(IO,"options")?;
                 if m.name=="setUseCache"{self.put(state,"useCache",first()?)?;Null}else{(self.field(state,"useCache")!=Int(0)).into()}

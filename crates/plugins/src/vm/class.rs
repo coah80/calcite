@@ -1,5 +1,8 @@
 use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasherDefault;
 use std::sync::Arc;
+
+use calcite_data::NameHasher;
 
 use ristretto_classfile::attributes::{Annotation, Attribute, BootstrapMethod};
 use ristretto_classfile::{ClassFile, Constant, Method, MethodAccessFlags};
@@ -23,7 +26,8 @@ pub(crate) struct Class {
     pub file: ClassFile<'static>,
     pub slot: usize,
     pub size: usize,
-    decoded: std::sync::OnceLock<HashMap<u16,String>>,
+    text: Box<str>,
+    spans: Box<[(u32,u32)]>,
     field_order: Box<[u16]>,
     method_order: Box<[u16]>,
 }
@@ -49,6 +53,17 @@ impl Class {
                 }
             }
         }
+        let mut text=String::new();
+        let mut spans=vec![(0,0);file.constant_pool.len()+1];
+        for (index,span) in spans.iter_mut().enumerate().skip(1){
+            let Ok(Constant::Utf8(value))=file.constant_pool.try_get(index as u16) else{continue};
+            let start=text.len() as u32;
+            match value.as_str(){
+                Some(plain)=>text.push_str(plain),
+                None=>text.push_str(&value.to_rust_string()),
+            }
+            *span=(start,text.len() as u32);
+        }
         let mut class=Self {
             owner,
             name: actual,
@@ -57,8 +72,9 @@ impl Class {
             file,
             slot,
             size: bytes.len(),
+            text: text.into_boxed_str(),
+            spans: spans.into_boxed_slice(),
             method_order: Box::default(),
-            decoded: Default::default(),
             field_order: Box::default(),
         };
         class.method_order=class.index(true);
@@ -96,15 +112,11 @@ impl Class {
     }
 
     pub fn utf8(&self, index: u16) -> Result<&str> {
-        let pool=&self.file.constant_pool;
-        if let Some(text)=pool.try_get_utf8(index)?.as_str(){return Ok(text);}
-        let decoded=self.decoded.get_or_init(||{
-            (1..=pool.len() as u16).filter_map(|i|{
-                let Constant::Utf8(value)=pool.try_get(i).ok()? else{return None};
-                value.as_str().is_none().then(||(i,value.to_rust_string()))
-            }).collect()
-        });
-        decoded.get(&index).map(String::as_str).ok_or_else(||Fault::invalid("invalid JVM string"))
+        if let Some(&(start,end))=self.spans.get(usize::from(index)).filter(|span|span.1!=0)
+            && let Some(text)=self.text.get(start as usize..end as usize){
+            return Ok(text);
+        }
+        self.file.constant_pool.try_get_utf8(index)?.as_str().ok_or_else(||Fault::invalid("invalid JVM string"))
     }
 
     pub fn class_name(&self, index: u16) -> Result<&str> {
@@ -170,18 +182,22 @@ impl Class {
     }
 }
 
+const MAX_MISSING: usize = 16_384;
+
+pub(crate) type NameTable<V> = HashMap<String, V, BuildHasherDefault<NameHasher>>;
+
 pub(crate) struct Loader {
     pub jar: Archive,
     pub libraries: Vec<(Archive, Value)>,
     pub instance: Value,
     pub imports: Vec<usize>,
-    pub loaded: HashMap<String, Arc<Class>>,
-    pub missing: HashSet<String>,
+    pub loaded: NameTable<Arc<Class>>,
+    pub missing: HashSet<String, BuildHasherDefault<NameHasher>>,
 }
 
 impl Loader {
     pub fn new(jar: Archive) -> Self {
-        Self { jar, libraries: Vec::new(), instance: Value::Null, imports: Vec::new(), loaded: HashMap::new(), missing: HashSet::new() }
+        Self { jar, libraries: Vec::new(), instance: Value::Null, imports: Vec::new(), loaded: NameTable::default(), missing: HashSet::default() }
     }
 
     pub fn archives(&self) -> impl Iterator<Item = &Archive> {
@@ -225,7 +241,7 @@ pub(crate) struct Classes {
     pub runtime: Vec<ClassState>,
     pub loaders: Vec<Loader>,
     pub entities: crate::api::entities::EntityTypes,
-    metadata:HashMap<String,Arc<Class>>,
+    metadata:NameTable<Arc<Class>>,
     metadata_bytes:usize,
     bytes: usize,
 }
@@ -308,7 +324,7 @@ impl Classes {
         let source=self.source(owner,name,&entry);
         let Some(source) = source else {
             let missing = &mut self.loaders[owner].missing;
-            if missing.len() < 16_384 {
+            if missing.len() < MAX_MISSING {
                 missing.insert(name.to_owned());
             }
             return Ok(None);
@@ -348,9 +364,11 @@ impl Classes {
         self.runtime.push(ClassState { state: State::New, statics: HashMap::new() });
         self.bytes += bytes.len();
         self.loaders[source].loaded.insert(class.name.clone(),Arc::clone(&class));
+        let mut probed=false;
         for loader in &mut self.loaders {
-            loader.missing.remove(&class.name);
+            probed|=loader.missing.remove(&class.name)||loader.missing.len()>=MAX_MISSING;
         }
+        if probed{self.links=Default::default();}
         Ok(class)
     }
 
@@ -375,6 +393,16 @@ impl Classes {
     }
 
     pub fn resolve(&mut self, owner: usize, ty: &str, member: Member<'_>) -> Result<Option<(Arc<Class>, usize)>> {
+        let key = [ty, member.class, member.name, member.descriptor];
+        if let Some(target) = self.links.resolved(owner, &key) {
+            return Ok(target);
+        }
+        let target = self.lookup(owner, ty, member)?;
+        self.links.remember_resolved(owner, &key, target.clone());
+        Ok(target)
+    }
+
+    fn lookup(&mut self, owner: usize, ty: &str, member: Member<'_>) -> Result<Option<(Arc<Class>, usize)>> {
         let Some(class) = self.find(owner, ty)? else { return Ok(None) };
         if let Some(index) = class.method(member.name, member.descriptor) {
             return Ok(Some((class, index)));
@@ -407,6 +435,15 @@ impl Classes {
         if ty == target || target == "java/lang/Object" {
             return Ok(true);
         }
+        if let Some(assignable) = self.links.ancestry(owner, &[ty, target]) {
+            return Ok(assignable);
+        }
+        let assignable = self.ancestry(owner, ty, target)?;
+        self.links.remember_ancestry(owner, &[ty, target], assignable);
+        Ok(assignable)
+    }
+
+    fn ancestry(&mut self, owner: usize, ty: &str, target: &str) -> Result<bool> {
         if ty.starts_with('[') {
             let mut source = ty;
             let mut dest = target;

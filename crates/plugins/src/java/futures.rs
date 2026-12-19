@@ -2,6 +2,7 @@ use super::arg;
 use crate::api::scheduler::time_ticks;
 use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 
+pub(super) const SCHEDULED:&str="java/util/concurrent/ScheduledThreadPoolExecutor$ScheduledFutureTask";
 pub(super) const TASK:&str="java/util/concurrent/FutureTask";
 pub(super) const FUTURE: &str = "java/util/concurrent/CompletableFuture";
 pub(super) const STAGE: &str = "java/util/concurrent/CompletionStage";
@@ -11,7 +12,10 @@ const FAILED: &str = "java/util/concurrent/CompletionException";
 impl Execution<'_> {
     pub(crate) fn future_task(&mut self,action:Value,default:Option<Value>,listening:bool)->Result<Value>{
         self.object(action)?;
-        let class=if listening{super::guava::LISTENABLE}else{TASK};
+        self.future_task_as(action,default,if listening{super::guava::LISTENABLE}else{TASK})
+    }
+
+    pub(super) fn future_task_as(&mut self,action:Value,default:Option<Value>,class:&str)->Result<Value>{
         let future=self.allocate(class,Data::Values(Vec::new()))?;
         self.put(future,"callable",action)?;
         if let Some(value)=default{self.put(future,"default",value)?;}

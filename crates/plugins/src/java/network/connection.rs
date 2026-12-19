@@ -47,12 +47,19 @@ impl Execution<'_>{
             let scheme=self.text(this)?.split_once(':').map(|s|s.0);
             let class=match scheme{Some("https")=>HTTPS,Some("http")=>HTTP,Some("jar")=>JAR,_=>CONNECTION};
             let connection=self.new_object(class)?;
+            let defaults=self.named(CONNECTION,"defaults")?;
+            self.put(connection,"UseCaches",self.field(defaults,"UseCaches"))?;
             self.put(connection,"uri",this)?;
             return if m.name=="openStream" {
                 self.virtual_call(connection,"getInputStream","()Ljava/io/InputStream;",&[]).map(Some)
             }else{Ok(Some(connection))};
         }
         let result=match m.name{
+            "getDefaultUseCaches"|"setDefaultUseCaches" if this!=Null=>{
+                let defaults=self.named(CONNECTION,"defaults")?;
+                if m.name=="setDefaultUseCaches"{self.put(defaults,"UseCaches",first()?)?;Null}
+                else{(self.field(defaults,"UseCaches")!=Int(0)).into()}
+            }
             "setDoInput"|"setDoOutput"|"setAllowUserInteraction"|"setUseCaches"|"setIfModifiedSince"|"setInstanceFollowRedirects"
             |"setConnectTimeout"|"setReadTimeout"|"setFixedLengthStreamingMode"|"setChunkedStreamingMode"=>{
                 if matches!(m.name,"setConnectTimeout"|"setReadTimeout")&&first()?.int()?<0 {return Err(Fault::new(ILLEGAL,"negative timeout"));}

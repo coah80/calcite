@@ -1,5 +1,6 @@
 use crate::java::arg;
-use super::{model,flags,modifiers};
+use super::{model,flags,modifiers,potion};
+use crate::api::profiles;
 use crate::vm::{Execution,Fault,Member,Result,Value};
 use crate::{Item,Message,message_tag};
 use calcite_items::{Patch,Stored,component_id,decode_component,encode_component};
@@ -10,13 +11,21 @@ pub(in crate::api) const TYPE:&str="io/papermc/paper/datacomponent/DataComponent
 const VALUED:&str="io/papermc/paper/datacomponent/DataComponentType$Valued";
 const FLAG:&str="io/papermc/paper/datacomponent/DataComponentType$NonValued";
 pub(super) const LORE:&str="io/papermc/paper/datacomponent/item/ItemLore";
+pub(super) const LORE_BUILDER:&str="io/papermc/paper/datacomponent/item/ItemLore$Builder";
+const DATA_BUILDER:&str="io/papermc/paper/datacomponent/DataComponentBuilder";
 const REGISTRY:&str="minecraft:data_component_type";
 
 pub(in crate::api) fn subtype(class:&str)->bool{matches!(class,VALUED|FLAG)}
 
-pub(super) fn native(class:&str)->bool{matches!(class,TYPE|TYPES|LORE|modifiers::ATTRIBUTES|modifiers::BUILDER)||subtype(class)}
+pub(super) fn native(class:&str)->bool{
+    matches!(class,TYPE|TYPES|LORE|LORE_BUILDER|modifiers::ATTRIBUTES|modifiers::BUILDER|potion::CONTENTS_VALUE|potion::CONTENTS_BUILDER
+        |profiles::RESOLVABLE|profiles::RESOLVABLE_BUILDER)||subtype(class)
+}
 
-pub(super) fn assignable(class:&str,target:&str)->bool{target==TYPE&&subtype(class)||class==modifiers::BUILDER&&target=="io/papermc/paper/datacomponent/DataComponentBuilder"}
+pub(super) fn assignable(class:&str,target:&str)->bool{
+    target==TYPE&&subtype(class)
+        ||target==DATA_BUILDER&&matches!(class,modifiers::BUILDER|LORE_BUILDER|potion::CONTENTS_BUILDER|profiles::RESOLVABLE_BUILDER)
+}
 
 pub(in crate::api) fn class_for(key:&str)->&'static str{
     match key {
@@ -35,6 +44,34 @@ impl Execution<'_>{
         let lore=self.new_object(LORE)?;
         self.put(lore,"lines",lines)?;
         Ok(lore)
+    }
+
+    pub(super) fn lore_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        let class=self.vm.heap.class(this).unwrap_or(m.class);
+        Ok(Some(match (class,m.name){
+            (LORE,"lore") if args.len()==1=>self.item_lore(args[0])?,
+            (LORE,"lore")=>{
+                let lines=self.list(Vec::new())?;
+                let builder=self.new_object(LORE_BUILDER)?;
+                self.put(builder,"lines",lines)?;
+                builder
+            }
+            (LORE,"lines")=>self.copy_object(self.field(this,"lines"),"java/util/ArrayList")?,
+            (LORE_BUILDER,"lines")=>{
+                let lines=self.iterable_items(arg(args,0)?)?;
+                let lines=self.list(lines)?;
+                self.put(this,"lines",lines)?;
+                this
+            }
+            (LORE_BUILDER,"addLine"|"addLines")=>{
+                let added=if m.name=="addLine"{vec![arg(args,0)?]}else{self.iterable_items(arg(args,0)?)?};
+                let lines=self.field(this,"lines");
+                for line in added{self.vm.heap.append_element(lines,line)?;}
+                this
+            }
+            (LORE_BUILDER,"build")=>self.item_lore(self.field(this,"lines"))?,
+            _=>return Ok(None),
+        }))
     }
 
     pub(super) fn lore_tags(&mut self,lines:Value)->Result<Vec<Tag>>{
@@ -61,6 +98,8 @@ impl Execution<'_>{
                 self.item_lore(list)?
             }
             flags::TOOLTIP=>self.display_value(flags::DISPLAY,match &tag{Tag::Compound(v)=>v,_=>return Err(illegal(key))})?,
+            potion::CONTENTS=>self.potion_contents_value(&tag)?,
+            profiles::PROFILE_COMPONENT=>self.resolvable_profile_value(&tag)?,
             model::KEY=>self.model_value(model::MODEL,match &tag{Tag::Compound(v)=>Some(v),_=>return Err(illegal(key))})?,
             "minecraft:custom_name"|"minecraft:item_name"=>self.component(Message::from_tag(&tag))?,
             "minecraft:item_model"|"minecraft:tooltip_style"|"minecraft:note_block_sound"=>self.key(text()?)?,
@@ -81,6 +120,8 @@ impl Execution<'_>{
             modifiers::KEY=>self.modifier_component_tag(object)?,
             "minecraft:lore"=>Tag::List(self.lore_tags(self.field(object,"lines"))?),
             flags::TOOLTIP=>self.display_data(object)?,
+            potion::CONTENTS=>self.potion_contents_tag(object)?,
+            profiles::PROFILE_COMPONENT=>self.profile_tag(object)?,
             model::KEY=>Tag::Compound(self.model_data(object)?),
             "minecraft:custom_name"|"minecraft:item_name"=>message_tag(&self.message(object)?),
             "minecraft:item_model"|"minecraft:tooltip_style"|"minecraft:note_block_sound"=>Tag::String(self.text(object)?.into()),

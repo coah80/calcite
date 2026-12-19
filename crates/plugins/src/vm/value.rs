@@ -282,7 +282,10 @@ pub(crate) struct Object {
     pub class: Arc<str>,
     pub fields: smallvec::SmallVec<[(Arc<String>, Value);1]>,
     pub data: Data,
+    pub(super) units: u32,
 }
+
+pub(super) const UNMEASURED: u32 = u32::MAX;
 
 impl Object {
     pub fn field_bytes(&self)->usize{

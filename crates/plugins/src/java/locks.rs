@@ -2,6 +2,7 @@ use super::arg;
 use crate::vm::{Execution, Fault, Member, Result, Value};
 
 pub(super) const SUPPORT:&str="java/util/concurrent/locks/LockSupport";
+const AQS:&str="java/util/concurrent/locks/AbstractQueuedSynchronizer";
 const CONDITION:&str="java/util/concurrent/locks/Condition";
 const STAMPED:&str="java/util/concurrent/locks/StampedLock";
 const LATCH: &str = "java/util/concurrent/CountDownLatch";
@@ -15,7 +16,7 @@ const RW_INTERFACE: &str = "java/util/concurrent/locks/ReadWriteLock";
 const ADDER: &str = "java/util/concurrent/atomic/LongAdder";
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,LOCK|REENTRANT|RW|RW_INTERFACE|READ|WRITE|CONDITION|STAMPED|LATCH|SEMAPHORE|ADDER|SUPPORT)
+    matches!(class,AQS|LOCK|REENTRANT|RW|RW_INTERFACE|READ|WRITE|CONDITION|STAMPED|LATCH|SEMAPHORE|ADDER|SUPPORT)
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
@@ -177,6 +178,14 @@ impl Execution<'_> {
         use Value::{Int, Long, Null};
         let first = || arg(args,0);
         let result = match (m.class,m.name) {
+            (AQS,"<init>")=>{self.put(this,"state",Int(0))?;Null}
+            (AQS,"getState")=>self.field(this,"state"),
+            (AQS,"setState")=>{self.put(this,"state",first()?)?;Null}
+            (AQS,"compareAndSetState")=>{
+                let matched=self.field(this,"state")==first()?;
+                if matched{self.put(this,"state",arg(args,1)?)?;}
+                matched.into()
+            }
             (SUPPORT,"unpark")=>{
                 let thread=first()?;
                 if thread!=Null&&!self.wake_parked(thread)?{self.put(thread,"parkPermit",true.into())?;}

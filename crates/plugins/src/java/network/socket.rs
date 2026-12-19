@@ -628,6 +628,20 @@ impl Execution<'_> {
                 Null
             }
             "getReuseAddress" => socket.reuse_address()?.into(),
+            "setSoLinger" => {
+                let linger = if first()?.truth() {
+                    let seconds = arg(args, 1)?.int()?;
+                    if seconds < 0 {
+                        return Err(Fault::new(super::ILLEGAL, "negative linger"));
+                    }
+                    Some(Duration::from_secs(seconds.min(65535) as u64))
+                } else {
+                    None
+                };
+                socket.set_linger(linger)?;
+                Null
+            }
+            "getSoLinger" => Value::Int(socket.linger()?.map_or(-1, |time| time.as_secs() as i32)),
             "setKeepAlive" => {
                 socket.set_keepalive(first()?.truth())?;
                 Null
