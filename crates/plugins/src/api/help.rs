@@ -10,6 +10,7 @@ pub(super) const SIMPLE:&str="org/bukkit/craftbukkit/help/SimpleHelpMap";
 pub(super) const GENERIC:&str="org/bukkit/help/GenericCommandHelpTopic";
 pub(super) const INDEX:&str="org/bukkit/help/IndexHelpTopic";
 pub(super) const TOPIC:&str="org/bukkit/help/HelpTopic";
+pub(super) const CUSTOM:&str="org/bukkit/craftbukkit/help/CustomHelpTopic";
 const SENDER:&str="(Lorg/bukkit/command/CommandSender;)Z";
 
 #[derive(Default)]
@@ -171,9 +172,16 @@ impl Execution<'_>{
                 Null
             }
             (GENERIC,"<init>")=>{self.initialize_command_help(this,first()?)?;Null}
+            (CUSTOM,"<init>")=>{
+                for (&value,field) in args.iter().zip(["name","shortText","fullText"]){
+                    self.put(this,field,value)?;
+                }
+                if !self.text(arg(args,3)?).unwrap_or_default().is_empty(){self.put(this,"amendedPermission",arg(args,3)?)?;}
+                Null
+            }
             (TOPIC,"<init>")=>Null,
-            (TOPIC|GENERIC|INDEX,"getName")=>self.field(this,"name"),
-            (TOPIC|GENERIC|INDEX,"getShortText")=>self.field(this,"shortText"),
+            (TOPIC|GENERIC|INDEX|CUSTOM,"getName")=>self.field(this,"name"),
+            (TOPIC|GENERIC|INDEX|CUSTOM,"getShortText")=>self.field(this,"shortText"),
             (TOPIC|GENERIC|INDEX,"getFullText") if self.field(this,"allTopics")!=Null=>{
                 let mut lines=Vec::new();
                 if let Ok(preamble)=self.text(self.field(this,"preamble")){lines.push(preamble.to_owned());}
@@ -186,9 +194,9 @@ impl Execution<'_>{
                 }
                 self.string(lines.join("\n"))?
             }
-            (TOPIC|GENERIC|INDEX,"getFullText")=>self.field(this,"fullText"),
-            (TOPIC|GENERIC|INDEX,"amendCanSee")=>{self.put(this,"amendedPermission",first()?)?;Null}
-            (TOPIC|GENERIC|INDEX,"canSee")=>{
+            (TOPIC|GENERIC|INDEX|CUSTOM,"getFullText")=>self.field(this,"fullText"),
+            (TOPIC|GENERIC|INDEX|CUSTOM,"amendCanSee")=>{self.put(this,"amendedPermission",first()?)?;Null}
+            (TOPIC|GENERIC|INDEX|CUSTOM,"canSee")=>{
                 let from=self.as_sender(first()?).ok_or_else(Fault::null)?;
                 let command=self.field(this,"object");
                 if let Ok(perm)=self.text(self.field(this,"amendedPermission")){

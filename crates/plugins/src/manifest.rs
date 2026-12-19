@@ -246,6 +246,9 @@ fn resolve(plugins: &[&Manifest], errors: &mut Vec<String>) -> Vec<usize> {
                 }
                 continue;
             };
+            if other == id {
+                continue;
+            }
             match dep.order {
                 Order::Before if dep.required => hard[id].push(other),
                 Order::Before => soft[id].push(other),

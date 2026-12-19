@@ -218,7 +218,7 @@ impl Execution<'_> {
             let suffix=format!("/{canonical}");
             for id in sources{
                 for jar in loaders[id].archives(){
-                    if let Some(name)=jar.names().into_iter().find(|name|*name==canonical||name.ends_with(&suffix)){
+                    if let Some(name)=jar.paths().find(|name|*name==canonical||name.ends_with(&suffix)){
                         return Ok((id,name.to_owned()));
                     }
                 }

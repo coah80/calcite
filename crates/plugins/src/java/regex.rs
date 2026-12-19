@@ -58,6 +58,35 @@ fn quoted(source: &str) -> String {
     format!("\\Q{}\\E", source.replace("\\E", "\\E\\\\E\\Q"))
 }
 
+fn optional_assertions(pattern:String)->String{
+    if !pattern.contains(")?")||!pattern.contains("(?"){return pattern;}
+    let mut out=String::with_capacity(pattern.len());
+    let mut groups=Vec::new();
+    let mut escaped=false;
+    let mut class=0usize;
+    let mut chars=pattern.char_indices().peekable();
+    while let Some((i,c))=chars.next(){
+        if escaped{escaped=false;out.push(c);continue;}
+        match c{
+            '\\'=>escaped=true,
+            '['=>class+=1,
+            ']'=>class=class.saturating_sub(1),
+            '(' if class==0=>{
+                let assertion=pattern[i..].starts_with("(?=")||pattern[i..].starts_with("(?!");
+                groups.push(assertion);
+                if assertion{out.push_str("(?:");}
+            }
+            ')' if class==0&&groups.pop()==Some(true)=>{
+                out.push(')');
+                if chars.next_if(|&(_,c)|c=='?').is_some(){out.push('|');}
+            }
+            _=>{}
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn convert(pattern: &str, flags: i32) -> String {
     if flags & 16 != 0 { return fancy_regex::escape(pattern).into_owned(); }
     let unicode=flags&256!=0||pattern.contains("(?U)");
@@ -103,7 +132,7 @@ fn convert(pattern: &str, flags: i32) -> String {
         };
     }
     result.push_str(rest);
-    result.replace("(?U)", "(?u)").replace("(?iu)", "(?i)")
+    optional_assertions(result).replace("(?U)", "(?u)").replace("(?iu)", "(?i)")
         .replace(r"\p{javaJavaIdentifierStart}",r"[\p{L}\p{Nl}\p{Sc}\p{Pc}]")
         .replace(r"\p{javaJavaIdentifierPart}",r"[\p{L}\p{Nl}\p{Sc}\p{Pc}\p{Nd}\p{Mn}\p{Mc}\p{Cf}\x00-\x08\x0E-\x1B\x7F-\x9F]")
         .replace(r"\p{javaLetterOrDigit}", r"[\p{L}\p{Nd}]").replace(r"\p{javaLetter}", r"\p{L}")
@@ -461,6 +490,18 @@ impl Execution<'_> {
             (_, "find" | "matches" | "lookingAt") => {
                 let mode = match m.name { "matches" => Mode::Full, "lookingAt" => Mode::Start, _ => Mode::Find };
                 self.find_match(this, mode, args.first().copied())?
+            }
+            (_,"namedGroups")=>{
+                let regex=self.compile_regex(pattern,Mode::Find)?;
+                let mut entries=Vec::new();
+                for (index,name) in regex.capture_names().enumerate(){
+                    if let Some(name)=name{
+                        entries.push((self.string(name)?,self.boxed("java/lang/Integer",Int(index as i32))?));
+                    }
+                }
+                let map=self.allocate("java/util/LinkedHashMap",Data::Map(entries))?;
+                self.put(map,"immutable",true.into())?;
+                map
             }
             (_, "groupCount") => Int(self.compile_regex(pattern, Mode::Find)?.captures_len() as i32 - 1),
             (_, "group" | "start" | "end") => {

@@ -121,6 +121,10 @@ impl Execution<'_>{
             (_,"getPotionBrewer")=>self.named(BREWER,"server")?,
             (BREWER,"createEffect")=>return self.potions(Member::new(TYPE,"createEffect",m.descriptor),first()?,&args[1..]),
             (BREWER,"getEffects")=>return self.potions(Member::new(POTION,"getPotionEffects","()Ljava/util/Collection;"),first()?,&[]),
+            (TYPE,"getColor")=>{
+                let rgb=calcite_data::mob_effects().get(self.potion_id(this)?).map(|effect|effect.plain_color&0xffffff).ok_or_else(||Fault::missing(&m))?;
+                self.color(rgb)?
+            }
             (TYPE,"isInstant")=>calcite_data::mob_effects().get(self.potion_id(this)?).is_some_and(|effect|effect.instantaneous).into(),
             (TYPE,"getByName")=>{
                 let key=material_id(legacy(&self.text(first()?)?.to_ascii_uppercase()));

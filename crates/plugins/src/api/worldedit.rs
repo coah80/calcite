@@ -28,8 +28,13 @@ impl Execution<'_>{
         self.static_field(Member::new(class,name,&desc),None)
     }
 
+    fn edit_spec(&self,kind:&str)->Result<crate::BlockSpec>{
+        let server=self.server()?;
+        server.block_spec(kind).or_else(||server.block_spec("minecraft:air")).ok_or_else(||illegal("unknown block"))
+    }
+
     fn edit_properties(&mut self,kind:&str)->Result<Value>{
-        let spec=self.server()?.block_spec(kind).ok_or_else(||illegal("unknown block"))?;
+        let spec=self.edit_spec(kind)?;
         let mut pairs=Vec::with_capacity(spec.properties.len());
         for (key,allowed) in spec.properties {
             let property=if allowed.iter().all(|v|matches!(*v,"true"|"false")) {"BooleanProperty"}
@@ -56,7 +61,7 @@ impl Execution<'_>{
     }
 
     fn edit_material(&self,object:Value,name:&str)->Result<Option<Value>>{
-        let spec=self.server()?.block_spec(self.text(object)?).ok_or_else(||illegal("unknown block"))?;
+        let spec=self.edit_spec(self.text(object)?)?;
         let result=match name {
             "isAir"=>spec.air.into(),
             "isFullCube"=>spec.full_cube.into(),

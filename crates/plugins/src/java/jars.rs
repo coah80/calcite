@@ -21,6 +21,18 @@ pub(super) fn zip_error(error:impl ToString)->Fault{
     Fault::new("java/util/zip/ZipException",error.to_string())
 }
 
+fn manifest_line(out:&mut Vec<u8>,line:&str){
+    if let Some((&head,rest))=line.as_bytes().split_first(){
+        out.push(head);
+        let mut chunks=rest.chunks(71).peekable();
+        while let Some(chunk)=chunks.next(){
+            out.extend_from_slice(chunk);
+            if chunks.peek().is_some(){out.extend_from_slice(b"\r\n ");}
+        }
+    }
+    out.extend_from_slice(b"\r\n");
+}
+
 impl Execution<'_> {
     fn jar_manifest(&mut self,map:std::collections::HashMap<String,String>)->Result<Value>{
         let mut pairs=Vec::new();
@@ -29,6 +41,34 @@ impl Execution<'_> {
         let manifest=self.new_object(MANIFEST)?;
         self.put(manifest,"attributes",values)?;
         Ok(manifest)
+    }
+
+    fn manifest_section(&self,attributes:Value,main:bool,out:&mut Vec<u8>)->Result<()>{
+        let mut pairs=Vec::new();
+        if attributes!=Value::Null{
+            for &(key,value) in self.pairs(attributes)?{pairs.push((self.text(key)?.to_owned(),self.text(value)?.to_owned()));}
+        }
+        let version=if main{
+            let found=["Manifest-Version","Signature-Version"].into_iter()
+                .find_map(|name|pairs.iter().find(|(key,_)|key.eq_ignore_ascii_case(name)).map(|(_,value)|(name,value)));
+            let Some((name,value))=found else{out.extend_from_slice(b"\r\n");return Ok(());};
+            manifest_line(out,&format!("{name}: {value}"));
+            Some(name)
+        }else{None};
+        for (key,value) in &pairs{
+            if version.is_some_and(|name|key.eq_ignore_ascii_case(name)){continue;}
+            manifest_line(out,&format!("{key}: {value}"));
+        }
+        out.extend_from_slice(b"\r\n");
+        Ok(())
+    }
+
+    fn manifest_entries(&mut self,manifest:Value)->Result<Value>{
+        let entries=self.field(manifest,"entries");
+        if entries!=Value::Null{return Ok(entries);}
+        let entries=self.allocate("java/util/HashMap",Data::Map(Vec::new()))?;
+        self.put(manifest,"entries",entries)?;
+        Ok(entries)
     }
 
     pub(super) fn attach_archive(&mut self,object:Value,file:Value)->Result<()>{
@@ -137,6 +177,16 @@ impl Execution<'_> {
         let result = match (m.class,m.name) {
             (ENTRY | ZIP_ENTRY, "setTime")=>{self.put(this,"modified",first()?)?;Null}
             (ENTRY | ZIP_ENTRY, "getTime")=>match self.field(this,"modified"){Null=>Value::Long(-1),value=>value},
+            (ENTRY|ZIP_ENTRY,"setTimeLocal")=>{
+                let time=first()?;
+                if time==Null{return Err(Fault::null());}
+                self.put(this,"modified",self.field(time,"millis"))?;
+                Null
+            }
+            (ENTRY|ZIP_ENTRY,"getTimeLocal")=>match self.field(this,"modified"){
+                Value::Long(ms)=>self.date_value(super::time::LOCAL,ms)?,
+                _=>Null,
+            },
             (ENTRY|ZIP_ENTRY,"setLastModifiedTime"|"setLastAccessTime"|"setCreationTime")=>{
                 let time=first()?;
                 if time==Null{return Err(Fault::null());}
@@ -185,7 +235,45 @@ impl Execution<'_> {
                 self.put(this,"attributes",self.field(manifest,"attributes"))?;
                 Null
             }
+            (MANIFEST,"<init>") if m.descriptor=="()V"=>{
+                let attributes=self.allocate(ATTRS,Data::Map(Vec::new()))?;
+                self.put(this,"attributes",attributes)?;
+                Null
+            }
             (MANIFEST, "getMainAttributes") => self.field(this,"attributes"),
+            (MANIFEST,"getEntries")=>self.manifest_entries(this)?,
+            (MANIFEST,"getAttributes")=>{
+                let entries=self.manifest_entries(this)?;
+                self.library(Member::new("java/util/HashMap","get","(Ljava/lang/Object;)Ljava/lang/Object;"),entries,args)?.unwrap_or(Null)
+            }
+            (MANIFEST,"write")=>{
+                let stream=first()?;
+                if stream==Null{return Err(Fault::null());}
+                let mut out=Vec::new();
+                self.manifest_section(self.field(this,"attributes"),true,&mut out)?;
+                let entries=self.field(this,"entries");
+                if entries!=Null{
+                    let sections=self.pairs(entries)?.to_vec();
+                    self.charge(sections.len())?;
+                    for (name,attributes) in sections{
+                        manifest_line(&mut out,&format!("Name: {}",self.text(name)?));
+                        self.manifest_section(attributes,false,&mut out)?;
+                    }
+                }
+                let bytes=self.allocate("[B",Data::Bytes(out))?;
+                self.virtual_call(stream,"write","([B)V",&[bytes])?;
+                Null
+            }
+            (ATTRS,"<init>")=>{
+                let pairs=if m.descriptor=="(Ljava/util/jar/Attributes;)V"{self.pairs(first()?)?.to_vec()}else{Vec::new()};
+                self.object_mut(this)?.data=Data::Map(pairs);
+                Null
+            }
+            (ATTRS,"putValue")=>{
+                let key=self.text(first()?)?.to_ascii_lowercase();
+                let key=self.string(key)?;
+                return self.library(Member::new("java/util/HashMap","put","(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),this,&[key,arg(args,1)?]);
+            }
             (ATTRIBUTE_NAME,"<init>")=>{
                 let name=self.text(first()?)?;
                 if !(1..=70).contains(&name.len())||!name.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_')){
@@ -195,9 +283,10 @@ impl Execution<'_> {
                 Null
             }
             (ATTRS, "getValue") => {
-                let name = self.text(first()?)?.to_ascii_lowercase();
-                self.pairs(this)?.iter().find(|(key,_)|self.text(*key).ok() == Some(&name)).map_or(Null,|(_,v)|*v)
+                let name = self.text(first()?)?;
+                self.pairs(this)?.iter().find(|(key,_)|self.text(*key).is_ok_and(|key|key.eq_ignore_ascii_case(name))).map_or(Null,|(_,v)|*v)
             }
+            (ATTRS,_)=>return self.library(Member::new("java/util/HashMap",m.name,m.descriptor),this,args),
             (_, "<init>") => {
                 let name = self.text(first()?)?.to_owned();
                 self.object_mut(this)?.data = Data::Text(name);

@@ -144,6 +144,33 @@ impl Execution<'_>{
         Ok(node)
     }
 
+    fn yaml_value(&mut self,node:Value,depth:usize)->Result<Json>{
+        if depth>=64{return Err(Fault::invalid("YAML nesting exceeds 64"));}
+        self.charge(1)?;
+        let value=self.field(node,"Value");
+        let kind=self.vm.heap.class(node)?;
+        if kind.ends_with("/MappingNode"){
+            let mut map=serde_json::Map::new();
+            for tuple in self.vm.heap.values(value)?.into_owned(){
+                let key=self.field(tuple,"KeyNode");
+                let key=self.text(self.field(key,"Value"))?.to_owned();
+                map.insert(key,self.yaml_value(self.field(tuple,"ValueNode"),depth+1)?);
+            }
+            Ok(Json::Object(map))
+        }else if kind.ends_with("/SequenceNode"){
+            self.vm.heap.values(value)?.into_owned().into_iter().map(|item|self.yaml_value(item,depth+1))
+                .collect::<Result<Vec<_>>>().map(Json::Array)
+        }else{
+            let tag=self.text(self.field(node,"Tag"))?.rsplit(':').next().unwrap_or_default();
+            let text=self.text(value)?;
+            match tag{
+                "NULL"|"null"=>Ok(Json::Null),
+                "BOOL"|"bool"|"INT"|"int"|"FLOAT"|"float"=>parse_yaml(text.as_bytes()).map_err(Fault::invalid),
+                _=>Ok(Json::String(text.into())),
+            }
+        }
+    }
+
     pub(crate) fn yaml_document(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         if !m.class.ends_with("/snakeyaml/Yaml"){return Ok(None);}
         let prefix=m.class.trim_end_matches("Yaml");
@@ -174,8 +201,8 @@ impl Execution<'_>{
                     }else{self.decode_data(json,"java/util/LinkedHashMap")?}
                 }
             }
-            "dump"|"dumpAsMap"=>{
-                let data=self.encode_data(first()?)?;
+            "serialize"|"dump"|"dumpAsMap" if m.name!="serialize"||args.len()==2&&m.class.starts_with(BASE)=>{
+                let data=if m.name=="serialize"{self.yaml_value(first()?,0)?}else{self.encode_data(first()?)?};
                 let options=self.field(this,"DumperOptions");
                 let mut settings=serde_saphyr::SerializerOptions::default();
                 settings.prefer_block_scalars=false;
@@ -218,7 +245,8 @@ impl Execution<'_>{
             };
             return Ok(Some(result));
         }
-        if m.class.ends_with("/SafeRepresenter$RepresentMap")&&m.name=="representData"{
+        if (m.class.ends_with("Representer")||m.class.ends_with("/SafeRepresenter$RepresentMap")||m.class.ends_with("/Yaml"))
+            &&matches!(m.name,"represent"|"representData"){
             let data=self.encode_data(first()?)?;
             return self.yaml_node(data,0).map(Some);
         }
@@ -243,6 +271,18 @@ impl Execution<'_>{
             return self.io(Member::new("java/io/Reader",m.name,m.descriptor),this,args);
         }
         let value=match m.name{
+            "<init>" if m.class.ends_with("/nodes/NodeTuple")=>{
+                self.put(this,"KeyNode",first()?)?;
+                self.put(this,"ValueNode",arg(args,1)?)?;
+                Null
+            }
+            "<init>" if m.class.ends_with("/nodes/MappingNode")||m.class.ends_with("/nodes/SequenceNode")=>{
+                self.put(this,"Tag",first()?)?;
+                let index=if m.descriptor.contains(";Z"){2}else{1};
+                self.put(this,"Value",arg(args,index)?)?;
+                self.put(this,"FlowStyle",*args.last().ok_or_else(Fault::null)?)?;
+                Null
+            }
             "<init>" if m.class.ends_with("/nodes/ScalarNode")=>{
                 let offset=usize::from(args.len()==6);
                 self.put(this,"Tag",first()?)?;

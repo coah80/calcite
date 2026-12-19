@@ -56,10 +56,13 @@ impl Execution<'_> {
                 (name==Value::Null||args.get(1)==Some(&this)||package.starts_with("java.")||package.starts_with("javax.")).into()
             }
             "getClassLoader"=>self.field(this,"loader"),
+            "addOpens"=>this,
             "getResourceAsStream"=>{
                 if name!=Value::Null{return Ok(Some(Value::Null));}
                 let path=self.text(arg(args,0)?)?.trim_start_matches('/').to_owned();
-                self.resource(self.object(this)?.owner,&path)?
+                let loader=self.field(this,"loader");
+                let path=self.string(path)?;
+                self.virtual_call(loader,"getResourceAsStream","(Ljava/lang/String;)Ljava/io/InputStream;",&[path])?
             }
             _=>return Ok(None),
         }))
@@ -86,7 +89,8 @@ impl Execution<'_> {
                 let (suffix,name)=rest.split_once('/').ok_or_else(Fault::null)?;
                 self.string(format!("{}/0x{suffix}",name.replace('/',".")))?
             }
-            "getCanonicalName" if class.starts_with("<hidden>/")=>Value::Null,
+            "getCanonicalName" if class.starts_with("<hidden>/")||crate::vm::lambda_interface(&class).is_some()=>Value::Null,
+            "getSimpleName" if crate::vm::lambda_interface(&class).is_some()=>self.string(class.rsplit('/').next().unwrap_or_default())?,
             "getNestHost"|"getNestMembers"=>{
                 let host=self.nest_host(this)?;
                 if m.name=="getNestHost"{host}else{
@@ -120,7 +124,13 @@ impl Execution<'_> {
                 self.put(package,"sourceClass",this)?;
                 package
             }
-            "getPackageName" => self.string(class.rsplit_once('/').map_or("", |p| p.0).replace('/', "."))?,
+            "getPackageName" => {
+                let leaf=class.trim_start_matches('[');
+                let ty=leaf.strip_prefix('L').and_then(|s|s.strip_suffix(';')).unwrap_or(leaf);
+                if super::PRIMITIVES.iter().any(|p|p.0==ty||leaf!=class&&p.1==ty){
+                    self.vm.heap.intern("java.lang")?
+                }else{self.string(ty.rsplit_once('/').map_or("",|p|p.0).replace('/',"."))?}
+            }
             "desiredAssertionStatus" => false.into(),
             "getModule"=>{
                 let leaf=class.trim_start_matches('[');
@@ -158,10 +168,11 @@ impl Execution<'_> {
             "isRecord" => self.vm.classes.metadata(owner,&class)?.is_some_and(|info|
                 info.parent.as_deref()==Some("java/lang/Record") && info.file.attributes.iter().any(|attribute|matches!(attribute,Attribute::Record{..}))
             ).into(),
-            "isHidden"=>class.starts_with("<hidden>/").into(),
+            "isHidden"=>(class.starts_with("<hidden>/")||crate::vm::lambda_interface(&class).is_some()).into(),
             "isArray" => class.starts_with('[').into(),
             "isPrimitive" => super::members::PRIMITIVES.iter().any(|(n,_,_)|class==*n).into(),
-            "getClassLoader" if class.starts_with("java/")||class.trim_start_matches('[').starts_with("Ljava/")||class.starts_with('[')&&class.trim_start_matches('[').len()==1=>Value::Null,
+            "getClassLoader" if class.starts_with("java/")||class.trim_start_matches('[').starts_with("Ljava/")
+                ||class.starts_with('[')&&class.trim_start_matches('[').len()==1||super::PRIMITIVES.iter().any(|p|p.0==class)=>Value::Null,
             "getClassLoader" => {
                 if self.field(this,"loader")!=Value::Null{return Ok(Some(self.field(this,"loader")));}
                 let (_, loader) = self.vm.classes.loaders[owner].definition(&class);
@@ -245,7 +256,7 @@ impl Execution<'_> {
                     _ => None,
                 }));
                 let outer = inner.filter(|c| c.outer_class_info_index != 0).map(|c| c.outer_class_info_index);
-                let native_outer=if info.is_none(){class.rsplit_once('$').map(|(name,_)|name)}else{None};
+                let native_outer=if info.is_none()&&crate::vm::lambda_interface(&class).is_none(){class.rsplit_once('$').map(|(name,_)|name)}else{None};
                 let anonymous = inner.is_some_and(|c| c.name_index == 0);
                 match m.name {
                     "isAnonymousClass" => anonymous.into(),
@@ -280,7 +291,8 @@ impl Execution<'_> {
                         _=>None,
                     });
                     i32::from(inner.unwrap_or(info.file.access_flags.bits()) & !0x20)
-                }else if class.starts_with('[')||super::members::PRIMITIVES.iter().any(|(name,_,_)|class==*name){0x411}
+                }else if crate::vm::lambda_interface(&class).is_some(){0x1010}
+                else if class.starts_with('[')||super::members::PRIMITIVES.iter().any(|(name,_,_)|class==*name){0x411}
                 else if class==super::unicode_blocks::SCRIPT||!super::enum_constants(&class).is_empty()||crate::api::enum_class(&class){0x4011}
                 else if super::annotations::native(&class){0x2601}
                 else if crate::api::internals::interface(&class)||self.vm.classes.entities.contains(&class)||class.starts_with("java/util/function/")||matches!(class.as_str(),

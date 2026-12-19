@@ -12,7 +12,7 @@ pub(super) fn kind(ty: &str) -> &str {
         "PrimitiveIterator"|"PrimitiveIterator$OfInt"|"PrimitiveIterator$OfLong"|"PrimitiveIterator$OfDouble"=>"Iterator",
         "OptionalInt" | "OptionalLong" | "OptionalDouble" => "Optional",
         "AbstractMap$SimpleEntry"|"AbstractMap$SimpleImmutableEntry"=>"Map$Entry",
-        "AbstractCollection" | "SequencedCollection" => "Collection",
+        "Collections$UnmodifiableCollection" | "AbstractCollection" | "SequencedCollection" => "Collection",
         "AbstractList" | "AbstractSequentialList" | "List" | "ArrayList" | "LinkedList" | "Vector" | "CopyOnWriteArrayList" | "Stack" => "List",
         "ConcurrentHashMap$KeySetView" | "Collections$SetFromMap" | "AbstractSet" | "SequencedSet" | "SortedSet" | "NavigableSet" | "Set" | "EnumSet" | "HashSet" | "LinkedHashSet" | "TreeSet" | "ConcurrentSkipListSet" | "CopyOnWriteArraySet" => "Set",
         "AbstractMap" | "SequencedMap" | "SortedMap" | "NavigableMap" | "Map" | "EnumMap" | "HashMap" | "LinkedHashMap" | "TreeMap" | "IdentityHashMap"
@@ -35,6 +35,7 @@ pub fn assignable(ty: &str, target: &str) -> bool {
         "java/util/Iterator"|"java/util/PrimitiveIterator"=>ty.starts_with("java/util/PrimitiveIterator$"),
         "java/util/HashMap" => ty == "java/util/LinkedHashMap",
         "java/util/HashSet" => ty == "java/util/LinkedHashSet",
+        "java/io/Serializable" if ty=="java/util/Collections$UnmodifiableCollection"=>true,
         "java/util/Queue" if ty == "java/util/LinkedList" => true,
         "java/util/Map" | "java/util/Set" | "java/util/List" | "java/util/Queue" => k == kind(target),
         "java/util/SequencedCollection"=>k=="List"||ty.ends_with("Deque")||ty=="java/util/SequencedSet"||sequenced_set,
@@ -312,8 +313,7 @@ impl Execution<'_> {
     }
 
     pub(super) fn collection_index(&mut self,collection:Value,item:Value)->Result<Option<usize>>{
-        let weak=self.field(collection,"weakKeys").truth();
-        let identity=weak||self.vm.heap.class(collection)?=="java/util/IdentityHashMap";
+        let identity=self.vm.heap.class(collection)?=="java/util/IdentityHashMap"||self.field(collection,"identityKeys").truth()||self.field(collection,"weakKeys").truth();
         if self.ordered(collection){return Ok(self.ordered_index(collection,item)?.ok());}
         let comparator=self.field(collection,"comparator");
         let custom=comparator!=Value::Null || !identity&&self.custom_equality(item)?;
@@ -322,7 +322,8 @@ impl Execution<'_> {
             Data::Values(items)=>items.len(),
             _=>return Err(Fault::invalid("not a collection")),
         };
-        if !custom&&!weak&&let Some(position)=self.vm.heap.indexed_position(collection,item){return Ok(position);}
+        if !custom&&(!identity||self.vm.heap.class(collection)?=="java/util/IdentityHashMap")
+            &&let Some(position)=self.vm.heap.indexed_position(collection,item){return Ok(position);}
         let candidates=if custom&&comparator==Value::Null{self.hash_candidates(collection,item,size)?}else{None};
         self.charge(candidates.as_ref().map_or(size,Vec::len)/16)?;
         if !custom{
@@ -948,6 +949,7 @@ impl Execution<'_> {
                 self.allocate(m.class,Data::Map(Vec::new()))?
             }
             ("Map", "<init>") => {
+                if m.class=="java/util/IdentityHashMap"&&self.vm.heap.class(this)?!=m.class{self.put(this,"identityKeys",true.into())?;}
                 if m.class=="java/util/AbstractMap"{self.put(this,"abstractView",true.into())?;}
                 if m.descriptor.starts_with("(Ljava/util/Comparator;"){self.put(this,"comparator",first()?)?;}
                 let items = match args.first() {
@@ -1200,6 +1202,11 @@ impl Execution<'_> {
             }
             ("Collections","emptyEnumeration")=>self.enumeration(Vec::new())?,
             ("Collections","emptyListIterator")=>self.cursor("java/util/ListIterator",Vec::new())?,
+            ("Collections","emptyNavigableSet"|"emptySortedSet")=>{
+                let set=self.allocate("java/util/TreeSet",Data::Values(Vec::new()))?;
+                self.put(set,"immutable",true.into())?;
+                set
+            }
             ("Collections", "emptyList" | "emptyMap" | "emptySet") =>
                 self.empty_collection(m.result())?,
             ("Collections", "singleton") => self.set(vec![first()?])?,

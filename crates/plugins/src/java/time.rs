@@ -28,7 +28,7 @@ pub(super) const STYLES:&[&str]=&["STRICT","SMART","LENIENT"];
 pub(super) const MONTH_DAY:&str="java/time/MonthDay";
 pub(super) const TIME:&str="java/time/LocalTime";
 const DAY_NANOS:i64=86_400_000_000_000;
-const LOCAL: &str = "java/time/LocalDateTime";
+pub(super) const LOCAL: &str = "java/time/LocalDateTime";
 const DAY: &str = "java/time/LocalDate";
 pub(super) const CHRONO_FIELD:&str="java/time/temporal/ChronoField";
 pub(super) const FIELDS:&[&str]=&[
@@ -604,7 +604,7 @@ impl Execution<'_> {
             (SIMPLE, "toPattern" | "toLocalizedPattern")=>self.field(this,"pattern"),
             (SIMPLE|"java/text/DateFormat","isLenient")=>self.object(this)?.get("lenient").unwrap_or(true.into()),
             (SIMPLE|"java/text/DateFormat","setLenient")=>{self.put(this,"lenient",first()?)?;Null}
-            (SIMPLE|"java/text/DateFormat","getTimeZone")=>{
+            (SIMPLE|"java/text/DateFormat"|CALENDAR|GREGORIAN,"getTimeZone")=>{
                 let zone=self.field(this,"zone");
                 if zone==Null{self.allocate(TIMEZONE,Data::Text(TimeZone::system().iana_name().unwrap_or("UTC").into()))?}else{zone}
             }
@@ -949,10 +949,10 @@ impl Execution<'_> {
                 let order=key(this,left).cmp(&key(first()?,right));
                 match m.name {"before"=>order.is_lt().into(),"after"=>order.is_gt().into(),_=>Value::Int(order as i32)}
             }
-            (DATE|SQL_TIMESTAMP,"from") | (SQL_TIMESTAMP,"toInstant")=>{
-                let source=if m.name=="from"{first()?}else{this};
+            (DATE|SQL_TIMESTAMP,"from")|(SQL_TIMESTAMP,"toInstant"|"valueOf") if m.name!="valueOf"||m.descriptor.starts_with("(Ljava/time/LocalDateTime;")=>{
+                let source=if m.name=="toInstant"{this}else{first()?};
                 if source==Null{return Err(Fault::null());}
-                let class=if m.name=="from"{m.class}else{INSTANT};
+                let class=if m.name=="toInstant"{INSTANT}else{m.class};
                 let at=self.date_value(class,self.field(source,"millis").long()?)?;
                 if class!=DATE{self.put(at,"submillis",self.field(source,"submillis"))?;}
                 at
@@ -1057,13 +1057,24 @@ impl Execution<'_> {
             (DURATION,"between")=>{
                 self.duration(self.epoch_nanos(arg(args,1)?)?-self.epoch_nanos(first()?)?)?
             }
-            (DURATION,"truncatedTo")=>{
-                let unit=chrono_unit(self.text(first()?)?)?;
-                if unit>i128::from(DAY_NANOS)||i128::from(DAY_NANOS)%unit!=0{
+            (DURATION|TIME,"truncatedTo")=>{
+                let unit=first()?;
+                let unit=if self.vm.heap.class(unit)?=="java/time/temporal/ChronoUnit"{
+                    chrono_unit(self.text(unit)?)?
+                }else{
+                    let duration=self.virtual_call(unit,"getDuration","()Ljava/time/Duration;",&[])?;
+                    self.duration_value(duration)?
+                };
+                if unit<=0||unit>i128::from(DAY_NANOS)||i128::from(DAY_NANOS)%unit!=0{
                     return Err(Fault::new("java/time/temporal/UnsupportedTemporalTypeException","unit must divide a standard day"));
                 }
-                let nanos=self.duration_value(this)?;
-                self.duration(nanos/unit*unit)?
+                if m.class==TIME{
+                    let nanos=self.local_nanos(this)?;
+                    self.local_time(nanos/unit as i64*unit as i64)?
+                }else{
+                    let nanos=self.duration_value(this)?;
+                    self.duration(nanos/unit*unit)?
+                }
             }
             (DURATION,"dividedBy")=>{
                 let input=self.duration_value(this)?;

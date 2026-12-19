@@ -324,7 +324,10 @@ impl Execution<'_> {
             "setPriority" => { self.put(this,"priority",arg(args,0)?)?; Null }
             "getPriority" => Value::Int(self.field(this,"priority").int().unwrap_or(5)),
             "setUncaughtExceptionHandler" => { self.put(this,"exceptionHandler",arg(args,0)?)?; Null }
-            "getUncaughtExceptionHandler" => self.field(this,"exceptionHandler"),
+            "getUncaughtExceptionHandler" => match self.field(this,"exceptionHandler") {
+                Null => return self.thread_api(Member::new(m.class,"getThreadGroup","()Ljava/lang/ThreadGroup;"),this,args),
+                handler => handler,
+            },
             "getDefaultUncaughtExceptionHandler" | "setDefaultUncaughtExceptionHandler" => {
                 let state=self.loader_object(self.principal)?;
                 if m.name.starts_with("set") { self.put(state,"handler",arg(args,0)?)?; Null }
@@ -660,6 +663,22 @@ impl Execution<'_> {
             ("java/lang/ThreadGroup","interrupt")=>{self.interrupt_group(this)?;Null}
             ("java/lang/ThreadGroup","getParent")=>self.field(this,"parent"),
             ("java/lang/ThreadGroup","getName")=>self.string(self.text(this)?.to_owned())?,
+            ("java/lang/ThreadGroup","uncaughtException")=>{
+                let parent=self.field(this,"parent");
+                let handler=if parent!=Null{parent}else{
+                    let loader=self.loader_object(self.principal)?;
+                    self.field(loader,"handler")
+                };
+                if handler!=Null{
+                    self.virtual_call(handler,"uncaughtException","(Ljava/lang/Thread;Ljava/lang/Throwable;)V",args)?;
+                }else if !self.is_instance(arg(args,1)?,"java/lang/ThreadDeath")?{
+                    let name=self.virtual_call(arg(args,0)?,"getName","()Ljava/lang/String;",&[])?;
+                    let error=self.throwable(arg(args,1)?)?;
+                    let message=format!("Exception in thread \"{}\" {error}",self.text(name)?);
+                    self.log(crate::Log::Error,&message);
+                }
+                Null
+            }
             ("io/netty/util/concurrent/DefaultThreadFactory","<init>")=>{
                 let prefix=self.text(arg(args,0)?)?.replace('%',"%%");
                 let template=self.string(format!("{prefix}-thread-%d"))?;

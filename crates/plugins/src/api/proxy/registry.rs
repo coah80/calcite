@@ -1,0 +1,190 @@
+use super::network::V_PROTOCOL;
+use super::protocol::{DIRECTION,IDS,STATE};
+use super::{channels,protocol};
+use crate::java::arg;
+use crate::vm::{Data,Execution,Fault,Handle,Member,Result,Value};
+use ristretto_classfile::ReferenceKind;
+
+const PACKETS:&str="com/velocitypowered/proxy/protocol/StateRegistry$PacketRegistry";
+const REGISTRY:&str="com/velocitypowered/proxy/protocol/StateRegistry$PacketRegistry$ProtocolRegistry";
+const MAPPING:&str="com/velocitypowered/proxy/protocol/StateRegistry$PacketMapping";
+
+pub(super) const RESPAWN:&str="com/velocitypowered/proxy/protocol/packet/RespawnPacket";
+
+pub(super) fn native(class:&str)->bool{matches!(class,PACKETS|REGISTRY|MAPPING|RESPAWN)}
+
+fn respawn_id(protocol:i32)->i32{
+    match protocol{
+        ..107=>0x07,107..335=>0x33,335=>0x34,336..393=>0x35,393..477=>0x38,477..573=>0x3a,
+        573..735=>0x3b,735..751=>0x3a,751..755=>0x39,755..759=>0x3d,759=>0x3b,760=>0x3e,
+        761=>0x3d,762..764=>0x41,764=>0x43,765=>0x45,766..768=>0x47,768..770=>0x4c,
+        770..773=>0x4b,773..775=>0x50,775..779=>0x52,_=>calcite_data::packets::play::clientbound::RESPAWN
+    }
+}
+
+fn invalid(message:&str)->Fault{Fault::new("java/lang/IllegalArgumentException",message)}
+
+impl Execution<'_>{
+    pub(super) fn packet_registry(&mut self,state:Value,direction:Value)->Result<Value>{
+        let packets=self.new_object(PACKETS)?;
+        self.put(packets,"direction",direction)?;
+        self.put(packets,"registry",state)?;
+        self.put(packets,"fallback",(self.text(state)?!="PLAY").into())?;
+        let types:&[&str]=match (self.text(state)?,self.text(direction)?){
+            ("HANDSHAKE","SERVERBOUND")=>&[channels::V_HANDSHAKE],
+            ("STATUS","SERVERBOUND")=>&[protocol::STATUS_REQUEST,protocol::STATUS_PING],
+            ("STATUS","CLIENTBOUND")=>&[protocol::STATUS_RESPONSE,protocol::STATUS_PING],
+            ("LOGIN","SERVERBOUND")=>&[channels::V_HELLO,super::encryption::RESPONSE],
+            ("LOGIN","CLIENTBOUND")=>&[protocol::DISCONNECT],
+            _=>&[]
+        };
+        let respawn=if self.text(state)?=="PLAY"&&self.text(direction)?=="CLIENTBOUND"{
+            Some(self.vm.heap.class_object(self.owner,RESPAWN)?)
+        }else{None};
+        let mut ids=Vec::with_capacity(types.len());
+        let mut suppliers=Vec::with_capacity(types.len());
+        for (id,&class) in types.iter().enumerate(){
+            let id=Value::Int(id as i32);
+            ids.push((self.vm.heap.class_object(self.owner,class)?,id));
+            let target=Handle{
+                method:Some(("get".into(),"()Ljava/lang/Object;".into())),
+                kind:ReferenceKind::NewInvokeSpecial,
+                class:class.into(),name:"<init>".into(),descriptor:"()V".into()
+            };
+            let key=self.boxed("java/lang/Integer",id)?;
+            suppliers.push((key,self.allocate("java/util/function/Supplier",Data::Lambda(target.into(),Vec::new()))?));
+        }
+        let mut versions=Vec::with_capacity(IDS.len()-2);
+        for &id in &IDS[2..]{
+            let version=self.velocity_version(id)?;
+            let registry=self.new_object(REGISTRY)?;
+            self.put(registry,"version",version)?;
+            let by_type=self.new_object("it/unimi/dsi/fastutil/objects/Object2IntOpenHashMap")?;
+            self.virtual_call(by_type,"<init>","()V",&[])?;
+            self.virtual_call(by_type,"defaultReturnValue","(I)V",&[Value::Int(i32::MIN)])?;
+            for &(class,id) in &ids{
+                self.virtual_call(by_type,"put","(Ljava/lang/Object;I)I",&[class,id])?;
+            }
+            if let Some(class)=respawn{
+                self.virtual_call(by_type,"put","(Ljava/lang/Object;I)I",&[class,Value::Int(respawn_id(id))])?;
+            }
+            self.put(registry,"packetClassToId",by_type)?;
+            let by_id=self.allocate("io/netty/util/collection/IntObjectHashMap",Data::Map(suppliers.clone()))?;
+            self.put(registry,"packetIdToSupplier",by_id)?;
+            versions.push((version,registry));
+        }
+        let versions=self.allocate("java/util/EnumMap",Data::Map(versions))?;
+        self.put(versions,"immutable",true.into())?;
+        self.put(packets,"versions",versions)?;
+        Ok(packets)
+    }
+
+    fn protocol_registry(&mut self,packets:Value,version:Value)->Result<Value>{
+        if self.vm.heap.class(version)?!=V_PROTOCOL{return Err(invalid("invalid protocol version"));}
+        let versions=self.field(packets,"versions");
+        let get="(Ljava/lang/Object;)Ljava/lang/Object;";
+        let mut registry=self.virtual_call(versions,"get",get,&[version])?;
+        if registry==Value::Null&&self.field(packets,"fallback").truth(){
+            let minimum=self.velocity_version(IDS[2])?;
+            registry=self.virtual_call(versions,"get",get,&[minimum])?;
+        }
+        if registry==Value::Null{return Err(invalid("unknown protocol version"));}
+        Ok(registry)
+    }
+
+    fn register_packets(&mut self,packets:Value,class:Value,supplier:Value,array:Value)->Result<()>{
+        let mappings=self.vm.heap.values(array)?.into_owned();
+        if mappings.is_empty(){return Err(invalid("missing packet mappings"));}
+        let mut end=IDS.len();
+        for &mapping in mappings.iter().rev(){
+            let from=self.field(self.field(mapping,"protocolVersion"),"ordinal").int()? as usize;
+            let last=self.field(mapping,"lastValidProtocolVersion");
+            if last!=Value::Null{
+                if end!=IDS.len(){return Err(invalid("mapping after last valid protocol"));}
+                let ordinal=self.field(last,"ordinal").int()? as usize;
+                if ordinal>=IDS.len(){return Err(invalid("invalid last protocol"));}
+                end=ordinal+1;
+            }
+            if from<2||from>=end{return Err(invalid("invalid packet mapping range"));}
+            let id=self.field(mapping,"id");
+            let encode_only=self.field(mapping,"encodeOnly").truth();
+            for &protocol in &IDS[from..end]{
+                let version=self.velocity_version(protocol)?;
+                let registry=self.protocol_registry(packets,version)?;
+                let ids=self.field(registry,"packetClassToId");
+                let suppliers=self.field(registry,"packetIdToSupplier");
+                if self.virtual_call(suppliers,"containsKey","(I)Z",&[id])?.truth()
+                    ||self.virtual_call(ids,"containsKey","(Ljava/lang/Object;)Z",&[class])?.truth(){
+                    return Err(invalid("duplicate packet mapping"));
+                }
+                if !encode_only{self.virtual_call(suppliers,"put","(ILjava/lang/Object;)Ljava/lang/Object;",&[id,supplier])?;}
+                self.virtual_call(ids,"put","(Ljava/lang/Object;I)I",&[class,id])?;
+            }
+            end=from;
+        }
+        Ok(())
+    }
+
+    pub(super) fn velocity_registry(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        use Value::Null;
+        let first=||arg(args,0);
+        let result=match (m.class,m.name){
+            (RESPAWN,"<init>") if args.is_empty()=>Null,
+            (RESPAWN,"decode")=>{
+                let data=self.read_packet(first()?,|reader|Ok(reader.rest().to_vec()))?;
+                let bytes=self.allocate("[B",Data::Bytes(data))?;
+                self.put(this,"payload",bytes)?;
+                self.put(this,"version",arg(args,2)?)?;
+                Null
+            }
+            (RESPAWN,"encode")=>{
+                let data=self.field(this,"payload");
+                if data==Null||self.field(this,"version")!=arg(args,2)?{return Err(invalid("missing respawn payload for protocol"));}
+                self.virtual_call(first()?,"writeBytes","([B)Lio/netty/buffer/ByteBuf;",&[data])?;
+                Null
+            }
+            (STATE,"getProtocolRegistry")=>{
+                let direction=first()?;
+                if self.vm.heap.class(direction)?!=DIRECTION{return Err(invalid("invalid packet direction"));}
+                let side=if self.text(direction)?=="SERVERBOUND"{"serverbound"}else{"clientbound"};
+                self.protocol_registry(self.field(this,side),arg(args,1)?)?
+            }
+            (PACKETS,"getProtocolRegistry")=>self.protocol_registry(this,first()?)?,
+            (STATE,"map")|(MAPPING,"<init>")=>{
+                let mapping=if m.class==STATE{self.new_object(MAPPING)?}else{this};
+                self.put(mapping,"id",first()?)?;
+                self.put(mapping,"protocolVersion",arg(args,1)?)?;
+                let (last,encode_only)=match args{
+                    [_,_] =>(Null,false.into()),
+                    [_,_,flag] =>(Null,*flag),
+                    [_,_,last,flag]=>(*last,*flag),
+                    _=>return Err(Fault::missing(&m))
+                };
+                self.put(mapping,"lastValidProtocolVersion",last)?;
+                self.put(mapping,"encodeOnly",encode_only)?;
+                if m.class==STATE{mapping}else{Null}
+            }
+            (PACKETS,"register")=>{
+                self.register_packets(this,first()?,arg(args,1)?,arg(args,2)?)?;
+                Null
+            }
+            (REGISTRY,"createPacket")=>{
+                let supplier=self.virtual_call(self.field(this,"packetIdToSupplier"),"get","(I)Ljava/lang/Object;",&[first()?])?;
+                if supplier==Null{Null}else{self.virtual_call(supplier,"get","()Ljava/lang/Object;",&[])?}
+            }
+            (REGISTRY,"getPacketId"|"containsPacket")=>{
+                let packet=self.object(first()?)?;
+                let (owner,name)=(packet.owner,packet.class.clone());
+                let class=self.vm.heap.class_object(owner,&name)?;
+                let ids=self.field(this,"packetClassToId");
+                if m.name=="containsPacket"{self.virtual_call(ids,"containsKey","(Ljava/lang/Object;)Z",&[class])?}else{
+                    let id=self.virtual_call(ids,"getInt","(Ljava/lang/Object;)I",&[class])?;
+                    if id==Value::Int(i32::MIN){return Err(invalid("unregistered packet"));}
+                    id
+                }
+            }
+            _=>return Ok(None)
+        };
+        Ok(Some(result))
+    }
+}

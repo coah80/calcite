@@ -136,7 +136,10 @@ impl Execution<'_>{
         let owner=self.object(class)?.owner;
         let name=self.text(class)?.to_owned();
         let mut values=Vec::new();
-        if let Some(info)=self.vm.classes.metadata(owner,&name)?{
+        if let Some(interface)=crate::vm::lambda_interface(&name){
+            let value=self.vm.heap.class_object(owner,interface)?;
+            values.push(if m.name=="getAnnotatedInterfaces"{self.annotated_type(value)?}else{value});
+        }else if let Some(info)=self.vm.classes.metadata(owner,&name)?{
             for ty in &info.interfaces{
                 let value=self.declared_base(&info,ty,m.name!="getInterfaces")?;
                 values.push(if m.name=="getAnnotatedInterfaces"{self.annotated_type(value)?}else{value});
@@ -157,6 +160,7 @@ impl Execution<'_>{
                 "java/util/HashSet"=>&["java/util/Set<TE;>","java/lang/Cloneable","java/io/Serializable"],
                 "java/util/LinkedHashSet"=>&["java/util/SequencedSet<TE;>"],
                 "java/util/AbstractSet"=>&["java/util/Set<TE;>"],
+                "java/util/Collections$UnmodifiableCollection"=>&["java/util/Collection<TE;>","java/io/Serializable"],
                 "java/util/SequencedSet"=>&["java/util/Set<TE;>","java/util/SequencedCollection<TE;>"],
                 "java/util/AbstractList"=>&["java/util/List<TE;>"],
                 "java/util/List"=>&["java/util/SequencedCollection<TE;>"],
@@ -181,6 +185,7 @@ impl Execution<'_>{
     pub(super) fn superclass(&mut self,class:Value,generic:bool)->Result<Value>{
         let owner=self.object(class)?.owner;
         let name=self.text(class)?.to_owned();
+        if crate::vm::lambda_interface(&name).is_some(){return self.vm.heap.class_object(0,"java/lang/Object");}
         if let Some(info)=self.vm.classes.metadata(owner,&name)?{
             if info.file.access_flags.contains(ristretto_classfile::ClassAccessFlags::INTERFACE){return Ok(Value::Null);}
             if let Some(parent)=info.parent.as_deref(){

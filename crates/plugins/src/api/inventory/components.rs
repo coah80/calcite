@@ -1,5 +1,5 @@
 use crate::java::arg;
-use super::{model,flags,modifiers,potion,enchants,tool,trim,consumable,banner};
+use super::{model,flags,modifiers,potion,enchants,tool,trim,consumable,cooldown,banner};
 use crate::api::profiles;
 use crate::vm::{Execution,Fault,Member,Result,Value};
 use crate::{Item,Message,message_tag};
@@ -18,13 +18,13 @@ const REGISTRY:&str="minecraft:data_component_type";
 pub(in crate::api) fn subtype(class:&str)->bool{matches!(class,VALUED|FLAG)}
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,TYPE|TYPES|LORE|LORE_BUILDER|modifiers::ATTRIBUTES|modifiers::BUILDER|enchants::VALUE|enchants::BUILDER|tool::VALUE|tool::BUILDER|tool::RULE|trim::VALUE|trim::BUILDER|consumable::VALUE|consumable::BUILDER|consumable::EFFECT|potion::CONTENTS_VALUE|potion::CONTENTS_BUILDER
+    matches!(class,TYPE|TYPES|LORE|LORE_BUILDER|modifiers::ATTRIBUTES|modifiers::BUILDER|enchants::VALUE|enchants::BUILDER|tool::VALUE|tool::BUILDER|tool::RULE|trim::VALUE|trim::BUILDER|consumable::VALUE|consumable::BUILDER|consumable::EFFECT|cooldown::VALUE|cooldown::BUILDER|potion::CONTENTS_VALUE|potion::CONTENTS_BUILDER
         |profiles::RESOLVABLE|profiles::RESOLVABLE_BUILDER|banner::LAYERS|banner::LAYERS_BUILDER)||subtype(class)
 }
 
 pub(super) fn assignable(class:&str,target:&str)->bool{
     target==TYPE&&subtype(class)
-        ||target==DATA_BUILDER&&matches!(class,modifiers::BUILDER|enchants::BUILDER|tool::BUILDER|trim::BUILDER|consumable::BUILDER|LORE_BUILDER|potion::CONTENTS_BUILDER|profiles::RESOLVABLE_BUILDER|banner::LAYERS_BUILDER)
+        ||target==DATA_BUILDER&&matches!(class,modifiers::BUILDER|enchants::BUILDER|tool::BUILDER|trim::BUILDER|consumable::BUILDER|cooldown::BUILDER|LORE_BUILDER|potion::CONTENTS_BUILDER|profiles::RESOLVABLE_BUILDER|banner::LAYERS_BUILDER)
 }
 
 pub(in crate::api) fn class_for(key:&str)->&'static str{
@@ -95,6 +95,7 @@ impl Execution<'_>{
             tool::KEY=>self.tool_value(&tag)?,
             trim::KEY=>self.trim_component_value(&tag)?,
             consumable::KEY=>self.consumable_value(&tag)?,
+            cooldown::KEY=>self.use_cooldown_value(&tag)?,
             banner::PATTERNS=>self.pattern_layers_value(&tag)?,
             "minecraft:lore"=>{
                 let Tag::List(lines)=tag else{return Err(illegal(key));};
@@ -127,6 +128,7 @@ impl Execution<'_>{
             tool::KEY=>self.tool_tag(object)?,
             trim::KEY=>self.trim_component_tag(object)?,
             consumable::KEY=>self.consumable_tag(object)?,
+            cooldown::KEY=>self.use_cooldown_tag(object)?,
             banner::PATTERNS=>self.pattern_layers_tag(object)?,
             "minecraft:lore"=>Tag::List(self.lore_tags(self.field(object,"lines"))?),
             flags::TOOLTIP=>self.display_data(object)?,

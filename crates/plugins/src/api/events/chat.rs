@@ -43,12 +43,21 @@ impl Plugins{
 }
 
 impl Execution<'_>{
-    fn signed_message(&mut self,input:&ChatInput<'_>,content:Value)->Result<Value>{
+    pub(in crate::api) fn unsigned_message(&mut self,sender:u128,content:Value)->Result<Value>{
         let signed=self.new_object(SIGNED)?;
         self.put(signed,"message",content)?;
-        self.put(signed,"salt",Value::Long(input.salt))?;
-        let identity=self.allocate(IDENTITY,Data::Id(input.sender))?;
+        self.put(signed,"salt",Value::Long(0))?;
+        let identity=self.allocate(IDENTITY,Data::Id(sender))?;
         self.put(signed,"identity",identity)?;
+        let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
+        let timestamp=self.date_value("java/time/Instant",now)?;
+        self.put(signed,"timestamp",timestamp)?;
+        Ok(signed)
+    }
+
+    fn signed_message(&mut self,input:&ChatInput<'_>,content:Value)->Result<Value>{
+        let signed=self.unsigned_message(input.sender,content)?;
+        self.put(signed,"salt",Value::Long(input.salt))?;
         let timestamp=self.date_value("java/time/Instant",input.timestamp)?;
         self.put(signed,"timestamp",timestamp)?;
         if let Some(bytes)=input.signature{

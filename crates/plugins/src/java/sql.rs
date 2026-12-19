@@ -142,7 +142,8 @@ impl Execution<'_>{
                 other=>return other
             }
         }
-        Err(error.unwrap_or_else(||invalid("no suitable JDBC driver")))
+        if let Some(error)=error{return Err(error);}
+        Err(invalid(if name=="getDriver"{"No suitable driver".to_owned()}else{format!("No suitable driver found for {}",self.text(url)?)}))
     }
 
     pub(super) fn jdbc(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{

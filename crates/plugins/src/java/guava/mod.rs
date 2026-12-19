@@ -30,7 +30,7 @@ pub(crate) fn guava_class(name: &str) -> bool {
     let Some(kind) = name.strip_prefix(PREFIX) else { return false };
     if matches!(name,ATOMIC|STRIPED|LIMITED|multiset::LINKED|"com/google/common/collect/Multiset")||suppliers::native(name){return true;}
     match kind {
-        "reflect/ClassPath"|"reflect/ClassPath$ResourceInfo"|"reflect/ClassPath$ClassInfo"|
+        "base/Defaults"|"reflect/ClassPath"|"reflect/ClassPath$ResourceInfo"|"reflect/ClassPath$ClassInfo"|
         "collect/Interners"|"collect/Interner"|"base/CaseFormat"|"base/Suppliers"|"base/Supplier"|"base/Function"|"base/Predicate"|
         "base/Stopwatch"|"io/BaseEncoding"|"collect/ObjectArrays"|"io/Resources"|"collect/ImmutableRangeMap"|"collect/ImmutableRangeMap$Builder"|"collect/TreeRangeMap"|"collect/RangeMap"|"base/CharMatcher"|"collect/Range"|"collect/BoundType"|"reflect/TypeToken"|"reflect/TypeToken$TypeSet"|"primitives/Primitives"|"primitives/Ints"|"primitives/Longs"|"primitives/Doubles"|"primitives/Floats"|"primitives/Shorts"|"primitives/Bytes"|"primitives/Chars"|"primitives/Booleans"|"io/Files"|"io/CharSink"|"io/CharSource"|"io/ByteSource"|"hash/Hashing"|"hash/HashFunction"|"hash/Hasher"|"hash/PrimitiveSink"|"hash/HashCode"|"io/CharStreams" | "io/ByteStreams" | "io/ByteArrayDataInput" | "io/ByteArrayDataOutput" | "base/Charsets" | "base/Preconditions" | "base/Verify" | "base/Throwables" | "base/Strings" | "base/Objects" | "base/MoreObjects"
             | "base/Enums" | "base/Optional" | "base/Ticker" | "base/Joiner" | "base/Joiner$MapJoiner" | "base/Splitter" | "base/Splitter$MapSplitter"
@@ -298,6 +298,13 @@ impl Execution<'_> {
         }
         let first = || arg(args,0);
         let result = match (kind,m.name) {
+            ("base/Defaults","defaultValue")=>{
+                let ty=self.text(first()?)?;
+                match super::PRIMITIVES.iter().find(|p|p.0==ty&&p.1!="V"){
+                    Some(&(_,desc,class))=>self.boxed(class,Value::zero(desc))?,
+                    None=>Null,
+                }
+            }
             ("collect/LinkedHashMultiset"|"collect/Multiset",_)=>return self.multiset(m,this,args),
             ("collect/Maps","synchronizedBiMap")=>{let map=first()?;self.object(map)?;map}
             ("primitives/Ints","constrainToRange")=>{

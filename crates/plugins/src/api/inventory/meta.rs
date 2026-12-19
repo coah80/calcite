@@ -6,6 +6,7 @@ use crate::java::arg;
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 
 pub(super) const FACTORY:&str="org/bukkit/inventory/ItemFactory";
+const DEFAULT_LEATHER:i32=0xa06540;
 const META:&str="org/bukkit/inventory/meta/ItemMeta";
 const REPAIR:&str="org/bukkit/inventory/meta/Repairable";
 const DAMAGEABLE:&str="org/bukkit/inventory/meta/Damageable";
@@ -132,6 +133,7 @@ impl Execution<'_>{
                 self.item_value(item)?
             }
             "getItemMeta"=>self.meta_value(arg_item(self,first()?)?)?,
+            "getDefaultLeatherColor"=>self.color(DEFAULT_LEATHER|!0xffffff)?,
             "isApplicable"|"asMetaFor"=>{
                 let source=self.item_data(first()?)?.clone();
                 let mut target=arg_item(self,arg(args,1)?)?;
@@ -392,7 +394,7 @@ impl Execution<'_>{
             },
             "getColor"|"setColor" if self.vm.heap.class(this)?==LEATHER_META=>{
                 if m.name=="getColor"{
-                    self.color(data.int("minecraft:dyed_color").unwrap_or(0xa06540)|!0xffffff)?
+                    self.color(data.int("minecraft:dyed_color").unwrap_or(DEFAULT_LEATHER)|!0xffffff)?
                 }else{
                     let tag=if first()?==Null{None}else{Some(Tag::Int(self.field(first()?,"value").int()?&0xffffff))};
                     set_tag(&mut data,"minecraft:dyed_color",tag);

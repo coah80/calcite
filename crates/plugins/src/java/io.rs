@@ -17,6 +17,7 @@ use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 
 const MAX_FILE: usize = crate::archive::MAX_ENTRY;
 pub(crate) const MAX_TRANSFER: usize = 64 << 20;
+pub(crate) const MAX_DOWNLOAD: usize = 256 << 20;
 pub(super) const PATH_SEPARATOR:&str=if cfg!(windows){";"}else{":"};
 const FILE: &str = "java/io/File";
 const PATH: &str = "java/nio/file/Path";
@@ -51,6 +52,12 @@ fn absolute(path:impl AsRef<Path>)->std::io::Result<PathBuf>{
 
 fn path_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
+}
+
+fn path_fault(error:std::io::Error,path:&Path)->Fault{
+    let mut fault=Fault::from(error);
+    if fault.class.starts_with("java/nio/file/"){fault.message=path_string(path);}
+    fault
 }
 
 fn append_path(base: &mut PathBuf, child: &str) {
@@ -804,8 +811,7 @@ impl Execution<'_> {
                 self.path_object(if m.class == FILE { FILE } else { PATH }, &path)?
             }
             (FILE,"renameTo")=>{
-                let from=self.file_path(this)?;
-                let to=self.file_path(first()?)?;
+                let (Ok(from),Ok(to))=(self.file_path(this),self.file_path(first()?)) else{return Ok(Some(false.into()))};
                 fs::rename(from,to).is_ok().into()
             }
             (FILES|"com/google/common/io/Files", "copy" | "move") => {
@@ -829,8 +835,8 @@ impl Execution<'_> {
                     let source=self.file_path(from)?;
                     let nested=absolute(self.text(to)?)?.starts_with(absolute(self.text(from)?)?);
                     match path.strip_prefix(&source).ok().and_then(|inner|inner.components().next()) {
-                        Some(Component::Normal(aliased)) if !nested => move_children(&source,&path,aliased)?,
-                        _ => fs::rename(&source,&path)?,
+                        Some(Component::Normal(aliased)) if !nested => move_children(&source,&path,aliased).map_err(|e|path_fault(e,&source))?,
+                        _ => fs::rename(&source,&path).map_err(|e|path_fault(e,&source))?,
                     }
                     if guava{Null}else{to}
                 }
@@ -842,7 +848,10 @@ impl Execution<'_> {
                 }
             }
             (FILES | FILE, "delete" | "deleteIfExists") => {
-                let path = self.file_path(target()?)?;
+                let path = match self.file_path(target()?) {
+                    Err(_) if m.class == FILE => return Ok(Some(false.into())),
+                    path => path?,
+                };
                 let result = if path.is_dir() { fs::remove_dir(path) } else { fs::remove_file(path) };
                 match result {
                     Ok(_) if m.result() == "V" => Null,
@@ -953,7 +962,10 @@ impl Execution<'_> {
                     }
                     if path.is_dir(){return Ok(Some(first()?));}
                 }
-                let path = self.file_path(target()?)?;
+                let path = match self.file_path(target()?) {
+                    Err(_) if m.class == FILE => return Ok(Some(false.into())),
+                    path => path?,
+                };
                 self.charge(1024)?;
                 let existed = path.exists();
                 let result = match m.name {

@@ -9,9 +9,28 @@ pub(in crate::api) const ACCESS: &str =
     "net/minecraft/world/level/storage/LevelStorageSource$LevelStorageAccess";
 pub(super) const RESOURCE: &str = "net/minecraft/world/level/storage/LevelResource";
 pub(super) const FIX_TYPES: &str = "net/minecraft/util/datafix/DataFixTypes";
+const LEVEL_RESOURCES: &[(&str, &str)] = &[
+    ("PLAYER_ADVANCEMENTS_DIR", "players/advancements"),
+    ("PLAYER_STATS_DIR", "players/stats"),
+    ("PLAYER_DATA_DIR", "players/data"),
+    ("PLAYER_OLD_DATA_DIR", "players"),
+    ("LEVEL_DATA_FILE", "level.dat"),
+    ("OLD_LEVEL_DATA_FILE", "level.dat_old"),
+    ("ICON_FILE", "icon.png"),
+    ("LOCK_FILE", "session.lock"),
+    ("GENERATED_DIR", "generated"),
+    ("DATAPACK_DIR", "datapacks"),
+    ("MAP_RESOURCE_FILE", "resourcepacks/resources.zip"),
+    ("DATA", "data"),
+    ("ROOT", "."),
+];
 
 pub(super) fn native(class: &str) -> bool {
-    matches!(class, TYPE | SAVED | STORAGE | ACCESS)
+    matches!(class, TYPE | SAVED | STORAGE | ACCESS | RESOURCE)
+}
+
+pub(super) fn level_resource(field: &str) -> Option<&'static str> {
+    LEVEL_RESOURCES.iter().find(|&&(name, _)| name == field).map(|&(_, id)| id)
 }
 
 impl Execution<'_> {
@@ -59,8 +78,13 @@ impl Execution<'_> {
     ) -> Result<Option<Value>> {
         let first = || arg(args, 0);
         let value = match (m.class, m.name) {
-            (ACCESS, "getLevelPath" | "getDimensionPath") => {
-                let path = if m.name == "getLevelPath" {
+            (RESOURCE, "<init>") => {
+                self.object_mut(this)?.data = Data::Text(self.text(first()?)?.into());
+                Value::Null
+            }
+            (RESOURCE, "id" | "toString") => self.string(self.text(this)?.to_owned())?,
+            (ACCESS | super::super::MINECRAFT_SERVER, "getLevelPath" | "getWorldPath" | "getDimensionPath") => {
+                let path = if m.name != "getDimensionPath" {
                     self.server()?.world_directory().join(self.text(first()?)?)
                 } else {
                     let id = self.text(self.field(first()?, "id"))?;

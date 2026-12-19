@@ -69,6 +69,18 @@ pub(crate) fn entry_type(ty: &str) -> bool {
     super::inventory::components::subtype(ty)||TYPES.iter().any(|t| t.2 == ty)
 }
 
+fn translation_prefix(registry:&str)->Option<&'static str>{
+    Some(match registry{
+        "minecraft:entity_type"=>"entity",
+        "minecraft:block"=>"block",
+        "minecraft:item"=>"item",
+        "minecraft:enchantment"=>"enchantment",
+        "minecraft:mob_effect"=>"effect",
+        "minecraft:worldgen/biome"=>"biome",
+        _=>return None,
+    })
+}
+
 fn legacy_symbol(registry:&str,name:&str)->Option<&'static str>{
     Some(match (registry,name){
         ("minecraft:entity_type","DROPPED_ITEM")=>"ITEM",
@@ -320,6 +332,20 @@ impl Execution<'_> {
                 "getKey" | "key" => {
                     let key = self.field(this, "registryKey");
                     if key != Null { key } else { self.key(&material_id(self.text(this)?))? }
+                }
+                "translationKey"|"getTranslationKey" if TYPES.iter().any(|t|t.2==m.class&&translation_prefix(t.1).is_some())=>{
+                    let registry=TYPES.iter().find(|t|t.2==m.class).map(|t|t.1).ok_or_else(||Fault::missing(&m))?;
+                    let key=self.field(this,"registryKey");
+                    let id=if key!=Null{self.text(key)?.to_owned()}else{material_id(self.text(this)?)};
+                    let text=match translation_prefix(registry){
+                        Some("block")=>crate::items::translation_key(&id,true),
+                        Some("item")=>crate::items::translation_key(&id,false),
+                        prefix=>{
+                            let (namespace,path)=id.split_once(':').unwrap_or(("minecraft",&id));
+                            format!("{}.{namespace}.{}",prefix.unwrap_or_default(),path.replace('/',"."))
+                        }
+                    };
+                    self.string(text)?
                 }
                 "getDataType" if m.class=="org/bukkit/Particle"=>{
                     let class=particle_data(self.text(this)?);

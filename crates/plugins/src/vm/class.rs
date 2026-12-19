@@ -477,6 +477,9 @@ impl Classes {
     }
 
     fn ancestry(&mut self, owner: usize, ty: &str, target: &str) -> Result<bool> {
+        if let Some(interface) = super::lambda_interface(ty) {
+            return self.is_a(owner, interface, target);
+        }
         if ty.starts_with('[') {
             let mut source = ty;
             let mut dest = target;

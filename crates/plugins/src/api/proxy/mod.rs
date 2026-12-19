@@ -5,6 +5,8 @@ mod lifecycle;
 pub(super) mod login;
 mod network;
 mod protocol;
+mod registry;
+mod encryption;
 mod codecs;
 mod tab;
 mod requests;
@@ -13,6 +15,7 @@ mod sponge;
 mod bungee;
 pub(super) mod players;
 
+pub(crate) use network::V_PROTOCOL;
 use super::{PROXY_PLUGIN,audience,config};
 use crate::java::arg;
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
@@ -40,7 +43,7 @@ pub(super) fn native(class:&str)->bool{
     matches!(class,CAFFEINE|CACHE|V_SERVER|V_MANAGER|V_INFO|V_VERSION|V_PLUGIN|B_SERVER|B_MANAGER|B_INFO|PROXY_PLUGIN|
         EVENT_TASK|EVENTS|CHANNELS|config::B_CONFIG|config::B_YAML|config::B_PROVIDER|config::B_JSON|lifecycle::INITIALIZE|lifecycle::SHUTDOWN|"com/velocitypowered/api/plugin/Plugin"|
         "com/velocitypowered/api/event/Subscribe"|"net/md_5/bungee/event/EventHandler"|"net/md_5/bungee/api/plugin/Listener")
-        ||codecs::native(class)||protocol::native(class)||requests::native(class)||tab::native(class)||class==bungee::BOSS_BAR||login::native(class)||channels::native(class)||lifecycle::native(class)||scheduler::native(class)||network::native(class)||messages::native(class)||commands::native(class)||players::native(class)
+        ||registry::native(class)||encryption::native(class)||codecs::native(class)||protocol::native(class)||requests::native(class)||tab::native(class)||class==bungee::BOSS_BAR||login::native(class)||channels::native(class)||lifecycle::native(class)||scheduler::native(class)||network::native(class)||messages::native(class)||commands::native(class)||players::native(class)
 }
 
 pub(super) fn hidden(exec:&Execution<'_>,class:&str)->bool{
@@ -184,6 +187,8 @@ impl Execution<'_>{
         }
         if m.class.starts_with("com/google/inject/"){return self.injector_api(m,this,args);}
         if let Some(value)=self.proxy_codec(m,this,args)?{return Ok(Some(value));}
+        if let Some(value)=self.proxy_encryption(m,this,args)?{return Ok(Some(value));}
+        if let Some(value)=self.velocity_registry(m,this,args)?{return Ok(Some(value));}
         if let Some(value)=self.velocity_protocol(m,this,args)?{return Ok(Some(value));}
         let m=Member::new(protocol::interface(m.class),m.name,m.descriptor);
         if let Some(value)=self.velocity_request(m,this,args)?{return Ok(Some(value));}
@@ -227,7 +232,7 @@ impl Execution<'_>{
             (V_SERVER,"getChannelRegistrar")=>self.named(CHANNELS,"Calcite")?,
             (V_SERVER,"getVersion")=>self.named(V_VERSION,"Calcite")?,
             (V_VERSION|B_SERVER,"getName")=>self.string("Calcite")?,
-            (V_VERSION,"getVersion")=>self.string("3.4.0-SNAPSHOT (git-calcite-b450)")?,
+            (V_VERSION,"getVersion")=>self.vm.heap.intern("4.2.0")?,
             (B_SERVER,"getVersion")=>self.string(self.vm.environment.version)?,
             (V_VERSION,"getVendor")=>self.string("Calcite")?,
             (V_SERVER|B_SERVER,"broadcast"|"sendMessage")=>return self.audience_api(m,this,args,true),

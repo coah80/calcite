@@ -182,6 +182,53 @@ impl Execution<'_> {
             })?,
             "getPVP" => world.pvp.into(),
             "setPVP"=>{self.server_mut()?.change_rule("pvp",first()?.int()?);Null}
+            "setSpawnFlags"=>{
+                self.put(this,"allowMonsters",first()?)?;
+                self.put(this,"allowAnimals",arg(args,1)?)?;
+                Null
+            }
+            "getAllowMonsters"|"getAllowAnimals"=>{
+                let flag=self.field(this,if m.name=="getAllowMonsters"{"allowMonsters"}else{"allowAnimals"});
+                (flag==Null||flag.truth()).into()
+            }
+            "addPluginChunkTicket"|"removePluginChunkTicket"|"removePluginChunkTickets"|"getPluginChunkTickets" if !args.is_empty()=>{
+                let tickets=match self.field(this,"pluginTickets"){
+                    Null=>{
+                        let created=self.allocate("[Ljava/lang/Object;",Data::Values(Vec::new()))?;
+                        self.put(this,"pluginTickets",created)?;
+                        created
+                    }
+                    existing=>existing,
+                };
+                let held=self.vm.heap.values(tickets)?.into_owned();
+                let owner=first()?;
+                let (x,z)=if args.len()>=2{(first()?.int()?,arg(args,1)?.int()?)}else{(0,0)};
+                let owner=if args.len()==3{arg(args,2)?}else{owner};
+                let at=|entry:&[Value]|entry[1]==Int(x)&&entry[2]==Int(z);
+                let kept=|keep:&dyn Fn(&[Value])->bool|held.chunks(3).filter(|entry|keep(entry)).flatten().copied().collect::<Vec<_>>();
+                let (remaining,result)=match m.name{
+                    "getPluginChunkTickets"=>{
+                        let plugins=held.chunks(3).filter(|entry|at(entry)).map(|entry|entry[0]).collect();
+                        return self.list(plugins).map(Some);
+                    }
+                    "addPluginChunkTicket" if held.chunks(3).any(|entry|entry[0]==owner&&at(entry))=>(held.clone(),false.into()),
+                    "addPluginChunkTicket"=>{
+                        self.charge(32_768)?;
+                        if !self.server_mut()?.load_chunk(index,x,z,true){return Ok(Some(false.into()));}
+                        let mut added=held.clone();
+                        added.extend([owner,Int(x),Int(z)]);
+                        (added,true.into())
+                    }
+                    "removePluginChunkTicket"=>{
+                        let remaining=kept(&|entry|!(entry[0]==owner&&at(entry)));
+                        let removed=remaining.len()!=held.len();
+                        (remaining,removed.into())
+                    }
+                    _=>(kept(&|entry|entry[0]!=owner),Null),
+                };
+                *self.vm.heap.values_mut(tickets)?=remaining;
+                result
+            }
             "getKeepSpawnInMemory"=>false.into(),
             "setKeepSpawnInMemory"=>Null,
             "isAutoSave"=>(!self.field(this,"autoSaveDisabled").truth()).into(),
@@ -503,6 +550,11 @@ impl Execution<'_> {
             "getCenter" => self.location_object(Location { world: index, position: [x,0.,z], rotation:[0.,0.] },None)?,
             "getCenterX"=>Double(x),
             "getCenterZ"=>Double(z),
+            "getMinX"|"getMaxX"|"getMinZ"|"getMaxZ"=>{
+                let center=if m.name.ends_with('X'){x}else{z};
+                let half=if m.name.starts_with("getMin"){-border.size/2.}else{border.size/2.};
+                Double((center+half).clamp(-29_999_984.,29_999_984.))
+            }
             "getSize" => Double(border.size),
             "getDamageAmount" => Double(border.damage),
             "getDamageBuffer" => Double(border.buffer),

@@ -9,6 +9,12 @@ use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 pub(super) const CLICK_ACTION:&str="net/kyori/adventure/text/event/ClickEvent$Action";
 pub(crate) const BUNGEE_COLOR:&str="net/md_5/bungee/api/ChatColor";
 pub(crate) const CHAT_COLOR:&str="org/bukkit/ChatColor";
+const CHAT_FORMATTING:&str="net/minecraft/ChatFormatting";
+
+fn formatting_code(ordinal:i32)->char{
+    usize::try_from(ordinal).ok().and_then(|index|"0123456789abcdefklmnor".chars().nth(index)).unwrap_or('r')
+}
+
 pub(super) const SLOT: &str = "org/bukkit/inventory/EquipmentSlot";
 
 fn vanilla_variants(ty:&str)->Option<&'static [&'static str]>{
@@ -89,6 +95,10 @@ fn listed_variants(ty: &str) -> Option<&'static [&'static str]> {
         "org/bukkit/HeightMap"=>&["MOTION_BLOCKING","MOTION_BLOCKING_NO_LEAVES","OCEAN_FLOOR","OCEAN_FLOOR_WG","WORLD_SURFACE","WORLD_SURFACE_WG"],
         "org/bukkit/entity/FishHook$HookState"=>&["UNHOOKED","HOOKED_ENTITY","BOBBING"],
         "org/bukkit/block/structure/Mirror"=>&["NONE","LEFT_RIGHT","FRONT_BACK"],
+        "io/papermc/paper/entity/LookAnchor"=>&["FEET","EYES"],
+        CHAT_FORMATTING=>&["BLACK","DARK_BLUE","DARK_GREEN","DARK_AQUA","DARK_RED","DARK_PURPLE","GOLD","GRAY","DARK_GRAY","BLUE","GREEN","AQUA","RED","LIGHT_PURPLE","YELLOW","WHITE","OBFUSCATED","BOLD","STRIKETHROUGH","UNDERLINE","ITALIC","RESET"],
+        "io/papermc/paper/threadedregions/scheduler/ScheduledTask$ExecutionState"=>&["IDLE","RUNNING","CANCELLED_RUNNING","CANCELLED","FINISHED"],
+        "io/papermc/paper/threadedregions/scheduler/ScheduledTask$CancelledState"=>&["CANCELLED_BY_CALLER","CANCELLED_ALREADY","RUNNING","ALREADY_EXECUTED","NEXT_RUNS_CANCELLED","NEXT_RUNS_CANCELLED_ALREADY"],
         "org/bukkit/block/structure/StructureRotation"=>&["NONE","CLOCKWISE_90","CLOCKWISE_180","COUNTERCLOCKWISE_90"],
         "io/papermc/paper/world/MoonPhase"=>&["FULL_MOON","WANING_GIBBOUS","LAST_QUARTER","WANING_CRESCENT","NEW_MOON","WAXING_CRESCENT","FIRST_QUARTER","WAXING_GIBBOUS"],
         "org/bukkit/event/player/PlayerQuitEvent$QuitReason"=>&["DISCONNECTED","KICKED","TIMED_OUT","ERRONEOUS_STATE"],
@@ -355,8 +365,11 @@ impl Execution<'_> {
                 if names.contains(&name.as_str()){self.enum_value(m.class,&name)?}else{Value::Null}
             }
             "getChar" if m.class==CHAT_COLOR=>Value::Int(self.text(this)?.chars().nth(1).unwrap_or_default() as i32),
-            "isColor" if m.class==CHAT_COLOR=>(self.field(this,"ordinal").int()?<16).into(),
-            "isFormat" if m.class==CHAT_COLOR=>(16..21).contains(&self.field(this,"ordinal").int()?).into(),
+            "isColor" if matches!(m.class,CHAT_COLOR|CHAT_FORMATTING)=>(self.field(this,"ordinal").int()?<16).into(),
+            "isFormat" if matches!(m.class,CHAT_COLOR|CHAT_FORMATTING)=>(16..21).contains(&self.field(this,"ordinal").int()?).into(),
+            "getName"|"getSerializedName" if m.class==CHAT_FORMATTING=>self.string(self.text(this)?.to_ascii_lowercase())?,
+            "getChar" if m.class==CHAT_FORMATTING=>Value::Int(formatting_code(self.field(this,"ordinal").int()?) as i32),
+            "toString" if m.class==CHAT_FORMATTING=>self.string(format!("\u{a7}{}",formatting_code(self.field(this,"ordinal").int()?)))?,
             "asBungee" if m.class==CHAT_COLOR=>self.bungee_color(&self.text(self.field(this,"name"))?.to_owned())?,
             "getByChar" if m.class==CHAT_COLOR=>{
                 let code=match arg(args,0)?{
@@ -368,6 +381,7 @@ impl Execution<'_> {
             "isRightClick" if m.class==super::interact::ACTION=>self.text(this)?.starts_with("RIGHT_CLICK_").into(),
             "isLeftClick" if m.class==super::interact::ACTION=>self.text(this)?.starts_with("LEFT_CLICK_").into(),
             "intermediate" if m.class=="net/kyori/adventure/resource/ResourcePackStatus"=>matches!(self.text(this)?,"ACCEPTED"|"DOWNLOADED").into(),
+            "translationKey"|"getTranslationKey" if m.class=="org/bukkit/GameMode"=>self.string(format!("gameMode.{}",self.text(this)?.to_ascii_lowercase()))?,
             "isHand" if m.class == SLOT => matches!(self.text(this)?, "HAND" | "OFF_HAND").into(),
             "isArmor" if m.class == SLOT => matches!(self.text(this)?, "FEET" | "LEGS" | "CHEST" | "HEAD" | "BODY").into(),
             _ => return Ok(None),

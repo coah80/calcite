@@ -233,6 +233,7 @@ impl Execution<'_>{
             let mut state=State{bukkit:matches!(class,BUKKIT_INPUT|BUKKIT_OUTPUT),input:matches!(m.class,INPUT|BUKKIT_INPUT),stream:this,..State::default()};
             if state.input{
                 state.data=self.remaining_bytes(target)?;
+                if state.data.len()<HEADER.len(){return Err(eof());}
                 if !state.data.starts_with(&HEADER){return Err(invalid("invalid serialization stream header"));}
                 state.pos=HEADER.len();
             }else{self.stream_write(target,&HEADER)?;}

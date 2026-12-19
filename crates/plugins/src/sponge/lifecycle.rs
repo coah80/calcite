@@ -1,6 +1,6 @@
 use super::{CONTAINER,LEGACY_CONTAINER,GAME,SERVER};
 use crate::vm::{Class,Data,Execution,Fault,Result,Value,reference_type};
-use ristretto_classfile::attributes::{Annotation,AnnotationElement};
+use ristretto_classfile::attributes::{Annotation,AnnotationElement,Attribute,Instruction};
 
 const CONSTRUCT:&str="org/spongepowered/api/event/lifecycle/ConstructPluginEvent";
 const STARTING:&str="org/spongepowered/api/event/lifecycle/StartingEngineEvent";
@@ -41,13 +41,45 @@ pub(crate) fn service(exec:&mut Execution<'_>,class:&Class,annotations:&[Annotat
     Ok(Some(value))
 }
 
+pub(crate) fn bind_container(exec:&mut Execution<'_>,class:&Class,ctor:usize,instance:Value,args:&[Value])->Result<()>{
+    let container=exec.vm.plugins[exec.owner].context;
+    let Some(parameter)=args.iter().position(|&value|value==container)else{return Ok(())};
+    let method=&class.file.methods[ctor];
+    let slot=1+class.signature(method)?.arguments().take(parameter).map(|ty|if matches!(ty,"J"|"D"){2}else{1}).sum::<usize>();
+    let Some(code)=method.attributes.iter().find_map(|attr|match attr{
+        Attribute::Code{code,..}=>Some(code),
+        _=>None
+    })else{return Ok(())};
+    for ops in code.windows(3){
+        let [Instruction::Aload_0,load,Instruction::Putfield(index)]=ops else{continue};
+        let local=match load{
+            Instruction::Aload_1=>1,Instruction::Aload_2=>2,Instruction::Aload_3=>3,
+            Instruction::Aload(i)=>usize::from(*i),Instruction::Aload_w(i)=>usize::from(*i),
+            _=>continue
+        };
+        if local!=slot{continue;}
+        let field=class.member(*index)?;
+        if field.class==class.name&&reference_type(field.descriptor)==Some(exec.vm.heap.class(container)?){
+            exec.instance_field(field,instance,Some(container))?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn construct(exec:&mut Execution<'_>,main:&str)->Result<Value>{
     let legacy=exec.vm.plugins[exec.owner].info.metadata["sponge-legacy"]==true;
     let container=exec.new_object(if legacy{LEGACY_CONTAINER}else{CONTAINER})?;
     exec.vm.plugins[exec.owner].context=container;
-    let instance=exec.inject_sponge(main,container)?;
-    register(exec,instance)?;
-    Ok(instance)
+    let result=exec.inject_sponge(main,container).and_then(|instance|{
+        register(exec,instance)?;
+        Ok(instance)
+    });
+    if result.is_err(){
+        let plugin=&mut exec.vm.plugins[exec.owner];
+        plugin.instance=Value::Null;
+        plugin.context=Value::Null;
+    }
+    result
 }
 
 pub(super) fn register(exec:&mut Execution<'_>,listener:Value)->Result<()>{

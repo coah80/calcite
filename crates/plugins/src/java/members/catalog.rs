@@ -9,7 +9,10 @@ pub(in crate::java) fn fields(class:&str)->&'static [(&'static str,&'static str,
     match class{
         "org/bukkit/plugin/PluginDescriptionFile"=>&[("permissions","Ljava/util/List;",2)],
         crate::api::JAVA_PLUGIN=>&[("description","Lorg/bukkit/plugin/PluginDescriptionFile;",2)],
-        "org/bukkit/inventory/SmithingRecipe"=>&[("base","Lorg/bukkit/inventory/RecipeChoice;",18)],
+        "org/bukkit/inventory/SmithingRecipe"=>&[
+            ("base","Lorg/bukkit/inventory/RecipeChoice;",18),
+            ("addition","Lorg/bukkit/inventory/RecipeChoice;",18),
+            ("template","Lorg/bukkit/inventory/RecipeChoice;",18)],
         "java/lang/reflect/AccessibleObject"=>&[("override","Z",0)],
         "org/bukkit/plugin/java/PluginClassLoader"=>&[("dataFolder","Ljava/io/File;",18),("description","Lorg/bukkit/plugin/PluginDescriptionFile;",18)],
         "org/bukkit/craftbukkit/map/RenderData"=>&[("cursors","Ljava/util/ArrayList;",17)],
@@ -23,7 +26,18 @@ pub(in crate::java) fn fields(class:&str)->&'static [(&'static str,&'static str,
         "com/velocitypowered/proxy/protocol/StateRegistry"=>&[
             ("clientbound","Lcom/velocitypowered/proxy/protocol/StateRegistry$PacketRegistry;",18),
             ("serverbound","Lcom/velocitypowered/proxy/protocol/StateRegistry$PacketRegistry;",18)],
-        "com/velocitypowered/proxy/protocol/StateRegistry$PacketRegistry$ProtocolRegistry"=>&[("packetClassToId","Lit/unimi/dsi/fastutil/objects/Object2IntMap;",18)],
+        "com/velocitypowered/proxy/protocol/StateRegistry$PacketRegistry"=>&[
+            ("versions","Ljava/util/Map;",18),
+            ("direction","Lcom/velocitypowered/proxy/protocol/ProtocolUtils$Direction;",18),
+            ("fallback","Z",2)],
+        "com/velocitypowered/proxy/protocol/StateRegistry$PacketRegistry$ProtocolRegistry"=>&[
+            ("packetClassToId","Lit/unimi/dsi/fastutil/objects/Object2IntMap;",18),
+            ("packetIdToSupplier","Lio/netty/util/collection/IntObjectMap;",18),
+            ("version","Lcom/velocitypowered/api/network/ProtocolVersion;",17)],
+        "com/velocitypowered/proxy/network/ConnectionManager"=>&[
+            ("bossGroup","Lio/netty/channel/IoEventLoopGroup;",18),
+            ("transportType","Lcom/velocitypowered/proxy/network/TransportType;",18)],
+        "com/velocitypowered/proxy/network/TransportType"=>&[("datagramChannelFactory","Lio/netty/channel/ChannelFactory;",18)],
         "com/velocitypowered/proxy/connection/client/ConnectedPlayer"=>&[("connectionInFlight","Lcom/velocitypowered/proxy/connection/backend/VelocityServerConnection;",2)],
         "com/velocitypowered/proxy/connection/backend/VelocityServerConnection"=>&[("registeredServer","Lcom/velocitypowered/proxy/server/VelocityRegisteredServer;",18)],
         "java/lang/Thread"=>&[("threadLocalRandomProbe","I",2),("contextClassLoader","Ljava/lang/ClassLoader;",2)],
@@ -74,9 +88,13 @@ impl Execution<'_>{
             "override"=>false.into(),
             "fuelValues"=>self.named("net/minecraft/world/level/block/entity/FuelValues","server")?,
             "base"=>self.virtual_call(this,"getBase","()Lorg/bukkit/inventory/RecipeChoice;",&[])?,
+            "addition"=>self.virtual_call(this,"getAddition","()Lorg/bukkit/inventory/RecipeChoice;",&[])?,
             "dataFolder"=>{
-                let plugin=self.vm.plugins[self.object(this)?.owner].instance;
-                self.virtual_call(plugin,"getDataFolder","()Ljava/io/File;",&[])?
+                let owner=self.object(this)?.owner;
+                let path=self.vm.plugins[owner].data_dir.to_string_lossy().into_owned();
+                let folder=self.vm.heap.allocate(owner,"java/io/File",Data::Text(path))?;
+                self.put(this,"dataFolder",folder)?;
+                folder
             }
             "threadLocalRandomProbe"=>Value::Int(0),
             "worldMap"=>self.new_object("net/minecraft/world/level/saveddata/maps/MapItemSavedData")?,
@@ -168,8 +186,43 @@ pub(crate) fn methods(class:&str)->Vec<Signature>{
         "org/bukkit/entity/Cow"=>add("getVariant","()Lorg/bukkit/entity/Cow$Variant;",1025),
         "org/bukkit/craftbukkit/inventory/CraftMetaItem"=>add("equalsCommon","(Lorg/bukkit/craftbukkit/inventory/CraftMetaItem;)Z",0),
         "org/bukkit/craftbukkit/inventory/CraftMetaSkull"|"org/bukkit/inventory/meta/SkullMeta"=>add("setProfile","(Lcom/mojang/authlib/GameProfile;)V",1),
-        "java/util/HashMap"=>add("<init>","()V",1),
-        "jdk/internal/misc/Unsafe"=>add("objectFieldOffset","(Ljava/lang/reflect/Field;)J",1),
+        "java/util/HashMap"|"java/util/LinkedHashMap"|"java/util/TreeMap"|"java/util/ArrayList"|"java/util/LinkedList"
+        |"java/util/HashSet"|"java/util/LinkedHashSet"|"java/util/TreeSet"=>add("<init>","()V",1),
+        "jdk/internal/misc/Unsafe"|"sun/misc/Unsafe"=>{
+            add("objectFieldOffset","(Ljava/lang/reflect/Field;)J",1);
+            add("staticFieldOffset","(Ljava/lang/reflect/Field;)J",1);
+            add("staticFieldBase","(Ljava/lang/reflect/Field;)Ljava/lang/Object;",1);
+        }
+        "java/lang/Thread"=>add("dumpStack","()V",9),
+        "java/util/ServiceLoader"=>{
+            add("load","(Ljava/lang/Class;Ljava/lang/ClassLoader;)Ljava/util/ServiceLoader;",9);
+            add("load","(Ljava/lang/Class;)Ljava/util/ServiceLoader;",9);
+        }
+        "org/bukkit/Material"=>add("isItem","()Z",1),
+        "org/bukkit/craftbukkit/util/CraftChatMessage"=>add("fromString","(Ljava/lang/String;)[Lnet/minecraft/network/chat/Component;",9),
+        "com/destroystokyo/paper/event/server/AsyncTabCompleteEvent"|"org/bukkit/event/server/TabCompleteEvent"=>{
+            add("getSender","()Lorg/bukkit/command/CommandSender;",1);
+            add("getBuffer","()Ljava/lang/String;",1);
+            add("isCommand","()Z",1);
+            add("getLocation","()Lorg/bukkit/Location;",1);
+            add("getCompletions","()Ljava/util/List;",1);
+            add("setCompletions","(Ljava/util/List;)V",1);
+            if class.ends_with("/AsyncTabCompleteEvent"){
+                add("completions","()Ljava/util/List;",1);
+                add("completions","(Ljava/util/List;)V",1);
+                add("isHandled","()Z",1);
+                add("setHandled","(Z)V",1);
+            }
+        }
+        "com/destroystokyo/paper/event/server/AsyncTabCompleteEvent$Completion"=>{
+            add("completion","(Ljava/lang/String;Lnet/kyori/adventure/text/Component;)Lcom/destroystokyo/paper/event/server/AsyncTabCompleteEvent$Completion;",9);
+            add("completion","(Ljava/lang/String;)Lcom/destroystokyo/paper/event/server/AsyncTabCompleteEvent$Completion;",9);
+            add("suggestion","()Ljava/lang/String;",1);
+            add("tooltip","()Lnet/kyori/adventure/text/Component;",1);
+        }
+        "net/kyori/adventure/text/Component"=>add("text","(Ljava/lang/String;)Lnet/kyori/adventure/text/TextComponent;",9),
+        "org/bukkit/event/server/ServerCommandEvent"|"org/bukkit/event/server/RemoteServerCommandEvent"
+        |"com/destroystokyo/paper/event/brigadier/CommandRegisteredEvent"=>add("getSender","()Lorg/bukkit/command/CommandSender;",1),
         "org/bukkit/event/player/PlayerFishEvent"=>add("getHook","()Lorg/bukkit/entity/FishHook;",1),
         "com/velocitypowered/proxy/protocol/netty/MinecraftCompressorAndLengthEncoder"=>{
             add("encode","(Lio/netty/channel/ChannelHandlerContext;Lio/netty/buffer/ByteBuf;Lio/netty/buffer/ByteBuf;)V",4);
@@ -658,7 +711,18 @@ pub(crate) fn methods(class:&str)->Vec<Signature>{
             add("getItem","(Lorg/bukkit/inventory/EquipmentSlot;)Lorg/bukkit/inventory/ItemStack;",1025);
             add("setItem","(Lorg/bukkit/inventory/EquipmentSlot;Lorg/bukkit/inventory/ItemStack;)V",1025);
         }
-        "com/velocitypowered/proxy/protocol/StateRegistry$PacketRegistry"=>add("getProtocolRegistry","(Lcom/velocitypowered/api/network/ProtocolVersion;)Lcom/velocitypowered/proxy/protocol/StateRegistry$PacketRegistry$ProtocolRegistry;",1),
+        "com/velocitypowered/proxy/protocol/StateRegistry"=>add("map","(ILcom/velocitypowered/api/network/ProtocolVersion;Z)Lcom/velocitypowered/proxy/protocol/StateRegistry$PacketMapping;",10),
+        "com/velocitypowered/proxy/protocol/StateRegistry$PacketRegistry"=>{
+            add("getProtocolRegistry","(Lcom/velocitypowered/api/network/ProtocolVersion;)Lcom/velocitypowered/proxy/protocol/StateRegistry$PacketRegistry$ProtocolRegistry;",1);
+            add("register","(Ljava/lang/Class;Ljava/util/function/Supplier;[Lcom/velocitypowered/proxy/protocol/StateRegistry$PacketMapping;)V",128);
+        }
+        "com/velocitypowered/proxy/protocol/StateRegistry$PacketMapping"=>add("<init>","(ILcom/velocitypowered/api/network/ProtocolVersion;Lcom/velocitypowered/api/network/ProtocolVersion;Z)V",0),
+        "org/bukkit/inventory/meta/LeatherArmorMeta"|"org/bukkit/inventory/meta/MapMeta"|"org/bukkit/inventory/meta/ColorableArmorMeta"=>{
+            add("getColor","()Lorg/bukkit/Color;",1025);
+            add("setColor","(Lorg/bukkit/Color;)V",1025);
+        }
+        "com/destroystokyo/paper/event/entity/EntityAddToWorldEvent"=>add("getEntity","()Lorg/bukkit/entity/Entity;",1),
+        "java/lang/Module"=>add("addOpens","(Ljava/lang/String;Ljava/lang/Module;)Ljava/lang/Module;",1),
         "com/velocitypowered/proxy/protocol/packet/brigadier/ArgumentPropertyRegistry"=>add("register","(Lcom/velocitypowered/proxy/protocol/packet/brigadier/ArgumentIdentifier;Ljava/lang/Class;Lcom/velocitypowered/proxy/protocol/packet/brigadier/ArgumentPropertySerializer;)V",10),
         "net/md_5/bungee/protocol/packet/BossBar"=>{
             add("setTitle","([Lnet/md_5/bungee/api/chat/BaseComponent;)V",1);

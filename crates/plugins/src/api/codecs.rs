@@ -71,10 +71,11 @@ impl Execution<'_>{
         Ok(Some(match (m.class,m.name){
             (BUFFERS,"STRING_UTF8")=>self.boxed(STREAM,Value::Int(32767))?,
             (BUFFERS,"BOOL"|"BYTE_ARRAY")=>self.named(STREAM,m.name)?,
+            ("net/minecraft/core/UUIDUtil","STREAM_CODEC")=>self.named(STREAM,"UUID")?,
             (super::keys::IDENTIFIER,"CODEC")=>self.named(CODEC,m.class)?,
             (CODEC,"PASSTHROUGH")=>self.named(CODEC,m.name)?,
             (CODEC,name)=>return self.primitive_codec(name),
-            (saved::RESOURCE,"DATA")=>self.named(saved::RESOURCE,"data")?,
+            (saved::RESOURCE,name) if let Some(id)=saved::level_resource(name)=>self.named(saved::RESOURCE,id)?,
             (saved::FIX_TYPES,"OPTIONS")=>self.named(saved::FIX_TYPES,m.name)?,
             (super::registry::blocks::STATE,"CODEC")=>self.named(CODEC,m.class)?,
             (NMS_STACK,"CODEC"|"OPTIONAL_CODEC"|"SINGLE_ITEM_CODEC"|"STRICT_CODEC")=>self.named(CODEC,m.name)?,
@@ -318,6 +319,16 @@ impl Execution<'_>{
                     self.boxed("java/lang/Boolean",value.into())?
                 }else{
                     self.write_packet_bytes(first()?,&[u8::from(self.field(arg(args,1)?,"value").truth())])?;
+                    Null
+                }
+            }
+            (STREAM|DECODER|ENCODER,"decode"|"encode") if self.text(this).ok()==Some("UUID")=>{
+                if m.name=="decode"{
+                    let id=self.read_packet(first()?,|r|r.bytes(16).map(|v|v.iter().fold(0u128,|id,&b|id<<8|u128::from(b))).map_err(|_|Fault::new("io/netty/handler/codec/DecoderException","truncated uuid")))?;
+                    self.uuid(id)?
+                }else{
+                    let id=self.id(arg(args,1)?)?;
+                    self.write_packet_bytes(first()?,&id.to_be_bytes())?;
                     Null
                 }
             }

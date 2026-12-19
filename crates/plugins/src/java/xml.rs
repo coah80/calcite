@@ -362,8 +362,28 @@ impl Execution<'_>{
             }
             (STREAM,"close")=>{self.put(this,"node",Null)?;self.put(this,"event",Int(8))?;Null}
             (FACTORY|DATATYPE|XPATH_FACTORY,"newInstance"|"newDefaultInstance")=>self.new_object(m.class)?,
+            (QNAME,"<init>")=>{
+                let empty=self.vm.heap.intern("")?;
+                let (namespace,local,prefix)=match args{
+                    &[local]=>(empty,local,empty),
+                    &[ns,local]=>(ns,local,empty),
+                    &[ns,local,prefix]=>(ns,local,prefix),
+                    _=>return Ok(None),
+                };
+                if local==Null||prefix==Null{return Err(Fault::new("java/lang/IllegalArgumentException","null local part or prefix"));}
+                let namespace=if namespace==Null{empty}else{namespace};
+                self.put(this,"namespace",namespace)?;
+                self.put(this,"localName",local)?;
+                self.put(this,"prefix",prefix)?;
+                let ns=self.text(namespace)?;
+                let local=self.text(local)?;
+                let text=if ns.is_empty(){local.to_owned()}else{format!("{{{ns}}}{local}")};
+                self.object_mut(this)?.data=Data::Text(text);
+                Null
+            }
             (QNAME,"getLocalPart")=>self.field(this,"localName"),
-            (QNAME,"getPrefix")=>self.string("")?,
+            (QNAME,"getNamespaceURI")=>self.field(this,"namespace"),
+            (QNAME,"getPrefix")=>match self.field(this,"prefix"){Null=>self.vm.heap.intern("")?,v=>v},
             (XPATH,"evaluate")=>{
                 let path=self.text(first()?)?.to_owned();
                 let kind=if let Some(&value)=args.get(2){self.text(self.field(value,"localName"))?.to_owned()}else{"STRING".into()};

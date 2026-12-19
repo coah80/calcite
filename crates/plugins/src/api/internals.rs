@@ -78,7 +78,7 @@ pub(crate) fn superclass(class:&str)->Option<&'static str>{
         super::worlds::LEVEL=>super::packets::spawn::BASE_LEVEL,
         super::packets::spawn::CLOUD|super::packets::spawn::MARKER=>super::packets::entity::ENTITY,
         super::packets::spawn::ARMOR_STAND|super::packets::spawn::SHULKER=>super::packets::entity::LIVING,
-        super::help::INDEX|super::help::GENERIC=>super::help::TOPIC,
+        super::help::INDEX|super::help::GENERIC|super::help::CUSTOM=>super::help::TOPIC,
         super::packets::CONNECTION=>super::packets::channel::COMMON,
         NMS_PLAYER=>PLAYER_HANDLE,
         PLAYER_HANDLE=>super::packets::entity::AVATAR,
@@ -448,7 +448,7 @@ impl Execution<'_>{
                 if let Some(value)=write{self.put(this,m.name,value)?;}
                 self.field(this,m.name)
             }
-            (super::help::TOPIC|super::help::GENERIC|super::help::INDEX,"name"|"shortText"|"fullText"|"amendedPermission"|"allTopics"|"preamble")=>{
+            (super::help::TOPIC|super::help::GENERIC|super::help::INDEX|super::help::CUSTOM,"name"|"shortText"|"fullText"|"amendedPermission"|"allTopics"|"preamble")=>{
                 if let Some(value)=write{self.put(this,m.name,value)?;}
                 self.field(this,m.name)
             }

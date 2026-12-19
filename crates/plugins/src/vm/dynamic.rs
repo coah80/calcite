@@ -2,13 +2,22 @@ use std::sync::Arc;
 
 use ristretto_classfile::ReferenceKind;
 
-use super::{Class, Data, Execution, Fault, Handle, Member, Result, Value};
+use super::{Class, Data, Execution, Fault, Handle, Member, Object, Result, Value};
 
 const CALL_SITE: &str = "java/lang/invoke/CallSite";
 const HANDLE: &str = "java/lang/invoke/MethodHandle";
+const LAMBDA: &str = "$$Lambda";
 
 pub(crate) fn reference_type(descriptor: &str) -> Option<&str> {
     descriptor.strip_prefix('L')?.strip_suffix(';')
+}
+
+pub(crate) fn lambda_interface(name: &str) -> Option<&str> {
+    name.strip_suffix(LAMBDA)
+}
+
+pub(super) fn lambda_class(object: &Object) -> Option<String> {
+    (matches!(object.data, Data::Lambda(..)) && &*object.class != HANDLE).then(|| format!("{}{LAMBDA}", object.class))
 }
 
 impl Execution<'_> {

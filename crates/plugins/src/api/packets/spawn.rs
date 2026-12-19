@@ -133,7 +133,7 @@ impl Execution<'_>{
     }
 
     fn prepare_entity(&mut self,object:Value,ty:Value,level:Value,position:[f64;3])->Result<()>{
-        self.level_index(level)?;
+        if level!=Value::Null{self.level_index(level)?;}
         let uuid=calcite_java_core::uuid::random_uuid().map_err(|e|Fault::invalid(e.to_string()))?;
         let id=self.server_mut()?.next_entity_id();
         self.object_mut(object)?.data=Data::Id(uuid);

@@ -199,13 +199,17 @@ impl Execution<'_> {
             }
             (SUPPORT,"park"|"parkNanos"|"parkUntil")=>{
                 let thread=self.current_thread()?;
-                let delay=match m.name{
-                    "park"=>u64::MAX,
-                    "parkUntil"=>crate::api::scheduler::time_ticks("MILLISECONDS",args.last().ok_or_else(Fault::null)?.long()?.saturating_sub(jiff::Timestamp::now().as_millisecond()).max(0))?,
-                    _=>crate::api::scheduler::time_ticks("NANOSECONDS",args.last().ok_or_else(Fault::null)?.long()?.max(0))?
+                let wait=match m.name{
+                    "park"=>None,
+                    "parkUntil"=>Some(args.last().ok_or_else(Fault::null)?.long()?.saturating_sub(jiff::Timestamp::now().as_millisecond()).max(0).saturating_mul(1_000_000)),
+                    _=>Some(args.last().ok_or_else(Fault::null)?.long()?.max(0))
                 };
+                let delay=wait.map_or(Ok(u64::MAX),|nanos|crate::api::scheduler::time_ticks("NANOSECONDS",nanos))?;
                 if delay>0&&!self.field(thread,"interrupted").truth(){
-                    if self.active_worker().is_none(){self.step_worker(0)?;}
+                    if self.active_worker().is_none()&&!self.step_worker(0)?&&!self.field(thread,"parkPermit").truth()
+                        &&let Some(nanos)=wait{
+                        std::thread::sleep(std::time::Duration::from_nanos(nanos.clamp(0,50_000_000) as u64));
+                    }
                     if self.field(thread,"parkPermit").truth(){self.put(thread,"parkPermit",Null)?;}
                     else if let Some(task)=self.active_worker(){
                         let blocker=if args.len()>usize::from(m.name!="park"){first()?}else{Null};

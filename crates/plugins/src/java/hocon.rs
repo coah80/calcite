@@ -79,27 +79,44 @@ impl Parser<'_> {
         Ok(serde_json::from_str(&token).unwrap_or(Json::String(token)))
     }
 
+    fn key(&mut self) -> Result<String, String> {
+        self.skip();
+        let key = if self.0.starts_with('"') { self.quoted()? } else { self.bare(true)? };
+        self.skip();
+        Ok(key)
+    }
+
     fn object(&mut self, depth: u8, braced: bool) -> Result<Json, String> {
         let mut root = serde_json::json!({});
+        let mut section = Vec::<String>::new();
         loop {
             self.skip();
             if (braced && self.take('}')) || (!braced && self.0.is_empty()) {
                 return Ok(root);
             }
             let mut parent = &mut root;
-            let mut count = 0;
+            if !braced && self.take('[') {
+                section.clear();
+                loop {
+                    if section.len() >= depth as usize { return Err("configuration too deep".into()); }
+                    let name = self.key()?;
+                    parent = &mut parent[&name];
+                    if parent.is_null() { *parent = serde_json::json!({}); }
+                    if !parent.is_object() { return Err("table conflicts with value".into()); }
+                    section.push(name);
+                    if self.take(']') { break; }
+                    if !self.take('.') { return Err("unterminated table".into()); }
+                }
+                continue;
+            }
+            for name in &section { parent = &mut parent[name]; }
+            let mut count = section.len() as u8;
             loop {
                 if count >= depth {
                     return Err("configuration too deep".into());
                 }
                 count += 1;
-                self.skip();
-                let name = if self.0.starts_with('"') {
-                    self.quoted()?
-                } else {
-                    self.bare(true)?
-                };
-                self.skip();
+                let name = self.key()?;
                 if !parent.is_object() {
                     *parent = serde_json::json!({});
                 }

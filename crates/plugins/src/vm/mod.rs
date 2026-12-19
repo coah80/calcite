@@ -17,7 +17,7 @@ use ristretto_classfile::{Constant, MethodAccessFlags};
 
 use crate::{Log, Plugins, Server};
 use class::State;
-pub(crate) use dynamic::reference_type;
+pub(crate) use dynamic::{lambda_interface, reference_type};
 pub(crate) use frame::{array_type,Continuation};
 pub(crate) use class::{Class, Classes, Loader};
 pub(crate) use heap::Heap;
@@ -27,7 +27,7 @@ const MAX_DEPTH: u16 = 768;
 const MAX_STACK:usize=10<<20;
 const MAX_INSTRUCTIONS: usize = 4_000_000;
 const COMPLETION_INSTRUCTIONS: usize = MAX_INSTRUCTIONS * 3;
-const LIFECYCLE_INSTRUCTIONS: usize = 1_536_000_000;
+const LIFECYCLE_INSTRUCTIONS: usize = 6_144_000_000;
 const MAX_WRITTEN: usize = crate::java::io::MAX_TRANSFER;
 const LIBBY: &str = "com/alessiodp/libby/maven/";
 
@@ -43,6 +43,7 @@ pub(crate) struct Execution<'a> {
     pub suspended:Option<Continuation>,
     pub chunk_slice:Option<std::time::Instant>,
     pub resuming:Continuation,
+    blocked:Option<(Site,std::time::Instant)>,
     depth: u16,
     stack_start:usize,
     pub frames: Vec<(Arc<Class>, usize)>,
@@ -53,7 +54,7 @@ pub(crate) struct Execution<'a> {
 
 impl<'a> Execution<'a> {
     pub fn new(vm: &'a mut Plugins, server: Option<&'a mut dyn Server>, owner: usize) -> Self {
-        Self { vm, server, owner, principal:owner,bindings:Vec::new(),event_failures:0,background:false,channel_loop:Value::Null,suspended:None,chunk_slice:None,resuming:Continuation::default(), depth: 0, stack_start:0, frames: Vec::new(), free_frames: Vec::new(), remaining: MAX_INSTRUCTIONS, write_allowance: MAX_WRITTEN }
+        Self { vm, server, owner, principal:owner,bindings:Vec::new(),event_failures:0,background:false,channel_loop:Value::Null,suspended:None,chunk_slice:None,resuming:Continuation::default(), blocked:None, depth: 0, stack_start:0, frames: Vec::new(), free_frames: Vec::new(), remaining: MAX_INSTRUCTIONS, write_allowance: MAX_WRITTEN }
     }
 
     pub(crate) fn as_plugin<T>(&mut self,plugin:usize,run:impl FnOnce(&mut Self)->T)->T{
@@ -169,6 +170,7 @@ impl<'a> Execution<'a> {
         }
         let object = self.vm.heap.object(value)?;
         if target=="java/lang/annotation/Annotation"&&object.get("annotationType").is_some(){return Ok(true);}
+        if let Some(interface)=dynamic::lambda_interface(target){return Ok(dynamic::lambda_class(object).is_some()&&&*object.class==interface);}
         if (&*object.class==crate::java::proxy::PROXY||matches!(object.data,Data::Lambda(..)))&&self.proxy_instance(value,target)?{return Ok(true);}
         let object=self.vm.heap.object(value)?;
         self.vm.classes.is_a(object.owner, &object.class, target)
@@ -255,8 +257,8 @@ impl<'a> Execution<'a> {
     }
 
     fn instance_field_at(&mut self,site:Option<Site>,member:Member<'_>,this:Value,write:Option<Value>)->Result<Value>{
-        if let Some(value)=self.internal_field(member,this,write)?{return Ok(value);}
         let source=self.vm.classes.declaring_field(self.owner,member)?;
+        if source.is_none()&&let Some(value)=self.internal_field(member,this,write)?{return Ok(value);}
         if source.is_none()&&let Some(value)=self.inherited_field(member,this,write)?{return Ok(value);}
         if source.is_none()&&let Some(event)=crate::api::base_event_field(member)
             &&self.is_instance(this,event)?{
@@ -333,7 +335,9 @@ impl<'a> Execution<'a> {
         let (owner, ty) = if let Some(this) = receiver {
             let object = self.object(this)?;
             if member.name=="getClass"&&member.descriptor=="()Ljava/lang/Class;"{
-                let (owner,class)=(object.owner,Arc::clone(&object.class));
+                let owner=object.owner;
+                if let Some(class)=dynamic::lambda_class(object){return self.vm.heap.class_object(owner,&class);}
+                let class=Arc::clone(&object.class);
                 return self.vm.heap.class_object(owner,&class);
             }
             if !exact&&&*object.class==crate::java::proxy::PROXY&&!matches!(member.name,"getClass"|"notify"|"notifyAll"|"wait"|"finalize"){

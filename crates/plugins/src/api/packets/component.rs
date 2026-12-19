@@ -6,6 +6,7 @@ use crate::vm::{Data,Execution,Member,Result,Value};
 const FONT: &str = "net/minecraft/network/chat/FontDescription";
 const RESOURCE: &str = "net/minecraft/network/chat/FontDescription$Resource";
 const COLOR: &str = "net/minecraft/network/chat/TextColor";
+const FORMATTING: &str = "net/minecraft/ChatFormatting";
 const MUTABLE:&str="net/minecraft/network/chat/MutableComponent";
 pub(super) const PLAIN:&str="net/minecraft/network/chat/contents/PlainTextContents";
 pub(super) const STYLE:&str="net/minecraft/network/chat/Style";
@@ -37,8 +38,12 @@ impl Execution<'_>{
             (RESOURCE,"<init>") => { self.put(this,"id",first()?)?; Null }
             (RESOURCE,"id") => self.field(this,"id"),
             (COLOR,"fromRgb") => self.named(COLOR, &format!("#{:06x}", first()?.int()? & 0xffffff))?,
-            (COLOR,"getValue") => Value::Int(i32::from_str_radix(self.text(this)?.trim_start_matches('#'), 16)
-                .map_err(|_| crate::vm::Fault::invalid("invalid text color"))?),
+            (COLOR,"fromLegacyFormat") => {
+                let name=self.text(first()?)?.to_ascii_lowercase();
+                if crate::message::COLORS.contains(&name.as_str()){self.named(COLOR,&name)?}else{Null}
+            }
+            (COLOR,"getValue") => Value::Int(crate::message::rgb(self.text(this)?)
+                .ok_or_else(|| crate::vm::Fault::invalid("invalid text color"))? as i32),
             (PLAIN,"create"|"of")=>self.allocate(PLAIN,Data::Text(self.text(first()?)?.to_owned()))?,
             (PLAIN,"text")=>self.string(self.text(this)?.to_owned())?,
             (MUTABLE,"create") if self.vm.heap.class(first()?)?==PLAIN=>{
@@ -90,6 +95,10 @@ impl Execution<'_>{
                     "withColor" if m.descriptor.starts_with("(I")=>style.color=Some(format!("#{:06x}",value.int()?&0xffffff)),
                     "withColor" if value==Null=>style.color=None,
                     "withColor" if self.vm.heap.class(value)?==COLOR=>style.color=Some(self.text(value)?.to_owned()),
+                    "withColor" if self.vm.heap.class(value)?==FORMATTING=>{
+                        let name=self.text(value)?.to_ascii_lowercase();
+                        style.color=crate::message::COLORS.contains(&name.as_str()).then_some(name);
+                    }
                     "withColor"=>return Ok(None),
                     "withHoverEvent"=>{
                         style.hover=if value==Null{None}else if self.vm.heap.class(value)?==SHOW_TEXT{

@@ -143,7 +143,7 @@ impl Execution<'_> {
         let pos=if self.field(target,"append").truth(){self.channel_length(channel)?}else{
             at.unwrap_or(self.field(target,"cursor").int()? as usize)
         };
-        let end=pos.checked_add(bytes.len()).filter(|n|*n<=MAX_TRANSFER).ok_or_else(invalid_position)?;
+        let end=pos.checked_add(bytes.len()).filter(|n|*n<=super::MAX_DOWNLOAD).ok_or_else(invalid_position)?;
         self.charge_write(bytes.len())?;
         let mut file=self.native_file(channel)?;
         file.seek(SeekFrom::Start(pos as u64))?;
@@ -194,7 +194,7 @@ impl Execution<'_> {
         let file=self.native_file(channel)?;
         match if shared{file.try_lock_shared()}else{file.try_lock()}{
             Ok(())=>(),
-            Err(TryLockError::WouldBlock) if blocking=>return Err(self.pause_worker(1,true)),
+            Err(TryLockError::WouldBlock) if blocking=>return Err(self.wait_external(1)),
             Err(TryLockError::WouldBlock)=>return Ok(Value::Null),
             Err(TryLockError::Error(e))=>return Err(e.into()),
         }

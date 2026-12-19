@@ -212,8 +212,12 @@ impl Execution<'_> {
             }else{
                 if let Some((name,_))=search&&let Some((desc,flags))=api_method(&ty,name)
                     &&include(self,name,desc,flags)?{return Ok(members);}
-                if public&&kind==METHOD&&let Some(parent)=crate::api::internals::superclass(&ty){
-                    pending.push(self.vm.heap.class_object(owner,parent)?);
+                if public&&kind==METHOD{
+                    if crate::api::enum_class(&ty)||!super::enum_constants(&ty).is_empty(){
+                        pending.push(self.vm.heap.class_object(owner,"java/lang/Enum")?);
+                    }else if let Some(parent)=crate::api::internals::superclass(&ty){
+                        pending.push(self.vm.heap.class_object(owner,parent)?);
+                    }
                 }
             }
         }
@@ -381,10 +385,18 @@ impl Execution<'_> {
                         let field = class.file.fields.iter().find(|f| class.utf8(f.name_index).ok() == Some(&name))?;
                         class.generic_signature(&field.attributes)
                     } else {
-                        class.generic_signature(types::method_attributes(class,&name,&desc))?.split_once(')').map(|pair| pair.1)
+                        let (_,result)=class.generic_signature(types::method_attributes(class,&name,&desc))?.split_once(')')?;
+                        crate::vm::type_sequence(result).next()
                     }
                 });
-                let value=self.declared_type(owner, signature.unwrap_or(member.result()), class)?;
+                let native;
+                let signature=if let Some(sig)=signature{sig}
+                    else if matches!(ty.as_str(),crate::api::registry::REGISTRY|"io/papermc/paper/registry/RegistryKey")
+                        &&is_static&&let Some(&(_,_,element))=crate::api::registry::TYPES.iter().find(|entry|entry.0==name){
+                        native=format!("L{ty}<L{element};>;");
+                        &native
+                    }else{member.result()};
+                let value=self.declared_type(owner,signature,class)?;
                 if m.name.starts_with("getAnnotated"){self.annotated_type(value)?}else{value}
             }
             "getType" | "getReturnType" => self.class_for_descriptor(owner, member.result())?,

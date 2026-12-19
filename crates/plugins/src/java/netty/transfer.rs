@@ -194,7 +194,20 @@ impl Execution<'_>{
                 }
             }
         }
-        if matches!(m.class,UNPOOLED|ALLOC|POOL|UNPOOLED_ALLOC){return self.make_buffer(m,args);}
+        if matches!(m.class,UNPOOLED|ALLOC|POOL|UNPOOLED_ALLOC){
+            if matches!(m.class,POOL|UNPOOLED_ALLOC)&&m.name=="<init>"&&matches!(m.descriptor,"()V"|"(Z)V"){
+                self.put(this,"preferDirect",args.first().copied().unwrap_or(false.into()))?;
+                return Ok(Some(Null));
+            }
+            if m.name=="isDirectBufferPooled"{return Ok(Some((self.vm.heap.class(this)?==POOL).into()));}
+            let direct=self.field(this,"preferDirect").truth();
+            let name=match m.name{
+                "buffer" if direct=>"directBuffer",
+                "compositeBuffer" if direct=>"compositeDirectBuffer",
+                name=>name,
+            };
+            return self.make_buffer(Member::new(m.class,name,m.descriptor),args);
+        }
         if m.class==REGISTRY&&m.name=="decorator"{
             let function=self.new_object("java/util/function/Function")?;
             self.put(function,"registryDecorator",arg(args,0)?)?;

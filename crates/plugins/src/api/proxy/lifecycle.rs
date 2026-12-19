@@ -217,9 +217,14 @@ impl Execution<'_>{
         let args=self.inject_args(&ty,index,injector,chain)?;
         let plugin=self.new_object(main)?;
         let entry=chain.len()==1&&self.vm.plugins[self.owner].info.main==main;
+        let sponge_entry=entry&&self.field(injector,"sponge")!=Value::Null;
         if entry{self.put(injector,"plugin",plugin)?;}
+        if sponge_entry{
+            self.vm.plugins[self.owner].instance=plugin;
+            crate::sponge::bind_container(self,&ty,index,plugin,&args)?;
+        }
         self.execute(&ty,index,plugin,&args)?;
-        if entry{self.vm.plugins[self.owner].instance=plugin;}
+        if entry&&!sponge_entry{self.vm.plugins[self.owner].instance=plugin;}
         let mut lineage=vec![ty];
         while let Some(parent)=lineage.last().and_then(|class|class.parent.as_deref()){
             let Some(base)=self.vm.classes.find(self.owner,parent)?else{break;};
@@ -250,6 +255,9 @@ impl Execution<'_>{
         if enabled{
             let instance=self.vm.plugins[self.owner].instance;
             self.register_listener(instance,self.owner)?;
+        }else{
+            let closed=self.new_object(super::network::CLOSED)?;
+            self.fire_plugin_listeners(closed)?;
         }
         let event=self.new_object(if enabled{INITIALIZE}else{SHUTDOWN})?;
         self.fire_plugin_listeners(event)?;

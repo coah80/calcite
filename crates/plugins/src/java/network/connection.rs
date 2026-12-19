@@ -26,7 +26,7 @@ impl Execution<'_>{
                 if let Int(ms)=self.field(connection,name)&&ms>0 {timeout=timeout.min(Duration::from_millis(ms as u64));}
             }
             let follow=self.field(connection,"InstanceFollowRedirects").int().unwrap_or(1)!=0;
-            let response=self.outbound(connection,timeout,follow)?.send_connection().map_err(|e|Fault::new(IO,e))?;
+            let response=self.outbound(connection,timeout,follow)?.send().map_err(|e|Fault::new(IO,e))?;
             let headers=self.response_headers(response.headers())?;
             self.put(connection,"responseHeaders",headers)?;
             self.put(connection,"responseCode",Int(i32::from(response.status().as_u16())))?;

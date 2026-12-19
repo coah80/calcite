@@ -491,11 +491,23 @@ impl Execution<'_> {
             "cancel" => {
                 let cancelled = self.cancel_task(self.field(task, "id").int()?)?;
                 if paper {
-                    self.named("io/papermc/paper/threadedregions/scheduler/ScheduledTask$CancelledState",
+                    self.enum_value("io/papermc/paper/threadedregions/scheduler/ScheduledTask$CancelledState",
                         if cancelled { "CANCELLED_BY_CALLER" } else { "CANCELLED_ALREADY" })?
                 } else { Null }
             }
             "getTaskId" => self.field(task, "id"),
+            "getExecutionState" if task != Null => {
+                let id = self.field(task, "id").int()?;
+                let running = self.vm.bindings.scheduler.active == Some(id);
+                let state = match (self.field(task, "cancelled").truth(), running) {
+                    (true, true) => "CANCELLED_RUNNING",
+                    (true, false) => "CANCELLED",
+                    (false, true) => "RUNNING",
+                    (false, false) if self.vm.bindings.scheduler.tasks.contains_key(&id) => "IDLE",
+                    (false, false) => "FINISHED",
+                };
+                self.enum_value("io/papermc/paper/threadedregions/scheduler/ScheduledTask$ExecutionState", state)?
+            }
             "isCancelled" => self.field(task, "cancelled").truth().into(),
             "getOwner" | "getOwningPlugin" => self.field(task, "owner"),
             "isSync" => self.field(task, "sync"),

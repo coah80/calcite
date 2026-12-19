@@ -6,33 +6,50 @@ const BUILDER: &str = "com/electronwill/nightconfig/core/file/CommentedFileConfi
 const GENERIC: &str = "com/electronwill/nightconfig/core/file/GenericBuilder";
 const FILE: &str = "com/electronwill/nightconfig/core/file/FileConfig";
 const BASE: &str = "com/electronwill/nightconfig/core/Config";
+const COMMENTED: &str = "com/electronwill/nightconfig/core/CommentedConfig";
+const ENTRY: &str = "com/electronwill/nightconfig/core/CommentedConfig$Entry";
 const READ: &str = "com/electronwill/nightconfig/core/UnmodifiableConfig";
 
 pub(super) fn native(class: &str) -> bool {
-    matches!(class, CONFIG | BUILDER | GENERIC | FILE | BASE | READ)
+    matches!(class, CONFIG | BUILDER | GENERIC | FILE | BASE | READ | COMMENTED | ENTRY)
 }
 
 pub(super) fn assignable(name: &str, target: &str) -> bool {
     matches!(
         (name, target),
-        (CONFIG, FILE | BASE | READ | "java/lang/AutoCloseable") | (BUILDER, GENERIC)
+        (CONFIG, FILE | BASE | READ | COMMENTED | "java/lang/AutoCloseable") | (BUILDER, GENERIC)
+            | (COMMENTED, BASE | READ)
     )
 }
 
 fn toml_entries(output: &mut String, parent: &str, data: &serde_json::Value) {
     if let Some(entries) = data.as_object() {
+        if !parent.is_empty() {
+            output.push_str(&format!("[{}]\n", parent.trim_end_matches('.')));
+        }
         for (key, value) in entries {
-            let path = format!("{parent}{}", serde_json::Value::String(key.clone()));
+            if !value.is_object() && !value.is_null() {
+                output.push_str(&format!("{} = {value}\n", serde_json::to_string(key).unwrap_or_default()));
+            }
+        }
+        for (key, value) in entries {
             if value.is_object() {
-                toml_entries(output, &format!("{path}."), value);
-            } else if !value.is_null() {
-                output.push_str(&format!("{path} = {value}\n"));
+                let name=serde_json::to_string(key).unwrap_or_default();
+                toml_entries(output, &format!("{parent}{name}."), value);
             }
         }
     }
 }
 
 impl Execution<'_> {
+    fn night_value(&mut self, root: Value, value: Value) -> Result<Value> {
+        if self.pairs(value).is_err() { return Ok(value); }
+        let section = self.new_object(COMMENTED)?;
+        self.put(section, "data", value)?;
+        self.put(section, "root", root)?;
+        Ok(section)
+    }
+
     fn night_save(&mut self, this: Value) -> Result<()> {
         let path = self.private_path(self.principal, &self.file_path(self.field(this, "path"))?)?;
         let json = self.encode_data(self.field(this, "data"))?;
@@ -53,6 +70,7 @@ impl Execution<'_> {
     ) -> Result<Option<Value>> {
         use Value::Null;
         let first = || arg(args, 0);
+        let root = match self.field(this, "root") { Null => this, root => root };
         let result = match (m.class, m.name) {
             (CONFIG | FILE, "builder") => {
                 let builder = self.new_object(BUILDER)?;
@@ -101,7 +119,21 @@ impl Execution<'_> {
                 self.put(this, "autosave", false.into())?;
                 Null
             }
-            (_, "get" | "getOrElse" | "getIntOrElse" | "set" | "contains") => {
+            (ENTRY, "getKey") => self.field(this, "key"),
+            (ENTRY, "getValue") => self.night_value(root, self.field(this, "value"))?,
+            (_, "entrySet") => {
+                let pairs = self.pairs(self.field(this, "data"))?.to_vec();
+                let mut entries = Vec::with_capacity(pairs.len());
+                for (key, value) in pairs {
+                    let entry = self.new_object(ENTRY)?;
+                    self.put(entry, "root", root)?;
+                    self.put(entry, "key", key)?;
+                    self.put(entry, "value", value)?;
+                    entries.push(entry);
+                }
+                self.set(entries)?
+            }
+            (_, "get" | "getOrElse" | "getInt" | "getIntOrElse" | "set" | "contains" | "remove") => {
                 let path = self.text(first()?)?.to_owned();
                 let mut parent = self.field(this, "data");
                 let mut parts = path.split('.').peekable();
@@ -112,10 +144,16 @@ impl Execution<'_> {
                         value = Null;
                         break;
                     }
-                    if m.name == "set" && parts.peek().is_none() {
-                        value = self.map_put(parent, key, arg(args, 1)?)?;
-                        if self.field(this, "autosave").truth() {
-                            self.night_save(this)?;
+                    if matches!(m.name,"set"|"remove") && parts.peek().is_none() {
+                        value = if m.name == "remove" {
+                            self.virtual_call(parent,"remove","(Ljava/lang/Object;)Ljava/lang/Object;",&[key])?
+                        } else {
+                            let item = arg(args, 1)?;
+                            let item = if self.vm.heap.class(item).ok()==Some(COMMENTED) { self.field(item,"data") } else { item };
+                            self.map_put(parent, key, item)?
+                        };
+                        if self.field(root, "autosave").truth() {
+                            self.night_save(root)?;
                         }
                         break;
                     }
@@ -133,8 +171,8 @@ impl Execution<'_> {
                 match m.name {
                     "contains" => (value != Null).into(),
                     "getOrElse" | "getIntOrElse" if value == Null => arg(args, 1)?,
-                    "getIntOrElse" => self.virtual_call(value, "intValue", "()I", &[])?,
-                    _ => value,
+                    "getInt" | "getIntOrElse" => self.virtual_call(value, "intValue", "()I", &[])?,
+                    _ => self.night_value(root, value)?,
                 }
             }
             _ => return Ok(None),

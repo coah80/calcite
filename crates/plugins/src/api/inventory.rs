@@ -7,6 +7,7 @@ mod enchants;
 mod tool;
 mod trim;
 mod consumable;
+mod cooldown;
 mod potion;
 mod native;
 mod magic;
@@ -316,6 +317,7 @@ impl Execution<'_> {
             tool::VALUE|tool::BUILDER|tool::RULE=>return self.tool_api(m,this,args),
             trim::ARMOR|trim::VALUE|trim::BUILDER=>return self.trim_api(m,this,args),
             consumable::VALUE|consumable::BUILDER=>return self.consumable_api(m,this,args),
+            cooldown::VALUE|cooldown::BUILDER=>return self.use_cooldown_api(m,this,args),
             components::LORE|components::LORE_BUILDER=>return self.lore_api(m,this,args),
             potion::CONTENTS_VALUE|potion::CONTENTS_BUILDER=>return self.potion_contents_api(m,this,args),
             potion::DATA=>return self.potion_data_api(m,this,args),

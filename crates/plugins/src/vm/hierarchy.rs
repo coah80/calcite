@@ -14,6 +14,12 @@ const FILTER_OUTPUT: &str = "java/io/FilterOutputStream";
 const COMPONENT: &str = "net/kyori/adventure/text/Component";
 const HOVER_SOURCE: &str = "net/kyori/adventure/text/event/HoverEventSource";
 const EXAMINABLE: &str = "net/kyori/examination/Examinable";
+const ABSTRACT_COLLECTION: &str = "java/util/AbstractCollection";
+const ABSTRACT_LIST: &str = "java/util/AbstractList";
+const ABSTRACT_SET: &str = "java/util/AbstractSet";
+const ABSTRACT_MAP: &str = "java/util/AbstractMap";
+const OPEN_OPTION: &str = "java/nio/file/OpenOption";
+const COPY_OPTION: &str = "java/nio/file/CopyOption";
 
 pub(super) fn supertypes(name: &str) -> &'static [&'static str] {
     match name {
@@ -22,7 +28,28 @@ pub(super) fn supertypes(name: &str) -> &'static [&'static str] {
         | "java/lang/Double" => &["java/lang/Number", COMPARABLE],
         "java/lang/Number" => &[SERIALIZABLE],
         "java/nio/file/FileSystem" => &[CLOSEABLE],
+        "java/util/ArrayList" | "java/util/Vector" | "java/util/AbstractSequentialList" => &[ABSTRACT_LIST],
+        "java/util/Stack" => &["java/util/Vector"],
+        "java/util/LinkedList" => &["java/util/AbstractSequentialList"],
+        "java/util/LinkedHashSet" => &["java/util/HashSet"],
+        "java/util/LinkedHashMap" => &["java/util/HashMap"],
+        ABSTRACT_LIST => &[ABSTRACT_COLLECTION, "java/util/List"],
+        "java/util/HashSet" | "java/util/TreeSet" | "java/util/EnumSet" | "java/util/concurrent/ConcurrentSkipListSet"
+        | "java/util/concurrent/CopyOnWriteArraySet" => &[ABSTRACT_SET],
+        ABSTRACT_SET => &[ABSTRACT_COLLECTION, "java/util/Set"],
+        "java/util/ArrayDeque" | "java/util/concurrent/ConcurrentLinkedDeque" => &[ABSTRACT_COLLECTION],
+        "java/util/PriorityQueue" | "java/util/concurrent/ConcurrentLinkedQueue" => &["java/util/AbstractQueue"],
+        "java/util/AbstractQueue" => &[ABSTRACT_COLLECTION, "java/util/Queue"],
+        ABSTRACT_COLLECTION => &["java/util/Collection"],
+        "java/util/Collection" => &["java/lang/Iterable"],
+        "java/util/HashMap" | "java/util/TreeMap" | "java/util/IdentityHashMap" | "java/util/WeakHashMap" | "java/util/EnumMap"
+        | "java/util/concurrent/ConcurrentHashMap" | "java/util/concurrent/ConcurrentSkipListMap" => &[ABSTRACT_MAP],
+        ABSTRACT_MAP => &["java/util/Map"],
+        "java/nio/file/StandardOpenOption" => &[OPEN_OPTION],
+        "java/nio/file/LinkOption" => &[OPEN_OPTION, COPY_OPTION],
+        "java/nio/file/StandardCopyOption" => &[COPY_OPTION],
         CLOSEABLE => &["java/lang/AutoCloseable"],
+        "java/lang/ThreadGroup" => &["java/lang/Thread$UncaughtExceptionHandler"],
         "org/bukkit/command/TabExecutor" => &["org/bukkit/command/CommandExecutor", "org/bukkit/command/TabCompleter"],
         PLUGIN_LOADER => &[URL_LOADER],
         URL_LOADER => &[SECURE_LOADER, CLOSEABLE],

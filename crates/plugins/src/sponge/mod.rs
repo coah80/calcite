@@ -9,7 +9,7 @@ pub(crate) use players::{assignable,player,connection};
 pub(crate) use scheduler::SCHEDULED;
 
 pub(crate) use manifest::discover;
-pub(crate) use lifecycle::{construct,lifecycle,service};
+pub(crate) use lifecycle::{bind_container,construct,lifecycle,service};
 pub(crate) use commands::{run,allowed,suggest};
 
 use crate::java::arg;

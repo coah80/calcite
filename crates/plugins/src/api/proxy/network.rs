@@ -5,6 +5,7 @@ use crate::vm::{Data,Execution,Member,Result,Fault,Value};
 use crate::Sender;
 
 pub(super) const BOUND:&str="com/velocitypowered/api/event/proxy/ListenerBoundEvent";
+pub(super) const CLOSED:&str="com/velocitypowered/api/event/proxy/ListenerCloseEvent";
 pub(super) const FORWARDING:&str="com/velocitypowered/proxy/config/PlayerInfoForwarding";
 const CONFIG:&str="com/velocitypowered/proxy/config/VelocityConfiguration";
 const V_CONFIG:&str="com/velocitypowered/api/proxy/config/ProxyConfig";
@@ -12,7 +13,7 @@ const B_CONFIG:&str="net/md_5/bungee/api/ProxyConfig";
 const B_ADAPTER:&str="net/md_5/bungee/api/config/ConfigurationAdapter";
 const B_LISTENER:&str="net/md_5/bungee/api/config/ListenerInfo";
 const B_PROXY:&str="net/md_5/bungee/BungeeCord";
-pub(super) const V_PROTOCOL:&str="com/velocitypowered/api/network/ProtocolVersion";
+pub(crate) const V_PROTOCOL:&str="com/velocitypowered/api/network/ProtocolVersion";
 pub(super) const V_REGISTERED:&str="com/velocitypowered/api/proxy/server/RegisteredServer";
 pub(super) const V_LINK:&str="com/velocitypowered/api/proxy/ServerConnection";
 const V_DEST:&str="com/velocitypowered/api/proxy/messages/ChannelMessageSink";
@@ -28,7 +29,7 @@ const B_BACKEND:&str="net/md_5/bungee/api/config/ServerInfo";
 pub(super) const LOCAL:&str="Calcite";
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,BOUND|CONFIG|V_CONFIG|B_CONFIG|B_ADAPTER|B_LISTENER|B_PROXY|V_PROTOCOL|V_ID|V_KEY|V_LEGACY|V_DEST|V_REGISTERED|V_LINK|V_BACKEND|B_LINK|B_BACKEND)
+    matches!(class,BOUND|CLOSED|CONFIG|V_CONFIG|B_CONFIG|B_ADAPTER|B_LISTENER|B_PROXY|V_PROTOCOL|V_ID|V_KEY|V_LEGACY|V_DEST|V_REGISTERED|V_LINK|V_BACKEND|B_LINK|B_BACKEND)
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
@@ -199,7 +200,7 @@ impl Execution<'_>{
             (V_REGISTERED|V_LINK,"getServerInfo")=>self.named(V_BACKEND,LOCAL)?,
             (B_LINK,"getInfo")=>self.named(B_BACKEND,LOCAL)?,
             (B_BACKEND,"getName")=>self.string(LOCAL)?,
-            (BOUND,"getListenerType")=>self.enum_value("com/velocitypowered/api/network/ListenerType","MINECRAFT")?,
+            (BOUND|CLOSED,"getListenerType")=>self.enum_value("com/velocitypowered/api/network/ListenerType","MINECRAFT")?,
             (super::PROXY_PLUGIN,"getProxy")|(B_SERVER|B_PROXY,"getInstance")=>{
                 let proxy=self.named(B_PROXY,LOCAL)?;
                 if self.field(proxy,&format!("{B_PROXY}.listeners"))!=Null{return Ok(Some(proxy));}
@@ -274,7 +275,7 @@ impl Execution<'_>{
             (V_CONFIG,"getMotd")=>self.component(crate::Message::legacy(self.server()?.settings().motd,'§'))?,
             (B_LISTENER,"isQueryEnabled")=>self.server()?.settings().query_enabled.into(),
             (B_LISTENER,"getQueryPort")=>Value::Int(self.server()?.settings().query_port),
-            (CONFIG,"getBind")|(B_LISTENER|BOUND|V_BACKEND|B_BACKEND|V_SERVER,"getAddress"|"getSocketAddress"|"getBoundAddress")=>{
+            (CONFIG,"getBind")|(B_LISTENER|BOUND|CLOSED|V_BACKEND|B_BACKEND|V_SERVER,"getAddress"|"getSocketAddress"|"getBoundAddress")=>{
                 let settings=self.server()?.settings();
                 let host=settings.host.parse().unwrap_or(std::net::Ipv4Addr::UNSPECIFIED.into());
                 self.socket_address(std::net::SocketAddr::new(host,settings.port as u16))?

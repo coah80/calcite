@@ -6,8 +6,9 @@ use crate::MetadataValue;
 pub(in crate::api) const SYNC:&str="net/minecraft/network/syncher/SynchedEntityData";
 const ITEM:&str="net/minecraft/network/syncher/SynchedEntityData$DataItem";
 const ITEMS:&str="[Lnet/minecraft/network/syncher/SynchedEntityData$DataItem;";
+const BUILDER:&str="net/minecraft/network/syncher/SynchedEntityData$Builder";
 
-pub(super) fn native(name:&str)->bool{matches!(name,SYNC|ITEM)}
+pub(super) fn native(name:&str)->bool{matches!(name,SYNC|ITEM|BUILDER)}
 
 impl Execution<'_>{
     fn initial_data(&mut self,value:MetadataValue)->Result<Value>{
@@ -121,6 +122,31 @@ impl Execution<'_>{
     pub(super) fn synced_method(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         let first=||arg(args,0);
         let value=match (m.class,m.name){
+            (BUILDER,"<init>")=>{
+                self.put(this,"entity",first()?)?;
+                let items=self.allocate(ITEMS,Data::Values(Vec::new()))?;
+                self.put(this,"itemsById",items)?;
+                Value::Null
+            }
+            (BUILDER,"define")=>{
+                let (accessor,initial)=(first()?,arg(args,1)?);
+                let items=self.field(this,"itemsById");
+                let index=self.field(accessor,"id");
+                if self.vm.heap.values(items)?.iter().any(|&item|self.field(self.field(item,"accessor"),"id")==index){
+                    return Err(Fault::new("java/lang/IllegalArgumentException",format!("Duplicate id value for {}!",index.int()?)));
+                }
+                let item=self.new_object(ITEM)?;
+                self.put(item,"accessor",accessor)?;
+                self.put(item,"initialValue",initial)?;
+                self.put(item,"value",initial)?;
+                self.vm.heap.values_mut(items)?.push(item);
+                this
+            }
+            (BUILDER,"build")=>{
+                let data=self.new_object(SYNC)?;
+                self.put(data,"itemsById",self.field(this,"itemsById"))?;
+                data
+            }
             (SYNC,"markDirty")=>{
                 let item=self.data_item(this,first()?)?;
                 self.put(item,"dirty",true.into())?;

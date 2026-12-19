@@ -74,6 +74,14 @@ impl Execution<'_>{
         self.server()?.resolve_block(text).ok_or_else(||illegal(&format!("invalid block data: {:.192}",text)))
     }
 
+    pub(super) fn vanilla_block_data(&mut self,state:calcite_data::BlockState)->Result<Value>{
+        let block=state.block();
+        let properties=block.properties().filter_map(|property|state.value(property).map(|index|format!("{}={}",property.name(),property.values()[index]))).collect::<Vec<_>>();
+        let text=if properties.is_empty(){block.name().to_owned()}else{format!("{}[{}]",block.name(),properties.join(","))};
+        let resolved=self.resolve_block(&text)?;
+        self.block_data(resolved)
+    }
+
     pub(super) fn block_data(&mut self,state:BlockState)->Result<Value>{
         let class=class(&state);
         let data=self.new_object(class)?;
@@ -120,6 +128,10 @@ impl Execution<'_>{
         let class=self.vm.heap.class(this).unwrap_or(m.class);
         if native(class){
             let result=match m.name{
+                "fromData"|"createData" if m.class==CRAFT&&this==Null=>{
+                    let state=u16::try_from(self.field(first()?,"state").int()?).ok().and_then(calcite_data::BlockState::from_id).ok_or_else(||illegal("invalid block state"))?;
+                    self.vanilla_block_data(state)?
+                }
                 "getState"=>{
                     let id=self.state_id(this)?;
                     self.native_state(calcite_data::BlockState::from_id(id).ok_or_else(||illegal("invalid block state"))?)?

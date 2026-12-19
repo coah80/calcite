@@ -7,6 +7,8 @@ const FILE_HANDLER:&str="java/util/logging/FileHandler";
 const LOGGER:&str="java/util/logging/Logger";
 const RECORD:&str="java/util/logging/LogRecord";
 const LEVEL:&str="java/util/logging/Level";
+pub(super) const SLF_LEVEL:&str="org/slf4j/event/Level";
+pub(super) const SLF_LEVELS:&[&str]=&["ERROR","WARN","INFO","DEBUG","TRACE"];
 
 pub(super) fn severity(name:&str)->i32{
     match name{

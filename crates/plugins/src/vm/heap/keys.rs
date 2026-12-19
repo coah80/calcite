@@ -4,7 +4,7 @@ use super::{Data,Fault,Heap,Result,Value};
 
 const THRESHOLD:usize=128;
 const JAVA_THRESHOLD:usize=12;
-const MAX_KEYS:usize=1<<20;
+const MAX_KEYS:usize=1<<22;
 
 #[derive(Hash,PartialEq,Eq)]
 enum Scalar<'a>{

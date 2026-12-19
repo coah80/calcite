@@ -62,9 +62,7 @@ impl Execution<'_>{
                 let item=if callable==Value::Null{
                     self.virtual_call(task,"load","(Ljava/lang/Object;)Ljava/lang/Object;",&[key])?
                 }else{self.apply_fn(task,key)?};
-                return if asynchronous{
-                    self.invoke(Member::new("java/util/concurrent/CompletableFuture","completedFuture","(Ljava/lang/Object;)Ljava/util/concurrent/CompletableFuture;"),None,&[item],false)
-                }else{Ok(item)};
+                return if asynchronous{self.completed_future(item)}else{Ok(item)};
             }
             let value=if callable!=Value::Null {
                 self.virtual_call(callable,"call","()Ljava/lang/Object;",&[])?
@@ -184,17 +182,26 @@ impl Execution<'_>{
         self.cache_prune(cache,now)
     }
 
+    fn visible_cache_value(&self,entry:Value,synchronous:bool)->Value{
+        let value=self.cached_value(entry);
+        if synchronous{self.field(value,"result")}else{value}
+    }
+
     pub(in crate::java) fn sync_cache_view(&mut self,map:Value,cache:Value,write:bool)->Result<()>{
         let now=monotonic_nanos();
+        let synchronous=self.field(map,"synchronous").truth();
         if !write{
             self.cache_prune(cache,now)?;
-            let items=self.pairs(cache)?.iter().map(|&(key,entry)|(key,self.cached_value(entry))).collect();
+            let items=self.pairs(cache)?.iter().filter_map(|&(key,entry)|{
+                let value=self.visible_cache_value(entry,synchronous);
+                (value!=Value::Null).then_some((key,value))
+            }).collect();
             *self.pairs_mut(map)?=items;
             return Ok(());
         }
         let mut removed=Vec::new();
         for (key,entry) in self.pairs(cache)?.to_vec(){
-            if self.collection_index(map,key)?.is_none(){removed.push((key,entry));}
+            if self.visible_cache_value(entry,synchronous)!=Value::Null&&self.collection_index(map,key)?.is_none(){removed.push((key,entry));}
         }
         for (key,entry) in removed{
             if let Some(index)=self.collection_index(cache,key)?{
@@ -205,8 +212,9 @@ impl Execution<'_>{
         for (key,value) in self.pairs(map)?.to_vec(){
             if let Some(index)=self.collection_index(cache,key)?{
                 let entry=self.pairs(cache)?[index].1;
-                if self.cached_value(entry)==value{continue;}
+                if self.visible_cache_value(entry,synchronous)==value{continue;}
             }
+            let value=if synchronous{self.completed_future(value)?}else{value};
             self.cache_insert(cache,key,value,now)?;
         }
         Ok(())
@@ -216,6 +224,9 @@ impl Execution<'_>{
         use Value::{Long,Null};
         let first=||arg(args,0);
         let second=||arg(args,1);
+        let backing=self.field(this,"asyncCache");
+        let synchronous=backing!=Null;
+        let this=if synchronous{backing}else{this};
         if m.class==STATS{
             if m.name=="<init>"{
                 for (key,&n) in COUNTERS.into_iter().zip(args){self.put(this,key,n)?;}
@@ -256,6 +267,15 @@ impl Execution<'_>{
             }
             "<init>" if m.class.ends_with("CacheLoader")=>Null,
             "newBuilder"=>self.new_object(m.class)?,
+            "synchronous" if super::caffeine(m.class)=>{
+                let view=self.field(this,"syncView");
+                if view!=Null{return Ok(Some(view));}
+                let ty=crate::vm::reference_type(m.result()).ok_or_else(||Fault::missing(&m))?;
+                let view=self.new_object(ty)?;
+                self.put(view,"asyncCache",this)?;
+                self.put(this,"syncView",view)?;
+                view
+            }
             "maximumSize"|"initialCapacity"|"concurrencyLevel"|"expireAfterWrite"|"expireAfterAccess"|"refreshAfterWrite"=>{
                 let n=if m.name.starts_with("expire")||m.name=="refreshAfterWrite" {
                     self.duration_nanos(args)?
@@ -321,19 +341,37 @@ impl Execution<'_>{
                         Null
                     }
                     "cleanUp"=>Null,
-                    "put"=>{self.cache_insert(this,first()?,second()?,now)?;Null}
-                    "putAll"=>{for (key,item) in self.pairs(first()?)?.to_vec(){self.cache_insert(this,key,item,now)?;}Null}
+                    "put"=>{
+                        let item=second()?;
+                        if item==Null{return Err(Fault::null());}
+                        let value=if synchronous{self.completed_future(item)?}else{item};
+                        self.cache_insert(this,first()?,value,now)?;
+                        Null
+                    }
+                    "putAll"=>{
+                        for (key,item) in self.pairs(first()?)?.to_vec(){
+                            if item==Null{return Err(Fault::null());}
+                            let value=if synchronous{self.completed_future(item)?}else{item};
+                            self.cache_insert(this,key,value,now)?;
+                        }
+                        Null
+                    }
                     "size"|"estimatedSize"=>Long(self.pairs(this)?.len() as i64),
                     "asMap"=>{
-                        let items=self.pairs(this)?.iter().map(|&(key,entry)|(key,self.cached_value(entry))).collect();
-                        let map=self.allocate("java/util/concurrent/ConcurrentHashMap",Data::Map(items))?;
+                        let map=self.allocate("java/util/concurrent/ConcurrentHashMap",Data::Map(Vec::new()))?;
                         self.put(map,"cacheSource",this)?;
+                        self.put(map,"synchronous",synchronous.into())?;
+                        self.sync_cache_view(map,this,false)?;
                         map
                     }
                     _=>return Ok(None),
                 }
             }
         };
+        if synchronous&&result!=Null&&matches!(m.name,"getIfPresent"|"get"|"getUnchecked"|"apply"){
+            if m.name=="getIfPresent"{return Ok(Some(self.field(result,"result")));}
+            return self.virtual_call(result,"join","()Ljava/lang/Object;",&[]).map(Some);
+        }
         Ok(Some(result))
     }
 }

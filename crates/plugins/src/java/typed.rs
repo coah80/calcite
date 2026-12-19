@@ -304,6 +304,7 @@ impl Execution<'_> {
         let sig = signature.trim_start_matches(['+', '-']);
         let name = sig.strip_prefix('L').and_then(|s| s.strip_suffix(';')).unwrap_or(sig);
         let (ty, params) = name.split_once('<').unwrap_or((name, ""));
+        let ty=super::PRIMITIVES.iter().find(|p|p.1==ty).map_or(ty,|p|p.0);
         let mut adapter=custom.unwrap_or_else(||{
             let exact=self.field(gson,&format!("adapter:{sig}"));
             if exact!=Value::Null{exact}else{self.field(gson,&format!("adapter:{ty}"))}
@@ -465,7 +466,11 @@ impl Execution<'_> {
             if let Some(name)=&field.adapter&&(!field.null_safe||!input.is_null()){
                 adapter=self.annotated_adapter(gson,name,&field.key,&field.ty)?;
             }
-            let value = self.decode_adapted(gson,input, &field.ty, depth + 1,(adapter!=Value::Null).then_some(adapter))?;
+            let mut value = self.decode_adapted(gson,input, &field.ty, depth + 1,(adapter!=Value::Null).then_some(adapter))?;
+            if field.descriptor.len()==1{
+                if value==Value::Null{continue;}
+                value=self.adapt(value,&field.descriptor)?;
+            }
             self.put(result, &field.key, value)?;
         }
         Ok(result)

@@ -216,6 +216,7 @@ impl Execution<'_>{
                 let state=BlockState::from_id(self.state_id(this)?).ok_or_else(invalid)?;
                 match method{
                     "getBlock"=>self.named(BLOCK,state.block().name())?,
+                    "asBlockData"|"createCraftBlockData"=>self.vanilla_block_data(state)?,
                     "getMapColor"=>self.map_color(state.map_color() as usize)?,
                     "getFluidState"=>self.fluid_state_value(state)?,
                     "isAir"=>matches!(state.block().name(),"minecraft:air"|"minecraft:cave_air"|"minecraft:void_air").into(),

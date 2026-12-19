@@ -52,6 +52,45 @@ const ITEM_STACK:&str="io/calcite/brigadier/ItemStackArgument";
 const BLOCK_STATE:&str="io/calcite/brigadier/BlockStateArgument";
 const SIMPLE_EXCEPTION: &str = "com/mojang/brigadier/exceptions/SimpleCommandExceptionType";
 
+const WORLD_ARGUMENT:&str="io/calcite/brigadier/WorldArgument";
+const COMPONENT_ARGUMENT:&str="io/calcite/brigadier/ComponentArgument";
+const KEYWORD_ARGUMENT:&str="io/calcite/brigadier/KeywordArgument";
+const SIGNED_ARGUMENT:&str="io/calcite/brigadier/SignedMessageArgument";
+const RANGE_ARGUMENT:&str="io/calcite/brigadier/RangeArgument";
+const TYPED_KEY_ARGUMENT:&str="io/calcite/brigadier/TypedKeyArgument";
+const SIGNED_RESOLVER:&str="io/papermc/paper/command/brigadier/argument/SignedMessageResolver";
+const RANGE_PROVIDER:&str="io/papermc/paper/command/brigadier/argument/range/RangeProvider";
+const DOUBLE_RANGE:&str="io/papermc/paper/command/brigadier/argument/range/DoubleRangeProvider";
+const INTEGER_RANGE:&str="io/papermc/paper/command/brigadier/argument/range/IntegerRangeProvider";
+const PAPER_ARGUMENTS:&[(&str,&str)]=&[
+    ("key",NAMESPACED_KEY),
+    ("namespacedKey",NAMESPACED_KEY),
+    ("itemStack",ITEM_STACK),
+    ("blockState",BLOCK_STATE),
+    ("namedColor",COLOR_ARGUMENT),
+    ("world",WORLD_ARGUMENT),
+    ("component",COMPONENT_ARGUMENT),
+    ("signedMessage",SIGNED_ARGUMENT),
+    ("doubleRange",RANGE_ARGUMENT),
+    ("integerRange",RANGE_ARGUMENT),
+    ("gameMode",KEYWORD_ARGUMENT),
+    ("heightMap",KEYWORD_ARGUMENT),
+    ("templateMirror",KEYWORD_ARGUMENT),
+    ("templateRotation",KEYWORD_ARGUMENT),
+    ("entityAnchor",KEYWORD_ARGUMENT),
+];
+const KEYWORDS:&[(&str,&str,&[(&str,&str)])]=&[
+    ("gameMode","org/bukkit/GameMode",&[("survival","SURVIVAL"),("creative","CREATIVE"),("adventure","ADVENTURE"),("spectator","SPECTATOR")]),
+    ("heightMap","org/bukkit/HeightMap",&[("world_surface","WORLD_SURFACE"),("motion_blocking","MOTION_BLOCKING"),("motion_blocking_no_leaves","MOTION_BLOCKING_NO_LEAVES"),("ocean_floor","OCEAN_FLOOR")]),
+    ("templateMirror","org/bukkit/block/structure/Mirror",&[("none","NONE"),("front_back","FRONT_BACK"),("left_right","LEFT_RIGHT")]),
+    ("templateRotation","org/bukkit/block/structure/StructureRotation",&[("none","NONE"),("clockwise_90","CLOCKWISE_90"),("180","CLOCKWISE_180"),("counterclockwise_90","COUNTERCLOCKWISE_90")]),
+    ("entityAnchor","io/papermc/paper/entity/LookAnchor",&[("feet","FEET"),("eyes","EYES")]),
+];
+
+fn paper_argument(name:&str)->Option<&'static str>{
+    PAPER_ARGUMENTS.iter().find(|&&(factory,_)|factory==name).map(|&(_,class)|class)
+}
+
 const CUSTOM_ARGUMENT:&str="io/papermc/paper/command/brigadier/argument/CustomArgumentType";
 const CONVERTED_ARGUMENT:&str="io/papermc/paper/command/brigadier/argument/CustomArgumentType$Converted";
 
@@ -85,7 +124,8 @@ fn block_state_length(input:&str)->(usize,usize){
 }
 
 pub(super) fn native(class: &str) -> bool {
-    class==registry::INFOS||exceptions::native(class)||coordinates::native(class)||selectors::native(class)||matches!(class, MESSAGE_SERIALIZER | CUSTOM_ARGUMENT | CONVERTED_ARGUMENT | NAMESPACED_KEY | RESOURCE_ARGUMENT | TIME_ARGUMENT | ITEM_STACK | BLOCK_STATE | COLOR_ARGUMENT | VANILLA_WRAPPER|NATIVE_SOURCE| COMMANDS | BASIC | SOURCE | LITERAL | REQUIRED | BUILDER | COMMAND | LITERAL_NODE
+    class==registry::INFOS||exceptions::native(class)||coordinates::native(class)||selectors::native(class)||matches!(class, MESSAGE_SERIALIZER | CUSTOM_ARGUMENT | CONVERTED_ARGUMENT | NAMESPACED_KEY | RESOURCE_ARGUMENT | TIME_ARGUMENT | ITEM_STACK | BLOCK_STATE | COLOR_ARGUMENT
+        | WORLD_ARGUMENT | COMPONENT_ARGUMENT | KEYWORD_ARGUMENT | SIGNED_ARGUMENT | RANGE_ARGUMENT | TYPED_KEY_ARGUMENT | SIGNED_RESOLVER | DOUBLE_RANGE | INTEGER_RANGE | VANILLA_WRAPPER|NATIVE_SOURCE| COMMANDS | BASIC | SOURCE | LITERAL | REQUIRED | BUILDER | COMMAND | LITERAL_NODE
         | ARGUMENT_NODE | CONTEXT | RANGE | PARSED | SYNTAX | EXCEPTIONS | SIMPLE_EXCEPTION
         | dispatcher::DISPATCHER | dispatcher::ROOT_NODE | dispatcher::MIRROR_ROOT | dispatcher::RESULTS | reader::READER
         | suggestions::BUILDER | suggestions::RESULT | suggestions::ENTRY
@@ -107,12 +147,25 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
         COMMAND => matches!(name, LITERAL_NODE | ARGUMENT_NODE | dispatcher::ROOT_NODE | dispatcher::MIRROR_ROOT),
         dispatcher::ROOT_NODE => name == dispatcher::MIRROR_ROOT,
         CUSTOM_ARGUMENT=>name==CONVERTED_ARGUMENT,
-        "com/mojang/brigadier/arguments/ArgumentType" =>matches!(name,CUSTOM_ARGUMENT|CONVERTED_ARGUMENT|NAMESPACED_KEY|RESOURCE_ARGUMENT|TIME_ARGUMENT|IDENTIFIER_ARGUMENT|ITEM_STACK|BLOCK_STATE|HEX_COLOR|COLOR_ARGUMENT|DIMENSION|BLOCK_PREDICATE|ITEM_PREDICATE)||name.starts_with("com/mojang/brigadier/arguments/")||SINGLETON_ARGUMENTS.iter().any(|&(class,_)|class==name),
+        RANGE_PROVIDER=>matches!(name,DOUBLE_RANGE|INTEGER_RANGE),
+        "com/mojang/brigadier/arguments/ArgumentType" =>matches!(name,CUSTOM_ARGUMENT|CONVERTED_ARGUMENT|NAMESPACED_KEY|RESOURCE_ARGUMENT|TIME_ARGUMENT|IDENTIFIER_ARGUMENT|ITEM_STACK|BLOCK_STATE|HEX_COLOR|COLOR_ARGUMENT|DIMENSION|BLOCK_PREDICATE|ITEM_PREDICATE
+            |WORLD_ARGUMENT|COMPONENT_ARGUMENT|KEYWORD_ARGUMENT|SIGNED_ARGUMENT|RANGE_ARGUMENT|TYPED_KEY_ARGUMENT)||name.starts_with("com/mojang/brigadier/arguments/")||SINGLETON_ARGUMENTS.iter().any(|&(class,_)|class==name),
         _ => false,
     }
 }
 
 impl Execution<'_> {
+    fn range_bound(&mut self,text:&str,integer:bool)->Result<(Value,Option<f64>)>{
+        if text.is_empty(){return Ok((Value::Null,None));}
+        if integer{
+            let value=text.parse::<i32>().map_err(|_|Fault::new(SYNTAX,"parsing.int.invalid"))?;
+            Ok((self.boxed("java/lang/Integer",Value::Int(value))?,Some(f64::from(value))))
+        }else{
+            let value=text.parse::<f64>().map_err(|_|Fault::new(SYNTAX,"parsing.double.invalid"))?;
+            Ok((self.boxed("java/lang/Double",Value::Double(value))?,Some(value)))
+        }
+    }
+
     fn command_argument(&self, context: Value, key: Value) -> Result<Value> {
         let name = self.text(key)?;
         let value = self.field(context, &format!("arg.{name}"));
@@ -307,8 +360,78 @@ impl Execution<'_> {
                     };
                 self.component(message)?
             }
-            (selectors::FACTORY,"itemStack")=>self.new_object(ITEM_STACK)?,
-            (selectors::FACTORY,"namespacedKey")=>self.new_object(NAMESPACED_KEY)?,
+            (selectors::FACTORY,name) if paper_argument(name).is_some()=>{
+                let argument=self.new_object(paper_argument(name).ok_or_else(||Fault::invalid("unknown argument type"))?)?;
+                let kind=self.string(name)?;
+                self.put(argument,"kind",kind)?;
+                argument
+            }
+            (_,"parse") if self.vm.heap.class(this).ok()==Some(WORLD_ARGUMENT)=>{
+                let name=self.read_identifier(first()?)?;
+                let lookup=self.string(&name)?;
+                let world=self.find_world(lookup)?;
+                if world==Null{return Err(Fault::new(SYNTAX,format!("argument.dimension.invalid {name}")));}
+                world
+            }
+            (_,"parse") if self.vm.heap.class(this).ok()==Some(COMPONENT_ARGUMENT)=>{
+                let reader=first()?;
+                let mut input=calcite_brigadier::StringReader::new(self.command_remaining(reader)?);
+                let tag=calcite_snbt::parse::<calcite_snbt::Problem>(&mut input).map_err(|_|Fault::new(SYNTAX,"argument.component.invalid"))?;
+                let length=input.cursor();
+                self.advance_command_reader(reader,length)?;
+                self.component(crate::Message::from_tag(&tag))?
+            }
+            (_,"parse") if self.vm.heap.class(this).ok()==Some(KEYWORD_ARGUMENT)=>{
+                let reader=first()?;
+                let kind=self.text(self.field(this,"kind"))?;
+                let &(_,class,names)=KEYWORDS.iter().find(|&&(name,..)|name==kind).ok_or_else(||Fault::invalid("unknown keyword argument"))?;
+                let input=self.command_remaining(reader)?;
+                let length=input.bytes().take_while(|c|c.is_ascii_alphanumeric()||*c==b'_').count();
+                let token=&input[..length];
+                let &(_,constant)=names.iter().find(|&&(name,_)|name==token).ok_or_else(||Fault::new(SYNTAX,format!("argument.enum.invalid {token}")))?;
+                self.advance_command_reader(reader,length)?;
+                self.enum_value(class,constant)?
+            }
+            (_,"parse") if self.vm.heap.class(this).ok()==Some(SIGNED_ARGUMENT)=>{
+                let reader=first()?;
+                let length=self.command_remaining(reader)?.len();
+                let text=self.advance_command_reader(reader,length)?;
+                let content=self.string(&text)?;
+                let resolver=self.new_object(SIGNED_RESOLVER)?;
+                self.put(resolver,"content",content)?;
+                resolver
+            }
+            (_,"content") if self.vm.heap.class(this).ok()==Some(SIGNED_RESOLVER)=>self.field(this,"content"),
+            (_,"resolveSignedMessage") if self.vm.heap.class(this).ok()==Some(SIGNED_RESOLVER)=>{
+                let sender=match self.as_sender(self.field(self.field(arg(args,1)?,"source"),"sender")){
+                    Some(crate::Sender::Player(id))=>id,
+                    _=>0,
+                };
+                let message=self.unsigned_message(sender,self.field(this,"content"))?;
+                self.completed_future(message)?
+            }
+            (_,"parse") if self.vm.heap.class(this).ok()==Some(RANGE_ARGUMENT)=>{
+                let reader=first()?;
+                let integer=self.text(self.field(this,"kind"))?=="integerRange";
+                let input=self.command_remaining(reader)?;
+                let length=input.bytes().take_while(|c|c.is_ascii_digit()||b".-".contains(c)).count();
+                let token=input[..length].to_owned();
+                let (low,high)=token.split_once("..").unwrap_or((&token,&token));
+                if low.is_empty()&&high.is_empty(){return Err(Fault::new(SYNTAX,"argument.range.empty"));}
+                let (lower,low)=self.range_bound(low,integer)?;
+                let (upper,high)=self.range_bound(high,integer)?;
+                if low.zip(high).is_some_and(|(low,high)|low>high){return Err(Fault::new(SYNTAX,"argument.range.swapped"));}
+                self.advance_command_reader(reader,length)?;
+                let range=self.new_object("com/google/common/collect/Range")?;
+                self.put(range,"lower",lower)?;
+                self.put(range,"lowerAfter",false.into())?;
+                self.put(range,"upper",upper)?;
+                self.put(range,"upperAfter",true.into())?;
+                let provider=self.new_object(if integer{INTEGER_RANGE}else{DOUBLE_RANGE})?;
+                self.put(provider,"range",range)?;
+                provider
+            }
+            (_,"range") if matches!(self.vm.heap.class(this).ok(),Some(DOUBLE_RANGE|INTEGER_RANGE))=>self.field(this,"range"),
             ("net/minecraft/commands/Commands","literal"|"argument")=>return self.command_builder(m,this,args),
             (HEX_COLOR,"hexColor")=>self.new_object(HEX_COLOR)?,
             (selectors::FACTORY,"hexColor")=>{
@@ -316,7 +439,6 @@ impl Execution<'_> {
                 self.put(argument,"adventure",true.into())?;
                 argument
             }
-            (selectors::FACTORY,"blockState")=>self.new_object(BLOCK_STATE)?,
             (_,"parse") if self.vm.heap.class(this).ok()==Some(BLOCK_STATE)=>{
                 let reader=first()?;
                 let (state,length)=block_state_length(self.command_remaining(reader)?);
@@ -328,7 +450,7 @@ impl Execution<'_> {
                 self.put(snapshot,"snapshot",data)?;
                 snapshot
             }
-            (selectors::FACTORY,"namedColor")|(COLOR_ARGUMENT,"color")=>self.new_object(COLOR_ARGUMENT)?,
+            (COLOR_ARGUMENT,"color")=>self.new_object(COLOR_ARGUMENT)?,
             (_,"parse") if self.vm.heap.class(this).ok()==Some(COLOR_ARGUMENT)=>{
                 let reader=first()?;
                 let input=self.command_remaining(reader)?;
@@ -369,10 +491,16 @@ impl Execution<'_> {
                 }
             }
             (IDENTIFIER_ARGUMENT,"id")=>self.new_object(IDENTIFIER_ARGUMENT)?,
-            (selectors::FACTORY,"resource")=>{
-                let argument=self.new_object(RESOURCE_ARGUMENT)?;
+            (selectors::FACTORY,"resource"|"resourceKey")=>{
+                let argument=self.new_object(if m.name=="resource"{RESOURCE_ARGUMENT}else{TYPED_KEY_ARGUMENT})?;
                 self.put(argument,"registryKey",first()?)?;
                 argument
+            }
+            (_,"parse") if self.vm.heap.class(this).ok()==Some(TYPED_KEY_ARGUMENT)=>{
+                let name=self.read_identifier(first()?)?;
+                let key=self.key_class(&name,super::registry::TYPED)?;
+                self.put(key,"registryKey",self.field(this,"registryKey"))?;
+                key
             }
             (_,"parse") if self.vm.heap.class(this).ok()==Some(RESOURCE_ARGUMENT)=>{
                 let name=self.read_identifier(first()?)?;
@@ -445,6 +573,7 @@ impl Execution<'_> {
             (ty, _) if ty.starts_with("com/mojang/brigadier/suggestion/") => return self.suggestion_api(m,this,args),
             (COMMANDS,"getDispatcher"|"register"|"registerWithFlags") if self.field(this,"invalid").truth()=>
                 return Err(Fault::new("java/lang/IllegalStateException","command registration event has finished")),
+            (COMMANDS,"restricted")=>first()?,
             (COMMANDS|NMS_COMMANDS,"getDispatcher")=>self.paper_dispatcher(this)?,
             (COMMANDS, "register"|"registerWithFlags") => self.register_paper_command(m,args)?,
             (_, "registerCommand") if plugin => self.register_paper_command(m,args)?,

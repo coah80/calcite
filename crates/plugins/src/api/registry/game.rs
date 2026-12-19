@@ -16,6 +16,8 @@ pub(crate) const CRAFT_REGISTRY:&str="org/bukkit/craftbukkit/CraftRegistry";
 pub(in crate::api) const BUILTIN:&str="net/minecraft/core/registries/BuiltInRegistries";
 pub(in crate::api) const REGISTRY:&str="net/minecraft/core/Registry";
 pub(in crate::api) const DEFAULTED:&str="net/minecraft/core/DefaultedRegistry";
+pub(in crate::api) const MAPPED:&str="net/minecraft/core/MappedRegistry";
+pub(in crate::api) const DEFAULTED_MAPPED:&str="net/minecraft/core/DefaultedMappedRegistry";
 pub(in crate::api) const ACCESS:&str="net/minecraft/core/RegistryAccess";
 pub(in crate::api) const FROZEN:&str="net/minecraft/core/RegistryAccess$Frozen";
 pub(in crate::api) const PROVIDER:&str="net/minecraft/core/HolderLookup$Provider";
@@ -45,7 +47,7 @@ const ENTRY_FIELDS:[(&str,&str,&str);4]=[
 ];
 
 pub(in crate::api) fn native(class:&str)->bool{
-    matches!(class,CRAFT_SPAWN_CATEGORY|CRAFT_REGISTRY|BUILTIN|REGISTRY|DEFAULTED|ITEM|ITEMS|ENTITY_TYPE|ENTITY_TYPES|BLOCK_ENTITY_TYPE|BLOCK_ENTITY_TYPES|ATTRIBUTES|GAME_EVENT|HOLDER|REFERENCE|IDENTIFIER|REGISTRIES|ACCESS|FROZEN|PROVIDER|LOOKUP|HOLDER_LOOKUP|RESOURCE_KEY)
+    matches!(class,CRAFT_SPAWN_CATEGORY|CRAFT_REGISTRY|BUILTIN|REGISTRY|DEFAULTED|MAPPED|DEFAULTED_MAPPED|ITEM|ITEMS|ENTITY_TYPE|ENTITY_TYPES|BLOCK_ENTITY_TYPE|BLOCK_ENTITY_TYPES|ATTRIBUTES|GAME_EVENT|HOLDER|REFERENCE|IDENTIFIER|REGISTRIES|ACCESS|FROZEN|PROVIDER|LOOKUP|HOLDER_LOOKUP|RESOURCE_KEY)
 }
 
 fn entry_class(registry:&str)->Option<&'static str>{
@@ -187,6 +189,12 @@ impl Execution<'_>{
 
     pub(in crate::api) fn game_registry_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         let first=||arg(args,0);
+        if m.name=="<init>"&&matches!(m.class,MAPPED|DEFAULTED_MAPPED){
+            let key=if m.class==MAPPED{first()?}else{arg(args,1)?};
+            let id=self.text(self.field(key,"id"))?.to_owned();
+            self.object_mut(this)?.data=Data::Text(id.into());
+            return Ok(Some(Value::Null));
+        }
         let registry=self.text(this)?.to_owned();
         let keys=(self.vm.environment.registry)(&registry);
         let lookup=self.vm.environment.entry_id;
@@ -248,18 +256,18 @@ impl Execution<'_>{
                 else if let Some(key)=id.and_then(|i|keys.get(i as usize)){self.named(IDENTIFIER,key)?}
                 else{Value::Null}
             }
-            "get"|"getOrThrow"|"getValue"|"getOptional"|"byId"|"getValueOrThrow"=>{
+            "get"|"getOrThrow"|"getHolder"|"getHolderOrThrow"|"getValue"|"getOptional"|"byId"|"getValueOrThrow"=>{
                 let Some(class)=entry_class(&registry)else{return Ok(None)};
                 let index=if m.name=="byId"||m.descriptor.starts_with("(I)"){usize::try_from(first()?.int()?).ok()}
                     else{lookup_key(self,first()?).map(|n|n as usize)};
                 let value=if let Some(key)=index.and_then(|i|keys.get(i)){
                     let value = self.named(class,key)?;
-                    if matches!(m.name,"get"|"getOrThrow") {
+                    if matches!(m.name,"get"|"getOrThrow"|"getHolder"|"getHolderOrThrow") {
                         self.named_holder(&registry,key,value)?
                     } else { value }
                 } else {Value::Null};
                 if m.name.ends_with("OrThrow")&&value==Value::Null{return Err(Fault::new("java/lang/IllegalStateException","Missing registry entry"));}
-                if matches!(m.name,"getOptional"|"get"){self.boxed("java/util/Optional",value)?}else{value}
+                if matches!(m.name,"getOptional"|"get"|"getHolder"){self.boxed("java/util/Optional",value)?}else{value}
             }
             "iterator"|"stream"=>{
                 let Some(class)=entry_class(&registry)else{return Ok(None)};

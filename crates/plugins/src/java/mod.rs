@@ -96,6 +96,8 @@ fn enum_constants(class:&str)->&'static [&'static str]{
         kind if kind.ends_with("/RemovalCause")&&guava::caffeine(kind)=>guava::REMOVALS,
         time::CHRONO_FIELD=>time::FIELDS,
         logging::STANDARD=>logging::LEVELS,
+        logging::SLF_LEVEL=>logging::SLF_LEVELS,
+        "java/util/stream/Collector$Characteristics"=>&["CONCURRENT","UNORDERED","IDENTITY_FINISH"],
         time::RESOLVER=>time::STYLES,
         time::SIGN=>&["NORMAL","ALWAYS","NEVER","NOT_NEGATIVE","EXCEEDS_PAD"],
         configurate::HEADER=>&["PRESERVE","PRESET","NONE"],
@@ -112,7 +114,7 @@ fn core_language_class(class: &str) -> bool {
 
 fn direct_library_class(class: &str) -> bool {
     match class.strip_prefix("java/util/") {
-        Some(ty) => !ty.starts_with("zip/") && !ty.starts_with("jar/") && !bundles::native(class)
+        Some(ty) => ty!="stream/Collector$Characteristics" && !ty.starts_with("zip/") && !ty.starts_with("jar/") && !bundles::native(class)
             && !matches!(class, strings::TOKENIZER | service_loader::LOADER | service_loader::PROVIDER | service_loader::ITERATOR),
         None => core_language_class(class),
     }
@@ -124,6 +126,8 @@ pub(crate) fn native_class(class: &str) -> bool {
     if matches!(class,"java/lang/Module"|members::RECORD_COMPONENT|"java/net/ProxySelector"|"java/util/Vector"|"java/util/EventObject"|"java/util/LongSummaryStatistics"|"java/util/Spliterators$AbstractSpliterator"|"kotlin/concurrent/ThreadsKt"|"java/time/temporal/ChronoField"|"java/time/temporal/TemporalAdjusters"|"java/util/DoubleSummaryStatistics"|"java/util/logging/LogManager"|"java/util/logging/FileHandler"|"java/nio/file/Path"|"java/nio/file/DirectoryStream"|"org/apache/commons/io/FileUtils"|"kotlin/jvm/internal/FunctionReferenceImpl"|"kotlin/Unit"){return true;}
     if matches!(class,data::OBJECT|data::ARRAY|data::PARSER|data::JSON_VALUE|"java/lang/RuntimePermission"|"java/security/BasicPermission"|"java/security/Permission"){return true;}
     if matches!(class,handles::SITE|handles::MUTABLE|handles::VOLATILE|handles::CONSTANT|handles::HANDLE|handles::TYPE|random_access::FILE|random_access::MAP_MODE|logging::CORE_LOGGER|logging::LOGGER_API|gson::UUID_ADAPTER|gson::ADAPTER|loaders::PAPER|loaders::PLUGIN_LOADER|loaders::SERVER_MAIN|jars::ATTRIBUTE_NAME|collections::KEY_VIEW|"java/lang/Package"|"java/util/concurrent/atomic/AtomicMarkableReference"|"java/util/concurrent/atomic/LongAccumulator"|"kotlin/jvm/internal/Intrinsics"|"org/apache/commons/io/FilenameUtils"|"org/apache/commons/lang/ArrayUtils"){return true;}
+    if matches!(class,logging::SLF_LEVEL|"java/util/stream/Collector$Characteristics"|"java/util/Collections$UnmodifiableCollection"
+        |"java/security/KeyFactorySpi"|"java/security/spec/RSAKeyGenParameterSpec"){return true;}
     if loaders::classgraph(class){return true;}
     if tick_data::native(class){return true;}
     if timers::native(class)||script::native(class)||asm::native(class)||beans::native(class){return true;}
@@ -154,12 +158,13 @@ pub(crate) fn native_class(class: &str) -> bool {
 }
 
 pub(crate) fn assignable(name: &str, target: &str) -> bool {
-    if target=="java/lang/Enum"&&name.ends_with("/RemovalCause")&&guava::caffeine(name){return true;}
+    if target=="java/lang/Enum"&&!enum_constants(name).is_empty(){return true;}
     if guava::caffeine(name)&&guava::caffeine(target)&&let Some(base)=name.strip_suffix("LoadingCache"){
         return target.strip_suffix("Cache")==Some(base);
     }
     if name==jars::JAR_OUTPUT&&matches!(target,jars::OUTPUT|"java/io/FilterOutputStream"|"java/io/OutputStream"|"java/io/Closeable"|"java/lang/AutoCloseable"){return true;}
     if name=="java/security/Provider"&&matches!(target,"java/util/Properties"|"java/util/Hashtable"|"java/util/Map"|"java/util/Dictionary"){return true;}
+    if name=="java/util/jar/Attributes"&&matches!(target,"java/util/Map"|"java/lang/Cloneable"){return true;}
     if target==handles::SITE && matches!(name,handles::MUTABLE|handles::VOLATILE|handles::CONSTANT){return true;}
     if let Some(base)=data::simple_base(name){return base==target||collections::assignable(base,target)||matches!(target,"org/json/simple/JSONAware"|"org/json/simple/JSONStreamAware");}
     if matches!((name,target),("java/lang/RuntimePermission","java/security/BasicPermission"|"java/security/Permission")|("java/security/BasicPermission","java/security/Permission")){return true;}
@@ -170,7 +175,7 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
         (time::CHRONO_FIELD,"java/time/temporal/TemporalField") |
         ("java/time/ZoneOffset","java/time/ZoneId") |
         ("java/time/temporal/ChronoUnit","java/time/temporal/TemporalUnit") |
-        (time::SIGN|configurate::HEADER|time::RESOLVER|"java/net/Proxy$Type"|yaml::COMMENT|time::CHRONO_FIELD|logging::STANDARD|unicode_blocks::SCRIPT,"java/lang/Enum")){return true;}
+        (unicode_blocks::SCRIPT,"java/lang/Enum")){return true;}
     if matches!(target,"java/lang/AutoCloseable"|"java/util/stream/BaseStream")&&streams::stream_type(name){return true;}
     if target=="org/yaml/snakeyaml/nodes/Node"&&matches!(name,"org/yaml/snakeyaml/nodes/ScalarNode"|"org/yaml/snakeyaml/nodes/MappingNode"|"org/yaml/snakeyaml/nodes/SequenceNode"){return true;}
     if timers::assignable(name,target)||script::assignable(name,target)||logging::assignable(name,target){return true;}
@@ -506,7 +511,10 @@ impl Execution<'_> {
             (network::cookies::POLICY,"ACCEPT_ALL"|"ACCEPT_NONE"|"ACCEPT_ORIGINAL_SERVER")=>self.named(field.class,field.name)?,
             ("java/net/Proxy","NO_PROXY")=>self.named("java/net/Proxy","DIRECT")?,
             (time::TIME,"MIDNIGHT"|"MIN"|"MAX"|"NOON")=>self.local_time_constant(field.name)?,
-            ("java/net/Proxy$Type"|time::SIGN|configurate::HEADER|time::RESOLVER|yaml::COMMENT,name)=>self.library_enum(field.class,name,enum_constants(field.class))?,
+            ("java/security/spec/RSAKeyGenParameterSpec","F4")=>self.named(decimal::INTEGER,"65537")?,
+            ("java/security/spec/RSAKeyGenParameterSpec","F0")=>self.named(decimal::INTEGER,"3")?,
+            ("java/net/Proxy$Type"|time::SIGN|configurate::HEADER|time::RESOLVER|yaml::COMMENT|logging::SLF_LEVEL
+                |"java/util/stream/Collector$Characteristics",name)=>self.library_enum(field.class,name,enum_constants(field.class))?,
             (time::FORMAT,"RFC_1123_DATE_TIME"|"BASIC_ISO_DATE"|"ISO_LOCAL_DATE"|"ISO_DATE"|"ISO_OFFSET_DATE"|"ISO_LOCAL_TIME"|"ISO_OFFSET_TIME"|"ISO_TIME"|"ISO_LOCAL_DATE_TIME"|"ISO_OFFSET_DATE_TIME"|"ISO_DATE_TIME"|"ISO_ZONED_DATE_TIME"|"ISO_ORDINAL_DATE"|"ISO_WEEK_DATE"|"ISO_INSTANT")=>self.named(field.class,field.name)?,
             (time::CHRONO_FIELD,name) if time::FIELDS.contains(&name)=>self.library_enum(field.class,name,time::FIELDS)?,
             (logging::STANDARD,name) if logging::LEVELS.contains(&name)=>self.library_enum(field.class,name,logging::LEVELS)?,
@@ -530,7 +538,7 @@ impl Execution<'_> {
             ("com/google/common/collect/BoundType"|"java/text/Normalizer$Form"|"java/nio/charset/CodingErrorAction" | "java/nio/ByteOrder" | random_access::MAP_MODE | "java/nio/file/StandardOpenOption" | "java/nio/file/StandardCopyOption" | "java/nio/file/LinkOption"
                 | "java/util/logging/Level" | "java/lang/System$Logger$Level"
                 | "java/net/http/HttpClient$Version" | "java/net/http/HttpClient$Redirect"
-                | "java/lang/StackWalker$Option" | "java/util/stream/Collector$Characteristics" , name) => self.named(field.class, name)?,
+                | "java/lang/StackWalker$Option", name) => self.named(field.class, name)?,
             (class,"TYPE") if let Some((name,_,_))=members::PRIMITIVES.iter().find(|(_,_,ty)|class==*ty)=>{
                 self.vm.heap.class_object(0,name)?
             }
@@ -563,6 +571,18 @@ impl Execution<'_> {
         if (m.class==guava::LIMITED||m.class.starts_with("java/io/")||m.class=="java/lang/AutoCloseable")&&self.vm.heap.class(this).ok()==Some(guava::LIMITED){
             return self.limited_read(m,this,args);
         }
+        if m.class=="java/security/KeyFactorySpi"&&name=="<init>"&&m.descriptor=="()V"{
+            self.object(this)?;
+            return Ok(Some(Null));
+        }
+        if m.class==logging::SLF_LEVEL{
+            if name=="toInt"{return Ok(Some(Value::Int(40-10*self.field(this,"ordinal").int()?)));}
+            if name=="intToLevel"{
+                let n=arg(args,0)?.int()?;
+                if !(0..=40).contains(&n)||n%10!=0{return Err(Fault::new("java/lang/IllegalArgumentException","invalid logging level"));}
+                return self.library_enum(m.class,logging::SLF_LEVELS[4-n as usize/10],logging::SLF_LEVELS).map(Some);
+            }
+        }
         if direct_library_class(m.class) && !spliterator && !matches!(name, "forEach" | "close")
             && (this == Null || self.vm.heap.class(this).is_ok_and(|ty| ty == m.class || direct_library_class(ty)))
         {
@@ -571,6 +591,9 @@ impl Execution<'_> {
         let first = || arg(args, 0);
         let names=enum_constants(m.class);
         if !names.is_empty(){
+            if this!=Null&&matches!(name,"name"|"ordinal"|"toString"|"getDeclaringClass"|"compareTo"){
+                return self.object_library(m,this,args);
+            }
             if name=="valueOf"{return self.library_enum(m.class,&self.text(first()?)?.to_owned(),names).map(Some);}
             if name=="values"{
                 let values=names.iter().map(|s|self.library_enum(m.class,s,names)).collect::<Result<_>>()?;
@@ -1045,6 +1068,9 @@ impl Execution<'_> {
             ("java/util/StringJoiner",_)=>return self.string_joiner(m,this,args),
             (handles::ELEMENT,"toString")=>return self.handles(m,this,args),
             (crate::api::CHAT_COLOR|crate::api::BUNGEE_COLOR,"toString")=>self.string(self.text(this)?.to_owned())?,
+            (_,"toString") if this!=Null&&args.is_empty()&&self.vm.heap.class(this)?==crate::api::VELOCITY_PROTOCOL=>{
+                return self.api(Member::new(crate::api::VELOCITY_PROTOCOL,m.name,m.descriptor),this,args);
+            }
             (_, "toString") if this != Null && args.is_empty() => {
                 if m.class == "java/lang/Object" {
                     let class = self.vm.heap.class(this)?.replace('/', ".");
@@ -1067,7 +1093,7 @@ impl Execution<'_> {
                 Int(self.field(this,"ordinal").int()?.wrapping_sub(self.field(other,"ordinal").int()?))
             }
             (_, "ordinal") if this != Null && self.object(this)?.get("ordinal").is_some() => self.field(this, "ordinal"),
-            ("java/lang/CharSequence",_) if self.vm.heap.class(this).ok()==Some("java/nio/CharBuffer")=>return self.byte_buffer(m,this,args),
+            ("java/lang/CharSequence"|"java/lang/Appendable",_) if self.vm.heap.class(this).ok()==Some("java/nio/CharBuffer")=>return self.byte_buffer(m,this,args),
             (STRING | "java/lang/StringBuilder" | "java/lang/StringBuffer" | "java/lang/CharSequence", _) =>
                 return self.strings(m, this, args),
             ("java/lang/Math" | "java/lang/StrictMath" | "java/lang/Character", _) =>
@@ -1399,6 +1425,12 @@ impl Execution<'_> {
             (ty, _) if numbers::is_number(ty) => return self.numbers(m, this, args),
             (ty, _) if ty.starts_with("java/nio/charset/") => return self.charset_api(m,this,args),
             (ty,_) if matches!(ty,"java/nio/ByteOrder"|"java/nio/Buffer")||binary::element(ty).is_some()=>return self.byte_buffer(m,this,args),
+            ("java/io/DataInputStream","<init>") if matches!(self.object(arg(args,0)?)?.data,Data::Bytes(_))=>{
+                return self.io(Member::new("java/io/FilterInputStream",m.name,m.descriptor),this,args);
+            }
+            ("java/io/DataInputStream"|"java/io/DataInput",_) if self.field(this,"in")!=Null=>{
+                return self.io(m,self.field(this,"in"),args);
+            }
             (ty, _) if ty.starts_with("java/io/") || matches!(ty,"java/security/DigestInputStream"|"java/security/DigestOutputStream"|io::zlib::INFLATER|io::zlib::DEFLATER|"java/util/zip/GZIPInputStream"|io::compression::GZIP|io::compression::DEFLATE|"java/util/zip/InflaterInputStream") || ty.starts_with("java/nio/file/") || ty.starts_with("java/nio/channels/") || ty == "java/lang/AutoCloseable" =>
                 return self.io(m, this, args),
             (ty, _) if ty.starts_with("java/util/") || collections::fastutil(ty).is_some() || ty == "java/lang/Iterable" || ty == "java/lang/System" =>

@@ -2,6 +2,8 @@ use crate::java::arg;
 use crate::vm::{Execution,Member,Result,Value};
 
 const TRANSPORT: &str = "com/velocitypowered/proxy/network/TransportType";
+const PIPELINE_UTILS:&str="net/md_5/bungee/netty/PipelineUtils";
+const DATAGRAM:&str="io/netty/channel/socket/nio/NioDatagramChannel";
 const CM:&str="com/velocitypowered/proxy/network/ConnectionManager";
 const FRONT:&str="com/velocitypowered/proxy/network/ServerChannelInitializerHolder";
 const BACK:&str="com/velocitypowered/proxy/network/BackendChannelInitializerHolder";
@@ -25,7 +27,7 @@ pub(super) fn assignable(name:&str,target:&str)->bool{
 }
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,SERVER_INIT|BACKEND_INIT|TRANSPORT|"net/md_5/bungee/netty/PipelineUtils"|CM|FRONT|BACK|B_ACCESS|B_INIT|B_ACCEPT|B_BOSS|B_PENDING|B_WRAPPER|B_PACKET|B_HANDSHAKE|B_HELLO|V_CONNECTION|V_INITIAL|V_LOGIN|V_HANDSHAKE|V_HELLO)
+    matches!(class,SERVER_INIT|BACKEND_INIT|TRANSPORT|PIPELINE_UTILS|CM|FRONT|BACK|B_ACCESS|B_INIT|B_ACCEPT|B_BOSS|B_PENDING|B_WRAPPER|B_PACKET|B_HANDSHAKE|B_HELLO|V_CONNECTION|V_INITIAL|V_LOGIN|V_HANDSHAKE|V_HELLO)
 }
 
 impl Execution<'_>{
@@ -40,16 +42,22 @@ impl Execution<'_>{
 
     pub(in crate::api) fn velocity_connections(&mut self)->Result<Value>{
         let manager=self.named(CM,"Calcite")?;
+        if self.field(manager,"transportType")!=Value::Null{return Ok(manager);}
+        let transport=self.enum_value(TRANSPORT,"NIO")?;
+        let factory=self.new_object("io/netty/channel/ReflectiveChannelFactory")?;
+        let channel=self.vm.heap.class_object(self.owner,DATAGRAM)?;
+        self.virtual_call(factory,"<init>","(Ljava/lang/Class;)V",&[channel])?;
+        self.put(transport,"datagramChannelFactory",factory)?;
+        let boss=self.proxy_workers(transport)?;
+        self.put(manager,"bossGroup",boss)?;
         for (name,ty) in [("serverChannelInitializer",FRONT),("backendChannelInitializer",BACK)]{
-            let field=format!("{CM}.{name}");
-            if self.field(manager,&field)==Value::Null{
-                let holder=self.new_object(ty)?;
-                let initial=self.new_object(INIT)?;
-                self.put(initial,"proxy",true.into())?;
-                self.put(holder,"initializer",initial)?;
-                self.put(manager,&field,holder)?;
-            }
+            let holder=self.new_object(ty)?;
+            let initial=self.new_object(INIT)?;
+            self.put(initial,"proxy",true.into())?;
+            self.put(holder,"initializer",initial)?;
+            self.put(manager,&format!("{CM}.{name}"),holder)?;
         }
+        self.put(manager,"transportType",transport)?;
         Ok(manager)
     }
 
@@ -114,6 +122,7 @@ impl Execution<'_>{
                 Null
             }
             (TRANSPORT,"bestType")=>self.enum_value(TRANSPORT,"NIO")?,
+            (PIPELINE_UTILS,"getDatagramChannel")=>self.vm.heap.class_object(self.owner,DATAGRAM)?,
             (CM,"getServerChannelInitializer"|"getBackendChannelInitializer")=>{
                 let field=if m.name=="getServerChannelInitializer"{"serverChannelInitializer"}else{"backendChannelInitializer"};
                 self.field(this,&format!("{CM}.{field}"))
@@ -181,7 +190,7 @@ impl Execution<'_>{
                 Null
             }
             (V_HANDSHAKE|V_HELLO,"<init>")=>Null,
-            (V_HANDSHAKE|V_HELLO|super::protocol::STATUS_REQUEST|super::protocol::STATUS_RESPONSE|super::protocol::STATUS_PING|super::codecs::MESSAGE|super::codecs::LOGIN_MESSAGE,"handle")=>{
+            (V_HANDSHAKE|V_HELLO|super::encryption::RESPONSE|super::registry::RESPAWN|super::protocol::STATUS_REQUEST|super::protocol::STATUS_RESPONSE|super::protocol::STATUS_PING|super::codecs::MESSAGE|super::codecs::LOGIN_MESSAGE,"handle")=>{
                 let descriptor=format!("(L{};)Z",m.class);
                 self.override_call(first()?,"handle",&descriptor,&[this])?.unwrap_or(false.into())
             }

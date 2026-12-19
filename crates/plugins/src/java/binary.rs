@@ -245,6 +245,16 @@ impl Execution<'_> {
     }
 
     pub(super) fn character_buffer(&self,buffer:Value)->Result<String>{
+        let array=self.field(buffer,"array");
+        if self.vm.heap.class(array)?=="[C"{
+            let base=self.field(buffer,"offset").int().unwrap_or_default()/2;
+            let pos=self.field(buffer,"position").int()?;
+            let limit=self.field(buffer,"limit").int()?;
+            let values=self.vm.heap.values(array)?;
+            let chars=values.get((base+pos) as usize..(base+limit) as usize).ok_or_else(bounds)?;
+            return Ok(char::decode_utf16(chars.iter().map(|v|v.int().unwrap_or_default() as u16))
+                .map(|c|c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect());
+        }
         let little=self.field(buffer,"little").truth();
         let bytes=self.buffer_segment(buffer)?;
         let words=bytes.chunks_exact(2).map(|v|if little{u16::from_le_bytes([v[0],v[1]])}else{u16::from_be_bytes([v[0],v[1]])});
@@ -267,11 +277,21 @@ impl Execution<'_> {
             self.put(view,"readonly",true.into())?;
             return Ok(Some(view));
         }
+        if m.class=="java/nio/CharBuffer"&&m.name=="wrap"&&m.descriptor.starts_with("([C"){
+            let array=first()?;
+            let n=self.object(array)?.data.array_len()? as i32;
+            let start=args.get(1).map_or(Ok(0),|v|v.int())?;
+            let count=args.get(2).map_or(Ok(n),|v|v.int())?;
+            let view=self.new_buffer(m.class,array,start,start.checked_add(count).ok_or_else(bounds)?,n)?;
+            self.put(view,"little",cfg!(target_endian="little").into())?;
+            return Ok(Some(view));
+        }
         if m.class!=BUFFER&&m.name=="allocate"&&let Some(element)=element(m.class){
             let unit=width(element).ok_or_else(bounds)?;
             let n=first()?.int()? as usize;
             if n> (16<<20)/unit{return Err(Fault::new("java/lang/IllegalArgumentException","capacity"));}
-            let bytes=self.allocate("[B",Data::Bytes(vec![0;n*unit]))?;
+            let bytes=if element=="Char"{self.array("[C",&[Int(n as i32)])?}
+                else{self.allocate("[B",Data::Bytes(vec![0;n*unit]))?};
             let view=self.new_buffer(m.class,bytes,0,n as i32,n as i32)?;
             self.put(view,"little",cfg!(target_endian="little").into())?;
             return Ok(Some(view));
@@ -297,17 +317,18 @@ impl Execution<'_> {
         let Some(element)=element(&class) else{return Ok(None)};
         let unit=width(element).ok_or_else(bounds)?;
         let base=self.field(this,"offset").int().unwrap_or_default() as usize;
-        let capacity=self.field(this,"capacity").int().unwrap_or(self.bytes(array)?.len() as i32);
+        let chars=element=="Char"&&self.vm.heap.class(array)?=="[C";
+        let capacity=match self.field(this,"capacity"){Int(n)=>n,_=>self.bytes(array)?.len() as i32};
         let readonly=self.field(this,"readonly").truth();
         let direct = self.field(this, "direct").truth();
         let little = self.field(this, "little").truth();
         let result = match m.name {
             "capacity" => Int(capacity),
-            "array" | "arrayOffset" if direct || class!=BUFFER => return Err(Fault::new("java/lang/UnsupportedOperationException", "direct buffer")),
+            "array" | "arrayOffset" if direct || class!=BUFFER&&!chars => return Err(Fault::new("java/lang/UnsupportedOperationException", "no backing array")),
             "array"|"arrayOffset" if readonly=>return Err(read_only()),
             "array" => array,
-            "arrayOffset" => Int(base as i32),
-            "hasArray" => (!direct&&!readonly&&class==BUFFER).into(),
+            "arrayOffset" => Int((base/unit) as i32),
+            "hasArray" => (!direct&&!readonly&&(class==BUFFER||chars)).into(),
             "isDirect" => direct.into(),
             "isReadOnly" => readonly.into(),
             "duplicate"|"asReadOnlyBuffer"|"slice"|"asLongBuffer"|"asShortBuffer"|"asIntBuffer"|"asCharBuffer"|"asFloatBuffer"|"asDoubleBuffer"=>{
@@ -334,9 +355,13 @@ impl Execution<'_> {
                 if readonly{return Err(read_only());}
                 let start=base+pos as usize*unit;
                 let end=base+limit as usize*unit;
-                let Data::Bytes(bytes)=&mut self.object_mut(array)?.data else{return Err(bounds())};
-                if end>bytes.len()||start>end{return Err(bounds());}
-                bytes.copy_within(start..end,base);
+                if chars{
+                    self.array_copy(array,start/2,array,base/2,(end-start)/2)?;
+                }else{
+                    let Data::Bytes(bytes)=&mut self.object_mut(array)?.data else{return Err(bounds())};
+                    if end>bytes.len()||start>end{return Err(bounds());}
+                    bytes.copy_within(start..end,base);
+                }
                 self.put(this,"position",Int(limit-pos))?;
                 self.put(this,"limit",Int(capacity))?;
                 self.put(this,"mark",Null)?;
@@ -375,19 +400,32 @@ impl Execution<'_> {
             }
             "order" if args.is_empty() => self.named(ORDER, if little { "LITTLE_ENDIAN" } else { "BIG_ENDIAN" })?,
             "order" => { self.put(this, "little", (self.text(first()?)? == "LITTLE_ENDIAN").into())?; this }
-            "put" if element=="Char"&&m.descriptor.starts_with("(Ljava/lang/String;")=>{
+            "append" if element=="Char"&&m.descriptor.starts_with("(C")=>{
+                return self.byte_buffer(Member::new(&class,"put","(C)Ljava/nio/CharBuffer;"),this,args);
+            }
+            "append"|"put" if element=="Char"&&(m.name=="append"||m.descriptor.starts_with("(Ljava/lang/String;"))=>{
                 if readonly{return Err(read_only());}
-                let text=self.text(first()?)?;
+                let source=first()?;
+                let text=if m.name=="append"&&source==Null{"null".into()}
+                    else if self.vm.heap.class(source)?=="java/lang/String"{std::borrow::Cow::Borrowed(self.text(source)?)}
+                    else{std::borrow::Cow::Owned(self.describe(source,"")?)};
                 let length=text.encode_utf16().count();
                 let start=args.get(1).map_or(Ok(0),|v|v.int())? as usize;
                 let end=args.get(2).map_or(Ok(length as i32),|v|v.int())? as usize;
                 if start>end||end>length{return Err(bounds());}
                 let count=end-start;
                 if count>(limit-pos) as usize{return Err(Fault::new("java/nio/BufferOverflowException","put"));}
-                let encode=if little{u16::to_le_bytes}else{u16::to_be_bytes};
-                let bytes=text.encode_utf16().skip(start).take(count).flat_map(encode).collect::<Vec<_>>();
-                self.charge(bytes.len()/8+1)?;
-                self.write_slice(array,base+pos as usize*unit,&bytes)?;
+                let words=text.encode_utf16().skip(start).take(count);
+                if chars{
+                    let values=words.collect::<Vec<_>>();
+                    let data=&mut self.object_mut(array)?.data;
+                    for (i,word) in values.into_iter().enumerate(){data.array_set(base/2+pos as usize+i,Int(i32::from(word)))?;}
+                }else{
+                    let encode=if little{u16::to_le_bytes}else{u16::to_be_bytes};
+                    let bytes=words.flat_map(encode).collect::<Vec<_>>();
+                    self.write_slice(array,base+pos as usize*unit,&bytes)?;
+                }
+                self.charge(count/4+1)?;
                 self.put(this,"position",Int(pos+count as i32))?;
                 this
             }
@@ -398,6 +436,19 @@ impl Execution<'_> {
                 let start=self.field(src,"position").int()?;
                 let count=self.field(src,"limit").int()?-start;
                 if count>limit-pos{return Err(Fault::new("java/nio/BufferOverflowException","put"));}
+                if element=="Char"{
+                    let src_array=self.field(src,"array");
+                    if chars&&self.vm.heap.class(src_array)?=="[C"{
+                        let from=self.field(src,"offset").int().unwrap_or_default() as usize/2+start as usize;
+                        self.array_copy(src_array,from,array,base/2+pos as usize,count as usize)?;
+                        self.put(src,"position",Int(start+count))?;
+                        self.put(this,"position",Int(pos+count))?;
+                        return Ok(Some(this));
+                    }
+                    let copy=self.array("[C",&[Int(count)])?;
+                    self.virtual_call(src,"get","([C)Ljava/nio/CharBuffer;",&[copy])?;
+                    return self.byte_buffer(Member::new(&class,"put","([C)Ljava/nio/CharBuffer;"),this,&[copy]);
+                }
                 let offset=self.field(src,"offset").int().unwrap_or_default() as usize+start as usize*unit;
                 let end=offset+count as usize*unit;
                 let mut bytes=self.bytes(self.field(src,"array"))?.get(offset..end).ok_or_else(bounds)?.to_vec();
@@ -419,7 +470,7 @@ impl Execution<'_> {
                 let arg_index=usize::from(absolute);
                 let (target,offset,count)=if bulk{
                     let data=arg(args,arg_index)?;
-                    let len=if unit==1{self.bytes(data)?.len()}else{self.vm.heap.values(data)?.len()};
+                    let len=self.object(data)?.data.array_len()?;
                     let start=args.get(arg_index+1).map_or(Ok(0),|v|v.int())? as usize;
                     let count=args.get(arg_index+2).map_or(Ok(len as i32),|v|v.int())? as usize;
                     if start>len||count>len-start{return Err(bounds());}
@@ -430,6 +481,20 @@ impl Execution<'_> {
                     if absolute{return Err(bounds());}
                     let error=if writing{"java/nio/BufferOverflowException"}else{"java/nio/BufferUnderflowException"};
                     return Err(Fault::new(error,name));
+                }
+                if chars{
+                    let start=base/2+index as usize;
+                    let value=if bulk{
+                        let (src,from,dst,to)=if writing{(target,offset,array,start)}else{(array,start,target,offset)};
+                        self.array_copy(src,from,dst,to,count)?;
+                        this
+                    }else if writing{
+                        self.object_mut(array)?.data.array_set(start,Int(arg(args,arg_index)?.int()?&0xffff))?;
+                        this
+                    }else{self.object(array)?.data.array_get(start)?};
+                    self.charge(count/4+1)?;
+                    if !absolute{self.put(this,"position",Int(index+count as i32))?;}
+                    return Ok(Some(value));
                 }
                 let start=base+index as usize*unit;
                 let end=start+size;

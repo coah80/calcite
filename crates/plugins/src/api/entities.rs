@@ -15,6 +15,7 @@ use crate::{Entity, Sender};
 const ENTITY: &str = "org/bukkit/entity/Entity";
 pub(super) const MOB: &str = "org/bukkit/entity/Mob";
 pub(super) const ENTITY_TYPE: &str = "org/bukkit/entity/EntityType";
+const BRIGHTNESS: &str = "org/bukkit/entity/Display$Brightness";
 
 pub(super) fn is_entity(class: &str) -> bool {
     matches!(class, ENTITY | MOB | PLAYER)
@@ -87,10 +88,42 @@ impl Execution<'_> {
         self.list(list)
     }
 
+    fn brightness_api(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
+        let light = |exec: &Self, value: Value| exec.field(value, "blockLight").int().and_then(|block| Ok((block, exec.field(value, "skyLight").int()?)));
+        Ok(Some(match m.name {
+            "<init>" => {
+                for (&level, (field, kind)) in args.iter().zip([("blockLight", "Block"), ("skyLight", "Sky")]) {
+                    if !(0..=15).contains(&level.int()?) {
+                        return Err(crate::vm::Fault::new("java/lang/IllegalArgumentException", format!("{kind} brightness out of range: {}", level.int()?)));
+                    }
+                    self.put(this, field, level)?;
+                }
+                Value::Null
+            }
+            "getBlockLight" | "getSkyLight" => self.field(this, if m.name == "getBlockLight" { "blockLight" } else { "skyLight" }),
+            "equals" => {
+                let other = arg(args, 0)?;
+                (self.vm.heap.class(other).ok() == Some(BRIGHTNESS) && light(self, this)? == light(self, other)?).into()
+            }
+            "hashCode" => {
+                let (block, sky) = light(self, this)?;
+                Value::Int((7 * 47 + block) * 47 + sky)
+            }
+            "toString" => {
+                let (block, sky) = light(self, this)?;
+                self.string(format!("Brightness{{blockLight={block}, skyLight={sky}}}"))?
+            }
+            _ => return Ok(None),
+        }))
+    }
+
     pub(super) fn entities(&mut self, m: Member<'_>, this: Value, args: &[Value], server: bool) -> Result<Option<Value>> {
         use Value::{Int, Null};
         let first = || arg(args, 0);
         let class = self.vm.heap.class(this).unwrap_or_default();
+        if m.class == BRIGHTNESS {
+            return self.brightness_api(m, this, args);
+        }
         if matches!(m.class,FACTORY|SNAPSHOT) || server && m.name=="getEntityFactory"
             || m.name=="createSnapshot" && self.is_entity_class(class) {
             return self.entity_snapshot_api(m,this,args);

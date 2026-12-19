@@ -320,7 +320,7 @@ impl Execution<'_> {
         if let Some(value)=self.replacement_method(m,this,args)?{return Ok(Some(value));}
         if let Some(value)=self.hover_method(m,this,args)?{return Ok(Some(value));}
         let result = match (m.class, m.name) {
-            ("net/kyori/adventure/text/serializer/ComponentSerializer","deserializeOrNull"|"deserializeOr"|"serializeOrNull"|"serializeOr")=>{
+            ("net/kyori/adventure/text/serializer/ComponentSerializer"|LEGACY|ANSI,"deserializeOrNull"|"deserializeOr"|"serializeOrNull"|"serializeOr")=>{
                 let input=first()?;
                 if input==Null{args.get(1).copied().unwrap_or(Null)}
                 else if m.name.starts_with("deserialize"){

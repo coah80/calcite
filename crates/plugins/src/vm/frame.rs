@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use ristretto_classfile::Method;
 use ristretto_classfile::attributes::{ArrayType, Attribute, Instruction};
@@ -12,8 +13,11 @@ pub(crate) struct Continuation {
     pub delay:u64,
     budget:Option<(usize,usize)>,
     retry:bool,
+    local:bool,
     frames:Vec<(usize,usize,Frame)>,
 }
+
+const BLOCK_LIMIT:Duration=Duration::from_secs(15);
 
 impl Continuation {
     pub fn roots(&self,roots:&mut Vec<Value>){
@@ -233,6 +237,29 @@ impl Execution<'_> {
         }
         self.suspended=Some(Continuation{delay:delay.max(1),retry,..Continuation::default()});
         Fault::invalid("plugin task suspended")
+    }
+
+    pub(crate) fn wait_external(&mut self,delay:u64)->Fault {
+        if self.active_worker().is_some() || self.frames.is_empty() {
+            return self.pause_worker(delay,true);
+        }
+        self.suspended=Some(Continuation{delay:1,retry:true,local:true,..Continuation::default()});
+        Fault::invalid("plugin task suspended")
+    }
+
+    fn block_in_place(&mut self,site:Site)->Result<()> {
+        let now=Instant::now();
+        let since=match self.blocked{Some((blocked,since)) if blocked==site=>since,_=>now};
+        if now.duration_since(since)>=BLOCK_LIMIT {
+            self.blocked=None;
+            return Err(Fault::new("java/lang/IllegalStateException","cannot block a synchronous server callback"));
+        }
+        self.blocked=Some((site,since));
+        self.charge(64)?;
+        if !self.step_worker(0)? {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
     }
 
     pub(super) fn interpret(
@@ -514,13 +541,21 @@ impl Execution<'_> {
                     (start, member.result() == "V", result)
                 };
                 if let Some(pause) = &self.suspended {
-                    if pause.retry || !pause.frames.is_empty() {
+                    if pause.local {
+                        self.suspended = None;
+                        self.block_in_place(site)?;
+                        f.pc -= 1;
+                    } else if pause.retry || !pause.frames.is_empty() {
                         f.pc -= 1;
                     } else {
                         f.stack.truncate(start);
                     }
                     return Ok(None);
                 }
+                if self.blocked.is_some_and(|(blocked, _)| blocked == site) {
+                    self.blocked = None;
+                }
+                self.resuming.frames.clear();
                 f.stack.truncate(start);
                 let result = result?;
                 if !is_void {

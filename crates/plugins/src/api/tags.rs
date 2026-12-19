@@ -1,6 +1,8 @@
 use crate::java::arg;
 use crate::vm::{Data,Execution,Member,Result,Value};
 use super::inventory::material_id;
+mod materials;
+pub(super) use materials::MATERIAL_TAGS;
 
 pub(super) const TAG:&str="org/bukkit/Tag";
 pub(super) const SET_TAG:&str="com/destroystokyo/paper/MaterialSetTag";
@@ -17,6 +19,12 @@ fn registry(id:&str)->Option<&'static str>{
         "fluids"=>FLUIDS,
         _=>return None,
     })
+}
+
+fn tag_reference(name:&str)->(&'static str,String){
+    let (registry,key)=[("ITEMS_",ITEMS),("ENTITY_TYPES_",ENTITIES),("FLUIDS_",FLUIDS)]
+        .into_iter().find_map(|(prefix,kind)|name.strip_prefix(prefix).map(|s|(kind,s))).unwrap_or((BLOCKS,name));
+    (registry,tag_named(registry,key).unwrap_or_else(||material_id(key)))
 }
 
 pub(super) fn tag_named(registry:&str,constant:&str)->Option<String>{
@@ -40,9 +48,7 @@ impl Execution<'_>{
         if let Some(field)=name.strip_prefix("REGISTRY_"){
             return self.string(field.to_ascii_lowercase());
         }
-        let (registry,key)=[("ITEMS_",ITEMS),("ENTITY_TYPES_",ENTITIES),("FLUIDS_",FLUIDS)]
-            .into_iter().find_map(|(prefix,kind)|name.strip_prefix(prefix).map(|s|(kind,s))).unwrap_or((BLOCKS,name));
-        let id=tag_named(registry,key).unwrap_or_else(||material_id(key));
+        let (registry,id)=tag_reference(name);
         self.tag_value(registry,&id)
     }
 

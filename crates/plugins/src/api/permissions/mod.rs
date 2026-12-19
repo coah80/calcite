@@ -13,6 +13,7 @@ use crate::{Plugins,Sender,Server};
 
 pub(super) const PERMISSION:&str="org/bukkit/permissions/Permission";
 const DEFAULT:&str="org/bukkit/permissions/PermissionDefault";
+pub(super) const DEFAULTS:&str="org/bukkit/util/permissions/DefaultPermissions";
 const ATTACHMENT:&str="org/bukkit/permissions/PermissionAttachment";
 const INFO:&str="org/bukkit/permissions/PermissionAttachmentInfo";
 

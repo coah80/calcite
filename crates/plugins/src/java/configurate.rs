@@ -38,7 +38,15 @@ impl Execution<'_> {
     fn config_node(&mut self, parent: Value, data: Value) -> Result<Value> {
         let node = self.new_object(NODE)?;
         self.put(node, "data", data)?;
-        self.put(node, "options", self.field(parent, "options"))?;
+        let options=match self.field(parent,"options"){Value::Null=>self.new_object(OPTIONS)?,options=>options};
+        self.put(node,"options",options)?;
+        Ok(node)
+    }
+
+    fn config_child(&mut self,parent:Value,key:Value,data:Value)->Result<Value>{
+        let node=self.config_node(parent,data)?;
+        self.put(node,"parent",parent)?;
+        self.put(node,"key",key)?;
         Ok(node)
     }
 
@@ -187,7 +195,14 @@ impl Execution<'_> {
                 self.put(copy,"typeAnnotations",arg(args,1)?)?;
                 copy
             }
-            (REFLECTOR,"annotate")=>self.annotated_type(first()?)?,
+            (REFLECTOR,"annotate")=>{
+                let ty=first()?;
+                let annotated=self.annotated_type(ty)?;
+                let raw=self.raw_type(ty)?;
+                let annotations=self.virtual_call(raw,"getAnnotations","()[Ljava/lang/annotation/Annotation;",&[])?;
+                self.put(annotated,"typeAnnotations",annotations)?;
+                annotated
+            }
             (REFLECTOR,"toCanonicalBoxed")=>{
                 let annotated=first()?;
                 let ty=self.field(annotated,"type");
@@ -297,12 +312,25 @@ impl Execution<'_> {
                 this
             }
             (BUILDER,"build")=>self.copy_object(this,match self.vm.heap.class(this)?{HOCON_BUILDER=>HOCON,GEYSER_BUILDER=>GEYSER_YAML,_=>YAML})?,
+            (YAML,"createNode")|(NODE,"root")=>{
+                let node=self.config_node(this,Null)?;
+                if let Some(&options)=args.first(){self.put(node,"options",options)?;}
+                node
+            }
+            (NODE,"comment")=>{
+                if args.is_empty(){return Ok(Some(self.field(this,"comment")));}
+                self.put(this,"comment",first()?)?;
+                this
+            }
             (YAML,"save")=>{
                 let node=first()?;
                 let mut json=self.encode_data(self.field(node,"data"))?;
                 if json.is_null(){json=serde_json::json!({});}
                 let mut output=String::new();
-                let header=self.field(self.field(node,"options"),"header");
+                let header=match self.field(node,"comment"){
+                    Null=>self.field(self.field(node,"options"),"header"),
+                    comment=>comment,
+                };
                 if self.text(self.field(this,"headerMode")).ok()!=Some("NONE") && header!=Null && self.field(this,"emitComments")!=Int(0){
                     for line in self.text(header)?.lines(){output.push_str("# ");output.push_str(line);output.push('\n');}
                 }
@@ -367,14 +395,22 @@ impl Execution<'_> {
             }
             (NODE,"raw")=>data,
             (NODE,"key"|"parent"|"options")=>self.field(this,m.name),
+            (NODE,"childrenList")=>{
+                let values=self.vm.heap.values(data).unwrap_or_default().into_owned();
+                let mut children=Vec::with_capacity(values.len());
+                for (index,value) in values.into_iter().enumerate(){
+                    let key=self.boxed("java/lang/Integer",Int(index as i32))?;
+                    children.push(self.config_child(this,key,value)?);
+                }
+                let list=self.list(children)?;
+                self.put(list,"immutable",true.into())?;
+                list
+            }
             (NODE,"childrenMap")=>{
                 let entries=self.pairs(data).unwrap_or_default().to_vec();
                 let mut children=Vec::with_capacity(entries.len());
                 for (key,value) in entries{
-                    let node=self.config_node(this,value)?;
-                    self.put(node,"key",key)?;
-                    self.put(node,"parent",this)?;
-                    children.push((key,node));
+                    children.push((key,self.config_child(this,key,value)?));
                 }
                 self.allocate("java/util/LinkedHashMap",Data::Map(children))?
             }
@@ -397,10 +433,7 @@ impl Execution<'_> {
                         _ => None,
                     }
                     .unwrap_or_default();
-                    let node=self.config_node(parent,value)?;
-                    self.put(node,"parent",parent)?;
-                    self.put(node,"key",key)?;
-                    parent=node;
+                    parent=self.config_child(parent,key,value)?;
                 }
                 parent
             }
