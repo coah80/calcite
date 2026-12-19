@@ -3,9 +3,10 @@ mod read;
 mod write;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::{arg, binary};
-use crate::vm::{Data, Execution, Fault, Member, Result, Value};
+use crate::vm::{Class, Data, Execution, Fault, Member, Result, Value};
 
 const INPUT:&str="java/io/ObjectInputStream";
 const OUTPUT:&str="java/io/ObjectOutputStream";
@@ -26,6 +27,9 @@ const LONG_BLOCK:u8=0x7a;
 const LONG_STRING:u8=0x7c;
 const MAX_BYTES:usize=16<<20;
 const MAX_HANDLES:usize=1<<17;
+const SERIALIZABLE:&str="java/io/Serializable";
+const WRITE_METHOD:&str="(Ljava/io/ObjectOutputStream;)V";
+const READ_METHOD:&str="(Ljava/io/ObjectInputStream;)V";
 
 pub(super) fn native(name:&str)->bool{
     matches!(name,INPUT|OUTPUT|BUKKIT_INPUT|BUKKIT_OUTPUT)
@@ -49,6 +53,13 @@ fn eof()->Fault{
     Fault::new("java/io/EOFException","unexpected end of object stream")
 }
 
+fn custom_class(exec:&mut Execution<'_>,owner:usize,name:&str,method:&str,desc:&str)->Result<Option<Arc<Class>>>{
+    let Some(class)=exec.vm.classes.find(owner,name)? else{return Ok(None)};
+    if class.method(method,desc).is_none()||!exec.vm.classes.is_a(class.owner,name,SERIALIZABLE)?{return Ok(None);}
+    if let Some(parent)=&class.parent&&exec.vm.classes.is_a(class.owner,parent,SERIALIZABLE)?{return Ok(None);}
+    Ok(Some(class))
+}
+
 #[derive(Debug,Clone,Default)]
 pub(crate) struct State{
     data:Vec<u8>,
@@ -58,6 +69,7 @@ pub(crate) struct State{
     descriptors:HashMap<u32,String>,
     bukkit:bool,
     input:bool,
+    stream:Value,
 }
 
 impl State{
@@ -75,6 +87,16 @@ impl State{
         self.refs.push(value);
         if !self.input&&let Value::Ref(index)=value{self.objects.insert(index,id);}
         Ok(id)
+    }
+
+    fn call_custom(&mut self,exec:&mut Execution<'_>,class:&str,value:Value)->Result<()>{
+        let stream=self.stream;
+        let (method,desc)=if self.input{("readObject",READ_METHOD)}else{("writeObject",WRITE_METHOD)};
+        exec.object_mut(stream)?.data=Data::ObjectStream(Box::new(std::mem::take(self)));
+        let result=exec.invoke(Member::new(class,method,desc),Some(value),&[stream],true);
+        let Data::ObjectStream(state)=std::mem::take(&mut exec.object_mut(stream)?.data) else{return Err(invalid("uninitialized object stream"));};
+        *self=*state;
+        result.map(|_|())
     }
 
     fn reset(&mut self){
@@ -158,7 +180,7 @@ impl Execution<'_>{
         if m.name=="<init>"{
             let target=arg(args,0)?;
             let class=self.vm.heap.class(this)?;
-            let mut state=State{bukkit:matches!(class,BUKKIT_INPUT|BUKKIT_OUTPUT),input:matches!(m.class,INPUT|BUKKIT_INPUT),..State::default()};
+            let mut state=State{bukkit:matches!(class,BUKKIT_INPUT|BUKKIT_OUTPUT),input:matches!(m.class,INPUT|BUKKIT_INPUT),stream:this,..State::default()};
             if state.input{
                 state.data=self.remaining_bytes(target)?;
                 if !state.data.starts_with(&HEADER){return Err(invalid("invalid serialization stream header"));}

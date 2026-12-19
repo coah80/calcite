@@ -26,6 +26,14 @@ const TIME:&str="java/time/LocalTime";
 const DAY_NANOS:i64=86_400_000_000_000;
 const LOCAL: &str = "java/time/LocalDateTime";
 const DAY: &str = "java/time/LocalDate";
+pub(super) const CHRONO_FIELD:&str="java/time/temporal/ChronoField";
+pub(super) const FIELDS:&[&str]=&[
+    "NANO_OF_SECOND","NANO_OF_DAY","MICRO_OF_SECOND","MICRO_OF_DAY","MILLI_OF_SECOND","MILLI_OF_DAY",
+    "SECOND_OF_MINUTE","SECOND_OF_DAY","MINUTE_OF_HOUR","MINUTE_OF_DAY","HOUR_OF_AMPM","CLOCK_HOUR_OF_AMPM",
+    "HOUR_OF_DAY","CLOCK_HOUR_OF_DAY","AMPM_OF_DAY","DAY_OF_WEEK","ALIGNED_DAY_OF_WEEK_IN_MONTH",
+    "ALIGNED_DAY_OF_WEEK_IN_YEAR","DAY_OF_MONTH","DAY_OF_YEAR","EPOCH_DAY","ALIGNED_WEEK_OF_MONTH",
+    "ALIGNED_WEEK_OF_YEAR","MONTH_OF_YEAR","PROLEPTIC_MONTH","YEAR_OF_ERA","YEAR","ERA","INSTANT_SECONDS","OFFSET_SECONDS"
+];
 const ZONED: &str = "java/time/ZonedDateTime";
 const RULES:&str="java/time/zone/ZoneRules";
 const OFFSET:&str="java/time/ZoneOffset";
@@ -257,6 +265,14 @@ impl Execution<'_> {
         Ok(i128::from(millis)*1_000_000+i128::from(self.field(date,"submillis").int().unwrap_or_default()))
     }
 
+    pub(super) fn zone_offset(&mut self,offset:jiff::tz::Offset)->Result<Value>{
+        if offset.seconds().abs()>64800{return Err(Fault::new("java/time/DateTimeException","offset outside +/-18 hours"));}
+        let name=if offset.seconds()==0{"Z".to_owned()}else{offset.to_string()};
+        let zone=self.named(OFFSET,&name)?;
+        self.put(zone,"seconds",Value::Int(offset.seconds()))?;
+        Ok(zone)
+    }
+
     fn zone_rules(&self,zone:Value)->Result<TimeZone>{
         if zone==Value::Null{return Ok(TimeZone::system());}
         if let Value::Int(seconds)=self.field(zone,"seconds"){
@@ -384,8 +400,7 @@ impl Execution<'_> {
                     let zone=if offset.eq_ignore_ascii_case("Z"){"UTC"}else{offset};
                     format!("{text}[{zone}]").parse::<Zoned>().map_err(|_|invalid_date())?
                 };
-                let offset=self.named(OFFSET,&parsed.offset().to_string())?;
-                self.put(offset,"seconds",Value::Int(parsed.offset().seconds()))?;
+                let offset=self.zone_offset(parsed.offset())?;
                 let value=self.date_value(OFFSET_DATE,parsed.timestamp().as_millisecond())?;
                 self.put(value,"submillis",Value::Int(parsed.subsec_nanosecond()%1_000_000))?;
                 self.put(value,"zone",offset)?;
@@ -458,6 +473,9 @@ impl Execution<'_> {
                 if zone==Null{self.named(TIMEZONE,TimeZone::system().iana_name().unwrap_or("UTC"))?}else{zone}
             }
             (ZONE, "systemDefault") => self.named(ZONE, TimeZone::system().iana_name().unwrap_or("UTC"))?,
+            (ZONE, "of") if self.text(first()?)?.starts_with(['+','-'])||self.text(first()?)?=="Z"=>{
+                return self.time_api(Member::new(OFFSET,"of",m.descriptor),this,args);
+            }
             (ZONE, "of") => {
                 let name = self.text(first()?)?.to_owned();
                 TimeZone::get(&name).map_err(invalid)?;
@@ -474,13 +492,11 @@ impl Execution<'_> {
             }
             (RULES,"getOffset")=>{
                 let time=self.zoned(first()?,this)?;
-                let offset=self.named(OFFSET,&time.offset().to_string())?;
-                self.put(offset,"seconds",Value::Int(time.offset().seconds()))?;
-                offset
+                self.zone_offset(time.offset())?
             }
             (OFFSET,"of")=>{
                 let input=self.text(first()?)?;
-                let offset=if input=="Z"{jiff::tz::Offset::UTC}else{
+                let offset=if matches!(input,"Z"|"-00:00"|"+00:00"){jiff::tz::Offset::UTC}else{
                     let normalized=if input.len()==2&&input.starts_with(['+','-'])&&input.is_ascii(){format!("{}0{}",&input[..1],&input[1..])}else{input.to_owned()};
                     let bad=||Fault::new("java/time/DateTimeException","invalid zone offset");
                     if !normalized.starts_with(['+','-'])||!matches!(normalized.len(),3|5|6|7|9){return Err(bad());}
@@ -488,11 +504,7 @@ impl Execution<'_> {
                     let normalized=if normalized.len()==3{format!("{normalized}00")}else{normalized};
                     strtime::parse(spec,&normalized).map_err(|_|bad())?.offset().ok_or_else(bad)?
                 };
-                if offset.seconds().abs()>64800{return Err(Fault::new("java/time/DateTimeException","offset outside +/-18 hours"));}
-                let name=if offset.seconds()==0{"Z".to_owned()}else{offset.to_string()};
-                let zone=self.named(OFFSET,&name)?;
-                self.put(zone,"seconds",Value::Int(offset.seconds()))?;
-                zone
+                self.zone_offset(offset)?
             }
             (OFFSET,"getTotalSeconds")=>self.field(this,"seconds"),
             (ZONE|OFFSET, "getId") => self.string(self.text(this)?.to_owned())?,
@@ -602,14 +614,46 @@ impl Execution<'_> {
             (DAY,"atTime") if args.len()==1=>self.combine_date_time(this,first()?)?,
             (DAY,"atTime")=>self.local_date_time(LOCAL,self.zoned(this,Null)?.date(),self.civil_time(args)?)?,
             (TIME,"atDate")=>self.combine_date_time(first()?,this)?,
-            (LOCAL|DAY,"of")=>{
+            (ZONED,"getZone")=>{
+                let zone=self.field(this,"zone");
+                if zone==Null{self.named(ZONE,TimeZone::system().iana_name().unwrap_or("UTC"))?}else{zone}
+            }
+            ("java/time/temporal/TemporalAdjusters","previousOrSame"|"previous"|"nextOrSame"|"next")=>{
+                let adjuster=self.new_object("java/time/temporal/TemporalAdjuster")?;
+                let day=self.field(first()?,"ordinal");
+                if day==Null{return Err(Fault::null());}
+                self.put(adjuster,"weekday",day)?;
+                self.put(adjuster,"backwards",m.name.starts_with("previous").into())?;
+                self.put(adjuster,"same",m.name.ends_with("OrSame").into())?;
+                adjuster
+            }
+            (DAY|LOCAL|ZONED|OFFSET_DATE,"with") if self.field(first()?,"weekday")!=Null=>{
+                let adjuster=first()?;
+                let current=i32::from(self.zoned(this,Null)?.weekday().to_monday_zero_offset());
+                let direction=if self.field(adjuster,"backwards").truth(){-1}else{1};
+                let mut days=((self.field(adjuster,"weekday").int()?-current)*direction).rem_euclid(7);
+                if days==0&&!self.field(adjuster,"same").truth(){days=7;}
+                if days==0{this}else{
+                    return self.time_api(Member::new(m.class,"plusDays","(J)Ljava/time/temporal/Temporal;"),this,&[Long(i64::from(direction*days))]);
+                }
+            }
+            (LOCAL|DAY|ZONED,"of") if m.class!=ZONED||args.len()==8=>{
                 let year=first()?.int()?.try_into().map_err(invalid)?;
                 let month=match arg(args,1)?{
                     Value::Int(m)=>m,other=>self.field(other,"ordinal").int()?.saturating_add(1)
                 }.try_into().map_err(invalid)?;
                 let day=arg(args,2)?.int()?.try_into().map_err(invalid)?;
                 let date=jiff::civil::Date::new(year,month,day).map_err(invalid)?;
-                self.local_date_time(m.class,date,self.civil_time(&args[3..])?)?
+                let time=self.civil_time(&args[3..])?;
+                if m.class==ZONED{
+                    let zone=arg(args,7)?;
+                    if zone==Null{return Err(Fault::null());}
+                    let at=date.to_datetime(time).to_zoned(self.zone_rules(zone)?).map_err(invalid)?;
+                    let out=self.date_value(ZONED,at.timestamp().as_millisecond())?;
+                    self.put(out,"zone",zone)?;
+                    self.put(out,"submillis",Value::Int(time.subsec_nanosecond()%1_000_000))?;
+                    out
+                }else{self.local_date_time(m.class,date,time)?}
             }
             (DAY,"ofEpochDay")=>{
                 let at=Timestamp::from_second(first()?.long()?.checked_mul(86_400).ok_or_else(||invalid("invalid epoch day"))?).map_err(invalid)?;
@@ -728,6 +772,7 @@ impl Execution<'_> {
                 self.put(this,"millis",Long(time.timestamp().as_millisecond()))?;
                 Null
             }
+            (CALENDAR|GREGORIAN,"before"|"after") if !self.is_instance(first()?,CALENDAR)?=>false.into(),
             (CALENDAR|GREGORIAN|DATE|SQL_DATE|SQL_TIME|SQL_TIMESTAMP,"before"|"after"|"compareTo")=>{
                 let left=self.field(this,"millis").long()?;
                 let right=self.field(first()?,"millis").long()?;
@@ -859,6 +904,18 @@ impl Execution<'_> {
                 "NANOS"=>Long(i64::from(self.field(this,"nano").int()?)),
                 unit=>return Err(Fault::new("java/time/temporal/UnsupportedTemporalTypeException",unit.to_owned()))
             },
+            (DURATION,"toDaysPart"|"toHoursPart"|"toMinutesPart"|"toSecondsPart"|"toMillisPart"|"toNanosPart")=>{
+                let seconds=self.field(this,"seconds").long()?;
+                let nanos=self.field(this,"nano").int()?;
+                match m.name{
+                    "toDaysPart"=>Long(seconds/86400),
+                    "toHoursPart"=>Value::Int((seconds/3600%24) as i32),
+                    "toMinutesPart"=>Value::Int((seconds/60%60) as i32),
+                    "toSecondsPart"=>Value::Int((seconds%60) as i32),
+                    "toMillisPart"=>Value::Int(nanos/1_000_000),
+                    _=>Value::Int(nanos)
+                }
+            }
             (DURATION, "getSeconds") => self.field(this, "seconds"),
             (DURATION, "getNano") => self.field(this, "nano"),
             (DURATION, "isZero") => (self.field(this, "seconds") == Long(0) && self.field(this, "nano") == Value::Int(0)).into(),

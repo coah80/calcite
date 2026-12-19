@@ -204,7 +204,10 @@ impl Execution<'_>{
             };
             let access=|vm:&mut Self,write:Option<Value>|vm.in_loader(owner,|vm|{
                 let member=Member::new(&ty,&name,&desc);
-                if let Some(target)=target{vm.instance_field(member,target,write)}else{vm.static_field(member,write)}
+                if let Some(target)=target{
+                    if let Some(value)=vm.catalog_field(member,target,write)?{return Ok(value);}
+                    vm.instance_field(member,target,write)
+                }else{vm.static_field(member,write)}
             });
             let old=access(self,None)?;
             let Some((result,write))=exchange(m.name,old,&args[usize::from(target.is_some())..])?else{return Ok(None);};

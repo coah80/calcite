@@ -208,6 +208,10 @@ impl Execution<'_>{
         }
         if m.class==REGISTRY&&m.name=="registryAccess"{return Ok(Some(self.field(this,"registry")));}
         let (this,args)=if matches!(m.class,COUNTS|UTIL)&&this==Null{(arg(args,0)?,&args[1..])}else{(this,args)};
+        if m.class==UTIL&&m.name=="utf8MaxBytes"{
+            let n=if let Int(n)=this{n}else{self.virtual_call(this,"length","()I",&[])?.int()?};
+            return Ok(Some(Int(n.wrapping_mul(3))));
+        }
         if m.class==UTIL&&m.name=="utf8Bytes"&&args.is_empty(){
             if this==Null{return Err(Fault::null());}
             let length=if let Ok(text)=self.text(this){text.len()}else{self.describe(this,"")?.len()};

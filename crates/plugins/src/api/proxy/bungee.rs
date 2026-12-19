@@ -1,7 +1,7 @@
 use calcite_java_core::{mutf8,uuid::uuid_to_string};
 use calcite_nbt::json_to_tag;
 use super::network::LOCAL;
-use crate::vm::{Data,Execution,Fault,Result};
+use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 use crate::{Message,Sender};
 
 fn read_utf(input:&mut &[u8])->Result<String>{
@@ -97,5 +97,25 @@ impl Execution<'_>{
         let source=self.sender(Sender::Player(recipient))?;
         let bytes=self.allocate("[B",Data::Bytes(reply))?;
         self.deliver_backend("BungeeCord",source,bytes)
+    }
+}
+
+pub(super) const BOSS_BAR:&str="net/md_5/bungee/protocol/packet/BossBar";
+
+impl Execution<'_>{
+    pub(super) fn bungee_boss_bar(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        if m.name=="<init>"{
+            for (key,&value) in ["Uuid","Action"].iter().zip(args){self.put(this,key,value)?;}
+            return Ok(Some(Value::Null));
+        }
+        let Some(key)=m.name.strip_prefix("get").or_else(||m.name.strip_prefix("set"))else{return Ok(None)};
+        if !matches!(key,"Uuid"|"Action"|"Title"|"Health"|"Color"|"Division"|"Flags"){return Ok(None);}
+        if m.name.starts_with("set"){
+            self.put(this,key,crate::java::arg(args,0)?)?;
+            return Ok(Some(Value::Null));
+        }
+        Ok(Some(self.object(this)?.get(key).unwrap_or(match key{
+            "Health"=>Value::Float(0.0),"Uuid"|"Title"=>Value::Null,_=>Value::Int(0),
+        })))
     }
 }

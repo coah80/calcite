@@ -84,9 +84,19 @@ impl Execution<'_>{
             (V_SERVER|B_SERVER,"getAllPlayers"|"getPlayers")=>self.proxy_online(m.class==V_SERVER)?,
             (V_SERVER|B_SERVER,"getConsoleCommandSource"|"getConsole")=>self.proxy_sender(Sender::Console,m.class==V_SERVER)?,
             (event,"getPlayer") if JOIN.contains(&event)||QUIT.contains(&event)=>self.field(this,"player"),
-            (V_PLAYER|B_PLAYER|PERMISSIONS|SOURCE|B_CONSOLE|V_CONSOLE,"hasPermission")=>{
+            (V_PLAYER|B_PLAYER|PERMISSIONS|SOURCE|B_CONSOLE|V_CONSOLE,"hasPermission"|"getPermissionValue")=>{
                 let sender=self.as_sender(this).ok_or_else(Fault::null)?;
-                self.allowed(sender,&self.text(first()?)?.to_owned())?.into()
+                let allowed=self.allowed(sender,&self.text(first()?)?.to_owned())?;
+                if m.name=="getPermissionValue"{self.velocity_constant(super::protocol::TRISTATE,if allowed{"TRUE"}else{"FALSE"})?}else{allowed.into()}
+            }
+            ("com/velocitypowered/api/event/connection/DisconnectEvent","<init>")=>{
+                self.put(this,"player",first()?)?;
+                self.put(this,"status",arg(args,1)?)?;
+                Null
+            }
+            ("com/velocitypowered/api/event/connection/DisconnectEvent","getLoginStatus")=>{
+                let status=self.field(this,"status");
+                if status==Null{self.velocity_constant(super::protocol::LOGIN_STATUS,"SUCCESSFUL_LOGIN")?}else{status}
             }
             (V_PLAYER|B_PLAYER|PENDING|B_CONSOLE,"getName"|"getUsername"|"getDisplayName")=>{
                 let name=match self.as_sender(this).ok_or_else(Fault::null)?{
@@ -96,6 +106,13 @@ impl Execution<'_>{
                 self.string(name)?
             }
             (B_PLAYER|V_PLAYER|PENDING,"getUniqueId")=>self.uuid(self.id(this)?)?,
+            (V_PLAYER|INBOUND,"getVirtualHost")=>{
+                let inbound=if m.class==V_PLAYER{
+                    let network=self.network_connection(self.id(this)?)?;
+                    self.field(network,"inbound")
+                }else{this};
+                self.boxed("java/util/Optional",self.field(inbound,"host"))?
+            }
             (V_PLAYER,"getPlayerSettings")=>{
                 let settings=self.new_object(SETTINGS)?;
                 self.put(settings,"sender",self.field(this,"sender"))?;
@@ -105,7 +122,11 @@ impl Execution<'_>{
                 self.virtual_call(self.field(this,"sender"),"locale","()Ljava/util/Locale;",&[])?,
             (V_PLAYER,"getGameProfile")=>{
                 let profile=self.game_profile(self.field(this,"sender"))?;
-                self.copy_object(profile,"com/velocitypowered/api/util/GameProfile")?
+                let copy=self.copy_object(profile,super::login::PROFILE)?;
+                let properties=self.multi_pairs(self.field(profile,"properties"))?.into_iter().map(|(_,property)|self.copy_object(property,super::login::PROPERTY)).collect::<Result<_>>()?;
+                let list=self.list(properties)?;
+                self.put(copy,"properties",list)?;
+                copy
             }
 
             (V_PLAYER,"getPing")=>Long(i64::from(self.server()?.ping(self.id(this)?))),

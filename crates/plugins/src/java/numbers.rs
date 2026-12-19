@@ -67,6 +67,37 @@ pub(crate) fn decode(class:&str,input:&str)->Result<Value>{
 }
 
 impl Execution<'_> {
+    pub(super) fn long_statistics(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        use Value::{Long,Int,Double,Null};
+        let read=|v,key|self.field(v,key).long();
+        let (count,min,max,sum)=match m.name{
+            "<init>" if args.is_empty()=>(0,i64::MAX,i64::MIN,0),
+            "<init>"=>{
+                let n=arg(args,0)?.long()?;
+                let lo=arg(args,1)?.long()?;
+                let hi=arg(args,2)?.long()?;
+                if n<0||n>0&&lo>hi{return Err(Fault::new("java/lang/IllegalArgumentException","invalid summary statistics"));}
+                if n==0{(0,i64::MAX,i64::MIN,0)}else{(n,lo,hi,arg(args,3)?.long()?)}
+            }
+            "accept"|"combine"=>{
+                let v=arg(args,0)?;
+                let (n,lo,hi,total)=if m.name=="combine"{(read(v,"count")?,read(v,"min")?,read(v,"max")?,read(v,"sum")?)}else{
+                    let x=if let Int(i)=v{i64::from(i)}else{v.long()?};
+                    (1,x,x,x)
+                };
+                (read(this,"count")?.wrapping_add(n),read(this,"min")?.min(lo),read(this,"max")?.max(hi),read(this,"sum")?.wrapping_add(total))
+            }
+            "getAverage"=>{
+                let n=read(this,"count")?;
+                return Ok(Some(Double(if n>0{read(this,"sum")? as f64/n as f64}else{0.0})));
+            }
+            "getCount"|"getSum"|"getMin"|"getMax"=>return Ok(Some(self.field(this,&m.name[3..].to_ascii_lowercase()))),
+            _=>return Ok(None)
+        };
+        for (key,n) in [("count",count),("min",min),("max",max),("sum",sum)]{self.put(this,key,Long(n))?;}
+        Ok(Some(Null))
+    }
+
     pub(super) fn double_statistics(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::{Double,Long,Null};
         if m.name=="<init>"{
@@ -295,6 +326,17 @@ impl Execution<'_> {
                 let radix=second()?.int()? as u32;
                 let n=first()?.int()? as u32;
                 Int(if (2..=36).contains(&radix){char::from_digit(n,radix).map_or(0,|d| d as i32)}else{0})
+            }
+            "getNumericValue"=>{
+                let code=first()?.int()?;
+                let ch=char::from_u32(code as u32).unwrap_or(char::REPLACEMENT_CHARACTER);
+                Int(character::digit(ch,36).map_or_else(||match code{
+                    0x2160..=0x217f=>[1,2,3,4,5,6,7,8,9,10,11,12,50,100,500,1000][code as usize%16],
+                    0x2460..=0x2473=>code-0x245f,
+                    0xb2=>2,0xb3=>3,0xb9=>1,
+                    _ if ch.is_numeric()=>-2,
+                    _=>-1
+                },|n|n as i32))
             }
             "digit" => {
                 let radix = second()?.int()? as u32;

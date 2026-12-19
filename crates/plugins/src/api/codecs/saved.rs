@@ -59,8 +59,14 @@ impl Execution<'_> {
     ) -> Result<Option<Value>> {
         let first = || arg(args, 0);
         let value = match (m.class, m.name) {
-            (ACCESS, "getLevelPath") => {
-                let path = self.server()?.world_directory().join(self.text(first()?)?);
+            (ACCESS, "getLevelPath" | "getDimensionPath") => {
+                let path = if m.name == "getLevelPath" {
+                    self.server()?.world_directory().join(self.text(first()?)?)
+                } else {
+                    let id = self.text(self.field(first()?, "id"))?;
+                    let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id));
+                    self.server()?.world_directory().join("dimensions").join(namespace).join(path)
+                };
                 self.allocate(
                     "java/nio/file/Path",
                     Data::Text(path.to_string_lossy().into_owned()),

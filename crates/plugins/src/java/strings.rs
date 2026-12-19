@@ -6,6 +6,7 @@ pub(super) const WORDS_LEGACY:&str="org/apache/commons/lang/WordUtils";
 pub(super) const WORDS_TEXT:&str="org/apache/commons/text/WordUtils";
 
 pub(super) const TOKENIZER:&str="java/util/StringTokenizer";
+const MAX_STRING:usize=32<<20;
 
 fn next_token(text:&str,delimiters:&str,keep:bool)->Option<(usize,usize)>{
     let start=if keep{0}else{text.find(|ch|!delimiters.contains(ch))?};
@@ -321,8 +322,8 @@ impl Execution<'_> {
                 let values = self.vm.heap.values(arg(args, 1)?)?.to_vec();
                 let texts = values.into_iter().map(|v| self.describe(v, "")).collect::<Result<Vec<_>>>()?;
                 let separator = self.text(first()?)?;
-                if texts.iter().map(String::len).sum::<usize>() + separator.len() * texts.len() > 4 << 20 {
-                    return Err(Fault::invalid("string join exceeds 4 MiB"));
+                if texts.iter().map(String::len).sum::<usize>() + separator.len() * texts.len() > MAX_STRING {
+                    return Err(Fault::invalid("string join exceeds 32 MiB"));
                 }
                 self.string(texts.join(separator))?
             }
@@ -332,6 +333,15 @@ impl Execution<'_> {
             "isEmpty" => self.text(this)?.is_empty().into(),
             "isBlank" => self.text(this)?.trim().is_empty().into(),
             "trim" => self.string(self.text(this)?.trim_matches(|c| c <= '\u{20}').to_owned())?,
+            "stripIndent"=>{
+                let input=self.text(this)?.replace("\r\n","\n").replace('\r',"\n");
+                let lines=input.split('\n').collect::<Vec<_>>();
+                let space=calcite_java_core::character::is_whitespace;
+                let indent=lines.iter().enumerate().filter(|(i,s)|i+1==lines.len()||!s.trim_matches(space).is_empty())
+                    .map(|(_,s)|s.chars().take_while(|&c|space(c)).count()).min().unwrap_or(0);
+                let output=lines.iter().map(|s|s.trim_end_matches(space).chars().skip(indent).collect::<String>()).collect::<Vec<_>>().join("\n");
+                self.string(output)?
+            }
             "strip" => self.string(self.text(this)?.trim().to_owned())?,
             "stripLeading" => self.string(self.text(this)?.trim_start().to_owned())?,
             "stripTrailing" => self.string(self.text(this)?.trim_end().to_owned())?,
@@ -455,8 +465,8 @@ impl Execution<'_> {
                 let from = self.describe(first()?, m.arguments().next().unwrap_or_default())?;
                 let to = self.describe(arg(args, 1)?, m.arguments().nth(1).unwrap_or_default())?;
                 let s = self.text(this)?;
-                if s.matches(&from).count().saturating_mul(to.len()) > 4 << 20 {
-                    return Err(Fault::invalid("string replacement exceeds 4 MiB"));
+                if s.matches(&from).count().saturating_mul(to.len()) > MAX_STRING {
+                    return Err(Fault::invalid("string replacement exceeds 32 MiB"));
                 }
                 self.string(s.replace(&from, &to))?
             }
@@ -471,8 +481,8 @@ impl Execution<'_> {
             "repeat" => {
                 let n = first()?.int()? as usize;
                 let s = self.text(this)?;
-                if n > 4 << 20 || s.len().saturating_mul(n) > 4 << 20 {
-                    return Err(Fault::invalid("string repetition exceeds 4 MiB"));
+                if n > MAX_STRING || s.len().saturating_mul(n) > MAX_STRING {
+                    return Err(Fault::invalid("string repetition exceeds 32 MiB"));
                 }
                 self.string(s.repeat(n))?
             }

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use turso_core::{LimboError as Error, Result};
-use turso_parser::ast::{Cmd, Expr, Literal, PragmaBody, Stmt, UnaryOperator};
+use turso_parser::ast::{Cmd, CreateTableBody, Expr, Literal, PragmaBody, Stmt, UnaryOperator};
 use turso_core::{Database, DatabaseOpts, IO, MemoryIO, Numeric, OpenOptions, SqliteDialect, Value};
 
 const MAX_SQL: usize = 256 * 1024;
@@ -140,7 +140,12 @@ impl Connection {
             return Err(limit());
         }
         let (command, _) = self.inner.dialect().parse(sql)?;
-        let command = command.ok_or_else(|| Error::InvalidArgument("empty statement".into()))?;
+        let mut command = command.ok_or_else(|| Error::InvalidArgument("empty statement".into()))?;
+        if let Cmd::Stmt(Stmt::CreateTable { body: CreateTableBody::ColumnsAndConstraints { options, .. }, .. }) = &mut command
+            && options.without_rowid_text.take().is_some()
+        {
+            return self.prepare(&command.to_string());
+        }
         let stmt = match &command {
             Cmd::Stmt(stmt) | Cmd::Explain(stmt) | Cmd::ExplainQueryPlan { stmt, .. } => stmt,
         };
@@ -154,7 +159,8 @@ impl Connection {
                 let timeout=numeric_pragma(body)?.clamp(0,50);
                 return self.inner.prepare(&format!("PRAGMA busy_timeout = {timeout}"));
             }
-            Stmt::Pragma { name, body: Some(_) } if name.name.as_str().eq_ignore_ascii_case("temp_store") => {
+            Stmt::Pragma { name, body: Some(_) } if matches!(name.name.as_str().to_ascii_lowercase().as_str(),
+                "temp_store" | "mmap_size" | "locking_mode" | "count_changes" | "auto_vacuum" | "page_size") => {
                 return self.inner.prepare("PRAGMA temp_store = MEMORY");
             }
             Stmt::Pragma { name, body: Some(_) } => matches!(name.name.as_str().to_ascii_lowercase().as_str(),

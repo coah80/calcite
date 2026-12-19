@@ -1,4 +1,5 @@
 use super::{schema::*, *};
+use ristretto_classfile::FieldAccessFlags;
 use calcite_java_core::mutf8;
 
 impl State{
@@ -63,6 +64,43 @@ impl State{
         Ok(())
     }
 
+    fn write_custom(&mut self,exec:&mut Execution<'_>,value:Value,class:&Class,name:&str)->Result<()>{
+        self.data.push(OBJECT);
+        if let Some((&handle,_))=self.descriptors.iter().find(|(_,n)|n.as_str()==name){
+            self.write_reference(handle);
+        }else{
+            let declared=class.file.fields.iter().any(|f|f.access_flags.contains(FieldAccessFlags::STATIC)
+                &&class.utf8(f.name_index).ok()==Some("serialVersionUID")&&class.utf8(f.descriptor_index).ok()==Some("J"));
+            let uid=if declared{exec.static_field(Member::new(&class.name,"serialVersionUID","J"),None)?.long()?}else{0};
+            let mut fields=Vec::new();
+            for field in &class.file.fields{
+                if field.access_flags.intersects(FieldAccessFlags::STATIC|FieldAccessFlags::TRANSIENT){continue;}
+                fields.push((class.utf8(field.descriptor_index)?,class.utf8(field.name_index)?));
+            }
+            fields.sort_by_key(|&(ty,key)|(scalar(ty).is_none(),key));
+            self.data.push(CLASS);
+            self.utf(name)?;
+            self.data.extend(uid.to_be_bytes());
+            let handle=self.handle(Value::Null)?;
+            self.descriptors.insert(handle,name.into());
+            self.data.push(3);
+            self.data.extend((fields.len() as u16).to_be_bytes());
+            for (ty,key) in fields{
+                self.data.push(ty.as_bytes()[0]);
+                self.utf(key)?;
+                if scalar(ty).is_none(){self.write_string(ty,Value::Null)?;}
+            }
+            self.data.extend([END,NULL]);
+        }
+        self.handle(value)?;
+        let target=exec.field(self.stream,"objectTarget");
+        exec.stream_write(target,&self.data)?;
+        self.data.clear();
+        self.call_custom(exec,&class.name,value)?;
+        self.data.push(END);
+        Ok(())
+    }
+
     fn start(&mut self,name:&str,value:Value)->Result<()>{
         self.data.push(if name.starts_with('['){ARRAY}else{OBJECT});
         self.write_descriptor(name)?;
@@ -119,6 +157,10 @@ impl State{
         if self.bukkit&&let Some(map)=exec.serialize_config(value)?{
             self.start(WRAPPER,value)?;
             return self.write_map(exec,map,depth+1);
+        }
+        let owner=exec.object(value)?.owner;
+        if let Some(custom)=custom_class(exec,owner,&class,"writeObject",WRITE_METHOD)?{
+            return self.write_custom(exec,value,&custom,&name);
         }
         match name.as_str(){
             UUID=>{

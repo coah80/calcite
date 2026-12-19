@@ -326,6 +326,44 @@ impl Execution<'_> {
                 x509_cert::Certificate::from_der(&der).map_err(|_|invalid())?;
                 self.allocate(X509_CERT,Data::Bytes(der))?
             }
+            (KEY_STORE, "getInstance")=>{
+                let kind=self.text(first()?)?.to_owned();
+                if !matches!(kind.to_ascii_lowercase().as_str(),"jks"|"pkcs12"|"jceks"){
+                    return Err(Fault::new("java/security/KeyStoreException",kind));
+                }
+                let store=self.allocate(KEY_STORE,Data::Map(Vec::new()))?;
+                self.put(store,"type",first()?)?;
+                store
+            }
+            (KEY_STORE,"getType")=>self.field(this,"type"),
+            (KEY_STORE,"load")=>{
+                if first()?!=Null{return Err(Fault::new("java/io/IOException","encoded key stores are unsupported"));}
+                self.pairs_mut(this)?.clear();
+                self.put(this,"ready",true.into())?;
+                Null
+            }
+            (KEY_STORE,"aliases"|"size"|"getCertificate"|"setCertificateEntry"|"containsAlias"|"deleteEntry"|"isCertificateEntry")=>{
+                if !self.field(this,"ready").truth(){return Err(Fault::new("java/security/KeyStoreException","uninitialized keystore"));}
+                match m.name{
+                    "aliases"=>self.enumeration(self.pairs(this)?.iter().map(|p|p.0).collect())?,
+                    "size"=>Value::Int(self.pairs(this)?.len() as i32),
+                    _=>{
+                        let alias=self.string(self.text(first()?)?.to_lowercase())?;
+                        let index=self.collection_index(this,alias)?;
+                        match m.name{
+                            "getCertificate"=>if let Some(i)=index{self.pairs(this)?[i].1}else{Null},
+                            "setCertificateEntry"=>{
+                                let cert=arg(args,1)?;
+                                if cert==Null{return Err(Fault::null());}
+                                self.map_put(this,alias,cert)?;
+                                Null
+                            }
+                            "deleteEntry"=>{if let Some(i)=index{self.pairs_mut(this)?.remove(i);}Null}
+                            _=>index.is_some().into()
+                        }
+                    }
+                }
+            }
             (KEY_STORE, "getDefaultType") => self.string("pkcs12")?,
             (SECURITY, "getProviders") if args.is_empty() => {
                 let provider = self.named(PROVIDER, "RustCrypto")?;
@@ -465,7 +503,17 @@ impl Execution<'_> {
                     "certificate validation requires the HTTPS transport",
                 ));
             }
+            (CONTEXT,"setDefault")=>{
+                let context=first()?;
+                if context==Null{return Err(Fault::null());}
+                let state=self.named(CONTEXT,&self.principal.to_string())?;
+                self.put(state,"default",context)?;
+                Null
+            }
             (CONTEXT, "getDefault") => {
+                let state=self.named(CONTEXT,&self.principal.to_string())?;
+                let configured=self.field(state,"default");
+                if configured!=Null{return Ok(Some(configured));}
                 let context = self.named(CONTEXT, "TLS")?;
                 self.put(context, "ready", true.into())?;
                 context
@@ -674,7 +722,7 @@ impl Execution<'_> {
             (SESSION, "getPeerHost") => self.field(this, "host"),
             (SESSION, "getPeerPort") => self.field(this, "port"),
             (SESSION, "isValid") => self.field(this, "valid"),
-            (SESSION, "getLocalCertificates") => Null,
+            (SESSION, "getLocalCertificates"|"getLocalPrincipal") => Null,
             (SESSION, "getId") => self.allocate("[B", Data::Bytes(Vec::new()))?,
             (SESSION, "getPeerCertificates") => {
                 let certs = self.field(this, "certs");

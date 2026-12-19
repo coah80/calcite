@@ -406,7 +406,7 @@ impl Execution<'_> {
                     let bytes = self.remaining_bytes(v)?;
                     self.parse_config(&bytes)
                 } else {
-                    self.read_config(&self.file_path(v)?)
+                    self.input_path(v).and_then(|(path,_)|self.read_config(&path))
                 };
                 if m.name == "loadConfiguration" {
                     match parsed {

@@ -153,6 +153,7 @@ pub struct BlockSpec {
     pub requires_tool:bool,
     pub replaceable:bool,
     pub block_entity:bool,
+    pub gravity:bool,
 }
 
 #[derive(Clone)]

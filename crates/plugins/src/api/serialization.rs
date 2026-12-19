@@ -1,7 +1,7 @@
 use crate::java::arg;
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 use super::color::COLOR;
-use super::inventory::{STACK,CRAFT_STACK};
+use super::inventory::{STACK,CRAFT_STACK,FIREWORK};
 mod items;
 use super::location::{LOCATION,VECTOR};
 use super::config::config_error;
@@ -22,12 +22,14 @@ impl Execution<'_>{
         }
         if name==CRAFT_STACK{return Ok(STACK.replace('/',"."));}
         if name==COLOR{return Ok("Color".into());}
+        if name==FIREWORK{return Ok("Firework".into());}
         Ok(name.replace('/',"."))
     }
 
     fn config_class(&self,name:&str)->Option<(usize,String)>{
         match name {
             "Color"|"org.bukkit.Color"=>Some((self.owner,COLOR.into())),
+            "Firework"|"org.bukkit.FireworkEffect"=>Some((self.owner,FIREWORK.into())),
             "ItemMeta"=>Some((self.owner,super::inventory::CRAFT_META.into())),
             "org.bukkit.inventory.ItemStack"=>Some((self.owner,STACK.into())),
             "org.bukkit.Location"=>Some((self.owner,LOCATION.into())),
@@ -64,7 +66,7 @@ impl Execution<'_>{
     pub(crate) fn serialize_config(&mut self,value:Value)->Result<Option<Value>>{
         let object=self.object(value)?;
         let (class,owner)=(object.class.clone(),object.owner);
-        if !matches!(class.as_ref(),LOCATION|VECTOR|COLOR|STACK|CRAFT_STACK) && !self.vm.bindings.serializers.values().any(|(id,name)|*id==owner&&name==class.as_ref()) {
+        if !matches!(class.as_ref(),LOCATION|VECTOR|COLOR|STACK|CRAFT_STACK|FIREWORK) && !self.vm.bindings.serializers.values().any(|(id,name)|*id==owner&&name==class.as_ref()) {
             return Ok(None);
         }
         let ty=self.vm.heap.class_object(owner,&class)?;
@@ -109,6 +111,7 @@ impl Execution<'_>{
         if matches!(ty.as_str(),STACK|CRAFT_STACK){return self.stack_from_map(map);}
         if ty==super::inventory::CRAFT_META{return self.legacy_meta(map);}
         if ty==COLOR{return self.deserialize_color(map);}
+        if ty==FIREWORK{return self.deserialize_firework(map);}
         if matches!(ty.as_str(),LOCATION|VECTOR) {return self.deserialize_position(&ty,map);}
         let class=self.vm.classes.required(owner,&ty)?;
         self.initialize(&class)?;

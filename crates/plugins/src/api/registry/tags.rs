@@ -7,13 +7,19 @@ pub(in crate::api) const SET:&str="io/papermc/paper/registry/tag/Tag";
 const KEY_SET:&str="io/papermc/paper/registry/set/RegistryKeySetImpl";
 const REGISTRY_SET:&str="io/papermc/paper/registry/set/RegistrySet";
 const KEYS:&str="io/papermc/paper/registry/keys/tags/";
+const VALUE_KEYS:&str="io/papermc/paper/registry/keys/";
 
-pub(in crate::api) fn native(class:&str)->bool{matches!(class,SET|KEY_SET|REGISTRY_SET)||class.starts_with(KEYS)}
+pub(in crate::api) fn native(class:&str)->bool{matches!(class,SET|KEY_SET|REGISTRY_SET)||class.starts_with(VALUE_KEYS)}
 
 pub(in crate::api) fn handles(class:&str,ty:&str)->bool{class==REGISTRY_SET||matches!(ty,SET|KEY_SET)}
 
+fn tag_keys(class:&str)->bool{class.starts_with(KEYS)}
+
 fn registry_field(class:&str)->Option<String>{
-    let name=class.strip_prefix(KEYS)?.strip_suffix("TagKeys")?;
+    let name=match class.strip_prefix(KEYS){
+        Some(name)=>name.strip_suffix("TagKeys")?,
+        None=>class.strip_prefix(VALUE_KEYS)?.strip_suffix("Keys").filter(|name|!name.contains('/'))?,
+    };
     let mut field=String::new();
     for (index,c) in name.char_indices(){
         if index>0&&c.is_ascii_uppercase(){field.push('_');}
@@ -30,11 +36,26 @@ impl Execution<'_>{
         let constant=(class.to_owned(),field.to_owned());
         if let Some(&value)=self.vm.heap.constants.get(&constant){return Ok(value);}
         let registry=self.registry_key(&registry_field(class).ok_or_else(||Fault::new("java/lang/NoSuchFieldError",field))?)?;
-        let name=crate::api::tags::tag_named(self.text(registry)?,field).ok_or_else(||Fault::new("java/lang/NoSuchFieldError",field))?;
-        let key=self.key_class(&name,TAG)?;
+        let key=if tag_keys(class){
+            let name=crate::api::tags::tag_named(self.text(registry)?,field).ok_or_else(||Fault::new("java/lang/NoSuchFieldError",field))?;
+            self.key_class(&name,TAG)?
+        }else{
+            let name=format!("minecraft:{}",field.to_ascii_lowercase());
+            if (self.vm.environment.entry_id)(self.text(registry)?,&name).is_none(){return Err(Fault::new("java/lang/NoSuchFieldError",field));}
+            self.key_class(&name,TYPED)?
+        };
         self.put(key,"registryKey",registry)?;
         self.vm.heap.constants.insert(constant,key);
         Ok(key)
+    }
+
+    pub(in crate::api) fn registry_keys_create(&mut self,class:&str,key:Value)->Result<Option<Value>>{
+        let Some(field)=registry_field(class) else{return Ok(None)};
+        let registry=self.registry_key(&field)?;
+        let name=self.text(key)?.to_owned();
+        let created=self.key_class(&name,if tag_keys(class){TAG}else{TYPED})?;
+        self.put(created,"registryKey",registry)?;
+        Ok(Some(created))
     }
 
     fn set_entries(&self,set:Value)->Result<(String,Vec<String>)>{
@@ -73,6 +94,18 @@ impl Execution<'_>{
         self.put(set,"tagKey",key)?;
         self.put(set,"registryKey",registry)?;
         Ok(set)
+    }
+
+    pub(in crate::api) fn registry_tags(&mut self,field:&str,registry:&str)->Result<Value>{
+        let key=self.registry_key(field)?;
+        let names=calcite_data::tags().names(registry).map(str::to_owned).collect::<Vec<_>>();
+        let mut sets=Vec::with_capacity(names.len());
+        for name in names{
+            let tag=self.key_class(&name,TAG)?;
+            self.put(tag,"registryKey",key)?;
+            sets.push(self.registry_tag_set(tag)?);
+        }
+        self.list(sets)
     }
 
     pub(in crate::api) fn registry_tag(&mut self,op:&str,class:&str,key:Value)->Result<Value>{

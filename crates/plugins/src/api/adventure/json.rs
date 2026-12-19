@@ -1,17 +1,23 @@
 use calcite_nbt::json_to_tag;
 use crate::java::arg;
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
+use std::sync::Arc;
+
+use crate::message::Hover;
 use crate::{Message,Style};
 
 const B_TEXT:&str="net/md_5/bungee/api/chat/TextComponent";
 const BASE:&str="net/md_5/bungee/api/chat/BaseComponent";
 const B_CLICK:&str="net/md_5/bungee/api/chat/ClickEvent";
+const B_HOVER:&str="net/md_5/bungee/api/chat/HoverEvent";
+const B_HOVER_TEXT:&str="net/md_5/bungee/api/chat/hover/content/Text";
+const B_BUILDER:&str="net/md_5/bungee/api/chat/ComponentBuilder";
 const SERIALIZER:&str="net/md_5/bungee/chat/ComponentSerializer";
 const GSON:&str="net/kyori/adventure/text/serializer/gson/GsonComponentSerializer";
 const JSON:&str="net/kyori/adventure/text/serializer/json/JSONComponentSerializer";
 
 pub(in crate::api) fn native(class:&str)->bool{
-    matches!(class,B_TEXT|BASE|B_CLICK|SERIALIZER|GSON|JSON)
+    matches!(class,B_TEXT|BASE|B_CLICK|B_HOVER|B_HOVER_TEXT|B_BUILDER|SERIALIZER|GSON|JSON)
 }
 
 impl Execution<'_>{
@@ -90,6 +96,47 @@ impl Execution<'_>{
                 self.put(this,"action",first()?)?;
                 self.put(this,"value",arg(args,1)?)?;
                 Null
+            }
+            (B_HOVER,"<init>")=>{
+                self.put(this,"action",first()?)?;
+                let contents=self.resolver_inputs(&args[1..]);
+                let contents=self.list(contents)?;
+                self.put(this,"contents",contents)?;
+                Null
+            }
+            (B_HOVER,"getAction"|"getContents")=>self.field(this,if m.name=="getAction"{"action"}else{"contents"}),
+            (B_HOVER_TEXT,"<init>")=>{
+                let message=if self.vm.heap.class(first()?)?=="java/lang/String"{Message::literal(self.text(first()?)?)}else{self.join_messages(args)?};
+                self.vm.heap.reserve(message.size())?;
+                self.object_mut(this)?.data=Data::Rich(Box::new(message));
+                Null
+            }
+            (B_HOVER_TEXT,"getValue")=>self.copy_object(this,B_TEXT)?,
+            (B_TEXT|BASE,"setHoverEvent")=>{
+                let event=first()?;
+                let hover=if event==Null{None}else{
+                    if self.text(self.field(self.field(event,"action"),"name"))?!="SHOW_TEXT"{return Ok(None);}
+                    let contents=self.iterable_items(self.field(event,"contents"))?;
+                    Some(Hover::Text(Arc::new(self.join_messages(&contents)?)))
+                };
+                let mut message=self.message(this)?;
+                message.style(|s|s.hover=hover.clone());
+                self.object_mut(this)?.data=Data::Rich(Box::new(message));
+                Null
+            }
+            (B_BUILDER,"<init>")=>{
+                let message=match args.first(){
+                    Some(&text) if self.vm.heap.class(text)?=="java/lang/String"=>Message::literal(self.text(text)?),
+                    Some(_)=>self.join_messages(args)?,
+                    None=>Message::default(),
+                };
+                self.vm.heap.reserve(message.size())?;
+                self.object_mut(this)?.data=Data::Rich(Box::new(message));
+                Null
+            }
+            (B_BUILDER,"create"|"build")=>{
+                let value=self.copy_object(this,B_TEXT)?;
+                if m.name=="create"{self.allocate("[Lnet/md_5/bungee/api/chat/BaseComponent;",Data::Values(vec![value]))?}else{value}
             }
             (B_CLICK,"getAction"|"getValue")=>self.field(this,if m.name=="getAction"{"action"}else{"value"}),
             (B_TEXT|BASE,"setClickEvent")=>{

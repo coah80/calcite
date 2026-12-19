@@ -7,6 +7,10 @@ use crate::vm::{Data,Execution,Member,Result,Value};
 
 pub(in crate::java) fn fields(class:&str)->&'static [(&'static str,&'static str,u16)]{
     match class{
+        "java/lang/Thread"=>&[("threadLocalRandomProbe","I",2)],
+        "sun/misc/Unsafe"=>&[("theInternalUnsafe","Ljdk/internal/misc/Unsafe;",26)],
+        "org/bukkit/craftbukkit/map/CraftMapView"=>&[("worldMap","Lnet/minecraft/world/level/saveddata/maps/MapItemSavedData;",18)],
+        "net/minecraft/world/entity/EntityType"=>&[("MARKER","Lnet/minecraft/world/entity/EntityType;",25)],
         "org/bukkit/Material"=>&[("BY_NAME","Ljava/util/Map;",26)],
         crate::api::MINECRAFT_SERVER=>tick_data::FIELDS,
         "org/bukkit/configuration/file/YamlConfiguration"=>&[("yamlOptions","Lorg/yaml/snakeyaml/DumperOptions;",18)],
@@ -32,7 +36,7 @@ impl Execution<'_>{
         Ok(map)
     }
 
-    pub(super) fn catalog_field(&mut self,m:Member<'_>,this:Value,write:Option<Value>)->Result<Option<Value>>{
+    pub(in crate::java) fn catalog_field(&mut self,m:Member<'_>,this:Value,write:Option<Value>)->Result<Option<Value>>{
         if !fields(m.class).iter().any(|entry|entry.0==m.name)
             ||crate::api::internals::fields(m.class).iter().any(|entry|entry.0==m.name){return Ok(None);}
         self.object(this)?;
@@ -40,6 +44,8 @@ impl Execution<'_>{
         let existing=self.field(this,m.name);
         if existing!=Value::Null{return Ok(Some(existing));}
         let value=match m.name{
+            "threadLocalRandomProbe"=>Value::Int(0),
+            "worldMap"=>self.new_object("net/minecraft/world/level/saveddata/maps/MapItemSavedData")?,
             "yamlOptions"=>self.new_object("org/yaml/snakeyaml/DumperOptions")?,
             "permissions"=>{
                 let map=self.virtual_call(this,"getPermissions","()Ljava/util/Map;",&[])?;
@@ -65,10 +71,46 @@ impl Execution<'_>{
     }
 }
 
-pub(in crate::java) fn methods(class:&str)->Vec<Signature>{
+const PLUGIN_METHODS:&[(&str,&str,u16)]=&[
+    ("getName","()Ljava/lang/String;",17),
+    ("getDataFolder","()Ljava/io/File;",17),
+    ("getFile","()Ljava/io/File;",20),
+    ("getServer","()Lorg/bukkit/Server;",17),
+    ("isEnabled","()Z",17),
+    ("setEnabled","(Z)V",20),
+    ("isNaggable","()Z",17),
+    ("setNaggable","(Z)V",17),
+    ("getDescription","()Lorg/bukkit/plugin/PluginDescriptionFile;",17),
+    ("getPluginMeta","()Lio/papermc/paper/plugin/configuration/PluginMeta;",17),
+    ("getPluginLoader","()Lorg/bukkit/plugin/PluginLoader;",17),
+    ("getClassLoader","()Ljava/lang/ClassLoader;",20),
+    ("getConfig","()Lorg/bukkit/configuration/file/FileConfiguration;",1),
+    ("reloadConfig","()V",1),
+    ("saveConfig","()V",1),
+    ("saveDefaultConfig","()V",1),
+    ("saveResource","(Ljava/lang/String;Z)V",1),
+    ("getResource","(Ljava/lang/String;)Ljava/io/InputStream;",1),
+    ("getTextResource","(Ljava/lang/String;)Ljava/io/Reader;",20),
+    ("getCommand","(Ljava/lang/String;)Lorg/bukkit/command/PluginCommand;",1),
+    ("getLogger","()Ljava/util/logging/Logger;",17),
+    ("getSLF4JLogger","()Lorg/slf4j/Logger;",1),
+    ("getComponentLogger","()Lnet/kyori/adventure/text/logger/slf4j/ComponentLogger;",1),
+    ("getLifecycleManager","()Lio/papermc/paper/plugin/lifecycle/event/LifecycleEventManager;",17),
+    ("onLoad","()V",1),
+    ("onEnable","()V",1),
+    ("onDisable","()V",1),
+];
+
+pub(crate) fn methods(class:&str)->Vec<Signature>{
     let mut entries=Vec::new();
     let mut add=|name,desc:&str,flags|entries.push((name,desc.to_owned(),flags));
     match class{
+        "org/bukkit/craftbukkit/CraftServer"=>add("getHandle","()Lnet/minecraft/server/dedicated/DedicatedPlayerList;",1),
+        crate::api::JAVA_PLUGIN=>for &(name,desc,flags) in PLUGIN_METHODS{add(name,desc,flags);},
+        crate::api::MINECRAFT_SERVER=>add("getServer","()Lnet/minecraft/server/MinecraftServer;",9),
+        "org/bukkit/inventory/meta/PotionMeta"=>add("setBasePotionType","(Lorg/bukkit/potion/PotionType;)V",1025),
+        "org/bukkit/GameRule"=>add("getByName","(Ljava/lang/String;)Lorg/bukkit/GameRule;",9),
+        "net/kyori/adventure/text/event/ClickEvent"=>add("clickEvent","(Lnet/kyori/adventure/text/event/ClickEvent$Action;Lnet/kyori/adventure/text/event/ClickEvent$Payload;)Lnet/kyori/adventure/text/event/ClickEvent;",9),
         "org/bukkit/plugin/SimplePluginManager"=>add("getEventListeners","(Ljava/lang/Class;)Lorg/bukkit/event/HandlerList;",2),
         "io/papermc/paper/adventure/PaperAdventure"=>add("asVanilla","(Lnet/kyori/adventure/text/Component;)Lnet/minecraft/network/chat/Component;",9),
         "java/lang/Class"=>{
@@ -224,6 +266,7 @@ pub(in crate::java) fn methods(class:&str)->Vec<Signature>{
         }
         "io/papermc/paper/ServerBuildInfo"=>{
             add("buildInfo","()Lio/papermc/paper/ServerBuildInfo;",9);
+            add("brandName","()Ljava/lang/String;",1025);
             add("minecraftVersionId","()Ljava/lang/String;",1025);
         }
         "org/bukkit/configuration/file/YamlConfiguration"=>{
@@ -259,6 +302,8 @@ pub(in crate::java) fn methods(class:&str)->Vec<Signature>{
         }
         "io/netty/buffer/ByteBuf"=>{
             for name in ["readBytes","writeBytes"]{add(name,"([B)Lio/netty/buffer/ByteBuf;",1025);}
+            add("readerIndex","()I",1025);
+            add("readerIndex","(I)Lio/netty/buffer/ByteBuf;",1025);
             add("readableBytes","()I",1025);
             for name in ["writeByte","writeShort","writeShortLE","writeMedium","writeMediumLE","writeInt","writeIntLE","writeChar"]{
                 add(name,"(I)Lio/netty/buffer/ByteBuf;",1025);
@@ -399,6 +444,7 @@ pub(in crate::java) fn methods(class:&str)->Vec<Signature>{
             add("getType","()Lorg/bukkit/event/inventory/InventoryType;",1);
         }
         "org/bukkit/inventory/ItemStack"=>{
+            add("setItemMeta","(Lorg/bukkit/inventory/meta/ItemMeta;)Z",1);
             add("serializeAsBytes","()[B",1);
             add("deserializeBytes","([B)Lorg/bukkit/inventory/ItemStack;",9);
         }

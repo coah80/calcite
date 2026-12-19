@@ -5,7 +5,7 @@ pub(super) const ENCHANTMENT:&str="org/bukkit/enchantments/Enchantment";
 const REGISTRY:&str="minecraft:enchantment";
 
 impl Execution<'_>{
-    fn enchantment_id(&self,enchantment:Value)->Result<u32>{
+    pub(super) fn enchantment_id(&self,enchantment:Value)->Result<u32>{
         if enchantment==Value::Null{return Err(Fault::null());}
         let key=self.text(self.field(enchantment,"registryKey"))?;
         calcite_data::entry_id(REGISTRY,key).ok_or_else(||Fault::invalid("unknown enchantment"))

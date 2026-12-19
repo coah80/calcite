@@ -127,6 +127,10 @@ impl Execution<'_> {
                     if !crate::api::internals::fields(&ty).iter().any(|entry|entry.0==name)
                         &&include(self,name,desc,flags)?{return Ok(members);}
                 }
+            }else if info.is_none()||search.is_some(){
+                for (name,desc,flags) in catalog::methods(&ty){
+                    if include(self,name,&desc,flags)?{return Ok(members);}
+                }
             }
             if let Some(info)=info{
                 if kind==FIELD{
@@ -150,8 +154,14 @@ impl Execution<'_> {
                             if !info.file.fields.iter().any(|field|info.utf8(field.name_index).ok()==Some(name))
                                 &&include(self,name,desc,flags)?{return Ok(members);}
                         }
-                    }else if let Some((name,_))=search&&let Some((desc,flags))=api_method(&ty,name)
-                        &&include(self,name,desc,flags)?{return Ok(members);}
+                    }else{
+                        for (name,desc,flags) in catalog::methods(&ty){
+                            if !info.file.methods.iter().any(|method|info.signature(method).is_ok_and(|sig|sig.name==name&&sig.descriptor==desc))
+                                &&include(self,name,&desc,flags)?{return Ok(members);}
+                        }
+                        if let Some((name,_))=search&&let Some((desc,flags))=api_method(&ty,name)
+                            &&include(self,name,desc,flags)?{return Ok(members);}
+                    }
                 }
                 if public&&kind!=CONSTRUCTOR{
                     for name in info.interfaces.iter().rev(){
@@ -200,9 +210,6 @@ impl Execution<'_> {
                     pending.push(self.vm.heap.class_object(owner,parent)?);
                 }
             }else{
-                for (name,desc,flags) in catalog::methods(&ty){
-                    if include(self,name,&desc,flags)?{return Ok(members);}
-                }
                 if let Some((name,_))=search&&let Some((desc,flags))=api_method(&ty,name)
                     &&include(self,name,desc,flags)?{return Ok(members);}
                 if public&&kind==METHOD&&let Some(parent)=crate::api::internals::superclass(&ty){

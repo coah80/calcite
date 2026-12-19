@@ -235,6 +235,15 @@ impl Execution<'_> {
             }
             if m.name!="delegate"{return self.forward_collection(this,m,args).map(Some);}
         }
+        if base=="Maps"&&m.name=="asMap"{
+            let set=arg(args,0)?;
+            let function=arg(args,1)?;
+            if set==Null||function==Null{return Err(Fault::null());}
+            let view=self.allocate("java/util/LinkedHashMap",Data::Map(Vec::new()))?;
+            self.put(view,"keySource",set)?;
+            self.put(view,"valueFunction",function)?;
+            return Ok(Some(view));
+        }
         if base=="Maps"&&matches!(m.name,"transformValues"|"transformEntries"){
             let function=arg(args,1)?;
             let mut out=Vec::new();

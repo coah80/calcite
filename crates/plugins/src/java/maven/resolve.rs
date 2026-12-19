@@ -6,6 +6,8 @@ use calcite_http::artifacts::{LIBRARIES,library_digest,verify};
 use super::pom::{Project,Model,Library};
 use super::{Artifact,CENTRAL,Execution,Result,error};
 
+const MIRROR:&str="https://repo1.maven.org/maven2/";
+
 fn repository(url:&str)->Result<String>{
     let base=url.trim_end_matches('/');
     let uri=base.parse::<ureq::http::Uri>().map_err(|_|error("invalid Maven repository URL"))?;
@@ -41,13 +43,20 @@ impl Repositories{
         project.effective(spec,parent,|bom|self.model(exec,bom,depth+1,remaining))
     }
 
+    fn download_mirrored(exec:&mut Execution<'_>,url:&str)->Result<Option<Vec<u8>>>{
+        match exec.download_library(url){
+            Err(failure) if let Some(path)=url.strip_prefix(CENTRAL)=>exec.download_library(&format!("{MIRROR}{path}")).map_err(|_|failure),
+            result=>result,
+        }
+    }
+
     fn download(exec:&mut Execution<'_>,base:&str,spec:&Artifact,url:&str)->Result<Option<Vec<u8>>>{
-        let result=exec.download_library(url)?;
+        let result=Self::download_mirrored(exec,url)?;
         if !spec.version.ends_with("-SNAPSHOT")||result.is_some(){return Ok(result);}
         let directory=url.rsplit_once('/').ok_or_else(||error("invalid Maven artifact URL"))?.0;
-        let Some(metadata)=exec.download_library(&format!("{directory}/maven-metadata.xml"))? else{return Ok(None)};
+        let Some(metadata)=Self::download_mirrored(exec,&format!("{directory}/maven-metadata.xml"))? else{return Ok(None)};
         let Some(relative)=spec.snapshot_path(&metadata)? else{return Ok(None)};
-        exec.download_library(&format!("{base}{relative}"))
+        Self::download_mirrored(exec,&format!("{base}{relative}"))
     }
 
     fn fetch(&self,exec:&mut Execution<'_>,spec:&Artifact)->Result<Option<(std::path::PathBuf,String)>>{
@@ -114,10 +123,10 @@ impl Execution<'_>{
                 if !seen.insert(spec.key()){continue 'libraries;}
                 if seen.len()>128{return Err(error("plugin library count exceeds 128"));}
                 match (spec.group.as_str(),spec.name.as_str()){
-                    ("org.xerial","sqlite-jdbc")|("org.slf4j","slf4j-api")|("com.google.code.gson","gson")
-                    |("org.spigotmc","spigot-api")|("org.bukkit","bukkit")|("io.papermc.paper","paper-api")
+                    ("org.xerial","sqlite-jdbc")|("org.spigotmc","spigot-api")|("org.bukkit","bukkit")|("io.papermc.paper","paper-api")=>continue 'libraries,
+                    ("org.slf4j","slf4j-api")|("com.google.code.gson","gson")
                     |("net.kyori","adventure-api"|"adventure-key"|"adventure-text-minimessage"|"adventure-platform-bukkit"
-                        |"adventure-text-serializer-gson"|"adventure-text-serializer-legacy"|"adventure-text-serializer-plain")=>continue 'libraries,
+                        |"adventure-text-serializer-gson"|"adventure-text-serializer-legacy"|"adventure-text-serializer-plain") if install=>continue 'libraries,
                     ("org.duckdb","duckdb_jdbc")=>{
                         self.log(crate::Log::Warn,&format!("{spec} needs a native DuckDB engine. Only Rust drivers are available. The plugin may select another database."));
                         continue 'libraries;

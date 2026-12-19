@@ -2,6 +2,9 @@ use super::arg;
 use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 
 pub(super) const PAPER:&str="io/papermc/paper/plugin/entrypoint/classloader/PaperPluginClassLoader";
+pub(crate) const PLUGIN_LOADER:&str="org/bukkit/plugin/java/PluginClassLoader";
+pub(super) const SERVER_MAIN:&str="net/minecraft/server/Main";
+const SPIGOT_CONNECTION:&str="net/minecraft/server/network/ServerConnection";
 pub(crate) const URL_PATH:&str="jdk/internal/loader/URLClassPath";
 pub(crate) const URL_LOADER: &str = "java/net/URLClassLoader";
 
@@ -11,13 +14,20 @@ pub(crate) fn classgraph(name:&str)->bool{
     })
 }
 
-fn superclass(bytes:&[u8])->Option<String>{
+fn class_parents(bytes:&[u8],interfaces:bool)->Option<Vec<String>>{
     let mut reader=ristretto_classfile::byte_reader::ByteReader::new(bytes.get(8..)?);
     let constants=ristretto_classfile::ConstantPool::from_bytes(&mut reader).ok()?;
     reader.read_u16().ok()?;
     reader.read_u16().ok()?;
     let parent=reader.read_u16().ok()?;
-    Some(constants.try_get_class(parent).ok()?.to_rust_string())
+    let mut parents=Vec::new();
+    if parent!=0{parents.push(constants.try_get_class(parent).ok()?.to_rust_string());}
+    if interfaces{
+        for _ in 0..reader.read_u16().ok()?{
+            parents.push(constants.try_get_class(reader.read_u16().ok()?).ok()?.to_rust_string());
+        }
+    }
+    Some(parents)
 }
 
 impl Execution<'_> {
@@ -39,7 +49,7 @@ impl Execution<'_> {
         Ok(names)
     }
 
-    fn scanned_subclasses(&mut self,scan:Value,base:Value)->Result<Vec<Value>>{
+    fn scanned_subclasses(&mut self,scan:Value,base:Value,interfaces:bool)->Result<Vec<Value>>{
         let owner=self.object(scan)?.owner;
         let target=self.text(base)?.replace('.',"/");
         let packages=self.field(scan,"packages");
@@ -60,7 +70,7 @@ impl Execution<'_> {
             total=total.saturating_add(bytes.len());
             if total>128<<20{return Err(Fault::invalid("class graph exceeds 128 MiB"));}
             self.charge(16+bytes.len()/32)?;
-            if let Some(parent)=superclass(&bytes){children.entry(parent).or_default().push((id,name.to_owned()));}
+            for parent in class_parents(&bytes,interfaces).unwrap_or_default(){children.entry(parent).or_default().push((id,name.to_owned()));}
         }
         let mut pending=vec![target.clone()];
         let mut matches=Vec::new();
@@ -73,6 +83,7 @@ impl Execution<'_> {
             }
         }
         matches.sort_unstable();
+        matches.dedup();
         matches.into_iter().map(|(name,id)|self.resolve_class(id,&name,false,true)).collect()
     }
 
@@ -85,9 +96,9 @@ impl Execution<'_> {
                 this
             }
             "scan"=>self.copy_object(this,crate::vm::reference_type(m.result()).ok_or_else(||Fault::missing(&m))?)?,
-            "getSubclasses"=>{
+            "getSubclasses"|"getClassesImplementing"=>{
                 if self.field(this,"closed").truth(){return Err(Fault::new("java/lang/IllegalArgumentException","scan result is closed"));}
-                let classes=self.scanned_subclasses(this,arg(args,0)?)?;
+                let classes=self.scanned_subclasses(this,arg(args,0)?,m.name=="getClassesImplementing")?;
                 self.allocate(crate::vm::reference_type(m.result()).ok_or_else(||Fault::missing(&m))?,Data::Values(classes))?
             }
             "loadClasses" if args.is_empty()=>self.list(self.vm.heap.values(this)?.into_owned())?,
@@ -120,8 +131,10 @@ impl Execution<'_> {
             let path=self.vm.classes.loaders[owner].jar.path.clone();
             let url=self.archive_url(owner,&path)?;
             let urls=self.vm.heap.allocate(owner,"java/util/ArrayList",Data::Values(vec![url]))?;
-            let paper=self.vm.plugins[owner].info.platform==crate::Platform::Paper;
-            instance = self.vm.heap.allocate(owner, if paper{PAPER}else{URL_LOADER}, Data::Empty)?;
+            let platform=self.vm.plugins[owner].info.platform;
+            let paper=platform==crate::Platform::Paper;
+            let class=match platform{crate::Platform::Paper=>PAPER,crate::Platform::Bukkit=>PLUGIN_LOADER,_=>URL_LOADER};
+            instance = self.vm.heap.allocate(owner, class, Data::Empty)?;
             if paper{
                 let libraries=self.vm.heap.allocate(owner,URL_LOADER,Data::Empty)?;
                 let entries=self.vm.heap.allocate(owner,"java/util/ArrayList",Data::Values(Vec::new()))?;
@@ -137,6 +150,7 @@ impl Execution<'_> {
     pub(super) fn resolve_class(&mut self,owner:usize,name:&str,initialize:bool,parents:bool)->Result<Value>{
         if std::env::var_os("CALCITE_TRACE_JAR").is_some()&&name.starts_with("org/mvplugins/multiverse/")&&name.contains("InventoriesConfig"){eprintln!("TRACE_CLASS {name} owner={owner} source={} requesting={}",self.owner,self.principal);}
         if name.starts_with("<hidden>/"){return Err(Fault::new("java/lang/ClassNotFoundException",name));}
+        let name=if name==SPIGOT_CONNECTION{crate::api::ACCEPTOR}else{name};
         let owner=if let Some(class)=self.vm.classes.find(owner,name)?{
             if initialize{self.initialize(&class)?;}
             class.owner
@@ -162,7 +176,7 @@ impl Execution<'_> {
         if path == Value::Null {
             return Err(Fault::new("java/net/MalformedURLException", "only local plugin libraries can be loaded"));
         }
-        let path = self.file_path(path)?;
+        let path = self.input_path(path)?.0;
         self.vm.classes.add_library(owner,&path,loader)
     }
 
@@ -272,6 +286,7 @@ impl Execution<'_> {
                 self.allocate("[Ljava/net/URL;",Data::Values(list))?
             }
             (_, "getParent") => self.field(this,"parent"),
+            (PLUGIN_LOADER, "getPlugin") => self.vm.plugins[owner].instance,
             (_, "loadClass" | "findClass" | "findLoadedClass") => {
                 let class = self.text(first()?)?.replace('.',"/");
                 let existing = self.vm.classes.loaders[owner].loaded.get(&class).map(|c| c.owner);

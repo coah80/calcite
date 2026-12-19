@@ -6,10 +6,45 @@ const BASE:&str="org/yaml/snakeyaml/";
 
 pub(super) fn native(class:&str)->bool{
     class.strip_prefix(BASE).is_some_and(|kind|matches!(kind,
-        "Yaml"|"reader/UnicodeReader"|"DumperOptions$LineBreak"|"DumperOptions"|"LoaderOptions"|"DumperOptions$FlowStyle"|"DumperOptions$ScalarStyle"
+        "Yaml"|"nodes/Node"|"nodes/ScalarNode"|"nodes/MappingNode"|"nodes/SequenceNode"|"nodes/NodeTuple"|"constructor/SafeConstructor$ConstructYamlMap"|"reader/UnicodeReader"|"DumperOptions$LineBreak"|"DumperOptions"|"LoaderOptions"|"DumperOptions$FlowStyle"|"DumperOptions$ScalarStyle"
         |"representer/Representer"|"representer/BaseRepresenter"|"representer/SafeRepresenter"
         |"constructor/Construct"|"constructor/SafeConstructor"|"constructor/BaseConstructor"|"constructor/Constructor"
         |"inspector/TagInspector"|"resolver/Resolver"|"nodes/Tag"|"error/YAMLException"))
+}
+
+struct Document(Json);
+
+impl<'de> serde::Deserialize<'de> for Document{
+    fn deserialize<D:serde::Deserializer<'de>>(deserializer:D)->std::result::Result<Self,D::Error>{
+        struct YamlValue;
+        impl<'de> serde::de::Visitor<'de> for YamlValue{
+            type Value=Document;
+            fn expecting(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str("a YAML value")}
+            fn visit_unit<E>(self)->std::result::Result<Document,E>{Ok(Document(Json::Null))}
+            fn visit_bool<E>(self,v:bool)->std::result::Result<Document,E>{Ok(Document(v.into()))}
+            fn visit_str<E>(self,v:&str)->std::result::Result<Document,E>{Ok(Document(v.into()))}
+            fn visit_string<E>(self,v:String)->std::result::Result<Document,E>{Ok(Document(v.into()))}
+            fn visit_i64<E>(self,v:i64)->std::result::Result<Document,E>{Ok(Document(v.into()))}
+            fn visit_u64<E>(self,v:u64)->std::result::Result<Document,E>{Ok(Document(v.into()))}
+            fn visit_i128<E>(self,v:i128)->std::result::Result<Document,E>{Ok(Document(v.to_string().into()))}
+            fn visit_u128<E>(self,v:u128)->std::result::Result<Document,E>{Ok(Document(v.to_string().into()))}
+            fn visit_f64<E>(self,v:f64)->std::result::Result<Document,E>{Ok(Document(v.into()))}
+            fn visit_seq<A:serde::de::SeqAccess<'de>>(self,mut seq:A)->std::result::Result<Document,A::Error>{
+                let mut values=Vec::new();
+                while let Some(Document(value))=seq.next_element()?{values.push(value);}
+                Ok(Document(Json::Array(values)))
+            }
+            fn visit_map<A:serde::de::MapAccess<'de>>(self,mut map:A)->std::result::Result<Document,A::Error>{
+                let mut values=serde_json::Map::new();
+                while let Some((key,Document(value)))=map.next_entry::<String,Document>()?{
+                    let key=if key.eq_ignore_ascii_case("true")||key.eq_ignore_ascii_case("false"){key.to_ascii_lowercase()}else{key};
+                    values.insert(key,value);
+                }
+                Ok(Document(Json::Object(values)))
+            }
+        }
+        deserializer.deserialize_any(YamlValue)
+    }
 }
 
 pub(crate) fn parse_yaml(bytes:&[u8])->std::result::Result<Json,String>{
@@ -21,7 +56,7 @@ pub(crate) fn parse_yaml(bytes:&[u8])->std::result::Result<Json,String>{
         loop{
             let options=serde_saphyr::options!{duplicate_keys:serde_saphyr::DuplicateKeyPolicy::LastWins};
             let error=match serde_saphyr::from_str_with_options(&source,options){
-                Ok(value)=>return Ok(value),
+                Ok(Document(value))=>return Ok(value),
                 Err(error)=>error,
             };
             let message=error.to_string();
@@ -38,16 +73,49 @@ pub(crate) fn parse_yaml(bytes:&[u8])->std::result::Result<Json,String>{
 }
 
 impl Execution<'_>{
+    fn yaml_node(&mut self,data:Json,depth:usize)->Result<Value>{
+        if depth>=64{return Err(Fault::invalid("YAML nesting exceeds 64"));}
+        self.charge(1)?;
+        let (kind,tag,value)=match data{
+            Json::Object(map)=>{
+                let mut entries=Vec::new();
+                for (key,value) in map{
+                    let pair=self.new_object("org/yaml/snakeyaml/nodes/NodeTuple")?;
+                    let key=self.yaml_node(Json::String(key),depth+1)?;
+                    let value=self.yaml_node(value,depth+1)?;
+                    self.put(pair,"KeyNode",key)?;
+                    self.put(pair,"ValueNode",value)?;
+                    entries.push(pair);
+                }
+                ("MappingNode","MAP",self.list(entries)?)
+            }
+            Json::Array(seq)=>{
+                let entries=seq.into_iter().map(|item|self.yaml_node(item,depth+1)).collect::<Result<_>>()?;
+                ("SequenceNode","SEQ",self.list(entries)?)
+            }
+            Json::String(s)=>("ScalarNode","STR",self.string(s)?),
+            scalar=>{
+                let tag=match &scalar{Json::Null=>"NULL",Json::Bool(_)=>"BOOL",Json::Number(n) if n.is_f64()=>"FLOAT",_=>"INT"};
+                ("ScalarNode",tag,self.string(scalar.to_string())?)
+            }
+        };
+        let node=self.new_object(&format!("org/yaml/snakeyaml/nodes/{kind}"))?;
+        let tag=self.named("org/yaml/snakeyaml/nodes/Tag",tag)?;
+        self.put(node,"Tag",tag)?;
+        self.put(node,"Value",value)?;
+        Ok(node)
+    }
+
     pub(crate) fn yaml_document(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         if !m.class.ends_with("/snakeyaml/Yaml"){return Ok(None);}
         let prefix=m.class.trim_end_matches("Yaml");
-        let component=if m.name.starts_with("load"){"constructor"}else{"representer"};
+        let component=if m.name.starts_with("load")||m.name=="compose"{"constructor"}else{"representer"};
         let handler=self.field(this,&format!("{}.{component}",m.class));
         if handler!=Value::Null&&!self.vm.heap.class(handler)?.starts_with(prefix){return Ok(None);}
         let first=||arg(args,0);
         let error=|msg:String|Fault::new(&m.class.replace("/snakeyaml/Yaml","/snakeyaml/error/YAMLException"),msg);
         let result=match m.name{
-            "load"|"loadAs"|"loadAll"=>{
+            "load"|"loadAs"|"loadAll"|"compose"=>{
                 if m.name=="loadAs" && !matches!(self.text(arg(args,1)?)?,
                     "java/lang/Object"|"java/util/Map"|"java/util/List"|"java/util/LinkedHashMap"|"java/util/HashMap"|"java/lang/String"){
                     return Ok(None);
@@ -58,12 +126,14 @@ impl Execution<'_>{
                 self.charge(bytes.len())?;
                 if m.name=="loadAll"{
                     let source=std::str::from_utf8(&bytes).map_err(|e|error(e.to_string()))?;
-                    let docs:Vec<Json>=serde_saphyr::from_str_multiple(source).map_err(|e|error(e.to_string()))?;
-                    let values=docs.into_iter().map(|item|self.decode_data(item,"java/util/LinkedHashMap")).collect::<Result<_>>()?;
+                    let docs:Vec<Document>=serde_saphyr::from_str_multiple(source).map_err(|e|error(e.to_string()))?;
+                    let values=docs.into_iter().map(|Document(item)|self.decode_data(item,"java/util/LinkedHashMap")).collect::<Result<_>>()?;
                     self.list(values)?
                 }else{
                     let json=parse_yaml(&bytes).map_err(error)?;
-                    self.decode_data(json,"java/util/LinkedHashMap")?
+                    if m.name=="compose"{
+                        if bytes.iter().all(u8::is_ascii_whitespace){Value::Null}else{self.yaml_node(json,0)?}
+                    }else{self.decode_data(json,"java/util/LinkedHashMap")?}
                 }
             }
             "dump"|"dumpAsMap"=>{
@@ -88,6 +158,7 @@ impl Execution<'_>{
     pub(super) fn yaml_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::Null;
         let first=||arg(args,0);
+        if m.class.ends_with("/Yaml")&&let Some(value)=self.yaml_document(m,this,args)?{return Ok(Some(value));}
         if m.class.ends_with("/reader/UnicodeReader"){
             if m.name=="<init>"{
                 let bytes=self.remaining_bytes(first()?)?;
@@ -108,6 +179,18 @@ impl Execution<'_>{
             return self.io(Member::new("java/io/Reader",m.name,m.descriptor),this,args);
         }
         let value=match m.name{
+            "<init>" if m.class.ends_with("/nodes/ScalarNode")=>{
+                let offset=usize::from(args.len()==6);
+                self.put(this,"Tag",first()?)?;
+                for (i,key) in ["Value","StartMark","EndMark","ScalarStyle"].into_iter().enumerate(){
+                    self.put(this,key,arg(args,i+1+offset)?)?;
+                }
+                Null
+            }
+            "<init>" if m.class.ends_with("/constructor/SafeConstructor$ConstructYamlMap")=>{
+                self.put(this,"this$0",first()?)?;
+                Null
+            }
             "<init>" if m.class.ends_with("/nodes/Tag")=>{
                 let tag=self.text(first()?)?.to_owned();
                 self.object_mut(this)?.data=crate::vm::Data::Text(tag);

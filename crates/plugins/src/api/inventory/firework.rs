@@ -1,10 +1,10 @@
 use super::super::color::COLOR;
 use super::set_tag;
 use crate::java::arg;
-use crate::vm::{Execution,Fault,Member,Result,Value};
+use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 use calcite_nbt::{Compound,Tag,text::compound};
 
-pub(super) const EFFECT:&str="org/bukkit/FireworkEffect";
+pub(in crate::api) const EFFECT:&str="org/bukkit/FireworkEffect";
 pub(super) const BUILDER:&str="org/bukkit/FireworkEffect$Builder";
 const TYPE:&str="org/bukkit/FireworkEffect$Type";
 pub(super) const ROCKET:&str="org/bukkit/inventory/meta/FireworkMeta";
@@ -62,6 +62,22 @@ impl Execution<'_>{
                 }
                 self.copy_object(this,EFFECT)?
             }
+            (EFFECT,"serialize")=>{
+                let map=self.allocate("java/util/LinkedHashMap",Data::Map(Vec::new()))?;
+                for (key,field) in [("flicker","has_twinkle"),("trail","has_trail")]{
+                    let flag=self.boxed("java/lang/Boolean",self.field(this,field).truth().into())?;
+                    self.map_property(map,key,flag)?;
+                }
+                for (key,field) in [("colors","colors"),("fade-colors","fade_colors")]{
+                    let values=self.vm.heap.values(self.field(this,field))?.to_vec();
+                    let list=self.list(values)?;
+                    self.map_property(map,key,list)?;
+                }
+                let shape=self.string(self.text(self.field(this,"shape"))?.to_owned())?;
+                self.map_property(map,"type",shape)?;
+                map
+            }
+            (EFFECT,"deserialize")=>self.deserialize_firework(first()?)?,
             (EFFECT,"getType")=>self.field(this,"shape"),
             (EFFECT,"getColors")=>self.field(this,"colors"),
             (EFFECT,"getFadeColors")=>self.field(this,"fade_colors"),
@@ -70,6 +86,27 @@ impl Execution<'_>{
             _=>return Ok(None)
         };
         Ok(Some(value))
+    }
+
+    pub(in crate::api) fn deserialize_firework(&mut self,map:Value)->Result<Value>{
+        let effect=self.new_object(EFFECT)?;
+        let shape=self.section_value(map,"type");
+        let shape=self.enum_value(TYPE,&self.text(shape).map_err(|_|invalid())?.to_owned())?;
+        self.put(effect,"shape",shape)?;
+        for (key,field) in [("flicker","has_twinkle"),("trail","has_trail")]{
+            let flag=self.section_value(map,key);
+            let flag=flag!=Value::Null&&self.field(flag,"value").truth();
+            self.put(effect,field,flag.into())?;
+        }
+        for (key,field) in [("colors","colors"),("fade-colors","fade_colors")]{
+            let source=self.section_value(map,key);
+            let values=if source==Value::Null{Vec::new()}else{self.iterable_items(source)?};
+            if values.iter().any(|&v|self.vm.heap.class(v).ok()!=Some(COLOR)){return Err(invalid());}
+            let list=self.effect_list(values)?;
+            self.put(effect,field,list)?;
+        }
+        if self.vm.heap.values(self.field(effect,"colors"))?.is_empty(){return Err(invalid());}
+        Ok(effect)
     }
 
     fn effect_tag(&self,value:Value)->Result<Tag>{

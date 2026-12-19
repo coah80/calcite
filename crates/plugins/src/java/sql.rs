@@ -21,7 +21,7 @@ const ROWS:&str="org/sqlite/jdbc4/JDBC4ResultSet";
 const META:&str="org/sqlite/jdbc4/JDBC4DatabaseMetaData";
 
 pub(crate) fn native(class:&str)->bool{
-    matches!(class,config::CONFIG|MANAGER|DRIVER|CONNECTION|STATEMENT|PREPARED|ROWS|META|
+    config::native(class)||matches!(class,MANAGER|DRIVER|CONNECTION|STATEMENT|PREPARED|ROWS|META|
         "org/sqlite/SQLiteConnection"|"java/sql/Connection"|"java/sql/Statement"|
         "java/sql/PreparedStatement"|"java/sql/ResultSet"|"java/sql/SQLException"|
         "java/sql/Driver"|"java/sql/ResultSetMetaData"|"java/sql/DatabaseMetaData")
@@ -37,7 +37,8 @@ pub(super) fn assignable(class:&str,target:&str)->bool{
         "java/sql/DatabaseMetaData"=>class==META,
         "java/lang/AutoCloseable"=>matches!(class,CONNECTION|STATEMENT|PREPARED|ROWS|"java/sql/Connection"|
             "java/sql/Statement"|"java/sql/PreparedStatement"|"java/sql/ResultSet"),
-        "java/sql/Wrapper"=>matches!(class,CONNECTION|STATEMENT|PREPARED|ROWS|META),
+        "java/sql/Wrapper"=>matches!(class,CONNECTION|STATEMENT|PREPARED|ROWS|META|config::DATA_SOURCE),
+        "javax/sql/DataSource"|"javax/sql/CommonDataSource"=>class==config::DATA_SOURCE,
         _=>false
     }
 }
@@ -78,19 +79,24 @@ impl Databases{
 
 impl Execution<'_>{
     fn open_database(&mut self,url:Value,properties:Value)->Result<Value>{
-        let name=self.text(url)?.strip_prefix(PREFIX).ok_or_else(||invalid("no suitable JDBC driver"))?;
-        let path=if matches!(name,""|":memory:"){None}else{
-            if name.starts_with("file:")||name.contains('?'){
-                return Err(invalid("plugin database requires a local path without URI parameters"));
-            }
-            let path=self.private_path(self.principal,Path::new(name)).map_err(|e|invalid(e.message))?;
+        let location=self.text(url)?.strip_prefix(PREFIX).ok_or_else(||invalid("no suitable JDBC driver"))?.to_owned();
+        let (name,query)=location.split_once('?').unwrap_or((&location,""));
+        let name=name.strip_prefix("file://").or_else(||name.strip_prefix("file:")).unwrap_or(name);
+        let mut settings=self.database_settings(properties)?;
+        settings.extend(query.split('&').filter(|pair|!pair.is_empty()).map(|pair|{
+            let (key,value)=pair.split_once('=').unwrap_or((pair,""));
+            (key.to_owned(),value.to_owned())
+        }));
+        let memory=matches!(name,""|":memory:")||settings.iter().any(|(key,value)|key=="mode"&&value=="memory");
+        let path=if memory{None}else{
+            let path=self.writable_path(name).and_then(|path|self.private_path(self.principal,&path)).map_err(|e|invalid(e.message))?;
             if path==std::path::absolute(&self.vm.plugins[self.principal].data_dir)?{
                 return Err(invalid("expected a database file inside the plugin folder"));
             }
             Some(path)
         };
         let database=self.vm.databases.open(self.principal,path.as_deref())?;
-        self.configure_database(&database,properties)?;
+        self.configure_database(&database,&settings)?;
         let conn=self.allocate(CONNECTION,Data::Database(database))?;
         self.put(conn,"url",url)?;
         self.put(conn,"autoCommit",true.into())?;
@@ -138,7 +144,7 @@ impl Execution<'_>{
     pub(super) fn jdbc(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::{Int,Null};
         let first=||arg(args,0);
-        if m.class==config::CONFIG{return self.sqlite_config(m,this,args);}
+        if config::native(m.class){return self.sqlite_config(m,this,args);}
         if m.class==MANAGER||m.class==DRIVER{
             return Ok(Some(match m.name{
                 "<init>"=>Null,

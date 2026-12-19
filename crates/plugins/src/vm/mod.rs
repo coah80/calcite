@@ -4,6 +4,7 @@ mod dynamic;
 mod bootstrap;
 mod frame;
 mod heap;
+mod hierarchy;
 mod links;
 
 use links::{ResolvedLink, Site};
@@ -297,7 +298,7 @@ impl<'a> Execution<'a> {
                 return Ok(value);
             }
         }
-        Err(Fault::new("java/lang/NoSuchFieldError", member.to_string()))
+        Err(self.unresolved(self.owner, member.class, Fault::new("java/lang/NoSuchFieldError", member.to_string()))?)
     }
 
     pub(crate) fn override_call(&mut self, receiver: Value, name: &str, desc: &str, args: &[Value]) -> Result<Option<Value>> {
@@ -466,7 +467,14 @@ impl<'a> Execution<'a> {
             let class=self.object(this)?.class.clone();
             return self.copy_object(this,&class);
         }
-        Err(Fault::missing(&member))
+        Err(self.unresolved(owner, member.class, Fault::missing(&member))?)
+    }
+
+    fn unresolved(&mut self, owner: usize, class: &str, missing: Fault) -> Result<Fault> {
+        if Classes::platform(class) || self.native_class(class) || self.vm.classes.find(owner, class)?.is_some() {
+            return Ok(missing);
+        }
+        Ok(Fault::new("java/lang/NoClassDefFoundError", class))
     }
 
     pub(super) fn execute_fast(&mut self, target: &Arc<Class>, method: usize, this: Value, args: &[Value], is_static: bool) -> Result<Value> {

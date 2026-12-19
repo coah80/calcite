@@ -32,6 +32,22 @@ pub(super) fn assignable(name:&str,target:&str)->bool{
 }
 
 impl Execution<'_>{
+    pub(crate) fn bind_sponge(&mut self,command:Value,names:&[Value])->Result<Value>{
+        let primary=arg(names,0)?;
+        let name=self.text(primary)?.to_owned();
+        let aliases=names[1..].iter().map(|&v|self.text(v).map(str::to_owned)).collect::<Result<Vec<_>>>()?;
+        let object=self.allocate(PLUGIN_COMMAND,Data::Text(name.clone()))?;
+        self.put(object,"commandName",primary)?;
+        self.put(object,"plugin",self.vm.plugins[self.owner].instance)?;
+        self.put(object,"proxy",command)?;
+        self.put(object,"sponge",true.into())?;
+        self.put(object,"permission",self.field(command,"permission"))?;
+        let list=self.list(names[1..].to_vec())?;
+        self.put(object,"aliases",list)?;
+        self.bind(object,&name,&aliases)?;
+        Ok(object)
+    }
+
     fn bind_proxy(&mut self,meta:Value,executor:Value,velocity:bool)->Result<()>{
         let tree=self.field(executor,"commandTree");
         if tree==Value::Null&&velocity&&!self.is_instance(executor,SIMPLE)?&&!self.is_instance(executor,RAW)?{
@@ -78,6 +94,7 @@ impl Execution<'_>{
     }
 
     pub(in crate::api) fn proxy_permission(&mut self,object:Value,from:Sender,label:&str,rest:&str)->Result<bool>{
+        if self.field(object,"sponge").truth(){return self.has_command_permission(object,from);}
         let velocity=self.field(object,"velocity").truth();
         let command=self.field(object,"proxy");
         let source=self.proxy_sender(from,velocity)?;
@@ -90,6 +107,7 @@ impl Execution<'_>{
     }
 
     pub(in crate::api) fn proxy_execute(&mut self,object:Value,from:Sender,label:&str,rest:&str)->Result<()>{
+        if self.field(object,"sponge").truth(){return crate::sponge::run(self,self.field(object,"proxy"),from,rest);}
         let velocity=self.field(object,"velocity").truth();
         let command=self.field(object,"proxy");
         let source=self.proxy_sender(from,velocity)?;
@@ -104,6 +122,7 @@ impl Execution<'_>{
     }
 
     pub(in crate::api) fn proxy_suggest(&mut self,object:Value,from:Sender,label:&str,rest:&str)->Result<Value>{
+        if self.field(object,"sponge").truth(){return self.list(Vec::new());}
         let velocity=self.field(object,"velocity").truth();
         let command=self.field(object,"proxy");
         let source=self.proxy_sender(from,velocity)?;

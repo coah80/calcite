@@ -247,6 +247,27 @@ impl Execution<'_>{
                     self.allocate(COMPONENT,Data::Rich(Box::new(message)))?
                 }
             }
+            (COMPONENT,"literal"|"empty"|"translatable"|"translatableWithFallback") if this==Null=>{
+                let message=match m.name{
+                    "literal"=>crate::Message::literal(self.text(first()?)?),
+                    "empty"=>crate::Message::literal(""),
+                    _=>{
+                        let key=self.text(first()?)?.to_owned();
+                        let fallback=if m.name=="translatable"{None}else{Some(self.text(arg(args,1)?)?.to_owned())};
+                        let start=usize::from(fallback.is_some())+1;
+                        let mut arguments=Vec::new();
+                        if let Some(&values)=args.get(start){
+                            for value in self.iterable_items(values)?{
+                                arguments.push(if self.vm.heap.class(value).ok()==Some("java/lang/String"){
+                                    crate::Message::literal(self.text(value)?)
+                                }else{self.message(value)?});
+                            }
+                        }
+                        crate::Message::content(crate::message::Content::Language{key,fallback,arguments})
+                    }
+                };
+                self.allocate(COMPONENT,Data::Rich(Box::new(message)))?
+            }
             (COMPONENT,"getString")=>{
                 let msg=self.message(this)?;
                 self.string(msg.text().to_owned())?

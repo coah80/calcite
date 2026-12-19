@@ -1,5 +1,5 @@
 use crate::java::arg;
-use crate::vm::{Execution, Fault, Member, Result, Value};
+use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 
 const GLOBAL:&str="net/kyori/adventure/translation/GlobalTranslator";
 const TRANSLATOR:&str="net/kyori/adventure/translation/Translator";
@@ -36,12 +36,12 @@ impl Execution<'_>{
     fn translation_table(&mut self,store:Value,key:Value,create:bool)->Result<Value>{
         let mut table=self.field(store,"translations");
         if table==Value::Null{
-            table=self.new_object(MAP)?;
+            table=self.allocate(MAP,Data::Map(Vec::new()))?;
             self.put(store,"translations",table)?;
         }
         let entry=self.virtual_call(table,"get",GET,&[key])?;
         if entry!=Value::Null||!create{return Ok(entry);}
-        let entry=self.new_object(MAP)?;
+        let entry=self.allocate(MAP,Data::Map(Vec::new()))?;
         self.map_put(table,key,entry)?;
         Ok(entry)
     }
@@ -105,7 +105,7 @@ impl Execution<'_>{
             (_,"addSource"|"removeSource") if class==GLOBAL=>{
                 let mut sources=self.field(this,"sources");
                 if sources==Null{
-                    sources=self.new_object("java/util/LinkedHashSet")?;
+                    sources=self.set(Vec::new())?;
                     self.put(this,"sources",sources)?;
                 }
                 let source=first()?;

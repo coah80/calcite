@@ -1,10 +1,43 @@
 use std::fs;
 use std::time::{SystemTime, Duration, UNIX_EPOCH};
 
-use super::{Execution, Fault, Member, Result, Value, FILES, arg};
+use super::{Execution, Fault, Member, Result, Value, FILES, FILE_STORE, arg};
 
 const BASIC: &str = "java/nio/file/attribute/BasicFileAttributes";
 const TIME: &str = "java/nio/file/attribute/FileTime";
+const PERMISSION: &str = "java/nio/file/attribute/PosixFilePermission";
+const PERMISSIONS: [(&str, u32); 9] = [
+    ("OWNER_READ", 0o400), ("OWNER_WRITE", 0o200), ("OWNER_EXECUTE", 0o100),
+    ("GROUP_READ", 0o040), ("GROUP_WRITE", 0o020), ("GROUP_EXECUTE", 0o010),
+    ("OTHERS_READ", 0o004), ("OTHERS_WRITE", 0o002), ("OTHERS_EXECUTE", 0o001),
+];
+
+fn supported_view(view: &str) -> bool {
+    matches!(view, "java/nio/file/attribute/BasicFileAttributeView" | "basic")
+        || cfg!(unix) && matches!(view, "java/nio/file/attribute/PosixFileAttributeView" | "posix")
+}
+
+#[cfg(unix)]
+fn file_mode(path: &std::path::Path) -> std::io::Result<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    Ok(fs::metadata(path)?.permissions().mode() & 0o777)
+}
+
+#[cfg(unix)]
+fn set_mode(path: &std::path::Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode & 0o755))
+}
+
+#[cfg(not(unix))]
+fn file_mode(_: &std::path::Path) -> std::io::Result<u32> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+}
+
+#[cfg(not(unix))]
+fn set_mode(_: &std::path::Path, _: u32) -> std::io::Result<()> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+}
 
 pub(super) fn millis(time: SystemTime) -> i64 {
     time.duration_since(UNIX_EPOCH).map_or_else(|err| -(err.duration().as_millis() as i64), |d| d.as_millis() as i64)
@@ -19,6 +52,10 @@ pub(super) fn executable(meta: &fs::Metadata) -> bool {
 #[cfg(not(unix))]
 pub(super) fn executable(meta: &fs::Metadata) -> bool {
     meta.is_file()
+}
+
+fn unsupported_posix() -> Fault {
+    Fault::new("java/lang/UnsupportedOperationException", "POSIX file attributes are unavailable")
 }
 
 fn refused() -> std::io::Error {
@@ -66,9 +103,33 @@ impl Execution<'_> {
                     if c!=b"rwx"[i%3]{return Err(bad());}
                     let who=["OWNER","GROUP","OTHERS"][i/3];
                     let op=["READ","WRITE","EXECUTE"][i%3];
-                    permissions.push(self.named("java/nio/file/attribute/PosixFilePermission",&format!("{who}_{op}"))?);
+                    permissions.push(self.named(PERMISSION,&format!("{who}_{op}"))?);
                 }
                 self.set(permissions)?
+            }
+            (FILE_STORE, "supportsFileAttributeView") => supported_view(self.text(first()?)?).into(),
+            (FILES, "getPosixFilePermissions") => {
+                let (path, _) = self.metadata_path(first()?)?;
+                let mode = file_mode(&path).map_err(|_| unsupported_posix())?;
+                let mut permissions = Vec::new();
+                for (name, bit) in PERMISSIONS {
+                    if mode & bit != 0 { permissions.push(self.named(PERMISSION, name)?); }
+                }
+                self.set(permissions)?
+            }
+            (FILES, "setPosixFilePermissions") => {
+                let path = self.file_path(first()?)?;
+                let mut mode = 0;
+                for permission in self.iterable_items(arg(args, 1)?)? {
+                    let name = self.text(permission)?;
+                    mode |= PERMISSIONS.iter().find(|(known, _)| *known == name).map(|(_, bit)| *bit)
+                        .ok_or_else(|| Fault::new("java/lang/ClassCastException", "invalid POSIX permission"))?;
+                }
+                set_mode(&path, mode).map_err(|error| match error.kind() {
+                    std::io::ErrorKind::Unsupported => unsupported_posix(),
+                    _ => error.into(),
+                })?;
+                first()?
             }
             (FILES, "setLastModifiedTime") => {
                 let path = self.file_path(first()?)?;

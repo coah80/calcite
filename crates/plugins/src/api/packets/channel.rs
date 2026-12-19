@@ -9,7 +9,7 @@ pub(in crate::api) use bootstrap::SERVER_ACCEPTOR;
 mod login;
 pub(in crate::api) use login::{HELLO, INTENTION, LISTENER};
 mod accept;
-pub(in crate::api) use accept::ACCEPTOR;
+pub(crate) use accept::ACCEPTOR;
 mod codecs;
 mod wire;
 mod attributes;

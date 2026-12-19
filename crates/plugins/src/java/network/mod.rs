@@ -2,7 +2,7 @@ pub(super) mod socket;
 pub(crate) mod datagram;
 pub(super) mod cookies;
 mod transport;
-mod client;
+pub(super) mod client;
 mod connection;
 mod address;
 pub(super) mod channels;

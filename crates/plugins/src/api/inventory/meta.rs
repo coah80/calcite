@@ -1,6 +1,6 @@
 use calcite_nbt::{Compound,Tag};
 
-use super::{STACK,banner,firework,material_id,set_tag};
+use super::{STACK,banner,equippable,firework,material_id,set_tag};
 use crate::{Item,Message,message_tag};
 use crate::java::arg;
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
@@ -24,6 +24,8 @@ const LORE:&str="minecraft:lore";
 use super::model::{self,KEY as MODEL};
 const UNBREAKABLE:&str="minecraft:unbreakable";
 const GLINT:&str="minecraft:enchantment_glint_override";
+const DAMAGE_RESISTANT:&str="minecraft:damage_resistant";
+const FIRE:&str="#minecraft:is_fire";
 
 pub(super) fn is_meta(class:&str)->bool{
     matches!(class,super::CRAFT_META|firework::ROCKET|firework::STAR|META|DAMAGEABLE|REPAIR|BLOCK_META|BANNER_META|BOOK_META|SKULL_META|POTION_META|INSTRUMENT_META|LEATHER_META|STORAGE_META)
@@ -188,6 +190,35 @@ impl Execution<'_>{
         Ok(Some(value))
     }
 
+    fn serialize_meta(&mut self,this:Value,data:&Compound)->Result<Value>{
+        let map=self.allocate("java/util/LinkedHashMap",Data::Map(Vec::new()))?;
+        let kind=match meta_class(self.item_data(this)?){
+            BANNER_META=>"BANNER",BLOCK_META=>"TILE_ENTITY",SKULL_META=>"SKULL",LEATHER_META=>"LEATHER_ARMOR",
+            POTION_META=>"POTION",STORAGE_META=>"ENCHANTED",INSTRUMENT_META=>"MUSIC_INSTRUMENT",
+            firework::ROCKET=>"FIREWORK",firework::STAR=>"FIREWORK_EFFECT",
+            BOOK_META if self.item_data(this)?.kind=="minecraft:written_book"=>"BOOK_SIGNED",
+            BOOK_META=>"BOOK",_=>"UNSPECIFIC",
+        };
+        let kind=self.string(kind)?;
+        self.map_property(map,"meta-type",kind)?;
+        for (name,key) in [("display-name",CUSTOM_NAME),("item-name",ITEM_NAME)]{
+            if let Some(tag)=data.get(key){
+                let json=self.string(Message::from_tag(tag).json())?;
+                self.map_property(map,name,json)?;
+            }
+        }
+        if let Some(lines)=data.list(LORE).filter(|lines|!lines.is_empty()){
+            let lines=lines.iter().map(|tag|self.string(Message::from_tag(tag).json())).collect::<Result<Vec<_>>>()?;
+            let lore=self.list(lines)?;
+            self.map_property(map,"lore",lore)?;
+        }
+        if data.contains_key(UNBREAKABLE){
+            let flag=self.boxed("java/lang/Boolean",true.into())?;
+            self.map_property(map,"Unbreakable",flag)?;
+        }
+        Ok(map)
+    }
+
     fn item_text(&mut self,value:&Tag,legacy:bool)->Result<Value>{
         let message=Message::from_tag(value);
         if legacy{self.string(message.serialize_legacy('§',true,true))}else{self.component(message)}
@@ -240,6 +271,15 @@ impl Execution<'_>{
                     save=true;
                     Null
                 }
+            }
+            "serialize" if args.is_empty()=>self.serialize_meta(this,&data)?,
+            "hasEquippable"=>data.contains_key(equippable::KEY).into(),
+            "getEquippable"=>self.equippable_value(data.compound(equippable::KEY))?,
+            "setEquippable"=>{
+                let value=if first()?==Null{None}else{Some(self.equippable_tag(first()?)?)};
+                set_tag(&mut data,equippable::KEY,value);
+                save=true;
+                Null
             }
             "hasCustomModelDataComponent"=>data.contains_key(MODEL).into(),
             "getCustomModelDataComponent"=>self.model_value(model::META,data.compound(MODEL))?,
@@ -335,6 +375,22 @@ impl Execution<'_>{
                     Null
                 }
             }
+            "isFireResistant"=>(data.compound(DAMAGE_RESISTANT).and_then(|c|c.string("types"))==Some(FIRE)).into(),
+            "setFireResistant"=>{
+                let resistant=first()?.truth().then(||{
+                    let mut types=Compound::new();
+                    types.insert("types".into(),Tag::String(FIRE.into()));
+                    Tag::Compound(types)
+                });
+                set_tag(&mut data,DAMAGE_RESISTANT,resistant);
+                save=true;
+                Null
+            }
+            _ if self.vm.heap.class(this)?==BOOK_META
+                &&let Some((value,changed))=self.book_meta(m,args,&mut data,self.item_data(this)?.kind=="minecraft:written_book")?=>{
+                save=changed;
+                value
+            }
             _ if self.vm.heap.class(this)?==POTION_META&&let Some(value)=self.potion_meta(m,this,args,&mut data)?=>return Ok(Some(value)),
             _ if self.vm.heap.class(this)?==SKULL_META&&let Some(value)=self.skull_meta(m,this,args,&mut data)?=>return Ok(Some(value)),
             _ if self.vm.heap.class(this)?==BANNER_META&&banner::pattern_method(m.name)=>return self.banner(m,this,args),
@@ -365,9 +421,17 @@ impl Execution<'_>{
         let old=entries.int(&name).unwrap_or_default();
         let new=if m.name.starts_with("add"){
             let n=arg(args,1)?.int()?;
-            if !(1..=255).contains(&n){return Err(invalid("invalid enchantment level"));}
-            entries.insert(name,Tag::Int(n));
-            n
+            let unsafe_level=m.name=="addUnsafeEnchantment"||args.get(2).is_some_and(|ignore|ignore.truth());
+            if !unsafe_level{
+                let max=calcite_data::enchantment_rules(self.enchantment_id(arg(args,0)?)?).max_level;
+                if !(1..=max).contains(&n){
+                    if m.name=="addEnchantment"{return Err(invalid(format!("Enchantment level is either too low or too high (given {n}, bounds are 1 to {max})")));}
+                    return Ok(Some(false.into()));
+                }
+            }
+            let n=n.min(255);
+            if n>0{entries.insert(name,Tag::Int(n));}else{entries.remove(&name);}
+            n.max(0)
         }else if m.name.starts_with("remove"){entries.remove(&name);0}
         else if m.name.starts_with("get"){return Ok(Some(Int(old)));}
         else{return Ok(Some((old>0).into()));};

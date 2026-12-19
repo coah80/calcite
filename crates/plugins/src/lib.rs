@@ -15,6 +15,7 @@ pub use packets::{EntityPacket, PositionMoveRotation, MetadataValue, MetadataFie
 mod java;
 mod lifecycle;
 mod manifest;
+mod sponge;
 mod message;
 mod vm;
 mod world;

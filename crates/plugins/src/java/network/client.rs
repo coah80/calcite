@@ -6,6 +6,8 @@ use std::time::Duration;
 const CLIENT_BUILDER:&str="java/net/http/HttpClient$Builder";
 const REQUEST_BUILDER:&str="java/net/http/HttpRequest$Builder";
 const PUBLISHERS:&str="java/net/http/HttpRequest$BodyPublishers";
+const INFO:&str="java/net/http/HttpResponse$ResponseInfo";
+pub(in crate::java) const SUBSCRIPTION:&str="java/util/concurrent/Flow$Subscription";
 const HANDLERS:&str="java/net/http/HttpResponse$BodyHandlers";
 const REDIRECT:&str="java/net/http/HttpClient$Redirect";
 const VERSION:&str="java/net/http/HttpClient$Version";
@@ -34,13 +36,38 @@ impl Execution<'_>{
         Ok(file)
     }
 
+    fn subscribed_body(&mut self,handler:Value,status:Value,headers:Value,bytes:Vec<u8>)->Result<Value>{
+        let info=self.new_object(INFO)?;
+        self.put(info,"statusCode",status)?;
+        self.put(info,"headers",headers)?;
+        let subscriber=self.virtual_call(handler,"apply","(Ljava/net/http/HttpResponse$ResponseInfo;)Ljava/net/http/HttpResponse$BodySubscriber;",&[info])?;
+        let subscription=self.new_object(SUBSCRIPTION)?;
+        self.virtual_call(subscriber,"onSubscribe","(Ljava/util/concurrent/Flow$Subscription;)V",&[subscription])?;
+        let body=self.virtual_call(subscriber,"getBody","()Ljava/util/concurrent/CompletionStage;",&[])?;
+        for chunk in bytes.chunks(16384){
+            if self.field(subscription,"cancelled").truth(){break;}
+            let demand=self.field(subscription,"demand").long().unwrap_or_default();
+            if demand==0{return Err(Fault::new(IO,"HTTP subscriber requested no data"));}
+            self.put(subscription,"demand",Value::Long(demand-1))?;
+            let len=chunk.len() as i32;
+            let array=self.allocate("[B",Data::Bytes(chunk.to_vec()))?;
+            let buffer=self.new_buffer("java/nio/ByteBuffer",array,0,len,len)?;
+            let list=self.list(vec![buffer])?;
+            self.virtual_call(subscriber,"onNext","(Ljava/lang/Object;)V",&[list])?;
+        }
+        if !self.field(subscription,"cancelled").truth(){self.virtual_call(subscriber,"onComplete","()V",&[])?;}
+        let future=self.virtual_call(body,"toCompletableFuture","()Ljava/util/concurrent/CompletableFuture;",&[])?;
+        self.virtual_call(future,"join","()Ljava/lang/Object;",&[])
+    }
+
     pub(super) fn http_response(&mut self,req:Value,handler:Value,reply:Reply)->Result<Value>{
         use Value::Null;
         let response=reply.map_err(|msg|Fault::new(IO,msg))?;
         let status=Value::Int(i32::from(response.status().as_u16()));
         let headers=self.response_headers(response.headers())?;
         let bytes=response.into_body();
-        let body=match self.text(handler)?{
+        let body=match self.text(handler).unwrap_or_default(){
+            ""=>self.subscribed_body(handler,status,headers,bytes)?,
             "ofFile"=>self.save_http_body(handler,&bytes)?,
             "discarding"=>Null,
             "ofInputStream"=>self.allocate("java/io/ByteArrayInputStream",Data::Bytes(bytes))?,
@@ -94,6 +121,15 @@ impl Execution<'_>{
         let first=||arg(args,0);
         let second=||arg(args,1);
         let result=match (m.class,m.name){
+            (SUBSCRIPTION,"request")=>{
+                let n=first()?.long()?;
+                if n<=0{return Err(Fault::new(ILLEGAL,"nonpositive subscription demand"));}
+                let count=self.field(this,"demand").long().unwrap_or_default();
+                self.put(this,"demand",Value::Long(count.saturating_add(n)))?;
+                Null
+            }
+            (SUBSCRIPTION,"cancel")=>{self.put(this,"cancelled",true.into())?;Null}
+            (INFO,"statusCode")=>self.field(this,"statusCode"),
             (HTTP,"newHttpClient")=>self.new_object(HTTP)?,
             (HTTP,"newBuilder")=>self.new_object(CLIENT_BUILDER)?,
             (CLIENT_BUILDER,"connectTimeout"|"followRedirects"|"executor"|"version"|"authenticator"|"proxy"|"cookieHandler"|"priority")=> {
@@ -148,9 +184,9 @@ impl Execution<'_>{
             (REQUEST,"method")=>if self.field(this,"method")==Null {self.vm.heap.intern("GET")?}else{self.field(this,"method")},
             (REQUEST,"expectContinue")=>self.field(this,m.name).truth().into(),
             (REQUEST,"version")=>self.boxed(OPTIONAL,self.field(this,"version"))?,
-            (RESPONSE,"version")=>self.named(VERSION,"HTTP_1_1")?,
+            (RESPONSE|INFO,"version")=>self.named(VERSION,"HTTP_1_1")?,
             (RESPONSE,"previousResponse")=>self.boxed(OPTIONAL,Null)?,
-            (RESPONSE|REQUEST,"headers")=>{
+            (RESPONSE|REQUEST|INFO,"headers")=>{
                 let headers=if m.class==REQUEST{self.response_headers(&self.network_headers(this)?)?}else{self.field(this,"headers")};
                 let value=self.new_object(HEADERS)?;
                 self.put(value,"map",headers)?;

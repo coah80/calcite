@@ -1,0 +1,131 @@
+use super::{CONTAINER,LEGACY_CONTAINER,GAME,SERVER};
+use crate::vm::{Class,Data,Execution,Fault,Result,Value,reference_type};
+use ristretto_classfile::attributes::{Annotation,AnnotationElement};
+
+const CONSTRUCT:&str="org/spongepowered/api/event/lifecycle/ConstructPluginEvent";
+const STARTING:&str="org/spongepowered/api/event/lifecycle/StartingEngineEvent";
+const STARTED:&str="org/spongepowered/api/event/lifecycle/StartedEngineEvent";
+const STOPPING:&str="org/spongepowered/api/event/lifecycle/StoppingEngineEvent";
+pub(super) const REGISTER:&str="org/spongepowered/api/event/lifecycle/RegisterCommandEvent";
+const LEGACY_START:&str="org/spongepowered/api/event/game/state/GameStartingServerEvent";
+const LEGACY_STOP:&str="org/spongepowered/api/event/game/state/GameStoppingServerEvent";
+
+pub(crate) fn service(exec:&mut Execution<'_>,class:&Class,annotations:&[Annotation],ty:&str)->Result<Option<Value>>{
+    let plugin=&exec.vm.plugins[exec.owner];
+    let value=match ty{
+        CONTAINER|LEGACY_CONTAINER if exec.vm.heap.class(plugin.context)?==ty=>plugin.context,
+        GAME|SERVER=>exec.named(ty,"Calcite")?,
+        "org/apache/logging/log4j/Logger"|"org/slf4j/Logger"=>exec.named(ty,&plugin.info.name.clone())?,
+        "java/nio/file/Path"|"java/io/File"=>{
+            let mut path=plugin.data_dir.clone();
+            for annotation in annotations{
+                let kind=class.utf8(annotation.type_index)?;
+                if !matches!(kind,"Lorg/spongepowered/api/config/ConfigDir;"|"Lorg/spongepowered/api/config/DefaultConfig;"){continue;}
+                let mut shared=true;
+                for pair in &annotation.elements{
+                    if class.utf8(pair.name_index)?=="sharedRoot"&&let AnnotationElement::Boolean{const_value_index}=pair.value{
+                        shared=*class.file.constant_pool.try_get_integer(const_value_index)?!=0;
+                    }
+                }
+                if shared{path.pop();}
+                if kind.ends_with("/DefaultConfig;"){
+                    path.push(if shared{format!("{}.conf",plugin.info.name)}else{"config.conf".to_owned()});
+                }
+            }
+            exec.allocate(ty,Data::Text(path.to_string_lossy().into_owned()))?
+        }
+        _=>return Ok(None)
+    };
+    Ok(Some(value))
+}
+
+pub(crate) fn construct(exec:&mut Execution<'_>,main:&str)->Result<Value>{
+    let legacy=exec.vm.plugins[exec.owner].info.metadata["sponge-legacy"]==true;
+    let container=exec.new_object(if legacy{LEGACY_CONTAINER}else{CONTAINER})?;
+    exec.vm.plugins[exec.owner].context=container;
+    let instance=exec.inject_sponge(main,container)?;
+    register(exec,instance)?;
+    Ok(instance)
+}
+
+pub(super) fn register(exec:&mut Execution<'_>,listener:Value)->Result<()>{
+    let container=exec.vm.plugins[exec.owner].context;
+    let mut source=exec.vm.classes.find(exec.module(listener),exec.vm.heap.class(listener)?)?;
+    let mut seen=std::collections::HashSet::new();
+    let mut methods=std::collections::HashSet::new();
+    while let Some(class)=source{
+        if !seen.insert(class.slot){return Err(Fault::invalid("cyclic listener hierarchy"));}
+        for method in &class.file.methods{
+            let signature=class.signature(method)?;
+            if !methods.insert((signature.name.to_owned(),signature.descriptor.to_owned())){continue;}
+            let Some(annotation)=class.annotations(&method.attributes).iter().find(|a|
+                class.utf8(a.type_index).ok()==Some("Lorg/spongepowered/api/event/Listener;"))else{continue};
+            let mut args=signature.arguments();
+            let Some(event)=args.next().and_then(reference_type)else{continue};
+            if args.next().is_some(){continue;}
+            let mut order=3;
+            for pair in &annotation.elements{
+                if class.utf8(pair.name_index)?=="order"&&let AnnotationElement::Enum{const_name_index,..}=pair.value{
+                    order=match class.utf8(const_name_index)?{"PRE"=>0,"FIRST"=>1,"EARLY"=>2,"LATE"=>4,"LAST"=>5,"POST"=>6,_=>3};
+                }
+            }
+            let mut handlers=exec.field(container,event);
+            if handlers==Value::Null{
+                handlers=exec.list(Vec::new())?;
+                exec.put(container,event,handlers)?;
+            }
+            let handler=exec.new_object("org/spongepowered/api/event/Listener")?;
+            let name=exec.string(signature.name)?;
+            let desc=exec.string(signature.descriptor)?;
+            exec.put(handler,"name",name)?;
+            exec.put(handler,"descriptor",desc)?;
+            exec.put(handler,"target",listener)?;
+            exec.put(handler,"order",Value::Int(order))?;
+            exec.virtual_call(handlers,"add","(Ljava/lang/Object;)Z",&[handler])?;
+        }
+        source=match &class.parent{
+            Some(parent)=>exec.vm.classes.find(class.owner,parent)?,
+            None=>None
+        };
+    }
+    Ok(())
+}
+
+pub(super) fn fire(exec:&mut Execution<'_>,event:Value,local:bool)->Result<()>{
+    let class=exec.vm.heap.class(event)?;
+    let mut calls=Vec::new();
+    for (owner,plugin) in exec.vm.plugins.iter().enumerate(){
+        if local&&owner!=exec.owner{continue;}
+        if !local&&(!plugin.enabled||plugin.info.platform!=exec.vm.plugins[exec.owner].info.platform){continue;}
+        let handlers=exec.field(plugin.context,class);
+        if handlers!=Value::Null{
+            for &handler in exec.vm.heap.values(handlers)?.iter(){
+                calls.push((exec.field(handler,"order").int()?,owner,handler));
+            }
+        }
+    }
+    calls.sort_by_key(|&(order,_,_)|order);
+    for (_,owner,handler) in calls{
+        let target=exec.field(handler,"target");
+        let name=exec.text(exec.field(handler,"name"))?.to_owned();
+        let desc=exec.text(exec.field(handler,"descriptor"))?.to_owned();
+        exec.as_plugin(owner,|exec|exec.virtual_call(target,&name,&desc,&[event]))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn lifecycle(exec:&mut Execution<'_>,enabled:bool)->Result<()>{
+    let plugin=&exec.vm.plugins[exec.owner];
+    let legacy=plugin.info.metadata["sponge-legacy"]==true;
+    let container=plugin.context;
+    let events:&[&str]=match (legacy,enabled){
+        (true,true)=>&[LEGACY_START],(true,false)=>&[LEGACY_STOP],
+        (false,true)=>&[CONSTRUCT,STARTING,REGISTER,STARTED],(false,false)=>&[STOPPING]
+    };
+    for &class in events{
+        let event=exec.new_object(class)?;
+        exec.put(event,"plugin",container)?;
+        fire(exec,event,true)?;
+    }
+    Ok(())
+}

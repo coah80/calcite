@@ -118,6 +118,13 @@ impl Execution<'_>{
         let first=||arg(args,0);
         let result=match (m.class,m.name){
             (CONTROL,"<init>")=>Null,
+            (CONTROL,"getControl"|"getNoFallbackControl")=>{
+                let control=self.new_object(CONTROL)?;
+                self.put(control,"formats",first()?)?;
+                self.put(control,"fallback",(m.name=="getControl").into())?;
+                control
+            }
+            (CONTROL,"getFormats")=>self.field(this,"formats"),
             (CONTROL,"toBundleName")=>{
                 let name=bundle_name(self.text(first()?)?,self.text(arg(args,1)?)?);
                 self.string(name)?

@@ -264,6 +264,38 @@ impl Execution<'_>{
                 self.xml_parse(&bytes,self.field(this,"namespaceAware").truth())?
             }
             (DOCUMENT,"getDocumentElement")=>self.field(this,"root"),
+            (ELEMENT|DOCUMENT|NODE,"normalize")=>{
+                let mut pending=vec![this];
+                while let Some(parent)=pending.pop(){
+                    let children=self.field(parent,"children");
+                    let mut kept=Vec::new();
+                    let mut previous=Null;
+                    for child in self.vm.heap.values(children)?.into_owned(){
+                        self.charge(1)?;
+                        if self.vm.heap.class(child)?==TEXT{
+                            let text=self.text(self.field(child,"value"))?;
+                            let merge=self.vm.heap.class(previous).ok()==Some(TEXT);
+                            if merge||text.is_empty(){
+                                if merge{
+                                    let joined=format!("{}{text}",self.text(self.field(previous,"value"))?);
+                                    self.charge(joined.len())?;
+                                    let value=self.string(joined)?;
+                                    self.put(previous,"value",value)?;
+                                }
+                                for key in ["parent","next","previous"]{self.put(child,key,Null)?;}
+                                continue;
+                            }
+                        }else if self.vm.heap.class(child)?==ELEMENT{pending.push(child);}
+                        self.put(child,"previous",previous)?;
+                        if previous!=Null{self.put(previous,"next",child)?;}
+                        previous=child;
+                        kept.push(child);
+                    }
+                    if previous!=Null{self.put(previous,"next",Null)?;}
+                    *self.vm.heap.values_mut(children)?=kept;
+                }
+                Null
+            }
             (ELEMENT|DOCUMENT,"getElementsByTagName")=>{
                 let name=self.text(first()?)?.to_owned();
                 self.xml_search(this,Some(&name))?

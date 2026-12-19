@@ -43,6 +43,10 @@ impl Execution<'_> {
         Ok(Some(match m.name{
             "getName"=>name,
             "isNamed"=>(name!=Value::Null).into(),
+            "isExported"=>{
+                let package=self.text(arg(args,0)?)?;
+                (name==Value::Null||args.get(1)==Some(&this)||package.starts_with("java.")||package.starts_with("javax.")).into()
+            }
             "getClassLoader"=>self.field(this,"loader"),
             "getResourceAsStream"=>{
                 if name!=Value::Null{return Ok(Some(Value::Null));}

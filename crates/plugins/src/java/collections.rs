@@ -208,6 +208,7 @@ impl Execution<'_> {
     }
 
     pub(crate) fn map_items(&mut self,map:Value)->Result<Vec<(Value,Value)>>{
+        if self.field(map,"keySource")!=Value::Null{self.sync_linked_map(map,false)?;}
         if self.field(map,"forwarding")==Value::Null&&!self.field(map,"abstractView").truth()
             && let Ok(pairs)=self.pairs(map){return Ok(pairs.to_vec());}
         let entries=self.virtual_call(map,"entrySet","()Ljava/util/Set;",&[])?;
@@ -481,7 +482,24 @@ impl Execution<'_> {
     fn sync_linked_map(&mut self,map:Value,write:bool)->Result<()>{
         let source=self.field(map,"persistentSource");
         let cache=self.field(map,"cacheSource");
-        if cache!=Value::Null{
+        let keys=self.field(map,"keySource");
+        if keys!=Value::Null{
+            let function=self.field(map,"valueFunction");
+            let items=self.iterable_items(keys)?;
+            if write{
+                for key in items{
+                    if self.collection_index(map,key)?.is_none(){self.virtual_call(keys,"remove","(Ljava/lang/Object;)Z",&[key])?;}
+                }
+            }else{
+                let mut entries=Vec::with_capacity(items.len());
+                for key in items{
+                    let value=self.virtual_call(function,"apply","(Ljava/lang/Object;)Ljava/lang/Object;",&[key])?;
+                    entries.push((key,value));
+                }
+                self.vm.heap.reserve(entries.len().saturating_sub(self.pairs(map)?.len())*size_of::<(Value,Value)>())?;
+                *self.pairs_mut(map)?=entries;
+            }
+        }else if cache!=Value::Null{
             self.sync_cache_view(map,cache,write)?;
         }else if self.field(map,"rangeSource")!=Value::Null{
             self.sync_range_map(map,write)?;
@@ -496,7 +514,21 @@ impl Execution<'_> {
     }
 
     fn map_method(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
-        if self.field(this,"cacheSource")==Value::Null&&self.field(this,"rangeSource")==Value::Null&&self.field(this,"persistentSource")==Value::Null&&self.field(this,"permissionAttachment")==Value::Null&&!self.field(this,"commandView").truth(){
+        let keys=self.field(this,"keySource");
+        if keys!=Value::Null{
+            match m.name{
+                "size"|"isEmpty"|"clear"=>return self.virtual_call(keys,m.name,m.descriptor,args).map(Some),
+                "get"|"containsKey"|"getOrDefault"|"remove" if m.name!="remove"||args.len()==1=>{
+                    let key=arg(args,0)?;
+                    let exists=self.virtual_call(keys,if m.name=="remove"{"remove"}else{"contains"},"(Ljava/lang/Object;)Z",&[key])?;
+                    if m.name=="containsKey"{return Ok(Some(exists));}
+                    if !exists.truth(){return Ok(Some(args.get(1).copied().unwrap_or_default()));}
+                    return self.virtual_call(self.field(this,"valueFunction"),"apply","(Ljava/lang/Object;)Ljava/lang/Object;",&[key]).map(Some);
+                }
+                "put"|"putAll"|"putIfAbsent"|"replace"|"replaceAll"|"compute"|"computeIfAbsent"|"computeIfPresent"|"merge"=>return Err(Fault::new("java/lang/UnsupportedOperationException","computed map value")),
+                _=>()
+            }
+        }else if self.field(this,"cacheSource")==Value::Null&&self.field(this,"rangeSource")==Value::Null&&self.field(this,"persistentSource")==Value::Null&&self.field(this,"permissionAttachment")==Value::Null&&!self.field(this,"commandView").truth(){
             return self.map_operation(m,this,args)
         }
         self.sync_linked_map(this,false)?;
@@ -575,6 +607,7 @@ impl Execution<'_> {
                     if m.name.ends_with("Entry"){self.entry(key,value)?}else{key}
                 }else{Null}
             }
+            "mappingCount"=>Value::Long(map.len() as i64),
             "size" => Int(map.len() as i32),
             "isEmpty" => map.is_empty().into(),
             "containsKey" => index.is_some().into(),
@@ -756,6 +789,7 @@ impl Execution<'_> {
         let second = || arg(args, 1);
         let k = kind(m.class);
         if fastutil(m.class).is_some(){return self.specialized_collection(m,this,args,k);}
+        if k=="Iterator"&&this!=Null&&self.vm.heap.class(this).ok()==Some(crate::api::RECIPE_ITERATOR){return Ok(None);}
         if this!=Null && self.vm.heap.class(this).ok()==Some("net/minecraft/core/NonNullList")
             && let Some(value)=self.native_list(m,this,args)? {return Ok(Some(value));}
         if this!=Null&&self.field(this,"setMap")!=Null{
@@ -903,6 +937,10 @@ impl Execution<'_> {
                 self.set(values)?
             }
             ("Map"|"Set", "comparator")=>self.field(this,"comparator"),
+            ("Map","newLinkedHashMap"|"newHashMap")=>{
+                if first()?.int()?<0{return Err(Fault::new("java/lang/IllegalArgumentException","negative size"));}
+                self.allocate(m.class,Data::Map(Vec::new()))?
+            }
             ("Map", "<init>") => {
                 if m.class=="java/util/AbstractMap"{self.put(this,"abstractView",true.into())?;}
                 if m.descriptor.starts_with("(Ljava/util/Comparator;"){self.put(this,"comparator",first()?)?;}
@@ -1384,6 +1422,9 @@ impl Execution<'_> {
                         _=>{}
                     }
                 }
+                if m.class=="java/util/LinkedHashSet"&&matches!(self.object(this)?.data,Data::Empty){
+                    self.object_mut(this)?.data=Data::Values(Vec::new());
+                }
                 let Ok(list)=self.vm.heap.values(this) else {
                     if m.name=="forEach"{
                         let action=first()?;
@@ -1404,6 +1445,12 @@ impl Execution<'_> {
                         let end=arg(args,1)?.int()? as usize;
                         if start>end{return Err(Fault::new("java/lang/IllegalArgumentException","invalid list range"));}
                         self.list_view(this,start,end,false)?
+                    }
+                    "copyInto"=>{
+                        let n=list.len();
+                        let source=self.allocate("[Ljava/lang/Object;",Data::Values(list.to_vec()))?;
+                        self.array_copy(source,0,first()?,0,n)?;
+                        Null
                     }
                     "elements" if m.class=="java/util/Vector"=>self.enumeration(list.to_vec())?,
                     "elementAt" => *list.get(first()?.int()? as usize).ok_or_else(||Fault::new("java/lang/ArrayIndexOutOfBoundsException","vector index"))?,

@@ -133,6 +133,33 @@ impl Execution<'_>{
                 };
                 if this==Value::Null{self.named(LOCALE,&name)?}else{self.object_mut(this)?.data=Data::Text(name);Value::Null}
             }
+            "getDisplayName"|"getDisplayCountry"|"getDisplayLanguage"=>{
+                let parts=Parts::from_name(self.text(this)?);
+                let display=if let Some(&v)=args.first(){Parts::from_name(self.text(v)?).language}else{"en".into()};
+                let local=display==parts.language;
+                let language=match (parts.language.as_str(),local){
+                    ("de",true)=>"Deutsch",("fr",true)=>"français",("es",true)=>"español",("pt",true)=>"português",
+                    ("it",true)=>"italiano",("ja",true)=>"日本語",("zh",true)=>"中文",("ru",true)=>"русский",("ko",true)=>"한국어",
+                    ("en",_)=>"English",("de",_)=>"German",("fr",_)=>"French",("es",_)=>"Spanish",("pt",_)=>"Portuguese",
+                    ("it",_)=>"Italian",("ja",_)=>"Japanese",("zh",_)=>"Chinese",("ru",_)=>"Russian",("ko",_)=>"Korean",
+                    ("pl",_)=>"Polish",("tr",_)=>"Turkish",("nl",_)=>"Dutch",("da",_)=>"Danish",("id",_)=>"Indonesian",
+                    ("el",_)=>"Greek",("ro",_)=>"Romanian",("vi",_)=>"Vietnamese",("cs",_)=>"Czech",("uk",_)=>"Ukrainian",
+                    ("fi",_)=>"Finnish",("sv",_)=>"Swedish",("nb",_)=>"Norwegian Bokmål",("hu",_)=>"Hungarian",
+                    (other,_)=>other
+                };
+                let country=match (parts.region.as_str(),local){
+                    ("DE",true)=>"Deutschland",("IT",true)=>"Italia",("ES",true)=>"España",("BR",true)=>"Brasil",("JP",true)=>"日本",
+                    ("US",_)=>"United States",("GB",_)=>"United Kingdom",("CA",_)=>"Canada",("FR",_)=>"France",("DE",_)=>"Germany",
+                    ("ES",_)=>"Spain",("BR",_)=>"Brazil",("JP",_)=>"Japan",("IT",_)=>"Italy",("CN",_)=>"China",("TW",_)=>"Taiwan",
+                    ("KR",_)=>"South Korea",("RU",_)=>"Russia",("PL",_)=>"Poland",("TR",_)=>"Türkiye",("NL",_)=>"Netherlands",
+                    ("CH",_)=>"Switzerland",("DK",_)=>"Denmark",("ID",_)=>"Indonesia",("GR",_)=>"Greece",("RO",_)=>"Romania",
+                    ("VN",_)=>"Vietnam",("CZ",_)=>"Czechia",("UA",_)=>"Ukraine",("FI",_)=>"Finland",("SE",_)=>"Sweden",
+                    ("NO",_)=>"Norway",("HU",_)=>"Hungary",(other,_)=>other
+                };
+                if m.name=="getDisplayCountry"||language.is_empty(){self.string(country)?}
+                else if m.name=="getDisplayLanguage"||country.is_empty(){self.string(language)?}
+                else{self.string(format!("{language} ({country})"))?}
+            }
             "getLanguage"|"getCountry"|"getScript"|"getVariant"|"toLanguageTag"|"hasExtensions"|"stripExtensions"=>{
                 let mut parts=Parts::from_name(self.text(this)?);
                 match m.name{

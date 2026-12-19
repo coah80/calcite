@@ -228,6 +228,16 @@ impl Execution<'_> {
             }
             "intValue" => Int(match get { Long(n) => n as i32, _ => get.int()? }),
             "longValue" => Long(match get { Int(n) => i64::from(n), _ => get.long()? }),
+            "accumulateAndGet"|"getAndAccumulate"=>{
+                let (name,desc)=match get{
+                    Long(_)=>("applyAsLong","(JJ)J"),
+                    Int(_)=>("applyAsInt","(II)I"),
+                    _=>("apply","(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;")
+                };
+                let value=self.virtual_call(arg(args,1)?,name,desc,&[get,first()?])?;
+                set(self,value)?;
+                if m.name=="getAndAccumulate"{get}else{value}
+            }
             "getAndUpdate" | "updateAndGet" => {
                 let (name, desc) = match get {
                     Long(_) => ("applyAsLong", "(J)J"),
@@ -272,6 +282,15 @@ impl Execution<'_> {
                 self.builder_thread(builder,arg(args,0)?,true)?
             }
             "currentThread" => self.current_thread()?,
+            "dumpStack"=>{
+                let mut text=String::from("java.lang.Exception: Stack trace");
+                for frame in self.stack_trace(false)?{
+                    text.push_str("\n\tat ");
+                    text.push_str(&self.describe(frame,"")?);
+                }
+                self.log(crate::Log::Error,&text);
+                Null
+            }
             "getAllStackTraces"=>{
                 let thread=self.current_thread()?;
                 let frames=self.stack_trace(false)?;
@@ -356,7 +375,8 @@ impl Execution<'_> {
             }
             "run" => {
                 let action = self.field(this, "target");
-                if action != Null { self.virtual_call(action, "run", "()V", &[])?; }
+                if self.field(this,"block")!=Null{self.virtual_call(self.field(this,"block"),"invoke","()Ljava/lang/Object;",&[])?;}
+                else if action != Null { self.virtual_call(action, "run", "()V", &[])?; }
                 Null
             }
             "isAlive" => {
@@ -497,43 +517,48 @@ impl Execution<'_> {
     fn drain_executor(&mut self,pool:Value,timeout:i128)->Result<()>{
         self.check_interrupted()?;
         if timeout<=0{return Ok(());}
-        let now=self.executor_time()?;
-        let deadline=i128::from(now)+timeout;
-        let mut delayed=Vec::new();
-        for (id,action,repeating) in self.pool_tasks(pool){
-            if repeating{continue;}
-            if let Value::Long(due)=self.field(action,"executorDue"){
-                if i128::from(due)>deadline{continue;}
-                delayed.push((due,id,action));
-            }else{
-                delayed.push((0,id,action));
-            }
-        }
-        delayed.sort_by_key(|&(due,id,_)|(due,id));
-        for (due,id,action) in delayed{
-            let mut id=id;
-            if due>now.saturating_add(50_000_000){
-                let future=match self.field(action,"executorFuture"){
-                    Value::Null=>action,
-                    value=>value,
-                };
-                let scheduled=self.field(future,"scheduled");
-                if self.field(future,"running").truth()||self.field(scheduled,"id")!=Value::Int(id)
-                    ||!self.cancel_task(id)?{continue;}
-                let ready=self.defer(action,1,None)?;
-                self.put(ready,"pool",pool)?;
-                self.put(ready,"channelTask",self.field(scheduled,"channelTask"))?;
-                self.put(action,"executorDue",Value::Null)?;
-                self.put(future,"scheduled",ready)?;
-                if action!=future{
-                    self.put(ready,"thread",action)?;
-                    self.put(action,"task",ready)?;
+        let limit=u64::try_from(timeout).ok().and_then(|nanos|std::time::Instant::now().checked_add(std::time::Duration::from_nanos(nanos)));
+        loop{
+            let now=self.executor_time()?;
+            let deadline=i128::from(now)+timeout;
+            let mut delayed=Vec::new();
+            for (id,action,repeating) in self.pool_tasks(pool){
+                if repeating{continue;}
+                if let Value::Long(due)=self.field(action,"executorDue"){
+                    if i128::from(due)>deadline{continue;}
+                    delayed.push((due,id,action));
+                }else{
+                    delayed.push((0,id,action));
                 }
-                id=self.field(ready,"id").int()?;
             }
-            self.step_pool(id-1,Some(pool))?;
+            delayed.sort_by_key(|&(due,id,_)|(due,id));
+            let mut progressed=false;
+            for (due,id,action) in delayed{
+                let mut id=id;
+                if due>now.saturating_add(50_000_000){
+                    let future=match self.field(action,"executorFuture"){
+                        Value::Null=>action,
+                        value=>value,
+                    };
+                    let scheduled=self.field(future,"scheduled");
+                    if self.field(future,"running").truth()||self.field(scheduled,"id")!=Value::Int(id)
+                        ||!self.cancel_task(id)?{continue;}
+                    let ready=self.defer(action,1,None)?;
+                    self.put(ready,"pool",pool)?;
+                    self.put(ready,"channelTask",self.field(scheduled,"channelTask"))?;
+                    self.put(action,"executorDue",Value::Null)?;
+                    self.put(future,"scheduled",ready)?;
+                    if action!=future{
+                        self.put(ready,"thread",action)?;
+                        self.put(action,"task",ready)?;
+                    }
+                    id=self.field(ready,"id").int()?;
+                }
+                progressed|=self.step_pool(id-1,Some(pool))?;
+            }
+            if !progressed||limit.is_some_and(|limit|std::time::Instant::now()>=limit){return Ok(());}
+            self.check_interrupted()?;
         }
-        Ok(())
     }
 
     pub(super) fn concurrent(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
@@ -632,6 +657,17 @@ impl Execution<'_> {
             (VIRTUAL|PLATFORM|BUILDER,_)=>return self.builder_call(m,this,args),
             (THREAD | "java/util/concurrent/ForkJoinWorkerThread", _) => return self.thread_api(m, this, args),
             (LOCAL | FAST_LOCAL | "java/lang/InheritableThreadLocal", _) => return self.thread_local_api(m, this, args),
+            ("kotlin/concurrent/ThreadsKt","thread$default"|"thread")=>{
+                let mask=args.get(6).copied().unwrap_or(Value::Int(0)).int()?;
+                let thread=self.new_object(THREAD)?;
+                self.put(thread,"block",arg(args,5)?)?;
+                for (i,key) in [(1,"daemon"),(2,"contextLoader"),(3,"name"),(4,"priority")]{
+                    let value=arg(args,i)?;
+                    if mask&(1<<i)==0&&value!=Null&&(i!=4||value.int()?>0){self.put(thread,key,value)?;}
+                }
+                if mask&1!=0||arg(args,0)?.truth(){self.thread_api(Member::new(THREAD,"start","()V"),thread,&[])?;}
+                thread
+            }
             (UNIT,"toChronoUnit")=>{
                 let name=match self.text(this)?{"NANOSECONDS"=>"NANOS","MICROSECONDS"=>"MICROS","MILLISECONDS"=>"MILLIS",unit=>unit}.to_owned();
                 self.enum_value("java/time/temporal/ChronoUnit",&name)?

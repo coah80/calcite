@@ -9,14 +9,14 @@ const V_CONFIG:&str="com/velocitypowered/api/proxy/config/ProxyConfig";
 const B_CONFIG:&str="net/md_5/bungee/api/ProxyConfig";
 const B_LISTENER:&str="net/md_5/bungee/api/config/ListenerInfo";
 const B_PROXY:&str="net/md_5/bungee/BungeeCord";
-const V_PROTOCOL:&str="com/velocitypowered/api/network/ProtocolVersion";
-const V_REGISTERED:&str="com/velocitypowered/api/proxy/server/RegisteredServer";
+pub(super) const V_PROTOCOL:&str="com/velocitypowered/api/network/ProtocolVersion";
+pub(super) const V_REGISTERED:&str="com/velocitypowered/api/proxy/server/RegisteredServer";
 pub(super) const V_LINK:&str="com/velocitypowered/api/proxy/ServerConnection";
 const V_DEST:&str="com/velocitypowered/api/proxy/messages/ChannelMessageSink";
 pub(super) const V_ID:&str="com/velocitypowered/api/proxy/messages/ChannelIdentifier";
 pub(super) const V_KEY:&str="com/velocitypowered/api/proxy/messages/MinecraftChannelIdentifier";
 pub(super) const V_LEGACY:&str="com/velocitypowered/api/proxy/messages/LegacyChannelIdentifier";
-const V_BACKEND:&str="com/velocitypowered/api/proxy/server/ServerInfo";
+pub(super) const V_BACKEND:&str="com/velocitypowered/api/proxy/server/ServerInfo";
 pub(super) const B_LINK:&str="net/md_5/bungee/api/connection/Server";
 const B_BACKEND:&str="net/md_5/bungee/api/config/ServerInfo";
 pub(super) const LOCAL:&str="Calcite";
@@ -122,14 +122,6 @@ impl Execution<'_>{
             }
             (V_REGISTERED|V_LINK|V_DEST|V_PLAYER,"sendPluginMessage")|
             (B_LINK|B_BACKEND|B_PLAYER,"sendData")=>self.backend_message(m,this,args)?,
-            (V_SERVER,"getAllServers")=>{
-                let local=self.named(V_REGISTERED,LOCAL)?;
-                self.list(vec![local])?
-            }
-            (V_SERVER,"getServer")=>{
-                let backend=if self.text(first()?)?.eq_ignore_ascii_case(LOCAL){self.named(V_REGISTERED,LOCAL)?}else{Null};
-                self.boxed("java/util/Optional",backend)?
-            }
             (B_SERVER,"getServers"|"getServersCopy")=>{
                 let key=self.string(LOCAL)?;
                 let local=self.named(B_BACKEND,LOCAL)?;
@@ -139,8 +131,7 @@ impl Execution<'_>{
             (V_LINK,"getServer")=>self.named(V_REGISTERED,LOCAL)?,
             (V_REGISTERED|V_LINK,"getServerInfo")=>self.named(V_BACKEND,LOCAL)?,
             (B_LINK,"getInfo")=>self.named(B_BACKEND,LOCAL)?,
-            (V_BACKEND|B_BACKEND,"getName")=>self.string(LOCAL)?,
-            (V_PROTOCOL,"isSupported")=>self.proxy_protocols()?.contains(&first()?.int()?).into(),
+            (B_BACKEND,"getName")=>self.string(LOCAL)?,
             (BOUND,"getListenerType")=>self.enum_value("com/velocitypowered/api/network/ListenerType","MINECRAFT")?,
             (super::PROXY_PLUGIN,"getProxy")|(B_SERVER|B_PROXY,"getInstance")=>{
                 let proxy=self.named(B_PROXY,LOCAL)?;

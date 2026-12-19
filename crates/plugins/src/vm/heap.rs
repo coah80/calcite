@@ -7,7 +7,7 @@ use super::value::UNMEASURED;
 
 const MAX_OBJECTS: usize = 8_388_608;
 const MAX_STORAGE: usize = (512 << 20) + crate::java::io::MAX_TRANSFER;
-const MAX_STRING: usize = 4 << 20;
+const MAX_STRING: usize = 32 << 20;
 const OBJECT_INTERVAL: usize = 196_608;
 const STORAGE_INTERVAL: usize = 48 << 20;
 
@@ -159,7 +159,7 @@ impl Heap {
     pub fn string(&mut self, value: impl Into<String>) -> Result<Value> {
         let text = value.into();
         if text.len() > MAX_STRING {
-            return Err(Fault::invalid("plugin string exceeds 4 MiB"));
+            return Err(Fault::invalid("plugin string exceeds 32 MiB"));
         }
         self.allocate(0, "java/lang/String", Data::Text(text))
     }

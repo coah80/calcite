@@ -1,10 +1,11 @@
-use ristretto_classfile::attributes::Attribute;
+use ristretto_classfile::attributes::{Annotation,Attribute};
 use crate::vm::{Class,Data,Execution,Fault,Member,Result,Value,reference_type};
 use super::{V_SERVER,V_MANAGER,V_PLUGIN,V_INFO,EVENTS,CHANNELS,commands,scheduler};
 
 pub(super) const INITIALIZE:&str="com/velocitypowered/api/event/proxy/ProxyInitializeEvent";
 pub(super) const SHUTDOWN:&str="com/velocitypowered/api/event/proxy/ProxyShutdownEvent";
 
+const COMPONENT_LOGGER:&str="net/kyori/adventure/text/logger/slf4j/ComponentLogger";
 const INJECTOR:&str="com/google/inject/Injector";
 const MODULE:&str="com/google/inject/AbstractModule";
 const LITERAL:&str="com/google/inject/TypeLiteral";
@@ -28,7 +29,7 @@ impl Execution<'_>{
             ("com/google/inject/Module","configure")=>{
                 let binder=first()?;
                 let plugin=self.field(this,"plugin");
-                for ty in [V_SERVER,V_MANAGER,EVENTS,CHANNELS,V_PLUGIN,commands::MANAGER,scheduler::V_SCHEDULER,"org/slf4j/Logger"]{
+                for ty in [V_SERVER,V_MANAGER,EVENTS,CHANNELS,V_PLUGIN,commands::MANAGER,scheduler::V_SCHEDULER,"org/slf4j/Logger",COMPONENT_LOGGER]{
                     let object=self.velocity_service(&format!("L{ty};"),Value::Null,&mut Vec::new())?;
                     self.bind_velocity_service(binder,ty,object)?;
                 }
@@ -97,13 +98,14 @@ impl Execution<'_>{
         if bound!=Value::Null{return Ok(bound);}
         match ty{
             INJECTOR=>Ok(injector),
-            "org/slf4j/Logger"|"org/apache/logging/log4j/Logger"|"java/util/logging/Logger"=>{
+            COMPONENT_LOGGER|"org/slf4j/Logger"|"org/apache/logging/log4j/Logger"|"java/util/logging/Logger"=>{
                 self.named(ty,&self.vm.plugins[self.owner].info.name.clone())
             }
             "java/nio/file/Path"|"java/io/File"=>{
                 let path=self.vm.plugins[self.owner].data_dir.to_string_lossy().into_owned();
                 self.allocate(ty,Data::Text(path))
             }
+            super::protocol::SERVER=>self.named(V_SERVER,"Calcite"),
             V_PLUGIN|V_INFO=>self.proxy_metadata(self.owner,ty),
             V_SERVER|V_MANAGER|EVENTS|CHANNELS|commands::MANAGER|scheduler::V_SCHEDULER=>self.named(ty,"Calcite"),
             _=>{
@@ -121,8 +123,33 @@ impl Execution<'_>{
         }
     }
 
-    fn inject_args(&mut self,m:Member<'_>,injector:Value,chain:&mut Vec<String>)->Result<Vec<Value>>{
-        m.arguments().map(|desc|self.velocity_service(desc,injector,chain)).collect()
+    fn injected_value(&mut self,ty:&Class,annotations:&[Annotation],desc:&str,injector:Value,chain:&mut Vec<String>)->Result<Value>{
+        if self.field(injector,"sponge")!=Value::Null{
+            let name=reference_type(desc).ok_or_else(||Fault::invalid("unsupported injected type"))?;
+            if let Some(value)=crate::sponge::service(self,ty,annotations,name)?{return Ok(value);}
+            if name==INJECTOR{return Ok(injector);}
+            if self.vm.classes.find(self.owner,name)?.is_some(){return self.inject_instance(name,injector,chain);}
+            return Err(Fault::invalid(format!("no Sponge binding for {name}")));
+        }
+        self.velocity_service(desc,injector,chain)
+    }
+
+    fn inject_args(&mut self,ty:&Class,index:usize,injector:Value,chain:&mut Vec<String>)->Result<Vec<Value>>{
+        let method=&ty.file.methods[index];
+        let params=method.attributes.iter().find_map(|a|match a{
+            Attribute::RuntimeVisibleParameterAnnotations{parameter_annotations,..}=>Some(parameter_annotations),
+            _=>None
+        });
+        ty.signature(method)?.arguments().enumerate().map(|(i,desc)|{
+            let annotations=params.and_then(|params|params.get(i)).map_or(&[][..],|p|p.annotations.as_slice());
+            self.injected_value(ty,annotations,desc,injector,chain)
+        }).collect()
+    }
+
+    pub(crate) fn inject_sponge(&mut self,main:&str,container:Value)->Result<Value>{
+        let injector=self.new_object(INJECTOR)?;
+        self.put(injector,"sponge",container)?;
+        self.inject_instance(main,injector,&mut Vec::new())
     }
 
     pub(crate) fn velocity_plugin(&mut self,main:&str)->Result<Value>{
@@ -143,7 +170,7 @@ impl Execution<'_>{
             }
         }
         let index=ctor.or_else(||ty.method("<init>","()V")).ok_or_else(||Fault::invalid("no injected or default constructor"))?;
-        let args=self.inject_args(ty.signature(&ty.file.methods[index])?,injector,chain)?;
+        let args=self.inject_args(&ty,index,injector,chain)?;
         let plugin=self.new_object(main)?;
         if chain.len()==1{self.put(injector,"plugin",plugin)?;}
         self.execute(&ty,index,plugin,&args)?;
@@ -158,13 +185,13 @@ impl Execution<'_>{
             for field in &class.file.fields{
                 if !injected(&class,&field.attributes){continue;}
                 let desc=class.utf8(field.descriptor_index)?;
-                let value=self.velocity_service(desc,injector,chain)?;
+                let value=self.injected_value(&class,class.annotations(&field.attributes),desc,injector,chain)?;
                 self.instance_field(Member::new(&class.name,class.utf8(field.name_index)?,desc),plugin,Some(value))?;
             }
             for (index,method) in class.file.methods.iter().enumerate(){
                 let member=class.signature(method)?;
                 if member.name!="<init>"&&injected(&class,&method.attributes){
-                    let args=self.inject_args(member,injector,chain)?;
+                    let args=self.inject_args(&class,index,injector,chain)?;
                     self.execute(&class,index,plugin,&args)?;
                 }
             }

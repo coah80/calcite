@@ -9,8 +9,8 @@ const COMPONENT_RESULT:&str="com/velocitypowered/api/event/ResultedEvent$Compone
 const V_PRE:&str="com/velocitypowered/api/event/connection/PreLoginEvent";
 const V_RESULT:&str="com/velocitypowered/api/event/connection/PreLoginEvent$PreLoginComponentResult";
 const V_REQUEST:&str="com/velocitypowered/api/event/player/GameProfileRequestEvent";
-const PROFILE:&str="com/velocitypowered/api/util/GameProfile";
-const PROPERTY:&str="com/velocitypowered/api/util/GameProfile$Property";
+pub(super) const PROFILE:&str="com/velocitypowered/api/util/GameProfile";
+pub(super) const PROPERTY:&str="com/velocitypowered/api/util/GameProfile$Property";
 const B_PRE:&str="net/md_5/bungee/api/event/PreLoginEvent";
 const B_LOGIN:&str="net/md_5/bungee/api/event/LoginEvent";
 const B_PENDING:&str="net/md_5/bungee/connection/InitialHandler";
@@ -58,6 +58,7 @@ impl Execution<'_>{
                 let properties=self.list(Vec::new())?;
                 self.put(original,"properties",properties)?;
                 self.put(request,"profile",original)?;
+                self.put(request,"original",original)?;
                 self.put(request,"connection",inbound)?;
                 self.fire(request)?;
                 let replacement=self.field(request,"profile");
@@ -121,6 +122,21 @@ impl Execution<'_>{
                 if self.field(this,"resumed").truth(){return Err(Fault::invalid("continuation already resumed"));}
                 self.put(this,"resumed",true.into())?;
                 Null
+            }
+            (V_REQUEST,"<init>")=>{
+                self.put(this,"connection",first()?)?;
+                self.put(this,"original",arg(args,1)?)?;
+                self.put(this,"profile",arg(args,1)?)?;
+                self.put(this,"online",arg(args,2)?)?;
+                Null
+            }
+            (V_REQUEST,"isOnlineMode")=>self.field(this,"online").truth().into(),
+            (V_REQUEST,"getUsername")=>self.field(self.field(this,"original"),"name"),
+            (V_REQUEST,"getOriginalProfile")=>self.field(this,"original"),
+            (PROFILE,"withId"|"withName"|"withProperties")=>{
+                let copy=self.copy_object(this,PROFILE)?;
+                self.put(copy,&m.name[4..].to_ascii_lowercase(),first()?)?;
+                copy
             }
             (V_REQUEST,"setGameProfile")=>{self.put(this,"profile",first()?)?;Null}
             (V_REQUEST,"getGameProfile")=>self.field(this,"profile"),

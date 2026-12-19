@@ -198,6 +198,18 @@ impl Execution<'_>{
             }));
         }
         let value=match m.name{
+            "getNetworkInterfaces"=>{
+                let local=self.named("java/net/NetworkInterface","lo")?;
+                self.enumeration(vec![local])?
+            }
+            "getName"|"getDisplayName" if m.class=="java/net/NetworkInterface"=>self.string(self.text(this)?.to_owned())?,
+            "isLoopback"|"isUp" if m.class=="java/net/NetworkInterface"=>true.into(),
+            "getHardwareAddress" if m.class=="java/net/NetworkInterface"=>Null,
+            "getInetAddresses"=>{
+                let v4=self.ip_address(IpAddr::from([127,0,0,1]),Null)?;
+                let v6=self.ip_address(IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),Null)?;
+                self.enumeration(vec![v4,v6])?
+            }
             "getHostAddress"=>self.field(this,"ip"),
             "getHostName"|"getCanonicalHostName"=>{
                 let name=self.field(this,"hostname");
@@ -219,9 +231,10 @@ impl Execution<'_>{
                 };
                 self.ip_address(ip,if args.len()==2{args[0]}else{Null})?
             }
-            "getAddress"|"isLoopbackAddress"|"isAnyLocalAddress"|"isMulticastAddress"=>{
+            "getAddress"|"isLinkLocalAddress"|"isLoopbackAddress"|"isAnyLocalAddress"|"isMulticastAddress"=>{
                 let ip:IpAddr=self.text(self.field(this,"ip"))?.parse().map_err(|_|invalid())?;
                 match m.name{
+                    "isLinkLocalAddress"=>match ip{IpAddr::V4(v)=>v.is_link_local(),IpAddr::V6(v)=>v.is_unicast_link_local()}.into(),
                     "isLoopbackAddress"=>ip.is_loopback().into(),
                     "isAnyLocalAddress"=>ip.is_unspecified().into(),
                     "isMulticastAddress"=>ip.is_multicast().into(),

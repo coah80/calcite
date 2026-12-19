@@ -6,6 +6,7 @@ use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 pub(super) const IO:&str="javax/imageio/ImageIO";
 pub(super) const IMAGE:&str="java/awt/image/BufferedImage";
 pub(super) const MODEL:&str="java/awt/image/ColorModel";
+const GRAPHICS:&str="java/awt/Graphics2D";
 const REGISTRY:&str="javax/imageio/spi/IIORegistry";
 const SPI:&str="javax/imageio/spi/ImageReaderSpi";
 const SPI_FIELDS:[&str;18]=["VendorName","Version","FormatNames","FileSuffixes","MIMETypes","PluginClassName","InputTypes","ImageWriterSpiNames","StandardStreamMetadataFormatSupported","NativeStreamMetadataFormatName","NativeStreamMetadataFormatClassName","ExtraStreamMetadataFormatNames","ExtraStreamMetadataFormatClassNames","StandardImageMetadataFormatSupported","NativeImageMetadataFormatName","NativeImageMetadataFormatClassName","ExtraImageMetadataFormatNames","ExtraImageMetadataFormatClassNames"];
@@ -17,11 +18,11 @@ pub(super) const OUT_STREAM:&str="javax/imageio/stream/ImageOutputStream";
 const MAX_PIXELS:usize=4_194_304;
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,SPI|"javax/imageio/spi/ImageReaderWriterSpi"|"javax/imageio/spi/IIOServiceProvider"|REGISTRY|IO|IMAGE|MODEL|READER|WRITER|WRITE_PARAM|IIO_IMAGE|OUT_STREAM)
+    matches!(class,GRAPHICS|"java/awt/Graphics"|"java/awt/RenderingHints"|"java/awt/RenderingHints$Key"|SPI|"javax/imageio/spi/ImageReaderWriterSpi"|"javax/imageio/spi/IIOServiceProvider"|REGISTRY|IO|IMAGE|MODEL|READER|WRITER|WRITE_PARAM|IIO_IMAGE|OUT_STREAM)
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
-    matches!((name,target),(SPI,"javax/imageio/spi/ImageReaderWriterSpi"|"javax/imageio/spi/IIOServiceProvider")|(IMAGE,"java/awt/Image"|"java/awt/image/RenderedImage")|(OUT_STREAM,"java/io/Closeable"|"java/lang/AutoCloseable"))
+    matches!((name,target),(GRAPHICS,"java/awt/Graphics")|(SPI,"javax/imageio/spi/ImageReaderWriterSpi"|"javax/imageio/spi/IIOServiceProvider")|(IMAGE,"java/awt/Image"|"java/awt/image/RenderedImage")|(OUT_STREAM,"java/io/Closeable"|"java/lang/AutoCloseable"))
 }
 
 fn bounds()->Fault{
@@ -131,6 +132,39 @@ impl Execution<'_>{
         if self.vm.heap.class(target)?=="java/io/File"{self.write_file(&self.file_path(target)?,bytes)?;}
         else{self.stream_write(target,bytes)?;}
         Ok(())
+    }
+
+    fn draw_buffered(&mut self,graphics:Value,args:&[Value])->Result<Value>{
+        let target=self.field(graphics,"image");
+        let source=arg(args,0)?;
+        if source==Value::Null||target==Value::Null{return Ok(false.into());}
+        let (x,y)=(arg(args,1)?.int()?,arg(args,2)?.int()?);
+        let dimensions=|image|->Result<(u32,u32)>{Ok((self.field(image,"width").int()? as u32,self.field(image,"height").int()? as u32))};
+        let (sw,sh)=dimensions(source)?;
+        let (tw,th)=dimensions(target)?;
+        let (width,height)=if args.len()==6{(arg(args,3)?.int()? as u32,arg(args,4)?.int()? as u32)}else{(sw,sh)};
+        if width==0||height==0{return Ok(true.into());}
+        self.charge(pixels(width,height)?+pixels(sw,sh)?+pixels(tw,th)?)?;
+        let mut src=self.image_pixels(source,sw,sh)?;
+        if self.opaque_image(source){for pixel in src.pixels_mut(){pixel[3]=255;}}
+        if width!=sw||height!=sh{
+            let filter=match self.text(self.field(graphics,"KEY_INTERPOLATION")).unwrap_or_default(){
+                "VALUE_INTERPOLATION_BICUBIC"=>image::imageops::FilterType::CatmullRom,
+                "VALUE_INTERPOLATION_BILINEAR"=>image::imageops::FilterType::Triangle,
+                _=>image::imageops::FilterType::Nearest
+            };
+            src=image::imageops::resize(&src,width,height,filter);
+        }
+        let mut dest=self.image_pixels(target,tw,th)?;
+        if self.opaque_image(target){for pixel in dest.pixels_mut(){pixel[3]=255;}}
+        image::imageops::overlay(&mut dest,&src,i64::from(x),i64::from(y));
+        let (root,start,stride)=self.image_layout(target)?;
+        let Data::Bytes(bytes)=&mut self.object_mut(root)?.data else{return Err(bounds())};
+        for (row,data) in dest.as_raw().chunks_exact(tw as usize*4).enumerate(){
+            let offset=(start+row*stride)*4;
+            bytes.get_mut(offset..offset+data.len()).ok_or_else(bounds)?.copy_from_slice(data);
+        }
+        Ok(true.into())
     }
 
     pub(super) fn image_io(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
@@ -265,6 +299,18 @@ impl Execution<'_>{
                 }
                 Null
             }
+            (IMAGE,"createGraphics"|"getGraphics")=>{
+                let graphics=self.new_object(GRAPHICS)?;
+                self.put(graphics,"image",this)?;
+                graphics
+            }
+            (GRAPHICS,"setRenderingHint")=>{
+                let key=self.text(first()?)?.to_owned();
+                self.put(this,&key,arg(args,1)?)?;
+                Null
+            }
+            (GRAPHICS|"java/awt/Graphics","drawImage") if matches!(args.len(),4|6)=>self.draw_buffered(this,args)?,
+            (GRAPHICS|"java/awt/Graphics","dispose")=>{self.put(this,"image",Null)?;Null}
             (IMAGE,"getSubimage")=>{
                 let (x,y,w,h)=(int(0)?,int(1)?,int(2)?,int(3)?);
                 if x<0||y<0||w<=0||h<=0||x>self.field(this,"width").int()?-w||y>self.field(this,"height").int()?-h{

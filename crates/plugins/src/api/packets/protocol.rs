@@ -21,6 +21,9 @@ pub(in crate::api) const CODEC:&str="net/minecraft/network/codec/IdDispatchCodec
 const ENTRY:&str="net/minecraft/network/codec/IdDispatchCodec$Entry";
 const HEALTH:&str="net/minecraft/network/protocol/game/ClientboundSetHealthPacket";
 const REMOVE:&str="net/minecraft/network/protocol/game/ClientboundRemoveEntitiesPacket";
+const CUSTOM_PAYLOAD:&str="net/minecraft/network/protocol/common/ServerboundCustomPayloadPacket";
+const MAPPED_CODEC:&str="net/minecraft/network/codec/StreamCodec$4";
+const PAYLOAD_CODEC:&str="net/minecraft/network/protocol/common/custom/CustomPacketPayload$1";
 
 pub(super) fn native(name:&str)->bool{
     matches!(name,PROTOCOLS|CONFIGURATION|LOGIN|STATUS|HANDSHAKE|TEMPLATE|MODIFIER|INFO|TYPE|ENTRY|CODEC|HEALTH)
@@ -71,6 +74,14 @@ fn clientbound_index(class:&str)->Option<i32>{
 
 fn flow(client:bool)->&'static str{if client{"CLIENTBOUND"}else{"SERVERBOUND"}}
 
+fn type_name(client:bool,field:&str)->String{
+    ["PLAY","CONFIGURATION","LOGIN","STATUS","HANDSHAKING"].into_iter().flat_map(|state|{
+        let (outgoing,incoming)=packets(state);
+        let names:Vec<&str>=if client{outgoing.to_vec()}else{incoming.iter().map(|(key,_)|key.strip_prefix("minecraft:").unwrap_or(key)).collect()};
+        names
+    }).find(|name|name.replace('/',"_").eq_ignore_ascii_case(field)).map_or_else(||field.to_ascii_lowercase(),str::to_owned)
+}
+
 impl Execution<'_>{
     fn game_packet_type(&mut self,client:bool,name:&str)->Result<Value>{
         let key=format!("{}:minecraft:{name}",flow(client));
@@ -107,7 +118,18 @@ impl Execution<'_>{
         if m.class.starts_with("net/minecraft/network/protocol/")&&m.class.ends_with("PacketTypes")
             &&m.descriptor=="Lnet/minecraft/network/protocol/PacketType;"
             &&let Some((direction,key))=m.name.split_once('_')&&matches!(direction,"CLIENTBOUND"|"SERVERBOUND"){
-            return self.game_packet_type(direction=="CLIENTBOUND",&key.to_ascii_lowercase()).map(Some);
+            let client=direction=="CLIENTBOUND";
+            return self.game_packet_type(client,&type_name(client,key)).map(Some);
+        }
+        if m.class==CUSTOM_PAYLOAD&&m.name=="STREAM_CODEC"{
+            let codec=self.named(MAPPED_CODEC,m.class)?;
+            if self.field(codec,"this$0")==Value::Null{
+                let payloads=self.named(PAYLOAD_CODEC,m.class)?;
+                let types=self.allocate("java/util/HashMap",Data::Map(Vec::new()))?;
+                self.put(payloads,"val$idToType",types)?;
+                self.put(codec,"this$0",payloads)?;
+            }
+            return Ok(Some(codec));
         }
         if m.name=="STREAM_CODEC"&&let Some(index)=clientbound_index(m.class){
             let serializer=self.named(STREAM,m.class)?;

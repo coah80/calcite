@@ -40,6 +40,16 @@ impl Execution<'_> {
         Ok(prefix)
     }
 
+    pub(super) fn read_identifier(&mut self,reader:Value)->Result<String>{
+        let input=self.command_remaining(reader)?;
+        let end=input.bytes().take_while(|c|c.is_ascii_lowercase()||c.is_ascii_digit()||b".-_/:".contains(c)).count();
+        let token=&input[..end];
+        let name=calcite_data::identifier::parse(token).filter(|_| !token.is_empty() && !token.ends_with(':'))
+            .ok_or_else(||Fault::new(super::SYNTAX,"invalid resource identifier"))?;
+        self.advance_command_reader(reader,end)?;
+        Ok(name)
+    }
+
     pub(super) fn read_custom_argument(&mut self, obj: Value, reader: &mut StringReader) -> Result<Value> {
         let input = self.string(reader.string())?;
         let instance = self.new_object(READER)?;

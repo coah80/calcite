@@ -10,10 +10,16 @@ const PRODUCT: &str = "com/mojang/datafixers/Products$P";
 const MAP: &str = "com/mojang/serialization/MapCodec";
 const UNBOUNDED: &str = "com/mojang/serialization/codecs/UnboundedMapCodec";
 const PRIMITIVE: &str = "com/mojang/serialization/codecs/PrimitiveCodec";
+const RECORD_BUILDER: &str = "com/mojang/serialization/RecordBuilder$MapBuilder";
+const MAP_LIKE: &str = "com/mojang/serialization/MapLike";
+const RESOURCE_KEY: &str = "RESOURCE_KEY";
+const ENCODE: &str = "(Ljava/lang/Object;Lcom/mojang/serialization/DynamicOps;Lcom/mojang/serialization/RecordBuilder;)Lcom/mojang/serialization/RecordBuilder;";
+const DECODE: &str = "(Lcom/mojang/serialization/DynamicOps;Lcom/mojang/serialization/MapLike;)Lcom/mojang/serialization/DataResult;";
 pub(in crate::api) fn assignable(class: &str, target: &str) -> bool {
     match class {
         INSTANCE => target == "com/mojang/datafixers/kinds/Applicative",
         BUILDER => target == "com/mojang/datafixers/kinds/App",
+        RECORD_BUILDER => target == "com/mojang/serialization/RecordBuilder",
         PRIMITIVE | UNBOUNDED | CODEC => {
             matches!(target, CODEC | super::VALUE_DECODER | super::VALUE_ENCODER)
         }
@@ -33,6 +39,8 @@ pub(super) fn native(class: &str) -> bool {
             | MAP
             | UNBOUNDED
             | PRIMITIVE
+            | RECORD_BUILDER
+            | MAP_LIKE
             | "com/mojang/datafixers/kinds/App"
             | "com/mojang/datafixers/kinds/Applicative"
     ) || class
@@ -53,6 +61,12 @@ impl Execution<'_> {
             return Ok(None);
         }
         self.named(PRIMITIVE, name).map(Some)
+    }
+
+    pub(in crate::api) fn resource_key_codec(&mut self, registry: Value) -> Result<Value> {
+        let codec = self.allocate(CODEC, Data::Text(RESOURCE_KEY.into()))?;
+        self.put(codec, "registry", registry)?;
+        Ok(codec)
     }
 
     pub(super) fn record_api(
@@ -82,6 +96,39 @@ impl Execution<'_> {
                 builder
             }
             (MAP, "<init>") if args.is_empty() => Value::Null,
+            (MAP, "encode") if args.len() == 3 => {
+                let Tag::Compound(part) = self.write_codec(this, first()?, 0)? else {
+                    return Err(invalid());
+                };
+                let builder = arg(args, 2)?;
+                let mut data = self.native_compound(self.field(builder, "tag"))?;
+                data.extend(part);
+                self.put_builder(builder, data)?;
+                builder
+            }
+            (MAP, "decode") if args.len() == 2 => {
+                let tag = self.stored_tag(self.field(arg(args, 1)?, "tag"), 0, &mut (16 << 20))?;
+                let result = self.read_codec(this, &tag, 0);
+                self.codec_result(result)?
+            }
+            (MAP_LIKE, "get") => {
+                let Tag::Compound(data) = self.stored_tag(self.field(this, "tag"), 0, &mut (16 << 20))? else {
+                    return Err(invalid());
+                };
+                let key = self.text(first()?)?;
+                match data.get(key).cloned() {
+                    Some(tag) => self.native_tag(&tag)?,
+                    None => Value::Null,
+                }
+            }
+            (RECORD_BUILDER, "add") if args.len() == 2 => {
+                let key = self.text(first()?)?.to_owned();
+                let value = self.stored_tag(arg(args, 1)?, 0, &mut (16 << 20))?;
+                let mut data = self.native_compound(self.field(this, "tag"))?;
+                data.insert(key, value);
+                self.put_builder(this, data)?;
+                this
+            }
             (MAP, "codec") => {
                 let codec = self.new_object(CODEC)?;
                 self.put(codec, "delegate", this)?;
@@ -152,9 +199,18 @@ impl Execution<'_> {
         Ok(Some(value))
     }
 
+    fn put_builder(&mut self, builder: Value, data: Compound) -> Result<()> {
+        let tag = self.native_tag(&Tag::Compound(data))?;
+        self.put(builder, "tag", tag)
+    }
+
+    fn custom_map_codec(&mut self, codec: Value) -> Result<bool> {
+        Ok(self.vm.heap.class(codec)? != MAP && self.is_instance(codec, MAP)?)
+    }
+
     pub(super) fn built_codec(&self, codec: Value) -> bool {
         matches!(self.vm.heap.class(codec), Ok(PRIMITIVE | UNBOUNDED | MAP))
-            || matches!(self.text(codec), Ok(IDENTIFIER | "PASSTHROUGH"))
+            || matches!(self.text(codec), Ok(IDENTIFIER | "PASSTHROUGH" | RESOURCE_KEY))
             || ["delegate", "list", "group"]
                 .iter()
                 .any(|k| self.field(codec, k) != Value::Null)
@@ -207,6 +263,14 @@ impl Execution<'_> {
         if delegate != Value::Null {
             let value = self.read_codec(delegate, input, next)?;
             return self.convert_codec(codec, value, false);
+        }
+        if self.custom_map_codec(codec)? {
+            let ops = self.named(NBT_OPS, "INSTANCE")?;
+            let map = self.allocate(MAP_LIKE, Data::Empty)?;
+            let tag = self.native_tag(input)?;
+            self.put(map, "tag", tag)?;
+            let result = self.virtual_call(codec, "decode", DECODE, &[ops, map])?;
+            return self.virtual_call(result, "getOrThrow", "()Ljava/lang/Object;", &[]);
         }
         let element = self.field(codec, "list");
         if element != Value::Null {
@@ -269,6 +333,12 @@ impl Execution<'_> {
         }
         let tag = match self.text(codec)? {
             IDENTIFIER if let Tag::String(id) = input => return self.key_class(id, IDENTIFIER),
+            RESOURCE_KEY if let Tag::String(id) = input => {
+                let registry = self.text(self.field(codec, "registry"))?.to_owned();
+                let key = self.key_class(id, IDENTIFIER)?;
+                let key = self.text(key)?.to_owned();
+                return self.resource_key(&registry, &key);
+            }
             "PASSTHROUGH" => {
                 let dynamic = self.new_object(DYNAMIC)?;
                 let ops = self.named(NBT_OPS, "INSTANCE")?;
@@ -306,6 +376,13 @@ impl Execution<'_> {
         if delegate != Value::Null {
             let inner = self.convert_codec(codec, value, true)?;
             return self.write_codec(delegate, inner, next);
+        }
+        if self.custom_map_codec(codec)? {
+            let ops = self.named(NBT_OPS, "INSTANCE")?;
+            let builder = self.allocate(RECORD_BUILDER, Data::Empty)?;
+            self.put_builder(builder, Compound::new())?;
+            let result = self.virtual_call(codec, "encode", ENCODE, &[value, ops, builder])?;
+            return self.stored_tag(self.field(result, "tag"), 0, &mut (16 << 20));
         }
         let element = self.field(codec, "list");
         if element != Value::Null {
@@ -361,6 +438,7 @@ impl Execution<'_> {
                     };
                 }
                 IDENTIFIER => return Ok(Tag::String(self.text(value)?.to_owned())),
+                RESOURCE_KEY => return Ok(Tag::String(self.text(self.field(value, "id"))?.to_owned())),
                 "BOOL" => return Ok(Tag::Byte(i8::from(self.adapt(value, "Z")?.truth()))),
                 "BYTE" => 1,
                 "SHORT" => 2,

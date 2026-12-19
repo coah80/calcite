@@ -648,6 +648,7 @@ impl Worlds for Game {
             requires_tool:block.requires_correct_tool(),
             replaceable:block.is_replaceable(),
             block_entity:state.has_block_entity(),
+            gravity:calcite_worldgen::template::classes::is_falling_block(block),
         })
     }
 

@@ -376,6 +376,9 @@ impl Execution<'_>{
 
 pub(super) const CORE_LOGGER:&str="org/apache/logging/log4j/core/Logger";
 pub(super) const LOGGER_API:&str="org/apache/logging/log4j/Logger";
+pub(super) const APPENDER:&str="org/apache/logging/log4j/core/appender/AbstractAppender";
+pub(super) const STANDARD:&str="org/apache/logging/log4j/spi/StandardLevel";
+pub(super) const LEVELS:&[&str]=&["OFF","FATAL","ERROR","WARN","INFO","DEBUG","TRACE","ALL"];
 const LOG_CONTEXT:&str="org/apache/logging/log4j/core/LoggerContext";
 const CONFIGURATION:&str="org/apache/logging/log4j/core/config/Configuration";
 const LOGGER_CONFIG:&str="org/apache/logging/log4j/core/config/LoggerConfig";
@@ -386,7 +389,7 @@ const ABSTRACT_FILTER:&str="org/apache/logging/log4j/core/filter/AbstractFilter"
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
     matches!((name,target),(FILE_HANDLER|"java/util/logging/ConsoleHandler","java/util/logging/StreamHandler"|"java/util/logging/Handler")
-        |("java/util/logging/StreamHandler","java/util/logging/Handler")|(CORE_LOGGER,LOGGER_API)|(ABSTRACT_FILTER,"org/apache/logging/log4j/core/Filter"))
+        |("java/util/logging/StreamHandler","java/util/logging/Handler")|(CORE_LOGGER,LOGGER_API)|(APPENDER,"org/apache/logging/log4j/core/Appender"|"org/apache/logging/log4j/core/LifeCycle")|(ABSTRACT_FILTER,"org/apache/logging/log4j/core/Filter"))
 }
 
 fn log4j_level(level:&str)->i32{
@@ -413,6 +416,35 @@ impl Execution<'_>{
             ("org/apache/logging/log4j/LogManager","getRootLogger")=>self.log4j_logger("")?,
             ("org/apache/logging/log4j/LogManager","getContext")=>self.named(LOG_CONTEXT,&self.principal.to_string())?,
             (LOG_CONTEXT,"getConfiguration")=>self.named(CONFIGURATION,&self.principal.to_string())?,
+            (CONFIGURATION,"getLoggers"|"addLogger"|"removeLogger")|(CONFIGURATION|LOGGER_CONFIG|CORE_LOGGER,"getAppenders"|"addAppender"|"removeAppender")=>{
+                let loggers=m.name.ends_with("Logger")||m.name=="getLoggers";
+                let key=if loggers{"loggers"}else{"appenders"};
+                let mut map=self.field(this,key);
+                if map==Null{
+                    map=self.allocate("java/util/LinkedHashMap",Data::Map(Vec::new()))?;
+                    self.put(this,key,map)?;
+                }
+                if m.name.starts_with("get"){map}else{
+                    if m.name.starts_with("add"){
+                        let (name,value)=if loggers{(first()?,arg(args,1)?)}else{(self.virtual_call(first()?,"getName","()Ljava/lang/String;",&[])?,first()?)};
+                        self.map_put(map,name,value)?;
+                    }else{
+                        let key=if m.class==CORE_LOGGER{self.virtual_call(first()?,"getName","()Ljava/lang/String;",&[])?}else{first()?};
+                        self.virtual_call(map,"remove","(Ljava/lang/Object;)Ljava/lang/Object;",&[key])?;
+                    }
+                    Null
+                }
+            }
+            (APPENDER,"<init>")=>{
+                for (key,&value) in ["name","filter","layout","ignoreExceptions","properties"].into_iter().zip(args){self.put(this,key,value)?;}
+                Null
+            }
+            (APPENDER|"org/apache/logging/log4j/core/Appender","getName"|"getLayout"|"getFilter")=>self.field(this,match m.name{"getName"=>"name","getFilter"=>"filter",_=>"layout"}),
+            (APPENDER|"org/apache/logging/log4j/core/LifeCycle","start"|"stop")=>{
+                self.put(this,"started",(m.name=="start").into())?;
+                if m.result()=="Z"{true.into()}else{Null}
+            }
+            (APPENDER|"org/apache/logging/log4j/core/LifeCycle","isStarted")=>self.field(this,"started").truth().into(),
             (LOGGER_CONFIG|CORE_LOGGER,"setLevel")=>{
                 self.put(this,"logLevel",first()?)?;
                 Null
@@ -480,7 +512,13 @@ impl Execution<'_>{
             (LOG_EVENT,"getLoggerName")=>self.field(this,"logger"),
             (LOG_EVENT,"getMessage")=>self.field(this,"message"),
             ("org/apache/logging/log4j/message/Message","getFormattedMessage")=>self.string(self.text(this)?.to_owned())?,
-            (LOG_LEVEL,"intLevel")=>Value::Int(log4j_level(self.text(this)?)),
+            (LOG_LEVEL,"getStandardLevel")=>self.library_enum(STANDARD,&self.text(this)?.to_owned(),LEVELS)?,
+            (STANDARD,"getStandardLevel")=>{
+                let n=first()?.int()?;
+                let name=LEVELS.iter().rev().find(|s|log4j_level(s)<=n).unwrap_or(&"OFF");
+                self.library_enum(STANDARD,name,LEVELS)?
+            }
+            (LOG_LEVEL|STANDARD,"intLevel")=>Value::Int(log4j_level(self.text(this)?)),
             _=>return Ok(None)
         };
         Ok(Some(value))
@@ -490,10 +528,12 @@ impl Execution<'_>{
         let key=(LOGGER_CONFIG.to_owned(),self.principal.to_string());
         let root=self.vm.heap.constants.get(&key).copied().unwrap_or_default();
         let mut filters=Vec::new();
+        let mut appenders=Vec::new();
         for target in [logger,root]{
+            if let Ok(entries)=self.pairs(self.field(target,"appenders")){appenders.extend(entries.iter().map(|p|p.1));}
             if let Ok(items)=self.vm.heap.values(self.field(target,"filters")){filters.extend_from_slice(&items);}
         }
-        if filters.is_empty(){return Ok(true);}
+        if filters.is_empty()&&appenders.is_empty(){return Ok(true);}
         let event=self.allocate(LOG_EVENT,Data::Empty)?;
         let name=self.string(self.text(logger).unwrap_or_default().to_owned())?;
         let level=self.named(LOG_LEVEL,match level{Log::Error=>"ERROR",Log::Warn=>"WARN",Log::Info=>"INFO"})?;
@@ -504,6 +544,9 @@ impl Execution<'_>{
         for filter in filters{
             let result=self.virtual_call(filter,"filter","(Lorg/apache/logging/log4j/core/LogEvent;)Lorg/apache/logging/log4j/core/Filter$Result;",&[event])?;
             match self.text(result)?{"DENY"=>return Ok(false),"ACCEPT"=>break,_=>{}}
+        }
+        for appender in appenders{
+            if self.field(appender,"started").truth(){self.virtual_call(appender,"append","(Lorg/apache/logging/log4j/core/LogEvent;)V",&[event])?;}
         }
         Ok(true)
     }

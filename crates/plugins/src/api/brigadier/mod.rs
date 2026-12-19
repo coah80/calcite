@@ -13,7 +13,7 @@ use crate::java::arg;
 use crate::vm::{Data, Execution, Fault, Member, Result, Value, reference_type};
 
 pub(super) const COMMANDS: &str = "io/papermc/paper/command/brigadier/Commands";
-const PERMISSION_PREDICATE:&str="net/minecraft/server/permissions/PermissionProviderCheck";
+pub(super) const PERMISSION_PREDICATE:&str="net/minecraft/server/permissions/PermissionProviderCheck";
 const MESSAGE_SERIALIZER:&str="io/papermc/paper/command/brigadier/MessageComponentSerializer";
 const BASIC: &str = "io/papermc/paper/command/brigadier/BasicCommand";
 pub(crate) const VANILLA_WRAPPER:&str="org/bukkit/craftbukkit/command/VanillaCommandWrapper";
@@ -32,6 +32,10 @@ pub(super) const SYNTAX: &str = "com/mojang/brigadier/exceptions/CommandSyntaxEx
 pub(super) const EXCEPTIONS: &str = "com/mojang/brigadier/exceptions/BuiltInExceptionProvider";
 const NAMESPACED_KEY:&str="io/calcite/brigadier/NamespacedKeyArgument";
 const HEX_COLOR:&str="net/minecraft/commands/arguments/HexColorArgument";
+const COLOR_ARGUMENT:&str="net/minecraft/commands/arguments/ColorArgument";
+const IDENTIFIER_ARGUMENT:&str="net/minecraft/commands/arguments/IdentifierArgument";
+const RESOURCE_ARGUMENT:&str="io/calcite/brigadier/ResourceArgument";
+const TIME_ARGUMENT:&str="io/calcite/brigadier/TimeArgument";
 const NMS_COMMANDS:&str="net/minecraft/commands/Commands";
 const SINGLETON_ARGUMENTS:&[(&str,&str)]=&[
     ("net/minecraft/commands/arguments/ComponentArgument","textComponent"),
@@ -51,7 +55,7 @@ const CUSTOM_ARGUMENT:&str="io/papermc/paper/command/brigadier/argument/CustomAr
 const CONVERTED_ARGUMENT:&str="io/papermc/paper/command/brigadier/argument/CustomArgumentType$Converted";
 
 pub(super) fn native(class: &str) -> bool {
-    class==registry::INFOS||exceptions::native(class)||coordinates::native(class)||selectors::native(class)||matches!(class, MESSAGE_SERIALIZER | CUSTOM_ARGUMENT | CONVERTED_ARGUMENT | NAMESPACED_KEY | ITEM_STACK | VANILLA_WRAPPER|NATIVE_SOURCE| COMMANDS | BASIC | SOURCE | LITERAL | REQUIRED | BUILDER | COMMAND | LITERAL_NODE
+    class==registry::INFOS||exceptions::native(class)||coordinates::native(class)||selectors::native(class)||matches!(class, MESSAGE_SERIALIZER | CUSTOM_ARGUMENT | CONVERTED_ARGUMENT | NAMESPACED_KEY | RESOURCE_ARGUMENT | TIME_ARGUMENT | ITEM_STACK | COLOR_ARGUMENT | VANILLA_WRAPPER|NATIVE_SOURCE| COMMANDS | BASIC | SOURCE | LITERAL | REQUIRED | BUILDER | COMMAND | LITERAL_NODE
         | ARGUMENT_NODE | CONTEXT | RANGE | PARSED | SYNTAX | EXCEPTIONS | SIMPLE_EXCEPTION
         | dispatcher::DISPATCHER | dispatcher::ROOT_NODE | dispatcher::MIRROR_ROOT | dispatcher::RESULTS | reader::READER
         | suggestions::BUILDER | suggestions::RESULT | suggestions::ENTRY
@@ -73,7 +77,7 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
         COMMAND => matches!(name, LITERAL_NODE | ARGUMENT_NODE | dispatcher::ROOT_NODE | dispatcher::MIRROR_ROOT),
         dispatcher::ROOT_NODE => name == dispatcher::MIRROR_ROOT,
         CUSTOM_ARGUMENT=>name==CONVERTED_ARGUMENT,
-        "com/mojang/brigadier/arguments/ArgumentType" =>matches!(name,CUSTOM_ARGUMENT|CONVERTED_ARGUMENT|NAMESPACED_KEY|ITEM_STACK|HEX_COLOR|DIMENSION|BLOCK_PREDICATE|ITEM_PREDICATE)||name.starts_with("com/mojang/brigadier/arguments/")||SINGLETON_ARGUMENTS.iter().any(|&(class,_)|class==name),
+        "com/mojang/brigadier/arguments/ArgumentType" =>matches!(name,CUSTOM_ARGUMENT|CONVERTED_ARGUMENT|NAMESPACED_KEY|RESOURCE_ARGUMENT|TIME_ARGUMENT|IDENTIFIER_ARGUMENT|ITEM_STACK|HEX_COLOR|COLOR_ARGUMENT|DIMENSION|BLOCK_PREDICATE|ITEM_PREDICATE)||name.starts_with("com/mojang/brigadier/arguments/")||SINGLETON_ARGUMENTS.iter().any(|&(class,_)|class==name),
         _ => false,
     }
 }
@@ -271,6 +275,16 @@ impl Execution<'_> {
             (selectors::FACTORY,"namespacedKey")=>self.new_object(NAMESPACED_KEY)?,
             ("net/minecraft/commands/Commands","literal"|"argument")=>return self.command_builder(m,this,args),
             (HEX_COLOR,"hexColor")=>self.new_object(HEX_COLOR)?,
+            (selectors::FACTORY,"namedColor")|(COLOR_ARGUMENT,"color")=>self.new_object(COLOR_ARGUMENT)?,
+            (_,"parse") if self.vm.heap.class(this).ok()==Some(COLOR_ARGUMENT)=>{
+                let reader=first()?;
+                let input=self.command_remaining(reader)?;
+                let token=calcite_brigadier::StringReader::new(input).read_unquoted_string().to_owned();
+                let name=token.to_ascii_lowercase();
+                if !crate::message::COLORS.contains(&name.as_str()){return Err(Fault::new(SYNTAX,"argument.color.invalid"));}
+                self.advance_command_reader(reader,token.len())?;
+                self.named(super::adventure::NAMED_COLOR,&name)?
+            }
             (_,"parse") if self.vm.heap.class(this).ok()==Some(HEX_COLOR)=>{
                 let reader=first()?;
                 let input=self.command_remaining(reader)?;
@@ -290,19 +304,45 @@ impl Execution<'_> {
                     .map_err(|_|Fault::new(SYNTAX,"argument.uuid.invalid"))?
             }
             (DIMENSION,"dimension")=>self.new_object(DIMENSION)?,
-            (_,"parse") if matches!(self.vm.heap.class(this).ok(),Some(DIMENSION|NAMESPACED_KEY))=>{
-                let reader=first()?;
-                let input=self.command_remaining(reader)?;
-                let end=input.bytes().take_while(|c|c.is_ascii_lowercase()||c.is_ascii_digit()||b".-_/:".contains(c)).count();
-                let token=&input[..end];
-                let name=calcite_data::identifier::parse(token).filter(|_| !token.is_empty() && !token.ends_with(':'))
-                    .ok_or_else(||Fault::new(SYNTAX,"invalid resource identifier"))?;
-                self.advance_command_reader(reader,end)?;
+            (_,"parse") if matches!(self.vm.heap.class(this).ok(),Some(DIMENSION|NAMESPACED_KEY|IDENTIFIER_ARGUMENT))=>{
+                let name=self.read_identifier(first()?)?;
                 if self.vm.heap.class(this)?==NAMESPACED_KEY {
                     self.key(&name)?
                 } else {
                     self.named(super::keys::IDENTIFIER,&name)?
                 }
+            }
+            (IDENTIFIER_ARGUMENT,"id")=>self.new_object(IDENTIFIER_ARGUMENT)?,
+            (selectors::FACTORY,"resource")=>{
+                let argument=self.new_object(RESOURCE_ARGUMENT)?;
+                self.put(argument,"registryKey",first()?)?;
+                argument
+            }
+            (_,"parse") if self.vm.heap.class(this).ok()==Some(RESOURCE_ARGUMENT)=>{
+                let name=self.read_identifier(first()?)?;
+                let key=self.key(&name)?;
+                let registry=self.field(self.field(this,"registryKey"),"registry");
+                if registry==Null{return Err(Fault::new(SYNTAX,"argument.resource.invalid_type"));}
+                let value=self.virtual_call(registry,"get","(Lorg/bukkit/NamespacedKey;)Lorg/bukkit/Keyed;",&[key])?;
+                if value==Null{return Err(Fault::new(SYNTAX,format!("argument.resource.not_found {name}")));}
+                value
+            }
+            (selectors::FACTORY,"time")=>{
+                let argument=self.new_object(TIME_ARGUMENT)?;
+                self.put(argument,"minimum",args.first().copied().unwrap_or(Value::Int(0)))?;
+                argument
+            }
+            (_,"parse") if self.vm.heap.class(this).ok()==Some(TIME_ARGUMENT)=>{
+                let reader=first()?;
+                let input=self.command_remaining(reader)?;
+                let number=input.bytes().take_while(|c|c.is_ascii_digit()||b".-".contains(c)).count();
+                let amount=input[..number].parse::<f32>().map_err(|_|Fault::new(SYNTAX,"parsing.float.expected"))?;
+                let unit=input[number..].bytes().take_while(|c|c.is_ascii_alphanumeric()||b"_-.+".contains(c)).count();
+                let multiplier=match &input[number..number+unit]{"d"=>24000.0,"s"=>20.0,"t"|""=>1.0,_=>return Err(Fault::new(SYNTAX,"argument.time.invalid_unit"))};
+                let ticks=(amount*multiplier).round() as i32;
+                if ticks<self.field(this,"minimum").int()?{return Err(Fault::new(SYNTAX,"argument.time.tick_count_too_low"));}
+                self.advance_command_reader(reader,number+unit)?;
+                self.boxed("java/lang/Integer",Value::Int(ticks))?
             }
             (DIMENSION,"getDimension")=>{
                 let id = self.command_argument(first()?, arg(args, 1)?)?;

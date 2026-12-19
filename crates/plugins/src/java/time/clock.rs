@@ -1,4 +1,4 @@
-use super::{arg, invalid, INSTANT, LOCAL, OFFSET, TIME, ZONE};
+use super::{arg, invalid, INSTANT, LOCAL, TIME, ZONE};
 use crate::vm::{Execution, Fault, Member, Result, Value};
 use jiff::{Timestamp, tz::TimeZone};
 
@@ -41,9 +41,7 @@ impl Execution<'_>{
                 let zone=match m.name{
                     "systemDefaultZone"=>self.named(ZONE,TimeZone::system().iana_name().unwrap_or("UTC"))?,
                     "systemUTC"|"system"|"fixed" if m.name=="systemUTC"||m.class==SOURCE=>{
-                        let utc=self.named(OFFSET,"UTC")?;
-                        self.put(utc,"seconds",Value::Int(0))?;
-                        utc
+                        self.zone_offset(jiff::tz::Offset::UTC)?
                     }
                     "offset"|"tick"=>self.field(base,"zone"),
                     "fixed"=>arg(args,1)?,

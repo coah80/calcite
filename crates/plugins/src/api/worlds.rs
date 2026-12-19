@@ -182,6 +182,12 @@ impl Execution<'_> {
             "setPVP"=>{self.server_mut()?.change_rule("pvp",first()?.int()?);Null}
             "getKeepSpawnInMemory"=>false.into(),
             "setKeepSpawnInMemory"=>Null,
+            "isAutoSave"=>(!self.field(this,"autoSaveDisabled").truth()).into(),
+            "setAutoSave"=>{self.put(this,"autoSaveDisabled",(!first()?.truth()).into())?;Null}
+            "getPopulators"=>match self.field(this,"populators"){
+                Null=>{let list=self.list(Vec::new())?;self.put(this,"populators",list)?;list}
+                list=>list,
+            },
             "getClearWeatherDuration"=>Int(world.weather.clear_ticks),
             "getWeatherDuration"=>Int(world.weather.rain_ticks),
             "getThunderDuration"=>Int(world.weather.thunder_ticks),
@@ -518,8 +524,9 @@ impl Execution<'_> {
                 self.allocate("java/nio/file/Path",Data::Text(std::env::current_dir()?.to_string_lossy().into_owned()))?
             }
             (_,"getWorldContainer"|"getLevelDirectory") if server=>{
-                let container=self.server()?.world(0).and_then(|world|world.folder.parent().map(std::path::Path::to_owned))
-                    .unwrap_or_default();
+                let server=self.server()?;
+                let container=if m.name=="getWorldContainer"{server.world_directory().parent().map(std::path::Path::to_owned)}
+                    else{server.world(0).and_then(|world|world.folder.parent().map(std::path::Path::to_owned))}.unwrap_or_default();
                 let folder=std::path::absolute(if container.as_os_str().is_empty(){std::path::Path::new(".")}else{&container})?;
                 let kind=if m.name=="getLevelDirectory"{"java/nio/file/Path"}else{"java/io/File"};
                 self.allocate(kind,Data::Text(folder.to_string_lossy().into_owned()))?
@@ -553,6 +560,10 @@ impl Execution<'_> {
                 }
             }
             (LEVEL, "players")=>return self.world_api(m,this,args),
+            (LEVEL,"getLevelData")=>{
+                let level=self.native_level(self.level_index(this)?)?;
+                self.field(level,&format!("{LEVEL}.serverLevelData"))
+            }
             (LEVEL_DATA,"getRespawnData")=>{
                 let index=self.field(this,"index").int()? as usize;
                 let world=self.server()?.world(index).ok_or_else(||illegal("world unloaded"))?;

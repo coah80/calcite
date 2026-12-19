@@ -12,11 +12,11 @@ const B_ACCEPT:&str="net/md_5/bungee/protocol/channel/ChannelAcceptor";
 const B_BOSS:&str="net/md_5/bungee/netty/HandlerBoss";
 const B_PENDING:&str="net/md_5/bungee/connection/InitialHandler";
 const B_WRAPPER:&str="net/md_5/bungee/netty/ChannelWrapper";
-const V_CONNECTION:&str="com/velocitypowered/proxy/connection/MinecraftConnection";
+pub(super) const V_CONNECTION:&str="com/velocitypowered/proxy/connection/MinecraftConnection";
 const V_INITIAL:&str="com/velocitypowered/proxy/connection/client/InitialInboundConnection";
-const V_LOGIN:&str="com/velocitypowered/proxy/connection/client/InitialLoginSessionHandler";
-const V_HANDSHAKE:&str="com/velocitypowered/proxy/protocol/packet/HandshakePacket";
-const V_HELLO:&str="com/velocitypowered/proxy/protocol/packet/ServerLoginPacket";
+pub(super) const V_LOGIN:&str="com/velocitypowered/proxy/connection/client/InitialLoginSessionHandler";
+pub(super) const V_HANDSHAKE:&str="com/velocitypowered/proxy/protocol/packet/HandshakePacket";
+pub(super) const V_HELLO:&str="com/velocitypowered/proxy/protocol/packet/ServerLoginPacket";
 
 pub(super) fn native(class:&str)->bool{
     matches!(class,TRANSPORT|"net/md_5/bungee/netty/PipelineUtils"|CM|FRONT|BACK|B_ACCESS|B_INIT|B_ACCEPT|B_BOSS|B_PENDING|B_WRAPPER|B_PACKET|B_HANDSHAKE|B_HELLO|V_CONNECTION|V_INITIAL|V_LOGIN|V_HANDSHAKE|V_HELLO)
@@ -141,6 +141,74 @@ impl Execution<'_>{
             (B_HANDSHAKE,"getHost")=>self.field(this,"host"),
             (B_HANDSHAKE,"setHost")=>{self.put(this,"host",first()?)?;Null}
             (B_WRAPPER,"getHandle")=>self.field(this,"channel"),
+            (V_INITIAL,"getConnection")=>self.field(this,&format!("{V_INITIAL}.connection")),
+            (V_CONNECTION,"<init>")=>{self.put(this,&format!("{V_CONNECTION}.channel"),first()?)?;Null}
+            (V_CONNECTION,"channelRead")=>{
+                let packet=arg(args,1)?;
+                let handler=self.field(this,"session");
+                let descriptor=format!("(L{};)Z",self.vm.heap.class(packet)?);
+                if handler==Null||!self.override_call(handler,"handle",&descriptor,&[packet])?.is_some_and(Value::truth){
+                    self.virtual_call(first()?,"fireChannelRead","(Ljava/lang/Object;)Lio/netty/channel/ChannelHandlerContext;",&[packet])?;
+                }
+                Null
+            }
+            (V_HANDSHAKE|V_HELLO,"<init>")=>Null,
+            (V_HANDSHAKE|V_HELLO,"handle")=>{
+                let descriptor=format!("(L{};)Z",m.class);
+                self.override_call(first()?,"handle",&descriptor,&[this])?.unwrap_or(false.into())
+            }
+            (V_HANDSHAKE,"setServerAddress")=>{self.put(this,&format!("{V_HANDSHAKE}.serverAddress"),first()?)?;Null}
+            (V_HELLO,"getUsername")=>self.field(this,"username"),
+            (V_CONNECTION,"getChannel")=>self.field(this,&format!("{V_CONNECTION}.channel")),
+            (V_CONNECTION,"eventLoop"|"flush"|"close"|"isClosed"|"write"|"delayedWrite"|"closeWith")=>{
+                let channel=self.field(this,&format!("{V_CONNECTION}.channel"));
+                match m.name{
+                    "eventLoop"=>self.virtual_call(channel,"eventLoop","()Lio/netty/channel/EventLoop;",&[])?,
+                    "isClosed"=>(!self.virtual_call(channel,"isOpen","()Z",&[])?.truth()).into(),
+                    "flush"=>{self.virtual_call(channel,"flush","()Lio/netty/channel/Channel;",&[])?;Null}
+                    name=>{
+                        let mut result=Null;
+                        if name!="close"{
+                            let write=if name=="delayedWrite"{"write"}else{"writeAndFlush"};
+                            result=self.virtual_call(channel,write,"(Ljava/lang/Object;)Lio/netty/channel/ChannelFuture;",&[first()?])?;
+                        }
+                        if matches!(name,"close"|"closeWith"){self.virtual_call(channel,"close","()Lio/netty/channel/ChannelFuture;",&[])?;}
+                        if m.result()=="V"{Null}else{result}
+                    }
+                }
+            }
+            (V_CONNECTION,"getRemoteAddress")=>{
+                let network=self.field(this,"network");
+                if network==Null{self.virtual_call(self.field(this,&format!("{V_CONNECTION}.channel")),"remoteAddress","()Ljava/net/SocketAddress;",&[])?}
+                else{self.connection_address(network,None)?}
+            }
+            (V_CONNECTION,"getState")=>{
+                let state=self.field(this,"state");
+                if state==Null{self.velocity_constant(super::protocol::STATE,"HANDSHAKE")?}else{state}
+            }
+            (V_CONNECTION,"setState"|"setType"|"setAssociation"|"setProtocolVersion")|(V_HANDSHAKE,"setProtocolVersion")=>{
+                let key=match m.name{"setState"=>"state","setType"=>"type","setAssociation"=>"association",_=>"protocolVersion"};
+                self.put(this,key,first()?)?;
+                Null
+            }
+            (V_CONNECTION,"getAssociation"|"getType")=>self.field(this,&m.name[3..].to_ascii_lowercase()),
+            (V_CONNECTION,"setActiveSessionHandler"|"addSessionHandler")=>{
+                let state=first()?;
+                let key=format!("handler.{}",self.text(state)?);
+                if let Some(&handler)=args.get(1){self.put(this,&key,handler)?;}
+                let handler=self.field(this,&key);
+                if handler!=Null&&m.name=="setActiveSessionHandler"{
+                    let old=self.field(this,"session");
+                    if old!=Null{self.override_call(old,"deactivated","()V",&[])?;}
+                    self.put(this,"state",state)?;
+                    self.put(this,"session",handler)?;
+                    self.override_call(handler,"activated","()V",&[])?;
+                }
+                if m.result()=="Z"{(handler!=Null).into()}else{Null}
+            }
+            (V_HANDSHAKE,"getServerAddress")=>self.field(this,&format!("{V_HANDSHAKE}.serverAddress")),
+            (V_HANDSHAKE,"getPort")=>self.field(this,"port"),
+            (V_HANDSHAKE,"getNextStatus"|"getNextState")=>self.field(this,"next"),
             (V_CONNECTION,"getActiveSessionHandler")=>self.field(this,"session"),
             _=>return Ok(None)
         }))
@@ -162,19 +230,35 @@ impl Execution<'_>{
         let value=self.new_object(ty)?;
         if handshake{
             let host=self.field(packet,"hostName");
-            self.put(value,if velocity{"com/velocitypowered/proxy/protocol/packet/HandshakePacket.serverAddress"}else{"host"},host)?;
+            if velocity{self.put(value,&format!("{V_HANDSHAKE}.serverAddress"),host)?;}else{self.put(value,"host",host)?;}
             if velocity{
                 let inbound=self.new_object(V_INITIAL)?;
                 self.put(inbound,&format!("{V_INITIAL}.connection"),self.field(network,"velocity"))?;
                 self.put(inbound,&format!("{V_INITIAL}.handshake"),value)?;
                 self.put(network,"inbound",inbound)?;
+                let version=self.velocity_version(self.field(packet,"protocolVersion").int()?)?;
+                let connection=self.field(network,"velocity");
+                for object in [inbound,value,connection]{
+                    if object!=Value::Null{self.put(object,"protocolVersion",version)?;}
+                }
+                let port=self.field(packet,"port");
+                self.put(value,"port",port)?;
+                let next=match self.text(self.field(packet,"intention"))?{"STATUS"=>1,"TRANSFER"=>3,_=>2};
+                self.put(value,"next",Value::Int(next))?;
+                let address=self.unresolved_socket(host,port)?;
+                self.put(inbound,"host",address)?;
             }
         }else{
             self.put(value,"username",self.field(packet,"name"))?;
             if velocity&&self.field(network,"velocity")!=Value::Null{
                 let session=self.new_object(V_LOGIN)?;
                 self.put(session,&format!("{V_LOGIN}.forceKeyAuthentication"),self.server()?.settings().enforce_secure_profile.into())?;
-                self.put(self.field(network,"velocity"),"session",session)?;
+                let connection=self.field(network,"velocity");
+                let state=self.velocity_constant(super::protocol::STATE,"LOGIN")?;
+                if self.field(connection,"session")==Value::Null{
+                    self.put(connection,"state",state)?;
+                    self.put(connection,"session",session)?;
+                }
             }
         }
         let wrapper=if velocity{value}else{
@@ -194,6 +278,11 @@ impl Execution<'_>{
                 self.field(self.field(wrapper,&format!("{B_PACKET}.packet")),"host")
             }else{self.field(wrapper,&format!("{V_HANDSHAKE}.serverAddress"))};
             self.put(source,"hostName",host)?;
+            let version=self.field(wrapper,"protocolVersion");
+            if version!=Value::Null&&self.text(version)?!="UNKNOWN"{
+                let protocol=self.virtual_call(version,"getProtocol","()I",&[])?;
+                self.put(source,"protocolVersion",protocol)?;
+            }
         }
         Ok(source)
     }

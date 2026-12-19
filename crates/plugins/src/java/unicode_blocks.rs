@@ -30,6 +30,45 @@ pub(super) const SCRIPTS:&[&str]=&[
     "KIRAT_RAI","OL_ONAL","UNKNOWN",
 ];
 
+pub(super) fn script_name(name:&str)->&str{
+    match name{
+        "ADLM"=>"ADLAM","AGHB"=>"CAUCASIAN_ALBANIAN","ARAB"=>"ARABIC","ARMI"=>"IMPERIAL_ARAMAIC","ARMN"=>"ARMENIAN",
+        "AVST"=>"AVESTAN","BALI"=>"BALINESE","BAMU"=>"BAMUM","BASS"=>"BASSA_VAH","BATK"=>"BATAK",
+        "BENG"=>"BENGALI","BHKS"=>"BHAIKSUKI","BOPO"=>"BOPOMOFO","BRAH"=>"BRAHMI","BRAI"=>"BRAILLE",
+        "BUGI"=>"BUGINESE","BUHD"=>"BUHID","CAKM"=>"CHAKMA","CANS"=>"CANADIAN_ABORIGINAL","CARI"=>"CARIAN",
+        "CHER"=>"CHEROKEE","CHRS"=>"CHORASMIAN","COPT"=>"COPTIC","CPMN"=>"CYPRO_MINOAN","CPRT"=>"CYPRIOT",
+        "CYRL"=>"CYRILLIC","DEVA"=>"DEVANAGARI","DIAK"=>"DIVES_AKURU","DOGR"=>"DOGRA","DSRT"=>"DESERET",
+        "DUPL"=>"DUPLOYAN","EGYP"=>"EGYPTIAN_HIEROGLYPHS","ELBA"=>"ELBASAN","ELYM"=>"ELYMAIC","ETHI"=>"ETHIOPIC",
+        "GARA"=>"GARAY","GEOR"=>"GEORGIAN","GLAG"=>"GLAGOLITIC","GONG"=>"GUNJALA_GONDI","GONM"=>"MASARAM_GONDI",
+        "GOTH"=>"GOTHIC","GRAN"=>"GRANTHA","GREK"=>"GREEK","GUJR"=>"GUJARATI","GUKH"=>"GURUNG_KHEMA",
+        "GURU"=>"GURMUKHI","HANG"=>"HANGUL","HANI"=>"HAN","HANO"=>"HANUNOO","HATR"=>"HATRAN",
+        "HEBR"=>"HEBREW","HIRA"=>"HIRAGANA","HLUW"=>"ANATOLIAN_HIEROGLYPHS","HMNG"=>"PAHAWH_HMONG","HMNP"=>"NYIAKENG_PUACHUE_HMONG",
+        "HUNG"=>"OLD_HUNGARIAN","ITAL"=>"OLD_ITALIC","JAVA"=>"JAVANESE","KALI"=>"KAYAH_LI","KANA"=>"KATAKANA",
+        "KHAR"=>"KHAROSHTHI","KHMR"=>"KHMER","KHOJ"=>"KHOJKI","KITS"=>"KHITAN_SMALL_SCRIPT","KNDA"=>"KANNADA",
+        "KRAI"=>"KIRAT_RAI","KTHI"=>"KAITHI","LANA"=>"TAI_THAM","LAOO"=>"LAO","LATN"=>"LATIN",
+        "LEPC"=>"LEPCHA","LIMB"=>"LIMBU","LINA"=>"LINEAR_A","LINB"=>"LINEAR_B","LYCI"=>"LYCIAN",
+        "LYDI"=>"LYDIAN","MAHJ"=>"MAHAJANI","MAKA"=>"MAKASAR","MAND"=>"MANDAIC","MANI"=>"MANICHAEAN",
+        "MARC"=>"MARCHEN","MEDF"=>"MEDEFAIDRIN","MEND"=>"MENDE_KIKAKUI","MERC"=>"MEROITIC_CURSIVE","MERO"=>"MEROITIC_HIEROGLYPHS",
+        "MLYM"=>"MALAYALAM","MONG"=>"MONGOLIAN","MROO"=>"MRO","MTEI"=>"MEETEI_MAYEK","MULT"=>"MULTANI",
+        "MYMR"=>"MYANMAR","NAGM"=>"NAG_MUNDARI","NAND"=>"NANDINAGARI","NARB"=>"OLD_NORTH_ARABIAN","NBAT"=>"NABATAEAN",
+        "NKOO"=>"NKO","NSHU"=>"NUSHU","OGAM"=>"OGHAM","OLCK"=>"OL_CHIKI","ONAO"=>"OL_ONAL",
+        "ORKH"=>"OLD_TURKIC","ORYA"=>"ORIYA","OSGE"=>"OSAGE","OSMA"=>"OSMANYA","OUGR"=>"OLD_UYGHUR",
+        "PALM"=>"PALMYRENE","PAUC"=>"PAU_CIN_HAU","PERM"=>"OLD_PERMIC","PHAG"=>"PHAGS_PA","PHLI"=>"INSCRIPTIONAL_PAHLAVI",
+        "PHLP"=>"PSALTER_PAHLAVI","PHNX"=>"PHOENICIAN","PLRD"=>"MIAO","PRTI"=>"INSCRIPTIONAL_PARTHIAN","RJNG"=>"REJANG",
+        "ROHG"=>"HANIFI_ROHINGYA","RUNR"=>"RUNIC","SAMR"=>"SAMARITAN","SARB"=>"OLD_SOUTH_ARABIAN","SAUR"=>"SAURASHTRA",
+        "SGNW"=>"SIGNWRITING","SHAW"=>"SHAVIAN","SHRD"=>"SHARADA","SIDD"=>"SIDDHAM","SIND"=>"KHUDAWADI",
+        "SINH"=>"SINHALA","SOGD"=>"SOGDIAN","SOGO"=>"OLD_SOGDIAN","SORA"=>"SORA_SOMPENG","SOYO"=>"SOYOMBO",
+        "SUND"=>"SUNDANESE","SUNU"=>"SUNUWAR","SYLO"=>"SYLOTI_NAGRI","SYRC"=>"SYRIAC","TAGB"=>"TAGBANWA",
+        "TAKR"=>"TAKRI","TALE"=>"TAI_LE","TALU"=>"NEW_TAI_LUE","TAML"=>"TAMIL","TANG"=>"TANGUT",
+        "TAVT"=>"TAI_VIET","TELU"=>"TELUGU","TFNG"=>"TIFINAGH","TGLG"=>"TAGALOG","THAA"=>"THAANA",
+        "TIBT"=>"TIBETAN","TIRH"=>"TIRHUTA","TNSA"=>"TANGSA","TODR"=>"TODHRI","TUTG"=>"TULU_TIGALARI",
+        "UGAR"=>"UGARITIC","VAII"=>"VAI","VITH"=>"VITHKUQI","WARA"=>"WARANG_CITI","WCHO"=>"WANCHO",
+        "XPEO"=>"OLD_PERSIAN","XSUX"=>"CUNEIFORM","YEZI"=>"YEZIDI","YIII"=>"YI","ZANB"=>"ZANABAZAR_SQUARE",
+        "ZINH"=>"INHERITED","ZYYY"=>"COMMON","ZZZZ"=>"UNKNOWN",
+        _=>name
+    }
+}
+
 pub(super) fn script_of(code:i32)->Result<&'static str>{
     if !(0..=0x10ffff).contains(&code){return Err(Fault::new("java/lang/IllegalArgumentException","invalid Unicode code point"));}
     let Some(ch)=char::from_u32(code as u32)else{return Ok("UNKNOWN")};
@@ -44,15 +83,7 @@ pub(super) fn script_of(code:i32)->Result<&'static str>{
 
 impl Execution<'_>{
     pub(super) fn unicode_script(&mut self,name:&str)->Result<Value>{
-        let ordinal=SCRIPTS.iter().position(|&script|script==name)
-            .ok_or_else(||Fault::new("java/lang/IllegalArgumentException",name))?;
-        let script=self.named(SCRIPT,name)?;
-        if self.field(script,"ordinal")==Value::Null{
-            let name=self.string(name)?;
-            self.put(script,"name",name)?;
-            self.put(script,"ordinal",Value::Int(ordinal as i32))?;
-        }
-        Ok(script)
+        self.library_enum(SCRIPT,name,SCRIPTS)
     }
 }
 

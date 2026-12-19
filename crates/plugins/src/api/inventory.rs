@@ -1,5 +1,7 @@
 mod firework;
 mod model;
+mod equippable;
+mod book;
 mod modifiers;
 mod enchants;
 mod tool;
@@ -45,6 +47,7 @@ const ITEMS: &str = "minecraft:item";
 const BLOCKS: &str = "minecraft:block";
 
 pub(super) use crate::items::material_id;
+pub(super) use firework::EFFECT as FIREWORK;
 
 pub(super) fn slot_index(name: &str, hand: i32) -> Option<i32> {
     Some(match name {
@@ -69,7 +72,7 @@ pub fn assignable(name: &str, target: &str) -> bool {
 }
 
 pub(super) fn native(name:&str)->bool {
-    matches!(name,flags::DISPLAY|flags::BUILDER)||model::native(name)||components::native(name)||containers::is_container(name)||view::recognized(name)||menu::recognized(name)||native::recognized(name) || matches!(name,magic::MAGIC|STACK|INVENTORY|PLAYER_INVENTORY|MATERIAL|banner::BANNER|banner::PATTERN|firework::BUILDER|firework::EFFECT|meta::FACTORY|potion::DATA)
+    matches!(name,flags::DISPLAY|flags::BUILDER)||model::native(name)||components::native(name)||containers::is_container(name)||view::recognized(name)||menu::recognized(name)||native::recognized(name) || matches!(name,magic::MAGIC|STACK|INVENTORY|PLAYER_INVENTORY|MATERIAL|banner::BANNER|banner::PATTERN|firework::BUILDER|firework::EFFECT|meta::FACTORY|potion::DATA|equippable::COMPONENT)
         || meta::is_meta(name)||persistent::native(name)
 }
 
@@ -151,15 +154,7 @@ impl Execution<'_> {
                 let registry = if m.name == "isItem" { ITEMS } else { BLOCKS };
                 entry(registry, &material_id(self.text(this)?)).is_some().into()
             }
-            "getMaxStackSize"|"getMaxDurability"|"isEdible"=>{
-                let kind=material_id(self.text(this)?);
-                let item=Item{kind,amount:1,encoded:Vec::new()};
-                match m.name{
-                    "getMaxDurability"=>Value::Int(item.stack().map_or(0,|stack|stack.max_damage_or_zero() as i16 as i32)),
-                    "isEdible"=>item.stack().is_some_and(|stack|stack.food().is_some()).into(),
-                    _=>Value::Int(item.max_stack_size()),
-                }
-            }
+            "getMaxStackSize"|"getMaxDurability"|"isEdible"=>item_property(material_id(self.text(this)?),m.name),
             _ => return Ok(None),
         };
         Ok(Some(result))
@@ -290,6 +285,9 @@ impl Execution<'_> {
         match class {
             ty if m.name=="getPersistentDataContainer" && self.is_entity_class(ty) => return self.holder_data_view(this).map(Some),
             magic::MAGIC=>return self.magic_numbers(m,args),
+            "org/bukkit/inventory/ItemType"|"org/bukkit/inventory/ItemType$Typed" if matches!(m.name,"getMaxStackSize"|"getMaxDurability"|"isEdible")=>{
+                return Ok(Some(item_property(self.text(self.field(this,"registryKey"))?.to_owned(),m.name)));
+            }
             "org/bukkit/inventory/ItemType"|"org/bukkit/inventory/ItemType$Typed" if m.name=="createItemStack"=>{
                 let amount=args.first().copied().unwrap_or(Int(1)).int()?;
                 let kind=self.text(self.field(this,"registryKey"))?.to_owned();
@@ -310,6 +308,7 @@ impl Execution<'_> {
             super::profiles::RESOLVABLE|super::profiles::RESOLVABLE_BUILDER=>return self.resolvable_profile_api(m,this,args),
             flags::DISPLAY|flags::BUILDER=>return self.display_api(m,this,args),
             ty if model::native(ty)=>return self.custom_model(m,this,args),
+            equippable::COMPONENT=>return self.equippable_api(m,this,args),
             firework::BUILDER|firework::EFFECT=>return self.firework(m,this,args),
             banner::BANNER|banner::PATTERN=>return self.banner(m,this,args),
             PLAYER if matches!(m.name, "getInventory" | "getEquipment" | "getEnderChest") => {
@@ -325,5 +324,14 @@ impl Execution<'_> {
             _ => return Ok(None),
         }
         self.storage_api(m,this,args)
+    }
+}
+
+fn item_property(kind:String,name:&str)->Value{
+    let item=Item{kind,amount:1,encoded:Vec::new()};
+    match name{
+        "getMaxDurability"=>Value::Int(item.stack().map_or(0,|stack|stack.max_damage_or_zero() as i16 as i32)),
+        "isEdible"=>item.stack().is_some_and(|stack|stack.food().is_some()).into(),
+        _=>Value::Int(item.max_stack_size()),
     }
 }

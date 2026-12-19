@@ -12,9 +12,12 @@ pub(super) const MATERIAL_CHOICE: &str = "org/bukkit/inventory/RecipeChoice$Mate
 
 pub(super) const SHAPELESS: &str = "org/bukkit/inventory/ShapelessRecipe";
 pub(super) const RECIPE: &str = "org/bukkit/inventory/Recipe";
+pub(crate) const ITERATOR: &str = "org/bukkit/craftbukkit/inventory/RecipeIterator";
+pub(super) const CRAFTING: &str = "org/bukkit/inventory/CraftingRecipe";
+const CATEGORY: &str = "org/bukkit/inventory/recipe/CraftingBookCategory";
 
 pub(super) fn native(class: &str) -> bool {
-    matches!(class, SHAPED | SHAPELESS | RECIPE | CHOICE | MATERIAL_CHOICE | EXACT_CHOICE | super::entities::OFFER)
+    matches!(class, SHAPED | SHAPELESS | RECIPE | CRAFTING | CHOICE | MATERIAL_CHOICE | EXACT_CHOICE | ITERATOR | super::entities::OFFER)
 }
 
 impl Execution<'_> {
@@ -235,7 +238,11 @@ impl Execution<'_> {
                         found.push(recipe);
                     }
                 }
-                if item.is_none(){self.iterator_of(found)?}else{self.list(found)?}
+                if item.is_none(){
+                    let iterator=self.allocate(ITERATOR,Data::Values(found))?;
+                    self.put(iterator,"cursor",Value::Int(0))?;
+                    iterator
+                }else{self.list(found)?}
             }
             "getChoiceList" => self.list(self.vm.heap.values(self.field(this, "ingredients"))?.to_vec())?,
             "getChoiceMap"|"getIngredientMap" => {
@@ -324,6 +331,42 @@ impl Execution<'_> {
                 (self.vm.bindings.recipes.remove(&key).is_some()
                     && RecipeData::remove_crafting(&key))
                 .into()
+            }
+            "getCategory" if matches!(m.class,SHAPED|SHAPELESS|CRAFTING) => match self.field(this,"category"){
+                Value::Null=>self.enum_value(CATEGORY,"MISC")?,
+                category=>category,
+            },
+            "setCategory" if matches!(m.class,SHAPED|SHAPELESS|CRAFTING) => {
+                if first()?==Value::Null{return Err(illegal("category cannot be null"));}
+                self.put(this,"category",first()?)?;
+                Value::Null
+            }
+            "getGroup" if matches!(m.class,SHAPED|SHAPELESS|CRAFTING) => match self.field(this,"group"){
+                Value::Null=>self.string("")?,
+                group=>group,
+            },
+            "setGroup" if matches!(m.class,SHAPED|SHAPELESS|CRAFTING) => {
+                self.put(this,"group",first()?)?;
+                Value::Null
+            }
+            "hasNext" if self.vm.heap.class(this)?==ITERATOR =>
+                ((self.field(this,"cursor").int()? as usize)<self.vm.heap.values(this)?.len()).into(),
+            "next" if self.vm.heap.class(this)?==ITERATOR => {
+                let index=self.field(this,"cursor").int()?;
+                let recipe=self.vm.heap.values(this)?.get(index as usize).copied()
+                    .ok_or_else(||crate::vm::Fault::new("java/util/NoSuchElementException","no more recipes"))?;
+                self.put(this,"cursor",Value::Int(index+1))?;
+                self.put(this,"last",recipe)?;
+                recipe
+            }
+            "remove" if self.vm.heap.class(this)?==ITERATOR => {
+                let recipe=self.field(this,"last");
+                if recipe==Value::Null{return Err(crate::vm::Fault::new("java/lang/IllegalStateException","no current recipe"));}
+                let key=self.text(self.field(recipe,"key"))?.to_owned();
+                self.vm.bindings.recipes.remove(&key);
+                RecipeData::remove_crafting(&key);
+                self.put(this,"last",Value::Null)?;
+                Value::Null
             }
             _ => return Ok(None),
         };

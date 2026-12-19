@@ -7,6 +7,10 @@ use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 use crate::{Plugins, Sender, Server};
 
 pub(super) const DIALOG: &str = "io/papermc/paper/dialog/Dialog";
+const OPTIONS: &str = "net/kyori/adventure/text/event/ClickCallback$Options";
+const OPTIONS_BUILDER: &str = "net/kyori/adventure/text/event/ClickCallback$Options$Builder";
+const CALLBACKS: &str = "io/calcite/dialog/ClickCallbacks";
+const CALLBACK_KEY: &str = "paper:click_callback";
 pub(super) const DIALOG_LIKE: &str = "net/kyori/adventure/dialog/DialogLike";
 pub(super) const FACTORY: &str = "io/papermc/paper/registry/RegistryBuilderFactory";
 pub(super) const REGISTRY_BUILDER: &str = "io/papermc/paper/registry/RegistryBuilder";
@@ -94,6 +98,8 @@ pub(super) fn native(class: &str) -> bool {
             | COMMON_CONN
             | GAME_CONN
             | CUSTOM_CLICK_EVENT
+            | OPTIONS
+            | OPTIONS_BUILDER
     )
 }
 
@@ -112,6 +118,15 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
 
 impl Plugins {
     pub fn custom_click(&mut self, server: &mut dyn Server, id: u128, key: &str, payload: Option<&Tag>) {
+        if key == CALLBACK_KEY {
+            let Some(Tag::Compound(data)) = payload else { return };
+            let (Some(callback), Some(owner)) = (data.string("id"), data.get("plugin").and_then(Tag::int_value)) else { return };
+            let Ok(owner) = usize::try_from(owner) else { return };
+            if owner >= self.plugins.len() { return; }
+            let tag = Tag::Compound(data.clone());
+            self.attempt(Some(server), owner, "dialog callback", |exec| exec.run_click_callback(id, owner, callback, &tag));
+            return;
+        }
         if !self.listens(CUSTOM_CLICK_EVENT) {
             return;
         }
@@ -137,6 +152,54 @@ impl Plugins {
 }
 
 impl Execution<'_> {
+    fn run_click_callback(&mut self, player: u128, owner: usize, id: &str, tag: &Tag) -> Result<()> {
+        let table = self.named(CALLBACKS, "server")?;
+        let Ok(entries) = self.pairs(table) else { return Ok(()) };
+        let Some(&(key, entry)) = entries.iter().find(|(k, _)| self.text(*k).ok() == Some(id)) else { return Ok(()) };
+        if self.field(entry, "owner") != Value::Int(owner as i32) { return Ok(()); }
+        let now = self.invoke(Member::new("java/lang/System", "currentTimeMillis", "()J"), None, &[], true)?.long()?;
+        let uses = self.field(entry, "uses").int()?;
+        if now > self.field(entry, "expires").long()? || uses == 0 {
+            self.pairs_mut(table)?.retain(|(k, _)| *k != key);
+            return Ok(());
+        }
+        if uses > 0 {
+            self.put(entry, "uses", Value::Int(uses - 1))?;
+            if uses == 1 { self.pairs_mut(table)?.retain(|(k, _)| *k != key); }
+        }
+        let view = self.new_object(RESPONSE_VIEW)?;
+        let nbt = self.native_tag(tag)?;
+        self.put(view, "tag", nbt)?;
+        let audience = self.sender(Sender::Player(player))?;
+        let callback = self.field(entry, "callback");
+        self.virtual_call(callback, "accept", "(Lio/papermc/paper/dialog/DialogResponseView;Lnet/kyori/adventure/audience/Audience;)V", &[view, audience])?;
+        Ok(())
+    }
+
+    fn click_callback_action(&mut self, callback: Value, options: Value) -> Result<Value> {
+        let (uses, lifetime) = if options == Value::Null { (Value::Int(1), Value::Null) }
+            else { (self.field(options, "uses"), self.field(options, "lifetime")) };
+        let lifetime = if lifetime == Value::Null { 12 * 60 * 60 * 1000 }
+            else { self.virtual_call(lifetime, "toMillis", "()J", &[])?.long()? };
+        let now = self.invoke(Member::new("java/lang/System", "currentTimeMillis", "()J"), None, &[], true)?.long()?;
+        let uuid = self.invoke(Member::new("java/util/UUID", "randomUUID", "()Ljava/util/UUID;"), None, &[], true)?;
+        let uuid = self.virtual_call(uuid, "toString", "()Ljava/lang/String;", &[])?;
+        let entry = self.new_object(CALLBACKS)?;
+        self.put(entry, "callback", callback)?;
+        self.put(entry, "uses", uses)?;
+        self.put(entry, "expires", Value::Long(now.saturating_add(lifetime)))?;
+        self.put(entry, "owner", Value::Int(self.owner as i32))?;
+        let table = self.named(CALLBACKS, "server")?;
+        if self.pairs(table).is_err() { self.object_mut(table)?.data = Data::Map(Vec::new()); }
+        self.map_put(table, uuid, entry)?;
+        let action = self.new_object(CUSTOM_CLICK_ACTION)?;
+        let key = self.key(CALLBACK_KEY)?;
+        self.put(action, "id", key)?;
+        let additions = self.string(format!("{{id:\"{}\",plugin:{}}}", self.text(uuid)?, self.owner))?;
+        self.put(action, "additions", additions)?;
+        Ok(action)
+    }
+
     fn tag_entry(&self, view: Value, key: &str) -> Option<Value> {
         let tag = self.field(view, "tag");
         let Data::Map(entries) = &self.object(tag).ok()?.data else {
@@ -217,6 +280,25 @@ impl Execution<'_> {
             }
             (ACTION_BUTTON_BUILDER, "build") => self.copy_object(this, ACTION_BUTTON)?,
             (ACTION_BUTTON, "label" | "tooltip" | "width" | "action") => self.field(this, m.name),
+            (ACTION, "customClick") if m.descriptor.starts_with("(Lio/papermc/paper/registry/data/dialog/action/DialogActionCallback;") =>
+                self.click_callback_action(first()?, args.get(1).copied().unwrap_or(Null))?,
+            (OPTIONS, "builder") => {
+                let builder = self.new_object(OPTIONS_BUILDER)?;
+                let source = args.first().copied().unwrap_or(Null);
+                self.put(builder, "uses", if source == Null { Int(1) } else { self.field(source, "uses") })?;
+                self.put(builder, "lifetime", if source == Null { Null } else { self.field(source, "lifetime") })?;
+                builder
+            }
+            (OPTIONS_BUILDER, "uses" | "lifetime") => {
+                self.put(this, m.name, first()?)?;
+                this
+            }
+            (OPTIONS_BUILDER, "build") => self.copy_object(this, OPTIONS)?,
+            (OPTIONS, "uses") => self.field(this, "uses"),
+            (OPTIONS, "lifetime") => match self.field(this, "lifetime") {
+                Null => self.invoke(Member::new("java/time/Duration", "ofHours", "(J)Ljava/time/Duration;"), None, &[Value::Long(12)], true)?,
+                lifetime => lifetime,
+            },
             (ACTION, "customClick") => {
                 let action = self.new_object(CUSTOM_CLICK_ACTION)?;
                 self.put(action, "id", first()?)?;

@@ -269,7 +269,7 @@ impl Execution<'_> {
                 let info = self.thread_info_value(1)?;
                 self.allocate(&format!("[L{THREAD_INFO};"), Data::Values(vec![info]))?
             }
-            (THREAD | SUN_THREAD, "isThreadAllocatedMemorySupported") => false.into(),
+            (THREAD | SUN_THREAD, "isThreadCpuTimeEnabled"|"isThreadCpuTimeSupported"|"isCurrentThreadCpuTimeSupported"|"isThreadAllocatedMemorySupported") => false.into(),
             (THREAD | SUN_THREAD, "setThreadAllocatedMemoryEnabled") => Null,
             (THREAD | SUN_THREAD, "getThreadAllocatedBytes") => {
                 let len = self.vm.heap.values(first()?)?.len();

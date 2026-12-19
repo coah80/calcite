@@ -126,7 +126,7 @@ impl Plugins {
                 if self.plugins[id].info.platform.proxy()!=proxy||!self.available(id,false){continue;}
                 let loaded=self.attempt(Some(server),id,stage,|exec|{
                     if stage=="construction"{exec.create_instance()}
-                    else if exec.vm.plugins[id].info.platform==Platform::Velocity{Ok(())}
+                    else if exec.vm.plugins[id].info.platform.base().is_none(){Ok(())}
                     else{exec.lifecycle("onLoad")}
                 }).is_some();
                 self.plugins[id].loaded=loaded;
@@ -297,6 +297,7 @@ impl Execution<'_> {
         let plugin = match instance {
             Some(value) => value,
             None if platform==Platform::Velocity=>self.velocity_plugin(&main)?,
+            None if platform==Platform::Sponge=>crate::sponge::construct(self,&main)?,
             None => self.default_plugin(&main)?,
         };
         if let Some(base) = platform.base() && !self.is_instance(plugin, base)? {
@@ -325,6 +326,7 @@ impl Execution<'_> {
         if enabled{self.vm.activation_order.push(id);}
         let result=self.as_plugin(id,|exec|match exec.vm.plugins[id].info.platform{
             Platform::Velocity=>exec.velocity_lifecycle(enabled),
+            Platform::Sponge=>crate::sponge::lifecycle(exec,enabled),
             Platform::Waterfall=>exec.lifecycle(if enabled{"onEnable"}else{"onDisable"}),
             _ if enabled=>{
             exec.register_permissions().and_then(|_|exec.register_commands()).and_then(|_|exec.lifecycle("onEnable")).and_then(|_|exec.fire_lifecycle("COMMANDS"))

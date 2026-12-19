@@ -1,6 +1,6 @@
 use calcite_java_core::character;
 use crate::java::arg;
-use crate::vm::{Execution,Member,Result,Value};
+use crate::vm::{Data,Execution,Member,Result,Value};
 
 pub(super) const STRING_UTILS:&str="org/apache/commons/lang3/StringUtils";
 pub(super) const OBJECT_UTILS:&str="org/apache/commons/lang3/ObjectUtils";
@@ -213,6 +213,17 @@ impl Execution<'_>{
                     (false,None)=>String::new(),
                 };
                 self.string(out)?
+            }
+            "substringsBetween"=>{
+                let (Some(s),Some(open),Some(close))=(input,text(self,1)?,text(self,2)?)else{return Ok(Some(Null))};
+                if open.is_empty()||close.is_empty(){return Ok(Some(Null));}
+                let mut rest=s.as_str();
+                let mut parts=Vec::new();
+                while let Some((_,tail))=rest.split_once(&open)&&let Some((part,next))=tail.split_once(&close){
+                    parts.push(self.string(part)?);
+                    rest=next;
+                }
+                if !s.is_empty()&&parts.is_empty(){Null}else{self.allocate(m.result(),Data::Values(parts))?}
             }
             "substringBetween"=>{
                 let Some(s)=input else{return Ok(Some(Null))};

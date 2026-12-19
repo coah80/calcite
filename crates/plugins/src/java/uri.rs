@@ -278,7 +278,11 @@ impl Execution<'_>{
             }
             (URL,"openStream") if self.text(this)?.starts_with("file:")=>{
                 let local=self.local_path(this)?;
-                let path=self.private_path(self.owner,&local)?;
+                let text=self.string(local.to_string_lossy().into_owned())?;
+                let path=match self.input_path(text){
+                    Ok((path,_))=>path,
+                    Err(_)=>self.private_path(self.owner,&local)?
+                };
                 let repository=std::path::absolute(&self.vm.plugins[self.owner].data_dir)?.join(".m2/repository");
                 let data=if !path.exists()&&let Ok(relative)=path.strip_prefix(repository){
                     let url=format!("{}{}",calcite_http::artifacts::CENTRAL,relative.to_string_lossy().replace('\\',"/"));

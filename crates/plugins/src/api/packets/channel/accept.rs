@@ -2,7 +2,7 @@ use super::{Channel,Handler,Execution,Member,Data,Result,Value,FUTURE};
 use crate::{Plugins,Server,PacketChannel};
 use std::sync::Arc;
 
-pub(in crate::api) const ACCEPTOR:&str="net/minecraft/server/network/ServerConnectionListener";
+pub(crate) const ACCEPTOR:&str="net/minecraft/server/network/ServerConnectionListener";
 const VERSION:&str="io/netty/util/Version";
 const TOKEN:u128=u128::MAX;
 

@@ -306,6 +306,17 @@ impl Execution<'_> {
                     self.vm.heap.class_object(self.owner,class)?
                 }
                 "name" => self.string(self.text(this)?.to_owned())?,
+                "ordinal" | "compareTo" => {
+                    let ordinal = |vm: &Self, value: Value| -> Result<i32> {
+                        if let Value::Int(n) = vm.field(value, "ordinal") { return Ok(n); }
+                        let class = vm.vm.heap.class(value)?;
+                        let registry = TYPES.iter().find(|t| t.2 == class).ok_or_else(|| Fault::invalid("unknown registry type"))?.1;
+                        let key = vm.text(vm.field(value, "registryKey"))?;
+                        (vm.vm.environment.entry_id)(registry, key).map(|id| id as i32).ok_or_else(|| Fault::invalid("unknown registry entry"))
+                    };
+                    let own = ordinal(self, this)?;
+                    if m.name == "ordinal" { Value::Int(own) } else { Value::Int(own - ordinal(self, first()?)?) }
+                }
                 "valueOf" => self.registry_constant(m.class, &self.text(first()?)?.to_owned())?,
                 "values" => {
                     let Some(t) = TYPES.iter().find(|t| t.2 == m.class) else { return Ok(None) };
@@ -324,6 +335,10 @@ impl Execution<'_> {
         let &(_, registry, class) = TYPES.iter().find(|t| t.0 == name).ok_or_else(|| Fault::missing(&m))?;
         let result = match m.name {
             "getTag" | "getTagValues" | "hasTag" => self.registry_tag(m.name, class, first()?)?,
+            "getTags" => {
+                let field = name.to_owned();
+                self.registry_tags(&field, registry)?
+            }
             "get" | "getOrThrow" | "getOrNull" | "match" => {
                 let id = material_id(self.text(first()?)?);
                 if (self.vm.environment.entry_id)(registry, &id).is_some() || class==MATERIAL && self.vm.environment.is_material(&id) { self.registry_entry(class, &id)? }

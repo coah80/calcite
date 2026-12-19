@@ -19,6 +19,7 @@ const ROTATABLE:&str="org/bukkit/block/data/Rotatable";
 const DIRECTIONAL:&str="org/bukkit/block/data/Directional";
 const WATERLOGGED:&str="org/bukkit/block/data/Waterlogged";
 const ATTACHABLE:&str="org/bukkit/block/data/Attachable";
+const BLOCK_TYPE:&str="org/bukkit/block/BlockType";
 const FACE:&str=super::worlds::FACE;
 const ROTATIONS:[&str;16]=["SOUTH","SOUTH_SOUTH_WEST","SOUTH_WEST","WEST_SOUTH_WEST","WEST","WEST_NORTH_WEST","NORTH_WEST","NORTH_NORTH_WEST","NORTH","NORTH_NORTH_EAST","NORTH_EAST","EAST_NORTH_EAST","EAST","EAST_SOUTH_EAST","SOUTH_EAST","SOUTH_SOUTH_EAST"];
 
@@ -174,8 +175,8 @@ impl Execution<'_>{
             return Ok(Some(result));
         }
         let result=match (class,m.name){
-            (_,"createBlockData") if server||class==MATERIAL=>{
-                let (definition,extra)=if class==MATERIAL{
+            (_,"createBlockData") if server||matches!(class,MATERIAL|BLOCK_TYPE)=>{
+                let (definition,extra)=if matches!(class,MATERIAL|BLOCK_TYPE){
                     (material_id(self.text(this)?),args.first().copied())
                 }else if self.vm.heap.class(first()?)?==MATERIAL{
                     (material_id(self.text(first()?)?),args.get(1).copied())
@@ -196,6 +197,18 @@ impl Execution<'_>{
                     "isSolid"=>block.is_some_and(|b|b.solid).into(),
                     "isOccluding"=>block.is_some_and(|b|b.occluding).into(),
                     _=>block.is_some_and(|b|!b.occluding).into()
+                }
+            }
+            (MATERIAL,"isFlammable"|"isBurnable"|"hasGravity"|"getHardness"|"getBlastResistance"|"getSlipperiness")=>{
+                let spec=self.server()?.block_spec(&material_id(self.text(this)?));
+                match (m.name,spec){
+                    ("isFlammable",spec)=>spec.is_some_and(|s|s.flammable).into(),
+                    ("isBurnable",spec)=>spec.is_some_and(|s|s.burnable).into(),
+                    ("hasGravity",spec)=>spec.is_some_and(|s|s.gravity).into(),
+                    (_,None)=>return Err(illegal("The Material is not a block!")),
+                    ("getHardness",Some(spec))=>Value::Float(spec.hardness),
+                    ("getBlastResistance",Some(spec))=>Value::Float(spec.resistance),
+                    (_,Some(spec))=>Value::Float(spec.friction)
                 }
             }
             (PLAYER,"sendBlockChange")=>{

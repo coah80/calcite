@@ -1,6 +1,7 @@
 mod collections;
 mod classpath;
 mod range;
+mod stopwatch;
 mod matcher;
 mod table;
 mod multimap;
@@ -20,7 +21,7 @@ pub(crate) fn guava_class(name: &str) -> bool {
     match kind {
         "reflect/ClassPath"|"reflect/ClassPath$ResourceInfo"|"reflect/ClassPath$ClassInfo"|
         "collect/Interners"|"collect/Interner"|"base/CaseFormat"|"base/Suppliers"|"base/Supplier"|"base/Function"|"base/Predicate"|
-        "base/CharMatcher"|"collect/Range"|"collect/BoundType"|"reflect/TypeToken"|"reflect/TypeToken$TypeSet"|"primitives/Primitives"|"primitives/Ints"|"primitives/Longs"|"primitives/Doubles"|"primitives/Floats"|"primitives/Shorts"|"primitives/Bytes"|"primitives/Chars"|"primitives/Booleans"|"io/Files"|"io/CharSink"|"io/CharSource"|"io/ByteSource"|"hash/Hashing"|"hash/HashFunction"|"hash/Hasher"|"hash/PrimitiveSink"|"hash/HashCode"|"io/CharStreams" | "io/ByteStreams" | "io/ByteArrayDataInput" | "io/ByteArrayDataOutput" | "base/Charsets" | "base/Preconditions" | "base/Verify" | "base/Throwables" | "base/Strings" | "base/Objects" | "base/MoreObjects"
+        "base/Stopwatch"|"io/BaseEncoding"|"collect/ObjectArrays"|"collect/TreeRangeMap"|"collect/RangeMap"|"base/CharMatcher"|"collect/Range"|"collect/BoundType"|"reflect/TypeToken"|"reflect/TypeToken$TypeSet"|"primitives/Primitives"|"primitives/Ints"|"primitives/Longs"|"primitives/Doubles"|"primitives/Floats"|"primitives/Shorts"|"primitives/Bytes"|"primitives/Chars"|"primitives/Booleans"|"io/Files"|"io/CharSink"|"io/CharSource"|"io/ByteSource"|"hash/Hashing"|"hash/HashFunction"|"hash/Hasher"|"hash/PrimitiveSink"|"hash/HashCode"|"io/CharStreams" | "io/ByteStreams" | "io/ByteArrayDataInput" | "io/ByteArrayDataOutput" | "base/Charsets" | "base/Preconditions" | "base/Verify" | "base/Throwables" | "base/Strings" | "base/Objects" | "base/MoreObjects"
             | "base/Enums" | "base/Optional" | "base/Ticker" | "base/Joiner" | "base/Joiner$MapJoiner" | "base/Splitter" | "base/Splitter$MapSplitter"
             |"util/concurrent/AbstractFuture"|"util/concurrent/SettableFuture"|"util/concurrent/MoreExecutors"|"util/concurrent/ListeningExecutorService"|"util/concurrent/ListeningScheduledExecutorService"|"util/concurrent/ListenableFuture"|"util/concurrent/Futures"
             | "base/Ascii" | "util/concurrent/ThreadFactoryBuilder" | "cache/CacheBuilder"
@@ -42,7 +43,7 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
         return matches!(target,"java/util/Set"|"java/util/Collection"|"java/lang/Iterable");
     }
     if let Some(kind) = name.strip_prefix("com/google/common/collect/") {
-        return collections::assignable(kind, target);
+        return kind=="TreeRangeMap"&&target=="com/google/common/collect/RangeMap"||collections::assignable(kind, target);
     }
     matches!((name,target),
         ("com/google/common/util/concurrent/AbstractFuture"|"com/google/common/util/concurrent/SettableFuture",LISTENABLE|"java/util/concurrent/Future")
@@ -317,6 +318,23 @@ impl Execution<'_> {
                 Null
             }
             ("base/CharMatcher",_)=>return self.char_matcher(m,this,args),
+            ("base/Stopwatch",_)=>return self.stopwatch(m,this,args),
+            ("collect/RangeMap"|"collect/TreeRangeMap",_)=>return self.tree_ranges(m,this,args),
+            ("io/BaseEncoding","base16"|"upperCase"|"lowerCase")=>self.named(m.class,if m.name=="lowerCase"{"lower"}else{"upper"})?,
+            ("io/BaseEncoding","encode")=>{
+                let mut text=super::digest::hex(self.digest_slice(args)?);
+                if self.text(this)?=="upper"{text.make_ascii_uppercase();}
+                self.string(text)?
+            }
+            ("io/BaseEncoding","decode"|"canDecode")=>{
+                let text=self.text(first()?)?;
+                let upper=self.text(this)?=="upper";
+                let valid=text.len()%2==0&&text.bytes().all(|b|b.is_ascii_hexdigit()&&(b.is_ascii_digit()||b.is_ascii_uppercase()==upper));
+                if m.name=="canDecode"{valid.into()}else{
+                    if !valid{return Err(Fault::new("java/lang/IllegalArgumentException","invalid base16"));}
+                    return self.digests(Member::new("java/util/HexFormat","parseHex","(Ljava/lang/CharSequence;)[B"),this,args);
+                }
+            }
             ("collect/Range",_)=>return self.range_api(m,this,args),
             ("reflect/TypeToken","of")=>{
                 let token=self.new_object(m.class)?;

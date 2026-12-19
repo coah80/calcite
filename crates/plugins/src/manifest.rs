@@ -12,6 +12,7 @@ pub enum Platform {
     Paper,
     Waterfall,
     Velocity,
+    Sponge,
 }
 
 impl Platform {
@@ -23,6 +24,7 @@ impl Platform {
             Self::Bukkit|Self::Paper=>name,
             Self::Waterfall=>format!("waterfall:{name}"),
             Self::Velocity=>format!("velocity:{name}"),
+            Self::Sponge=>format!("sponge:{name}"),
         }
     }
 
@@ -30,7 +32,7 @@ impl Platform {
         match self {
             Self::Bukkit | Self::Paper => Some("org/bukkit/plugin/java/JavaPlugin"),
             Self::Waterfall => Some("net/md_5/bungee/api/plugin/Plugin"),
-            Self::Velocity => None,
+            Self::Velocity | Self::Sponge => None,
         }
     }
 }
@@ -115,7 +117,7 @@ impl Manifest {
             if platform==Platform::Bukkit{manifest.platform=Self::entry_platform(archive,&manifest.main)?;}
             return Ok(manifest);
         }
-        Err("no plugin descriptor found".into())
+        crate::sponge::discover(archive, Platform::Sponge)?.into_iter().next().ok_or_else(|| "no plugin descriptor found".into())
     }
 
     fn new(platform: Platform, metadata: Json) -> Result<Self, String> {

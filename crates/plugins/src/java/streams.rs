@@ -59,6 +59,12 @@ impl Execution<'_> {
         const SIZED:i32=0x40;
         const SUBSIZED:i32=0x4000;
         const ORDERED:i32=0x10;
+        if m.class=="java/util/Spliterators$AbstractSpliterator"&&m.name=="<init>"{
+            let flags=arg(args,1)?.int()?;
+            self.put(this,"estimate",arg(args,0)?)?;
+            self.put(this,"splitFlags",Int(if flags&SIZED!=0{flags|SUBSIZED}else{flags}))?;
+            return Ok(Some(Null));
+        }
         let ty=reference_type(m.result()).unwrap_or_default();
         if ty.starts_with("java/util/Spliterator") && m.name!="trySplit" {
             let mut flags=SIZED|SUBSIZED;
@@ -101,6 +107,21 @@ impl Execution<'_> {
         let flags=self.field(this,"splitFlags");
         if flags==Null{return Ok(None);}
         let flags=flags.int()?;
+        let estimate=self.field(this,"estimate");
+        if estimate!=Null{
+            return Ok(Some(match m.name{
+                "estimateSize"=>estimate,
+                "getExactSizeIfKnown"=>if flags&SIZED!=0{estimate}else{Long(-1)},
+                "characteristics"=>Int(flags),
+                "hasCharacteristics"=>{let mask=arg(args,0)?.int()?;((flags&mask)==mask).into()}
+                "trySplit"=>Null,
+                "forEachRemaining"=>{
+                    while self.virtual_call(this,"tryAdvance","(Ljava/util/function/Consumer;)Z",args)?.truth(){self.charge(1)?;}
+                    Null
+                }
+                _=>return Ok(None)
+            }));
+        }
         let mut index=self.field(this,"cursor").int()? as usize;
         let len=self.vm.heap.values(this)?.len();
         let left=len.saturating_sub(index);
@@ -273,7 +294,7 @@ impl Execution<'_> {
         }
     }
 
-    fn stream_stages(&mut self, mut stream: Value) -> Result<(Vec<Value>, Vec<Stage>)> {
+    fn stream_stages(&mut self, mut stream: Value) -> Result<(Vec<Value>, Vec<Stage>, Value)> {
         let mut stages = Vec::new();
         if self.field(stream, "used").truth() { return Err(consumed()); }
         self.put(stream, "used", true.into())?;
@@ -295,7 +316,7 @@ impl Execution<'_> {
         }
         stages.reverse();
         let values = self.vm.heap.values(stream)?.to_vec();
-        Ok((values, stages))
+        Ok((values, stages,self.field(stream,"generator")))
     }
 
     fn stream_sink(&mut self, output: &str) -> Result<Value> {
@@ -311,10 +332,13 @@ impl Execution<'_> {
     }
 
     fn stream_items(&mut self, stream: Value, mut visit: impl FnMut(&mut Self, Value) -> Result<bool>) -> Result<()> {
-        let (items, mut stages) = self.stream_stages(stream)?;
+        let (items, mut stages,mut generator) = self.stream_stages(stream)?;
         if stages.iter().any(|stage| stage.method == "limit" && stage.remaining == 0) { return Ok(()); }
         let mut pending = items.into_iter().rev().map(|v| (0, v)).collect::<Vec<_>>();
-        'items: while let Some((start, mut v)) = pending.pop() {
+        'items: loop {
+            let (start,mut v)=if let Some(pair)=pending.pop(){pair}
+                else if generator!=Value::Null{(0,self.virtual_call(generator,"get","()Ljava/lang/Object;",&[])?)}
+                else{break};
             self.charge(1)?;
             for (i, stage) in stages.iter_mut().enumerate().skip(start) {
                 let arg = stage.argument;
@@ -330,7 +354,7 @@ impl Execution<'_> {
                     "limit" => {
                         if stage.remaining == 0 { break 'items; }
                         stage.remaining -= 1;
-                        if stage.remaining == 0 { pending.clear(); }
+                        if stage.remaining == 0 { pending.clear(); generator=Value::Null; }
                     }
                     "takeWhile" | "dropWhile" if stage.remaining != 0 => {
                         let keep = self.virtual_call(arg, "test", &format!("({input})Z"), &[v])?.truth();
@@ -514,6 +538,13 @@ impl Execution<'_> {
                 if count > MAX_ELEMENTS as i128 { return Err(illegal("range too large")); }
                 let items = (0..count as i64).map(|i| if m.class == INT { Int((start + i) as i32) } else { Long(start + i) }).collect();
                 self.value_stream(output, items)?
+            }
+            (STREAM,"generate")=>{
+                let supplier=first()?;
+                if supplier==Null{return Err(Fault::null());}
+                let stream=self.value_stream(STREAM,Vec::new())?;
+                self.put(stream,"generator",supplier)?;
+                stream
             }
             (STREAM|INT|LONG|DOUBLE,"concat")=>self.concat_streams(output,args)?,
             (STREAM | INT | LONG | DOUBLE, "of" | "ofNullable" | "empty") => {

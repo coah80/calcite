@@ -4,6 +4,9 @@ pub(super) mod scheduler;
 mod lifecycle;
 pub(super) mod login;
 mod network;
+mod protocol;
+mod tab;
+mod requests;
 mod messages;
 mod bungee;
 pub(super) mod players;
@@ -33,7 +36,7 @@ pub(super) fn native(class:&str)->bool{
     matches!(class,V_SERVER|V_MANAGER|V_INFO|V_VERSION|V_PLUGIN|B_SERVER|B_MANAGER|B_INFO|PROXY_PLUGIN|
         EVENT_TASK|EVENTS|CHANNELS|config::B_CONFIG|config::B_YAML|config::B_PROVIDER|config::B_JSON|lifecycle::INITIALIZE|lifecycle::SHUTDOWN|"com/velocitypowered/api/plugin/Plugin"|
         "com/velocitypowered/api/event/Subscribe"|"net/md_5/bungee/event/EventHandler"|"net/md_5/bungee/api/plugin/Listener")
-        ||login::native(class)||channels::native(class)||lifecycle::native(class)||scheduler::native(class)||network::native(class)||messages::native(class)||commands::native(class)||players::native(class)
+        ||protocol::native(class)||requests::native(class)||tab::native(class)||class==bungee::BOSS_BAR||login::native(class)||channels::native(class)||lifecycle::native(class)||scheduler::native(class)||network::native(class)||messages::native(class)||commands::native(class)||players::native(class)
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
@@ -42,6 +45,7 @@ pub(super) fn assignable(name:&str,target:&str)->bool{
         |("net/md_5/bungee/connection/InitialHandler",players::PENDING|players::CONNECTION)
         |("com/velocitypowered/proxy/connection/client/InitialInboundConnection",players::INBOUND))
         ||(name=="net/md_5/bungee/api/chat/TextComponent"&&target=="net/md_5/bungee/api/chat/BaseComponent")||players::assignable(name,target)||commands::assignable(name,target)||network::assignable(name,target)||messages::assignable(name,target)
+        ||protocol::assignable(name,target)||tab::assignable(name,target)
         ||target==audience::AUDIENCE&&name==V_SERVER
         ||target=="net/md_5/bungee/api/plugin/Event"&&name.starts_with("net/md_5/bungee/api/event/")&&name.ends_with("Event")
 }
@@ -133,6 +137,11 @@ impl Execution<'_>{
         use Value::Null;
         let first=||arg(args,0);
         if m.class.starts_with("com/google/inject/"){return self.injector_api(m,this,args);}
+        if let Some(value)=self.velocity_protocol(m,this,args)?{return Ok(Some(value));}
+        let m=Member::new(protocol::interface(m.class),m.name,m.descriptor);
+        if let Some(value)=self.velocity_request(m,this,args)?{return Ok(Some(value));}
+        if let Some(value)=self.velocity_tab(m,this,args)?{return Ok(Some(value));}
+        if m.class==bungee::BOSS_BAR{return self.bungee_boss_bar(m,this,args);}
         if let Some(value)=self.proxy_login_api(m,this,args)?{return Ok(Some(value));}
         if let Some(value)=self.proxy_channels(m,this,args)?{return Ok(Some(value));}
         if let Some(value)=self.proxy_scheduler(m,this,args)?{return Ok(Some(value));}
@@ -142,13 +151,27 @@ impl Execution<'_>{
         if let Some(value)=self.proxy_players(m,this,args)?{return Ok(Some(value));}
         let value=match (m.class,m.name){
             ("net/md_5/bungee/api/plugin/Event","<init>"|"postCall")=>Null,
-            (EVENT_TASK,"async")=>{
+            (EVENT_TASK,"async"|"withContinuation"|"resumeWhenComplete")=>{
                 let task=self.new_object(EVENT_TASK)?;
                 self.object(first()?)?;
-                self.put(task,"runnable",first()?)?;
+                self.put(task,m.name,first()?)?;
+                self.put(task,"runnable",task)?;
                 task
             }
-            (EVENT_TASK,"requiresAsync")=>true.into(),
+            (EVENT_TASK,"requiresAsync")=>(self.field(this,"async")!=Null).into(),
+            (EVENT_TASK,"run"|"execute")=>{
+                let continuation=if m.name=="run"{self.new_object(login::CONTINUATION)?}else{first()?};
+                let consumer=self.field(this,"withContinuation");
+                if consumer!=Null{
+                    self.virtual_call(consumer,"accept","(Ljava/lang/Object;)V",&[continuation])?;
+                }else{
+                    let future=self.field(this,"resumeWhenComplete");
+                    if future!=Null{self.virtual_call(future,"join","()Ljava/lang/Object;",&[])?;}
+                    else{self.virtual_call(self.field(this,"async"),"run","()V",&[])?;}
+                    self.virtual_call(continuation,"resume","()V",&[])?;
+                }
+                Null
+            }
             (config::B_CONFIG,_)=>return self.configuration(m,this,args),
             (config::B_PROVIDER|config::B_YAML|config::B_JSON,_)=>return self.configuration_provider(m,this,args),
             (V_SERVER,"getPluginManager")=>self.named(V_MANAGER,"Calcite")?,
@@ -157,7 +180,8 @@ impl Execution<'_>{
             (V_SERVER,"getChannelRegistrar")=>self.named(CHANNELS,"Calcite")?,
             (V_SERVER,"getVersion")=>self.named(V_VERSION,"Calcite")?,
             (V_VERSION|B_SERVER,"getName")=>self.string("Calcite")?,
-            (V_VERSION|B_SERVER,"getVersion")=>self.string(self.vm.environment.version)?,
+            (V_VERSION,"getVersion")=>self.string("3.4.0-SNAPSHOT (git-calcite-b450)")?,
+            (B_SERVER,"getVersion")=>self.string(self.vm.environment.version)?,
             (V_VERSION,"getVendor")=>self.string("Calcite")?,
             (V_SERVER|B_SERVER,"broadcast"|"sendMessage")=>return self.audience_api(m,this,args,true),
             (PROXY_PLUGIN,"getResourceAsStream")=>self.resource(self.module(this),&self.text(first()?)?.to_owned())?,

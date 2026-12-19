@@ -31,6 +31,7 @@ impl Execution<'_>{
                 "java/lang/Enum" => "<E:Ljava/lang/Enum<TE;>;>",
                 "java/lang/Class"|"java/lang/Comparable"|"java/lang/Iterable"|"java/util/Optional"|"java/util/stream/Stream"=>"<T:Ljava/lang/Object;>",
                 ty if ty.starts_with("java/util/") && matches!(super::collections::kind(ty),"Map"|"Map$Entry")=>"<K:Ljava/lang/Object;V:Ljava/lang/Object;>",
+                ty if ty.starts_with("com/google/common/collect/") && ty.ends_with("Multimap")=>"<K:Ljava/lang/Object;V:Ljava/lang/Object;>",
                 ty if ty.starts_with("java/util/") && matches!(super::collections::kind(ty),"List"|"Set"|"Collection"|"Queue")=>"<E:Ljava/lang/Object;>",
                 _=>"",
             }

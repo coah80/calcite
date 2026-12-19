@@ -64,7 +64,10 @@ impl State{
         }
         if tag!=CLASS{return Err(invalid("expected class descriptor"));}
         let name=self.text(false)?;
-        let class=layout(&name)?;
+        let class=match layout(&name){
+            Ok(class)=>class,
+            Err(error)=>return self.custom_descriptor(exec,name,error)
+        };
         if i64::from_be_bytes(self.read()?)!=class.uid&&!name.starts_with('['){
             return Err(Fault::new("java/io/InvalidClassException",format!("{name}: incorrect serialVersionUID")));
         }
@@ -89,6 +92,40 @@ impl State{
         }else{self.expect(NULL)?;}
         self.descriptors.insert(handle,name.clone());
         Ok(name)
+    }
+
+    fn custom_descriptor(&mut self,exec:&mut Execution<'_>,name:String,error:Fault)->Result<String>{
+        if custom_class(exec,exec.owner,&name.replace('.',"/"),"readObject",READ_METHOD)?.is_none(){return Err(error);}
+        self.take(8)?;
+        let handle=self.handle(Value::Null)?;
+        if self.byte()?&2==0{return Err(Fault::new("java/io/InvalidClassException",format!("{name}: not serializable")));}
+        for _ in 0..u16::from_be_bytes(self.read()?){
+            let ty=self.byte()?;
+            self.text(false)?;
+            if matches!(ty,b'L'|b'['){
+                match self.byte()?{
+                    STRING=>{self.string(exec,false)?;}
+                    REF=>{self.reference()?;}
+                    _=>return Err(invalid("expected object field signature"))
+                }
+            }
+        }
+        self.expect(END)?;
+        self.expect(NULL)?;
+        self.descriptors.insert(handle,name.clone());
+        Ok(name)
+    }
+
+    fn read_custom(&mut self,exec:&mut Execution<'_>,name:&str,reference:usize)->Result<Value>{
+        let class=name.replace('.',"/");
+        let value=exec.new_object(&class)?;
+        self.refs[reference]=value;
+        exec.put(self.stream,"objectBlock",Value::Null)?;
+        self.call_custom(exec,&class,value)?;
+        exec.put(self.stream,"objectBlock",Value::Null)?;
+        while matches!(self.data.get(self.pos),Some(&BLOCK|&LONG_BLOCK)){self.block()?;}
+        self.expect(END)?;
+        Ok(value)
     }
 
     fn read_scalar(&mut self,kind:&str)->Result<Value>{
@@ -194,6 +231,7 @@ impl State{
                 self.expect(END)?;
                 exec.date_value("java/util/Date",millis)?
             }
+            _ if layout(name).is_err()=>self.read_custom(exec,name,reference)?,
             _=>{
                 let kind=layout(name)?.fields.first().and_then(|(field,ty)|(*field=="value").then(||scalar(ty)).flatten())
                     .ok_or_else(||invalid("not a serialized scalar"))?;

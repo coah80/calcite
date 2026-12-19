@@ -296,6 +296,7 @@ impl Classes {
     }
 
     pub(crate) fn platform(name:&str)->bool{
+        if crate::sponge::native(name){return true;}
         if crate::java::sql::native(name) || crate::java::loaders::classgraph(name) || name.starts_with("javax/net/") || name.starts_with("com/sun/net/httpserver/") { return true; }
         matches!(name,"org/slf4j/LoggerFactory"|"org/slf4j/Logger"|"org/slf4j/ILoggerFactory")||name.starts_with('[') || name.starts_with("java/") || name.starts_with("net/minecraft/")&&calcite_data::vanilla_class(name).is_some() || name.starts_with("org/bukkit/")
             || name.starts_with("io/papermc/paper/") || name.starts_with("com/mojang/brigadier/")
@@ -448,8 +449,10 @@ impl Classes {
                 return Ok(Some((class, index)));
             }
             for name in class.interfaces.iter().chain(class.parent.iter()) {
-                if let Some(base) = self.find(class.owner, name)? {
-                    pending.push(base);
+                match self.find(class.owner, name)? {
+                    Some(base) => pending.push(base),
+                    None if class.parent.as_ref() == Some(name) && super::hierarchy::platform_declares(name, member) => return Ok(None),
+                    None => {}
                 }
             }
         }
@@ -500,6 +503,9 @@ impl Classes {
                 for base in class.interfaces.iter().chain(class.parent.iter()) {
                     pending.push((class.owner, base.clone()));
                 }
+            }
+            for &base in super::hierarchy::supertypes(&name) {
+                pending.push((id, base.to_owned()));
             }
         }
         Ok(false)

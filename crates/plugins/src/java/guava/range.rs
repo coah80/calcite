@@ -116,3 +116,55 @@ impl Execution<'_>{
         Ok(Some(answer))
     }
 }
+
+impl Execution<'_>{
+    pub(super) fn tree_ranges(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        use Value::Null;
+        let map=self.field(this,"ranges");
+        let result=match m.name{
+            "create"=>{
+                let ranges=self.allocate("java/util/LinkedHashMap",crate::vm::Data::Map(Vec::new()))?;
+                let value=self.new_object(m.class)?;
+                self.put(value,"ranges",ranges)?;
+                value
+            }
+            "asMapOfRanges"=>map,
+            "clear"=>{self.pairs_mut(map)?.clear();Null}
+            "get"|"getEntry"=>{
+                let key=arg(args,0)?;
+                for (range,value) in self.pairs(map)?.to_vec(){
+                    let (lo,hi)=self.cuts(range);
+                    if self.range_contains(lo,hi,key)?{
+                        return Ok(Some(if m.name=="get"{value}else{self.entry(range,value)?}));
+                    }
+                }
+                Null
+            }
+            "put"|"remove"=>{
+                let range=arg(args,0)?;
+                if range==Null{return Err(Fault::null());}
+                let (lo,hi)=self.cuts(range);
+                if lo.cmp(hi,self)?.is_eq(){return Ok(Some(Null));}
+                let mut insert=m.name=="put";
+                let value=if insert{arg(args,1)?}else{Null};
+                if insert&&value==Null{return Err(Fault::null());}
+                let mut out=Vec::new();
+                for (old,item) in self.pairs(map)?.to_vec(){
+                    self.charge(1)?;
+                    let (a,b)=self.cuts(old);
+                    if b.cmp(lo,self)?.is_le(){out.push((old,item));continue;}
+                    if a.cmp(lo,self)?.is_lt(){out.push((self.range_value(a,lo)?,item));}
+                    if insert{out.push((range,value));insert=false;}
+                    if a.cmp(hi,self)?.is_ge(){out.push((old,item));}
+                    else if b.cmp(hi,self)?.is_gt(){out.push((self.range_value(hi,b)?,item));}
+                }
+                if insert{out.push((range,value));}
+                self.vm.heap.reserve(out.len().saturating_sub(self.pairs(map)?.len())*size_of::<(Value,Value)>())?;
+                *self.pairs_mut(map)?=out;
+                Null
+            }
+            _=>return Ok(None)
+        };
+        Ok(Some(result))
+    }
+}

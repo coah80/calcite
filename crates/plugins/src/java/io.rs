@@ -191,7 +191,7 @@ impl Execution<'_> {
         Ok(None)
     }
 
-    fn input_path(&self,value:Value)->Result<(PathBuf,bool)>{
+    pub(crate) fn input_path(&self,value:Value)->Result<(PathBuf,bool)>{
         if let Ok(path) = self.file_path(value) {
             return Ok((path, false));
         }
@@ -237,9 +237,17 @@ impl Execution<'_> {
 
     fn resolve_file_path(&self, value: Value, inspect_link: bool) -> Result<PathBuf> {
         if self.field(value,archive::PROVIDER)!=Value::Null{return Err(Fault::new("java/nio/file/ReadOnlyFileSystemException","archive paths are read-only"));}
+        self.resolve_named_path(self.text(value)?, inspect_link)
+    }
+
+    pub(crate) fn writable_path(&self, path: &str) -> Result<PathBuf> {
+        self.resolve_named_path(path, false)
+    }
+
+    fn resolve_named_path(&self, path: &str, inspect_link: bool) -> Result<PathBuf> {
         let checked_path = |root:&Path,path:&Path| resolve_path(root, path, inspect_link);
         let root = absolute(&self.vm.plugins[self.principal].data_dir)?;
-        let path = absolute(self.text(value)?)?;
+        let path = absolute(path)?;
         if path.starts_with(&root) { return checked_path(&root, &path); }
         if self.owner!=self.principal && self.vm.joins_classpath(self.principal,self.owner,false) {
             let library=absolute(&self.vm.plugins[self.owner].data_dir)?;
@@ -288,9 +296,8 @@ impl Execution<'_> {
 
     fn new_root_entry(&self,server_root:&Path,relative:&Path)->Result<bool>{
         let Some(Component::Normal(name))=relative.components().next() else{return Ok(false)};
-        let Some(server)=self.server.as_deref() else{return Ok(false)};
         let folder=server_root.join(name);
-        if absolute(server.world_directory())?.starts_with(&folder){return Ok(false);}
+        if let Some(server)=self.server.as_deref()&&absolute(server.world_directory())?.starts_with(&folder){return Ok(false);}
         match fs::symlink_metadata(&folder){
             Err(error) if error.kind()==ErrorKind::NotFound=>Ok(true),
             Err(error)=>Err(error.into()),
@@ -610,7 +617,8 @@ impl Execution<'_> {
             ("java/nio/file/FileSystem", "getSeparator") => self.string(std::path::MAIN_SEPARATOR_STR)?,
             ("java/nio/file/FileSystem", "isReadOnly") => false.into(),
             ("java/nio/file/FileSystem", "isOpen") => true.into(),
-            (FILES, "readAttributes" | "getLastModifiedTime" | "setLastModifiedTime" | "size")
+            (FILES, "readAttributes" | "getLastModifiedTime" | "setLastModifiedTime" | "size" | "getPosixFilePermissions" | "setPosixFilePermissions")
+                | (FILE_STORE, "supportsFileAttributeView")
                 | ("java/nio/file/attribute/BasicFileAttributes" | "java/nio/file/attribute/FileTime" | "java/nio/file/attribute/PosixFilePermissions",_) =>
                 return self.file_attributes(m, this, args),
             (FILES, "getFileStore") => {

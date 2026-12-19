@@ -19,6 +19,7 @@ pub(in crate::api) const DEFAULTED:&str="net/minecraft/core/DefaultedRegistry";
 pub(in crate::api) const ACCESS:&str="net/minecraft/core/RegistryAccess";
 pub(in crate::api) const FROZEN:&str="net/minecraft/core/RegistryAccess$Frozen";
 pub(in crate::api) const PROVIDER:&str="net/minecraft/core/HolderLookup$Provider";
+pub(in crate::api) const VANILLA:&str="net/minecraft/data/registries/VanillaRegistries";
 pub(in crate::api) const LOOKUP:&str="net/minecraft/core/HolderLookup$RegistryLookup";
 pub(in crate::api) const HOLDER_LOOKUP:&str="net/minecraft/core/HolderLookup";
 pub(in crate::api) const REGISTRIES:&str="net/minecraft/core/registries/Registries";
@@ -34,9 +35,17 @@ pub(in crate::api) const HOLDER:&str="net/minecraft/core/Holder";
 pub(in crate::api) const REFERENCE:&str="net/minecraft/core/Holder$Reference";
 pub(in crate::api) const ITEM:&str="net/minecraft/world/item/Item";
 pub(in crate::api) const ITEMS:&str="net/minecraft/world/item/Items";
+pub(in crate::api) const BLOCK_ENTITY_TYPES:&str="net/minecraft/world/level/block/entity/BlockEntityTypes";
+pub(in crate::api) const BLOCK_ENTITY_TYPE:&str="net/minecraft/world/level/block/entity/BlockEntityType";
+const ENTRY_FIELDS:[(&str,&str,&str);4]=[
+    (ITEMS,ITEM,"minecraft:item"),
+    (ENTITY_TYPES,ENTITY_TYPE,"minecraft:entity_type"),
+    (ENTITY_TYPE,ENTITY_TYPE,"minecraft:entity_type"),
+    (BLOCK_ENTITY_TYPES,BLOCK_ENTITY_TYPE,"minecraft:block_entity_type"),
+];
 
 pub(in crate::api) fn native(class:&str)->bool{
-    matches!(class,CRAFT_SPAWN_CATEGORY|CRAFT_REGISTRY|BUILTIN|REGISTRY|DEFAULTED|ITEM|ITEMS|ENTITY_TYPE|ENTITY_TYPES|ATTRIBUTES|GAME_EVENT|HOLDER|REFERENCE|IDENTIFIER|REGISTRIES|ACCESS|FROZEN|PROVIDER|LOOKUP|HOLDER_LOOKUP|RESOURCE_KEY)
+    matches!(class,CRAFT_SPAWN_CATEGORY|CRAFT_REGISTRY|BUILTIN|REGISTRY|DEFAULTED|ITEM|ITEMS|ENTITY_TYPE|ENTITY_TYPES|BLOCK_ENTITY_TYPE|BLOCK_ENTITY_TYPES|ATTRIBUTES|GAME_EVENT|HOLDER|REFERENCE|IDENTIFIER|REGISTRIES|ACCESS|FROZEN|PROVIDER|LOOKUP|HOLDER_LOOKUP|RESOURCE_KEY)
 }
 
 fn entry_class(registry:&str)->Option<&'static str>{
@@ -46,6 +55,7 @@ fn entry_class(registry:&str)->Option<&'static str>{
         "minecraft:command_argument_type"=>crate::api::brigadier::registry::ARGUMENT,
         "minecraft:block"=>super::blocks::BLOCK,
         "minecraft:entity_type"=>ENTITY_TYPE,
+        "minecraft:block_entity_type"=>BLOCK_ENTITY_TYPE,
         "minecraft:game_event"=>GAME_EVENT,
         "minecraft:mob_effect"=>super::super::potions::MOB_EFFECT,
         "minecraft:sound_event"=>"net/minecraft/sounds/SoundEvent",
@@ -90,6 +100,10 @@ impl Execution<'_>{
             "registry"=>self.field(this,"registry"),
             "registryKey"=>self.resource_key("minecraft:root",&self.text(self.field(this,"registry"))?.to_owned())?,
             "isFor"=>(self.field(this,"registry")==id(self,arg(args,0)?)).into(),
+            "codec" if this==Value::Null=>{
+                let registry=id(self,arg(args,0)?);
+                self.resource_key_codec(registry)?
+            }
             "createRegistryKey"=>self.resource_key("minecraft:root",&self.text(arg(args,0)?)?.to_owned())?,
             "create"=>{
                 let registry=self.text(id(self,arg(args,0)?))?.to_owned();
@@ -131,12 +145,9 @@ impl Execution<'_>{
         if field.class==ATTRIBUTES&&matches!(class,HOLDER|REFERENCE)&&(self.vm.environment.entry_id)("minecraft:attribute",&id).is_some(){
             return self.attribute_holder(&id);
         }
-        if field.class==ITEMS&&class==ITEM&&(self.vm.environment.entry_id)("minecraft:item",&id).is_some(){
-            return self.named(ITEM,&id);
-        }
-        if matches!(field.class,ENTITY_TYPES|ENTITY_TYPE)&&class==ENTITY_TYPE&&
-            (self.vm.environment.entry_id)("minecraft:entity_type",&id).is_some(){
-            return self.named(class,&id);
+        if let Some(&(_,entry,registry))=ENTRY_FIELDS.iter().find(|(holder,entry,_)|*holder==field.class&&*entry==class)
+            &&(self.vm.environment.entry_id)(registry,&id).is_some(){
+            return self.named(entry,&id);
         }
         if field.class==REGISTRIES&&class==RESOURCE_KEY&&!(self.vm.environment.registry)(&id).is_empty(){
             return self.resource_key("minecraft:root",&id);
@@ -245,6 +256,13 @@ impl Execution<'_>{
 }
 
 impl Execution<'_>{
+    pub(in crate::api) fn block_entity_type_valid(&mut self,this:Value,state:Value)->Result<Value>{
+        let state=u16::try_from(self.field(state,"state").int()?).ok().and_then(calcite_data::BlockState::from_id)
+            .ok_or_else(||Fault::new("java/lang/IllegalArgumentException","invalid block state"))?;
+        let id=(self.vm.environment.entry_id)("minecraft:block_entity_type",self.text(this)?);
+        Ok((id.is_some()&&state.block_entity_type().map(u32::from)==id).into())
+    }
+
     pub(in crate::api) fn biome_api(&mut self,m:Member<'_>,this:Value)->Result<Option<Value>>{
         let key=self.text(this)?.to_owned();
         let data=self.server()?.biome_properties(&key).ok_or_else(||Fault::new("java/lang/IllegalStateException","unregistered biome"))?;

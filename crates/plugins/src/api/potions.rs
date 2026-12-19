@@ -7,6 +7,14 @@ pub(super) const MOB_EFFECT:&str="net/minecraft/world/effect/MobEffect";
 pub(super) const EFFECTS:&str="net/minecraft/world/effect/MobEffects";
 pub(super) const INSTANCE:&str="net/minecraft/world/effect/MobEffectInstance";
 pub(super) const REGISTRY:&str="minecraft:mob_effect";
+pub(super) const POTION:&str="org/bukkit/potion/PotionType";
+const POTIONS:&str="minecraft:potion";
+
+fn effect_category(key:&str)->Option<&'static str>{
+    static CATEGORIES:std::sync::OnceLock<std::collections::HashMap<String,String>>=std::sync::OnceLock::new();
+    let categories=CATEGORIES.get_or_init(||super::statics::paired_statics(EFFECTS,"net/minecraft/world/effect/MobEffectIds","net/minecraft/world/effect/MobEffectCategory"));
+    categories.get(&key.strip_prefix("minecraft:")?.to_ascii_uppercase()).map(String::as_str)
+}
 
 pub(super) fn legacy(name:&str)->&str{
     match name{
@@ -62,6 +70,43 @@ impl Execution<'_>{
         let class=if !native_player&&matches!(m.name,"hasPotionEffect"|"getPotionEffect"|"getActivePotionEffects")&&self.is_entity_class(class){PLAYER}else{class};
         let first=||arg(args,0);
         let result=match(class,m.name){
+            (POTION,"getByEffect")=>{
+                let wanted=if first()?==Value::Null{None}else{Some(self.potion_id(first()?)?)};
+                let potions=(self.vm.environment.registry)(POTIONS);
+                let found=potions.iter().enumerate()
+                    .find(|(index,_)|calcite_data::potion_effects(*index as u32).first().map(|effect|effect.effect)==wanted)
+                    .map(|(_,key)|*key);
+                match found{Some(key)=>self.registry_entry(POTION,key)?,None=>Value::Null}
+            }
+            (POTION,"getEffectType"|"getPotionEffects"|"isInstant")=>{
+                let key=self.text(self.field(this,"registryKey"))?.to_owned();
+                let index=(self.vm.environment.entry_id)(POTIONS,&key).ok_or_else(||Fault::invalid("unknown potion"))?;
+                let effects=calcite_data::potion_effects(index);
+                let mob_effects=(self.vm.environment.registry)(REGISTRY);
+                match m.name{
+                    "getEffectType"=>match effects.first().and_then(|effect|mob_effects.get(effect.effect)){
+                        Some(id)=>self.registry_entry(TYPE,id)?,
+                        None=>Value::Null,
+                    },
+                    "isInstant"=>effects.first().and_then(|effect|calcite_data::mob_effects().get(effect.effect)).is_some_and(|effect|effect.instantaneous).into(),
+                    _=>{
+                        let mut values=Vec::with_capacity(effects.len());
+                        for effect in effects{
+                            let value=self.new_object(EFFECT)?;
+                            values.push(self.potion_fields(value,PotionEffect{
+                                id:effect.effect,duration:effect.duration,amplifier:effect.amplifier,
+                                ambient:effect.ambient,particles:effect.visible,icon:effect.show_icon,
+                            })?);
+                        }
+                        self.list(values)?
+                    }
+                }
+            }
+            (TYPE,"getEffectCategory"|"getCategory")=>{
+                let category=effect_category(&material_id(self.text(this)?)).ok_or_else(||Fault::missing(&m))?;
+                let class=if m.name=="getCategory"{"org/bukkit/potion/PotionEffectTypeCategory"}else{"org/bukkit/potion/PotionEffectType$Category"};
+                self.enum_value(class,category)?
+            }
             (TYPE,"getName")=>self.string(self.text(this)?.to_owned())?,
             (TYPE,"isInstant")=>calcite_data::mob_effects().get(self.potion_id(this)?).is_some_and(|effect|effect.instantaneous).into(),
             (TYPE,"getByName")=>{
