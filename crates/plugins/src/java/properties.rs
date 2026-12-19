@@ -55,7 +55,7 @@ impl Execution<'_>{
         self.pairs(properties).ok()?.iter().find(|(k,_)|self.text(*k).ok()==Some(name)).and_then(|(_,v)|self.text(*v).ok())
     }
 
-    fn system_properties(&mut self)->Result<Value>{
+    pub(super) fn system_properties(&mut self)->Result<Value>{
         let existing=self.vm.plugins[self.principal].properties;
         if existing!=Value::Null{return Ok(existing);}
         let values=self.defaults().map(|(k,v)|(k.to_owned(),v.to_owned())).collect::<Vec<_>>();

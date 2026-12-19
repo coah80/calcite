@@ -43,6 +43,7 @@ const SINGLETON_ARGUMENTS:&[(&str,&str)]=&[
     ("net/minecraft/commands/arguments/blocks/BlockStateArgument","block"),
     ("net/minecraft/commands/arguments/CompoundTagArgument","compoundTag"),
     ("net/minecraft/commands/arguments/UuidArgument","uuid"),
+    ("net/minecraft/commands/arguments/NbtPathArgument","nbtPath"),
 ];
 const DIMENSION:&str="net/minecraft/commands/arguments/DimensionArgument";
 const BLOCK_PREDICATE:&str="net/minecraft/commands/arguments/blocks/BlockPredicateArgument";
@@ -331,6 +332,7 @@ impl Execution<'_> {
             ("net/minecraft/commands/arguments/SerializableArgument","toBrigadier") if self.is_instance(this,"com/mojang/brigadier/arguments/ArgumentType")?=>this,
             (super::MINECRAFT_SERVER,"getCommands")=>self.named(NMS_COMMANDS,"server")?,
             (class,name) if m.descriptor.starts_with("()")&&SINGLETON_ARGUMENTS.contains(&(class,name))=>self.named(class,"INSTANCE")?,
+            (class,"<init>") if m.descriptor=="()V"&&SINGLETON_ARGUMENTS.iter().any(|&(singleton,_)|singleton==class)=>Null,
             ("net/minecraft/commands/Commands","hasPermission")=>self.boxed(PERMISSION_PREDICATE,self.field(first()?,"value"))?,
             (PERMISSION_PREDICATE,"<init>")=>{
                 let level=self.field(first()?,"value");

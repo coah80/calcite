@@ -22,6 +22,7 @@ const SPONGE:&str="org/spongepowered/api/Sponge";
 const GAME:&str="org/spongepowered/api/Game";
 const SERVER:&str="org/spongepowered/api/Server";
 const EVENTS:&str="org/spongepowered/api/event/EventManager";
+const PLUGINS:&str="org/spongepowered/api/plugin/PluginManager";
 const PLATFORM:&str="org/spongepowered/api/Platform";
 const VERSION:&str="org/spongepowered/api/MinecraftVersion";
 
@@ -60,6 +61,24 @@ pub(crate) fn dispatch(exec:&mut Execution<'_>,m:Member<'_>,this:Value,args:&[Va
     let owner=exec.module(this);
     let plugin=&exec.vm.plugins[owner];
     let result=match (m.class,m.name){
+        (SPONGE|GAME,"pluginManager"|"getPluginManager")=>exec.named(PLUGINS,"Calcite")?,
+        (PLUGINS,"plugin"|"getPlugin"|"isLoaded"|"fromInstance")=>{
+            let target=first()?;
+            let id=if m.name=="fromInstance"{
+                let id=exec.module(target);
+                (target!=Null&&exec.vm.plugins[id].instance==target).then_some(id)
+            }else{
+                exec.vm.names.get(&crate::Platform::Sponge.key(exec.text(target)?)).copied()
+            };
+            let container=id.map(|id|&exec.vm.plugins[id]).filter(|p|p.info.platform==crate::Platform::Sponge&&p.loaded)
+                .map_or(Null,|p|p.context);
+            if m.name=="isLoaded"{(container!=Null).into()}else{exec.boxed("java/util/Optional",container)?}
+        }
+        (PLUGINS,"plugins"|"getPlugins")=>{
+            let plugins=exec.vm.plugins.iter().filter(|p|p.info.platform==crate::Platform::Sponge&&p.loaded&&p.context!=Null)
+                .map(|p|p.context).collect();
+            exec.list(plugins)?
+        }
         (CONTAINER|LEGACY_CONTAINER,"instance"|"getInstance")=>{
             let instance=plugin.instance;
             if m.class==LEGACY_CONTAINER{exec.boxed("java/util/Optional",instance)?}else{instance}

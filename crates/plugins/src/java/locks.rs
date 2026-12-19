@@ -79,9 +79,9 @@ impl Execution<'_> {
             if holder!=Null&&holder!=thread||self.has_readers(lock){return Err(self.pause_worker(1,true));}
             self.put(lock,"owner",thread)?;
             self.put(lock,"count",Int(count))?;
-            let signalled=self.field(task,"notified").truth();
+            let signalled=self.field(task,"notified").truth()&&(m.result()!="Z"||self.field(task,"wakeAt")!=Null);
             let deadline=self.field(task,"conditionDeadline").long()?;
-            for key in ["monitor","notified","conditionHolds","conditionDeadline"]{self.put(task,key,Null)?;}
+            for key in ["monitor","notified","conditionHolds","conditionDeadline","wakeAt"]{self.put(task,key,Null)?;}
             if interruptible{self.check_interrupted()?;}
             return Ok(match m.result(){
                 "J"=>Long(deadline.saturating_sub(now as i64)),
@@ -107,6 +107,9 @@ impl Execution<'_> {
         };
         self.put(task,"conditionHolds",self.field(lock,"count"))?;
         self.put(task,"conditionDeadline",Long((now+nanos).min(i128::from(i64::MAX)) as i64))?;
+        if nanos<i128::from(i64::MAX){
+            self.put(task,"wakeAt",Long((i128::from(crate::java::monotonic_nanos())+nanos).min(i128::from(i64::MAX)) as i64))?;
+        }
         self.put(task,"monitor",this)?;
         self.put(lock,"owner",Null)?;
         self.put(lock,"count",Int(0))?;
@@ -206,8 +209,8 @@ impl Execution<'_> {
                 };
                 let delay=wait.map_or(Ok(u64::MAX),|nanos|crate::api::scheduler::time_ticks("NANOSECONDS",nanos))?;
                 if delay>0&&!self.field(thread,"interrupted").truth(){
-                    if self.active_worker().is_none()&&!self.step_worker(0)?&&!self.field(thread,"parkPermit").truth()
-                        &&let Some(nanos)=wait{
+                    if self.active_worker().is_none()&&!self.step_worker(0)?
+                        &&!self.field(thread,"parkPermit").truth()&&let Some(nanos)=wait{
                         std::thread::sleep(std::time::Duration::from_nanos(nanos.clamp(0,50_000_000) as u64));
                     }
                     if self.field(thread,"parkPermit").truth(){self.put(thread,"parkPermit",Null)?;}
@@ -215,6 +218,8 @@ impl Execution<'_> {
                         let blocker=if args.len()>usize::from(m.name!="park"){first()?}else{Null};
                         self.put(thread,"parkBlocker",blocker)?;
                         self.put(task,"parked",true.into())?;
+                        let until=wait.map_or(Null,|nanos|Long(crate::java::monotonic_nanos().saturating_add(nanos)));
+                        self.put(task,"wakeAt",until)?;
                         return Err(self.pause_worker(delay,false));
                     }
                 }
@@ -240,7 +245,9 @@ impl Execution<'_> {
             }
             (LATCH, "getCount" | "countDown" | "await") => {
                 if m.name=="await"&&args.first().is_none_or(|n|n.long().is_ok_and(|n|n>0)){
-                    while self.field(this,"count").int()?>0&&self.step_worker(0)?{}
+                    let nanos=if args.len()==2{crate::api::scheduler::time_nanos(self.text(args[1])?,args[0].long()?)?}else{i128::MAX};
+                    let until=crate::api::scheduler::shutdown_deadline(nanos);
+                    while self.field(this,"count").int()?>0&&(self.step_worker(0)?||self.wait_timed_workers(until)?){}
                 }
                 let count = self.field(this,"count").int()?;
                 match m.name {

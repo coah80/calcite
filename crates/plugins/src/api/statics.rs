@@ -125,6 +125,7 @@ impl Execution<'_>{
         Ok(Some(match (initializer.owner.as_str(),initializer.name.as_str(),initializer.operands.as_slice()){
             (FEATURES,"createKey",[Text(id)])=>self.resource_key("minecraft:worldgen/feature",&format!("minecraft:{id}"))?,
             (PLACEMENTS,"createKey",[Text(id)])=>self.resource_key("minecraft:worldgen/placed_feature",&format!("minecraft:{id}"))?,
+            (super::registry::game::REGISTRIES,"createRegistryKey",[Text(id)])=>self.resource_key("minecraft:root",&format!("minecraft:{id}"))?,
             (providers::UNIFORM,"of"|"<init>",&[Int(min),Int(max)])=>self.uniform_int(min,max)?,
             (providers::CONSTANT,"of"|"<init>",&[Int(value)])=>self.constant_int(value)?,
             (packets::position::BLOCK,"<init>",&[Int(x),Int(y),Int(z)])=>self.native_block_pos([x,y,z])?,

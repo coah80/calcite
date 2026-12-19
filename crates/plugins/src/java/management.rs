@@ -219,6 +219,13 @@ impl Execution<'_> {
             }
             (FACTORY, "getThreadMXBean") => self.named(SUN_THREAD, "Calcite")?,
             (FACTORY, "getOperatingSystemMXBean") => self.named(SUN_OS, "Calcite")?,
+            (RUNTIME, "getSystemProperties") => {
+                let properties=self.system_properties()?;
+                let entries=self.pairs(properties)?.iter().copied().filter(|&(k,v)|{
+                    self.vm.heap.class(k).ok()==Some("java/lang/String")&&self.vm.heap.class(v).ok()==Some("java/lang/String")
+                }).collect();
+                self.allocate("java/util/HashMap",Data::Map(entries))?
+            }
             (RUNTIME, "getInputArguments") => self.list(Vec::new())?,
             (RUNTIME, "getVmName" | "getVmVendor") => self.string("Calcite")?,
             (RUNTIME, "getVmVersion" | "getSpecVersion") => self.string("25")?,

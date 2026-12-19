@@ -112,6 +112,7 @@ impl Execution<'_> {
         let parent = self.field(this, "parent");
         let arg = self.field(this, "first");
         match kind.as_str() {
+            "timeLineOrder"=>return Ok(self.epoch_nanos(a)?.cmp(&self.epoch_nanos(b)?)),
             "caseInsensitive"=>return Ok(calcite_java_core::character::compare_ignore_case(self.text(a)?,self.text(b)?)),
             "naturalOrder" => return self.natural_order(a, b),
             "allEqual" => return Ok(Ordering::Equal),

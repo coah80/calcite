@@ -107,6 +107,8 @@ fn enum_constants(class:&str)->&'static [&'static str]{
     }
 }
 
+const BOOT_MODULES:&[&str]=&["java.base","java.logging","java.sql","java.desktop","java.xml","java.management","java.net.http","jdk.unsupported"];
+
 fn core_language_class(class: &str) -> bool {
     matches!(class, STRING | "java/lang/StringBuilder" | "java/lang/StringBuffer" | "java/lang/CharSequence"
         | "java/lang/Object" | "java/lang/Character" | "java/lang/Math" | "java/lang/StrictMath")
@@ -121,13 +123,17 @@ fn direct_library_class(class: &str) -> bool {
 }
 
 pub(crate) fn native_class(class: &str) -> bool {
+    if matches!(class,"com/velocitypowered/proxy/protocol/packet/LegacyPlayerListItemPacket"
+        |"com/velocitypowered/proxy/protocol/packet/UpsertPlayerInfoPacket"
+        |"com/velocitypowered/proxy/protocol/packet/RemovePlayerInfoPacket"){return true;}
     if logging::native(class)||matches!(class,jars::JAR_OUTPUT|"java/lang/ProcessBuilder"|"java/lang/System$Logger$Level"|"java/net/http/HttpResponse$BodySubscribers"|"java/net/http/HttpResponse$BodySubscriber"|"javax/sound/sampled/AudioFormat"|"javax/sound/sampled/AudioFormat$Encoding"|"java/awt/Color"){return true;}
     if matches!(class,time::SIGN|configurate::HEADER|time::RESOLVER|time::TIME|time::MONTH_DAY|logging::LOG_LEVEL|logging::LOG_CONTEXT|"org/apache/logging/log4j/spi/LoggerContext"|"java/lang/ModuleLayer"|"java/lang/module/ModuleDescriptor$Version"|"java/lang/Runtime$Version"|handles::ELEMENT|"java/net/Authenticator"|"java/security/Provider"|"java/net/Proxy$Type"|"java/util/concurrent/atomic/DoubleAdder"|"kotlin/jdk7/AutoCloseableKt"){return true;}
     if matches!(class,"java/lang/Module"|members::RECORD_COMPONENT|"java/net/ProxySelector"|"java/util/Vector"|"java/util/EventObject"|"java/util/LongSummaryStatistics"|"java/util/Spliterators$AbstractSpliterator"|"kotlin/concurrent/ThreadsKt"|"java/time/temporal/ChronoField"|"java/time/temporal/TemporalAdjusters"|"java/util/DoubleSummaryStatistics"|"java/util/logging/LogManager"|"java/util/logging/FileHandler"|"java/nio/file/Path"|"java/nio/file/DirectoryStream"|"org/apache/commons/io/FileUtils"|"kotlin/jvm/internal/FunctionReferenceImpl"|"kotlin/Unit"){return true;}
     if matches!(class,data::OBJECT|data::ARRAY|data::PARSER|data::JSON_VALUE|"java/lang/RuntimePermission"|"java/security/BasicPermission"|"java/security/Permission"){return true;}
     if matches!(class,handles::SITE|handles::MUTABLE|handles::VOLATILE|handles::CONSTANT|handles::HANDLE|handles::TYPE|random_access::FILE|random_access::MAP_MODE|logging::CORE_LOGGER|logging::LOGGER_API|gson::UUID_ADAPTER|gson::ADAPTER|loaders::PAPER|loaders::PLUGIN_LOADER|loaders::SERVER_MAIN|jars::ATTRIBUTE_NAME|collections::KEY_VIEW|"java/lang/Package"|"java/util/concurrent/atomic/AtomicMarkableReference"|"java/util/concurrent/atomic/LongAccumulator"|"kotlin/jvm/internal/Intrinsics"|"org/apache/commons/io/FilenameUtils"|"org/apache/commons/lang/ArrayUtils"){return true;}
+    if matches!(class,gson::LINKED_TREE_MAP|lang3::ENUM_UTILS|time::PERIOD|"java/security/Permissions"|"java/security/PermissionCollection"){return true;}
     if matches!(class,logging::SLF_LEVEL|"java/util/stream/Collector$Characteristics"|"java/util/Collections$UnmodifiableCollection"
-        |"java/security/KeyFactorySpi"|"java/security/spec/RSAKeyGenParameterSpec"){return true;}
+        |"java/security/KeyFactorySpi"){return true;}
     if loaders::classgraph(class){return true;}
     if tick_data::native(class){return true;}
     if timers::native(class)||script::native(class)||asm::native(class)||beans::native(class){return true;}
@@ -163,6 +169,8 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
         return target.strip_suffix("Cache")==Some(base);
     }
     if name==jars::JAR_OUTPUT&&matches!(target,jars::OUTPUT|"java/io/FilterOutputStream"|"java/io/OutputStream"|"java/io/Closeable"|"java/lang/AutoCloseable"){return true;}
+    if name=="java/security/Permissions"&&matches!(target,"java/security/PermissionCollection"|"java/io/Serializable"){return true;}
+    if name==time::PERIOD&&matches!(target,"java/time/temporal/TemporalAmount"|"java/time/chrono/ChronoPeriod"|"java/io/Serializable"){return true;}
     if name=="java/security/Provider"&&matches!(target,"java/util/Properties"|"java/util/Hashtable"|"java/util/Map"|"java/util/Dictionary"){return true;}
     if name=="java/util/jar/Attributes"&&matches!(target,"java/util/Map"|"java/lang/Cloneable"){return true;}
     if target==handles::SITE && matches!(name,handles::MUTABLE|handles::VOLATILE|handles::CONSTANT){return true;}
@@ -227,7 +235,7 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
                     "java/net/URISyntaxException"|"java/text/ParseException"|"java/security/GeneralSecurityException"))
                 ||matches!(name,"com/google/common/util/concurrent/UncheckedExecutionException"|
                     "com/google/common/cache/CacheLoader$InvalidCacheLoadException"|"org/bukkit/command/CommandException"|
-                    "org/bukkit/plugin/IllegalPluginAccessException"|"com/google/gson/JsonSyntaxException"|
+                    "org/bukkit/plugin/IllegalPluginAccessException"|"org/bukkit/plugin/UnknownDependencyException"|"com/google/gson/JsonSyntaxException"|
                     "com/google/gson/JsonIOException"|"com/google/gson/JsonParseException")),
         "javax/crypto/BadPaddingException"=>name=="javax/crypto/AEADBadTagException",
         "java/security/GeneralSecurityException"=>(name.starts_with("java/security/")||name.starts_with("javax/crypto/"))&&name.ends_with("Exception")&&name!="java/security/ProviderException",
@@ -240,7 +248,7 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
             "java/lang/ClassNotFoundException" | "java/lang/NoSuchMethodException"
             | "java/lang/NoSuchFieldException" | "java/lang/IllegalAccessException"),
         "java/lang/LinkageError" | "java/lang/Error" => name.ends_with("Error"),
-        "java/lang/reflect/Type"=>matches!(name,"java/lang/Class"|types::VARIABLE|types::GENERIC|"java/lang/reflect/WildcardType"|"java/lang/reflect/GenericArrayType"),
+        "java/lang/reflect/Type"=>matches!(name,"java/lang/Class"|types::VARIABLE|types::GENERIC|types::WILDCARD|types::ARRAY),
         types::ANNOTATED=>matches!(name,types::ANNOTATED_GENERIC|types::ANNOTATED_WILDCARD|types::ANNOTATED_ARRAY|types::ANNOTATED_VARIABLE),
         "java/lang/reflect/GenericDeclaration"=>matches!(name,"java/lang/Class"|members::METHOD|members::CONSTRUCTOR|"java/lang/reflect/Executable"),
         "java/lang/reflect/Executable"=>matches!(name,members::METHOD|members::CONSTRUCTOR),
@@ -308,6 +316,7 @@ impl Execution<'_> {
                 }
                 let object=self.vm.heap.object(value)?;
                 if object.class.as_ref()=="java/nio/CharBuffer"{return self.character_buffer(value);}
+                if matches!(object.class.as_ref(),time::DURATION|time::PERIOD){return self.amount_text(value);}
                 if object.class.as_ref()=="java/util/StringJoiner" {return self.joined_text(value);}
                 if let Some(text) = object.string() {
                     return Ok(text.to_owned());
@@ -369,6 +378,8 @@ impl Execution<'_> {
         if let (Ok(left), Ok(right)) = (self.object(a), self.object(b))
             && (left.class==right.class||matches!(left.class.as_ref(),crate::api::inventory::STACK|crate::api::inventory::CRAFT_STACK)&&matches!(right.class.as_ref(),crate::api::inventory::STACK|crate::api::inventory::CRAFT_STACK))
         {
+            if left.class.as_ref()==time::DURATION{return ["seconds","nano"].iter().all(|key|left.get(key)==right.get(key));}
+            if left.class.as_ref()==time::PERIOD{return ["Years","Months","Days"].iter().all(|key|left.get(key)==right.get(key));}
             if let Some(key)=self.position_key(a){return Some(key)==self.position_key(b);}
             if left.class.starts_with("com/mojang/authlib/")&&let Some(equal)=self.auth_equals(a,b){return equal;}
             return match (&left.data, &right.data) {
@@ -519,6 +530,8 @@ impl Execution<'_> {
             (time::CHRONO_FIELD,name) if time::FIELDS.contains(&name)=>self.library_enum(field.class,name,time::FIELDS)?,
             (logging::STANDARD,name) if logging::LEVELS.contains(&name)=>self.library_enum(field.class,name,logging::LEVELS)?,
             ("java/awt/RenderingHints",name) if name.starts_with("KEY_")||name.starts_with("VALUE_")=>self.named(if name.starts_with("KEY_"){"java/awt/RenderingHints$Key"}else{"java/lang/Object"},name)?,
+            (time::PERIOD,"ZERO")=>self.period(0,0,0)?,
+            (logging::NOP,"NOP_LOGGER")=>self.named(logging::NOP,"NOP")?,
             ("java/time/Duration","ZERO")=>self.duration(0)?,
             ("java/time/Instant","EPOCH"|"MIN"|"MAX")=>self.instant_constant(field.name)?,
             ("java/time/ZoneOffset","UTC")=>self.zone_offset(jiff::tz::Offset::UTC)?,
@@ -575,6 +588,8 @@ impl Execution<'_> {
             self.object(this)?;
             return Ok(Some(Null));
         }
+        if m.class==logging::BUILDER{return self.logging_event(m,this,args);}
+        if m.class==gson::LINKED_TREE_MAP{return self.collections(Member::new("java/util/Map",name,m.descriptor),this,args);}
         if m.class==logging::SLF_LEVEL{
             if name=="toInt"{return Ok(Some(Value::Int(40-10*self.field(this,"ordinal").int()?)));}
             if name=="intToLevel"{
@@ -779,9 +794,14 @@ impl Execution<'_> {
                 else{self.put(this,name,first()?)?;this}
             }
             ("java/lang/System$Logger$Level","getSeverity")=>Int(logging::severity(self.text(this)?)),
+            ("java/lang/ModuleLayer","findModule")=>{
+                let name=self.text(first()?)?;
+                let module=if let Some(&name)=BOOT_MODULES.iter().find(|&&module|module==name){self.named_module(name)?}else{Null};
+                self.boxed("java/util/Optional",module)?
+            }
             ("java/lang/ModuleLayer","modules")=>{
                 let mut modules=Vec::new();
-                for module in ["java.base","java.logging","java.sql","java.desktop","java.xml"]{
+                for &module in BOOT_MODULES{
                     modules.push(self.named_module(module)?);
                 }
                 self.set(modules)?
@@ -1050,6 +1070,13 @@ impl Execution<'_> {
             (_, "hashCode") if this != Null && args.is_empty() => {
                 let object = self.object(this)?;
                 Int(match &object.data {
+                    _ if object.class.as_ref()==time::DURATION=>{
+                        let seconds=self.field(this,"seconds").long()?;
+                        ((seconds^(seconds>>32)) as i32).wrapping_add(self.field(this,"nano").int()?.wrapping_mul(51))
+                    }
+                    _ if object.class.as_ref()==time::PERIOD=>self.field(this,"Years").int()?
+                        .wrapping_add(self.field(this,"Months").int()?.rotate_left(8))
+                        .wrapping_add(self.field(this,"Days").int()?.rotate_left(16)),
                     Data::Text(s) => calcite_java_core::string_hash(s),
                     Data::Id(id) => calcite_java_core::hash::uuid_hash(*id),
                     Data::Empty if self.position_key(this).is_some()=>self.position_key(this).unwrap_or_default().into_iter().fold(3i32,|sum,n|sum.wrapping_mul(19).wrapping_add((n^(n>>32)) as i32)),
@@ -1132,7 +1159,13 @@ impl Execution<'_> {
                 Null
             }
             ("java/lang/ref/ReferenceQueue","<init>")=>{self.object_mut(this)?.data=Data::Values(Vec::new());Null}
-            ("java/lang/ref/ReferenceQueue","poll")=>{
+            ("java/lang/ref/ReferenceQueue","poll"|"remove")=>{
+                if m.name=="remove"{
+                    let millis=args.first().map_or(Ok(0),|millis|millis.long())?;
+                    if millis<0{return Err(Fault::new("java/lang/IllegalArgumentException","negative timeout"));}
+                    let delay=if millis==0{None}else{Some(crate::api::scheduler::time_ticks("MILLISECONDS",millis)?)};
+                    self.await_queue(this,delay)?;
+                }
                 let values=self.vm.heap.values_mut(this)?;
                 if values.is_empty(){Null}else{
                     let reference=values.remove(0);
@@ -1170,6 +1203,26 @@ impl Execution<'_> {
                 v.is_some_and(|s| s.eq_ignore_ascii_case("true")).into()
             }
             ("java/lang/System","getProperties"|"setProperties"|"getProperty"|"setProperty"|"clearProperty")=>self.system_property(m,args)?,
+            ("java/security/Permissions"|"java/security/PermissionCollection",_)=>match name{
+                "<init>"=>{self.object_mut(this)?.data=Data::Values(Vec::new());Null}
+                "setReadOnly"=>{self.put(this,"readOnly",true.into())?;Null}
+                "isReadOnly"=>self.field(this,"readOnly").truth().into(),
+                "add"=>{
+                    if self.field(this,"readOnly").truth(){return Err(Fault::new("java/lang/SecurityException","read-only permissions"));}
+                    self.object(first()?)?;
+                    self.add_element(this,first()?,true)?;
+                    Null
+                }
+                "elements"=>self.enumeration(self.vm.heap.values(this)?.into_owned())?,
+                "implies"=>{
+                    let mut granted=false;
+                    for permission in self.vm.heap.values(this)?.into_owned(){
+                        if self.virtual_call(permission,"implies","(Ljava/security/Permission;)Z",&[first()?])?.truth(){granted=true;break;}
+                    }
+                    granted.into()
+                }
+                _=>return Ok(None),
+            },
             ("java/lang/RuntimePermission"|"java/security/BasicPermission"|"java/security/Permission",_)=>{
                 match name{
                     "<init>"=>{
@@ -1311,7 +1364,7 @@ impl Execution<'_> {
             ("java/util/UUID", _) => return self.uuid_method(m, this, args),
             ("net/kyori/adventure/text/logger/slf4j/ComponentLogger"
                 | "org/bukkit/plugin/PluginLogger" | "java/util/logging/Logger" | "java/lang/System$Logger" | "org/slf4j/Logger"
-                | "io/netty/util/internal/logging/InternalLogger" | logging::LOGGER_API | logging::CORE_LOGGER, _) => return self.logger(m, this, args),
+                | "io/netty/util/internal/logging/InternalLogger" | logging::LOGGER_API | logging::CORE_LOGGER | logging::NOP, _) => return self.logger(m, this, args),
             (class,_) if class.starts_with("java/util/logging/")=>return self.log_api(m,this,args),
             (strings::WORDS_LANG|strings::WORDS_TEXT|strings::WORDS_LEGACY,_)=>return self.word_utils(m,args),
             ("org/apache/commons/lang/Validate"|"org/apache/commons/lang3/Validate","notNull"|"notEmpty"|"isTrue")=>{
@@ -1325,6 +1378,7 @@ impl Execution<'_> {
             }
             ("org/apache/logging/log4j/util/Strings","isEmpty"|"isNotEmpty"|"isBlank"|"isNotBlank") |
             (lang3::STRING_UTILS|"org/apache/commons/lang/StringUtils",_)=>return self.string_utils(m,args),
+            (lang3::ENUM_UTILS,_)=>return self.enum_utils(m,args),
             (lang3::OBJECT_UTILS,_)=>return self.object_utils(m,args),
             ("io/netty/util/internal/logging/InternalLoggerFactory","getInstance") |
             ("org/slf4j/LoggerFactory" | "org/slf4j/ILoggerFactory" | "com/mojang/logging/LogUtils", "getLogger") => {

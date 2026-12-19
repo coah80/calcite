@@ -76,6 +76,8 @@ impl Execution<'_>{
                 Null
             }
             "getMaxRows"|"getFetchSize"|"getQueryTimeout"=>Int(self.field(this,&m.name[3..]).int().unwrap_or_default()),
+            "closeOnCompletion"=>{self.put(this,"closeOnCompletion",true.into())?;Null}
+            "isCloseOnCompletion"=>self.field(this,"closeOnCompletion").truth().into(),
             "setNull"|"setObject"|"setString"|"setNString"|"setBytes"|"setBoolean"|"setByte"|"setShort"|
             "setInt"|"setLong"|"setFloat"|"setDouble"|"setBigDecimal"|"setTimestamp"|"setDate"|"setTime" if prepared=>{
                 let i=first()?.int()?.checked_sub(1).ok_or_else(||invalid("parameter index out of bounds"))?;

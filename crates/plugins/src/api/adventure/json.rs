@@ -28,6 +28,8 @@ pub(in crate::api) fn assignable(name:&str,target:&str)->bool{
     match name{
         POPULATOR=>matches!(target,"java/util/function/UnaryOperator"|"java/util/function/Function"),
         ADAPTER=>matches!(target,"com/google/gson/JsonSerializer"|"com/google/gson/JsonDeserializer"),
+        GSON=>matches!(target,JSON|"net/kyori/adventure/text/serializer/ComponentSerializer"),
+        JSON=>target=="net/kyori/adventure/text/serializer/ComponentSerializer",
         _=>false,
     }
 }

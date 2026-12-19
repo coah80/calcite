@@ -174,6 +174,25 @@ impl Execution<'_>{
 
     pub(in crate::java) fn netty_buffer(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::{Int,Null};
+        if m.class==super::FIXED_RECV||matches!(self.vm.heap.class(this).ok(),Some(super::FIXED_RECV|super::RECV_HANDLE)){
+            let size=self.field(this,"bufferSize");
+            return Ok(Some(match m.name{
+                "<init>"=>{
+                    let size=arg(args,0)?;
+                    if size.int()?<=0{return Err(Fault::new("java/lang/IllegalArgumentException","bufferSize must be positive"));}
+                    self.put(this,"bufferSize",size)?;
+                    Null
+                }
+                "newHandle"=>{
+                    let handle=self.new_object(super::RECV_HANDLE)?;
+                    self.put(handle,"bufferSize",size)?;
+                    handle
+                }
+                "guess"=>size,
+                "allocate"=>self.virtual_call(arg(args,0)?,"ioBuffer","(I)Lio/netty/buffer/ByteBuf;",&[size])?,
+                _=>return Ok(None),
+            }));
+        }
         if m.class==BUF && m.name=="<init>" && m.descriptor=="()V" {return Ok(Some(Null));}
         if m.name=="alloc"&&m.class.starts_with("io/netty/channel/"){return self.named(POOL,"DEFAULT").map(Some);}
         if self.vm.heap.class(this).ok()==Some(super::PREFERRED){

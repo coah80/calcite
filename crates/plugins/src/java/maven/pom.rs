@@ -93,13 +93,20 @@ struct Managed{
 fn runtime_scope(scope:&str)->bool{matches!(scope,""|"compile"|"runtime")}
 
 fn resolve(input:&str,values:&Properties)->Result<String>{
+    interpolate(input,values,false)
+}
+
+fn interpolate(input:&str,values:&Properties,defer_missing:bool)->Result<String>{
     let mut value=input.trim().to_owned();
     for _ in 0..32{
         if value.len()>4096{return Err(error("Maven property expansion is too large"));}
         let Some(start)=value.find("${")else{return Ok(value)};
         let end=value[start+2..].find('}').ok_or_else(||error("invalid Maven property"))?+start+2;
         let key=&value[start+2..end];
-        let replacement=values.get(key).ok_or_else(||error(format!("unresolved Maven property {key}")))?;
+        let Some(replacement)=values.get(key)else{
+            if defer_missing{return Ok(value);}
+            return Err(error(format!("unresolved Maven property {key}")));
+        };
         if replacement.len()>4096{return Err(error("Maven property expansion is too large"));}
         value.replace_range(start..=end,replacement);
     }
@@ -124,7 +131,9 @@ impl Dependency{
     fn materialize(&self,model:&Model,key:&str)->Result<Library>{
         let value=|s:&str|resolve(s,&model.properties);
         let version=if self.version.trim().is_empty(){
-            model.managed.get(key).and_then(|entry|entry.version.clone()).ok_or_else(||error(format!("no managed version for {key}")))?
+            let managed=model.managed.get(key).and_then(|entry|entry.version.as_deref())
+                .ok_or_else(||error(format!("no managed version for {key}")))?;
+            value(managed)?
         }else{value(&self.version)?};
         let artifact=Artifact::parse(&format!("{key}:{version}"))?;
         let exclusions=self.exclusions.exclusion.iter().map(|x|Ok((value(&x.group_id)?,value(&x.artifact_id)?))).collect::<Result<Vec<_>>>()?;
@@ -187,7 +196,7 @@ impl Project{
             let key=dep.key(&model)?;
             let entry=model.managed.entry(key).or_default();
             if !scope.is_empty(){entry.scope=scope;}
-            if !dep.version.trim().is_empty(){entry.version=Some(resolve(&dep.version,&model.properties)?);}
+            if !dep.version.trim().is_empty(){entry.version=Some(interpolate(&dep.version,&model.properties,true)?);}
         }
         if model.managed.len()>8192||model.properties.len()>8192{return Err(error("Maven metadata exceeds limit"));}
         let mut dependencies=Vec::new();

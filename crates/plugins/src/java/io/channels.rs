@@ -279,6 +279,20 @@ impl Execution<'_> {
                 channel
             }
             (CHANNELS,"newInputStream"|"newOutputStream") => self.channel_stream(first()?,m.name=="newOutputStream")?,
+            (CHANNELS,"newWriter") => {
+                let stream=self.channel_stream(first()?,true)?;
+                let writer=self.allocate("java/io/OutputStreamWriter",Data::Bytes(Vec::new()))?;
+                self.put(writer,"destination",stream)?;
+                writer
+            }
+            (CHANNELS,"newReader") => {
+                let stream=self.channel_stream(first()?,false)?;
+                let charset=self.text(arg(args,1)?)?.to_owned();
+                let bytes=if matches!(self.object(stream)?.data,Data::File(_)){self.read_channel(stream,None,MAX_TRANSFER)?}else{self.remaining_bytes(stream)?};
+                let text=crate::java::charset::decode(&bytes,&charset)?.into_bytes();
+                self.vm.heap.reserve(text.len())?;
+                self.allocate("java/io/InputStreamReader",Data::Bytes(text))?
+            }
             (FILE_LOCK,"release"|"close")=>{self.release_lock(this)?;Null}
             (FILE_LOCK,"channel"|"acquiredBy")=>self.field(this,"channel"),
             (FILE_LOCK,"isValid")=>(self.field(self.field(this,"channel"),"lock")==this).into(),

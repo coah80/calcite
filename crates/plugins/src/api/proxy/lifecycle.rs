@@ -7,12 +7,15 @@ pub(super) const SHUTDOWN:&str="com/velocitypowered/api/event/proxy/ProxyShutdow
 
 const COMPONENT_LOGGER:&str="net/kyori/adventure/text/logger/slf4j/ComponentLogger";
 const INJECTOR:&str="com/google/inject/Injector";
-const MODULE:&str="com/google/inject/AbstractModule";
+const MODULE:&str="com/google/inject/Module";
+const ABSTRACT_MODULE:&str="com/google/inject/AbstractModule";
+const BINDER:&str="com/google/inject/Binder";
+const CONFIGURE:&str="(Lcom/google/inject/Binder;)V";
 const LITERAL:&str="com/google/inject/TypeLiteral";
 const BINDING:&str="com/google/inject/binder/AnnotatedBindingBuilder";
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,INJECTOR|MODULE|LITERAL|BINDING|"com/google/inject/Inject"|"com/google/inject/Module")
+    matches!(class,INJECTOR|MODULE|ABSTRACT_MODULE|BINDER|LITERAL|BINDING|"com/google/inject/Inject")
 }
 
 fn annotated(class:&Class,attributes:&[Attribute],kind:&str)->bool{
@@ -29,7 +32,7 @@ impl Execution<'_>{
         use Value::Null;
         let first=||arg(args,0);
         let value=match (m.class,m.name){
-            ("com/google/inject/Module","configure")=>{
+            (MODULE,"configure")=>{
                 let binder=first()?;
                 let plugin=self.field(this,"plugin");
                 for ty in [V_SERVER,V_MANAGER,EVENTS,CHANNELS,V_PLUGIN,commands::MANAGER,scheduler::V_SCHEDULER,"org/slf4j/Logger",COMPONENT_LOGGER]{
@@ -40,7 +43,7 @@ impl Execution<'_>{
                 self.bind_velocity_service(binder,&main,plugin)?;
                 Null
             }
-            (MODULE,"<init>")=>Null,
+            (ABSTRACT_MODULE,"<init>")=>Null,
             (LITERAL,"<init>")=>{
                 let ty=self.captured_type(this)?;
                 self.put(this,"type",ty)?;
@@ -48,7 +51,7 @@ impl Execution<'_>{
             }
             (LITERAL,"getType")=>self.field(this,"type"),
             (LITERAL,"getRawType")=>self.raw_type(self.field(this,"type"))?,
-            (MODULE,"bind")=>{
+            (ABSTRACT_MODULE|BINDER,"bind")=>{
                 let key=first()?;
                 let raw=if self.vm.heap.class(key)?=="java/lang/Class"{key}else{self.raw_type(self.field(key,"type"))?};
                 let builder=self.new_object(BINDING)?;
@@ -66,7 +69,7 @@ impl Execution<'_>{
                 self.velocity_service(&desc,this,&mut Vec::new())?
             }
             (INJECTOR,"createChildInjector") if self.vm.classes.find(self.owner,"com/google/inject/Guice")?.is_some()=>{
-                let module=self.new_object("com/google/inject/Module")?;
+                let module=self.new_object(MODULE)?;
                 self.put(module,"plugin",self.field(this,"plugin"))?;
                 let mut modules=vec![module];
                 modules.extend(self.iterable_items(first()?)?);
@@ -75,11 +78,16 @@ impl Execution<'_>{
             }
             (INJECTOR,"createChildInjector")=>{
                 let child=self.copy_object(this,INJECTOR)?;
+                let binder=self.new_object(BINDER)?;
+                self.put(binder,"injector",child)?;
                 for module in self.iterable_items(first()?)?{
-                    self.put(module,"injector",child)?;
-                    let result=self.override_call(module,"configure","()V",&[]);
-                    self.put(module,"injector",Null)?;
-                    result?;
+                    if self.override_call(module,"configure",CONFIGURE,&[binder])?.is_none(){
+                        self.put(module,"injector",child)?;
+                        let result=self.override_call(module,"configure","()V",&[]);
+                        self.put(module,"injector",Null)?;
+                        result?;
+                    }
+                    if matches!(self.object(module)?.data,Data::Lambda(..)){continue;}
                     let class=self.vm.classes.required(self.module(module),self.vm.heap.class(module)?)?;
                     for (index,method) in class.file.methods.iter().enumerate(){
                         if !annotated(&class,&method.attributes,"Lcom/google/inject/Provides;"){continue;}

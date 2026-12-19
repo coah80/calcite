@@ -15,7 +15,7 @@ pub(crate) fn service(exec:&mut Execution<'_>,class:&Class,annotations:&[Annotat
     let plugin=&exec.vm.plugins[exec.owner];
     let value=match ty{
         CONTAINER|LEGACY_CONTAINER if exec.vm.heap.class(plugin.context)?==ty=>plugin.context,
-        GAME|SERVER|super::EVENTS|super::PLATFORM|super::METRICS|"org/spongepowered/api/command/CommandManager"|"org/spongepowered/api/scheduler/Scheduler"|"org/spongepowered/api/network/channel/ChannelManager"=>exec.named(ty,"Calcite")?,
+        GAME|SERVER|super::EVENTS|super::PLUGINS|super::PLATFORM|super::METRICS|"org/spongepowered/api/command/CommandManager"|"org/spongepowered/api/scheduler/Scheduler"|"org/spongepowered/api/network/channel/ChannelManager"=>exec.named(ty,"Calcite")?,
         name if name.ends_with("/logging/log4j/Logger")&&exec.vm.classes.find(exec.owner,name)?.is_none()=>exec.named("org/apache/logging/log4j/Logger",&plugin.info.name.clone())?,
         "org/apache/logging/log4j/Logger"|"org/slf4j/Logger"=>exec.named(ty,&plugin.info.name.clone())?,
         "java/nio/file/Path"|"java/io/File"=>{

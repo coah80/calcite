@@ -198,17 +198,19 @@ impl Execution<'_>{
             }));
         }
         let value=match m.name{
-            "getNetworkInterfaces"=>{
+            "getNetworkInterfaces"|"networkInterfaces"=>{
                 let local=self.named("java/net/NetworkInterface","lo")?;
-                self.enumeration(vec![local])?
+                if m.name=="networkInterfaces"{self.value_stream(crate::java::streams::STREAM,vec![local])?}
+                else{self.enumeration(vec![local])?}
             }
             "getName"|"getDisplayName" if m.class=="java/net/NetworkInterface"=>self.string(self.text(this)?.to_owned())?,
             "isLoopback"|"isUp" if m.class=="java/net/NetworkInterface"=>true.into(),
             "getHardwareAddress" if m.class=="java/net/NetworkInterface"=>Null,
-            "getInetAddresses"=>{
+            "getInetAddresses"|"inetAddresses"=>{
                 let v4=self.ip_address(IpAddr::from([127,0,0,1]),Null)?;
                 let v6=self.ip_address(IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),Null)?;
-                self.enumeration(vec![v4,v6])?
+                if m.name=="inetAddresses"{self.value_stream(crate::java::streams::STREAM,vec![v4,v6])?}
+                else{self.enumeration(vec![v4,v6])?}
             }
             "getHostAddress"=>self.field(this,"ip"),
             "getHostName"|"getCanonicalHostName"=>{

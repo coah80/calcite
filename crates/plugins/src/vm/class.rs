@@ -5,7 +5,7 @@ use std::sync::Arc;
 use calcite_data::NameHasher;
 
 use ristretto_classfile::attributes::{Annotation, Attribute, BootstrapMethod};
-use ristretto_classfile::{ClassFile, Constant, Method, MethodAccessFlags};
+use ristretto_classfile::{ClassAccessFlags, ClassFile, Constant, Method, MethodAccessFlags};
 
 use super::{Fault, Handle, Member, Result, Value};
 use crate::archive::Archive;
@@ -321,6 +321,7 @@ impl Classes {
     }
 
     pub(crate) fn metadata(&mut self,owner:usize,name:&str)->Result<Option<Arc<Class>>>{
+        if let Some(interface)=super::lambda_interface(name){return self.lambda_metadata(owner,name,interface).map(Some);}
         if !name.starts_with("net/minecraft/"){return self.find(owner,name);}
         if let Some(class)=self.metadata.get(name){return Ok(Some(Arc::clone(class)));}
         let Some(location)=calcite_data::vanilla_class(name)else{return self.find(owner,name)};
@@ -338,6 +339,18 @@ impl Classes {
         self.metadata_bytes+=bytes.len();
         self.metadata.insert(name.to_owned(),Arc::clone(&class));
         Ok(Some(class))
+    }
+
+    fn lambda_metadata(&mut self,owner:usize,name:&str,interface:&str)->Result<Arc<Class>>{
+        let source=self.find(owner,interface)?.map_or(owner,|class|class.owner);
+        let mut file=ClassFile{access_flags:ClassAccessFlags::FINAL|ClassAccessFlags::SYNTHETIC,..ClassFile::default()};
+        file.this_class=file.constant_pool.add_class(name)?;
+        file.super_class=file.constant_pool.add_class("java/lang/Object")?;
+        let interface=file.constant_pool.add_class(interface)?;
+        file.interfaces.push(interface);
+        let mut bytes=Vec::new();
+        file.to_bytes(&mut bytes)?;
+        Class::parse(usize::MAX,source,name,&bytes).map(Arc::new)
     }
 
     pub fn find(&mut self, owner: usize, name: &str) -> Result<Option<Arc<Class>>> {

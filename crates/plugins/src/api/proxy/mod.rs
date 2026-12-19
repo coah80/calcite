@@ -61,8 +61,7 @@ fn spigot_chat(class:&str)->bool{
 pub(super) fn assignable(name:&str,target:&str)->bool{
     crate::sponge::assignable(name,target)||matches!((name,target),
         ("com/velocitypowered/proxy/network/ServerChannelInitializerHolder"|"com/velocitypowered/proxy/network/BackendChannelInitializerHolder","java/util/function/Supplier")
-        |("net/md_5/bungee/connection/InitialHandler",players::PENDING|players::CONNECTION)
-        |("com/velocitypowered/proxy/connection/client/InitialInboundConnection",players::INBOUND))
+        |("net/md_5/bungee/connection/InitialHandler",players::PENDING|players::CONNECTION))
         ||(name=="net/md_5/bungee/api/chat/TextComponent"&&target=="net/md_5/bungee/api/chat/BaseComponent")||players::assignable(name,target)||commands::assignable(name,target)||network::assignable(name,target)||messages::assignable(name,target)
         ||channels::assignable(name,target)||protocol::assignable(name,target)||requests::assignable(name,target)||tab::assignable(name,target)
         ||target==audience::AUDIENCE&&name==V_SERVER
@@ -226,6 +225,20 @@ impl Execution<'_>{
             }
             (config::B_CONFIG,_)=>return self.configuration(m,this,args),
             (config::B_PROVIDER|config::B_YAML|config::B_JSON,_)=>return self.configuration_provider(m,this,args),
+            (V_SERVER,"shutdown") if matches!(m.descriptor,"()V"|"(Lnet/kyori/adventure/text/Component;)V")=>{
+                let reason=if args.is_empty(){None}else{
+                    self.object(first()?)?;
+                    Some(self.message(first()?)?)
+                };
+                let server=self.server_mut()?;
+                if !server.is_stopping(){
+                    server.shutdown();
+                    if let Some(reason)=reason{
+                        for id in server.online(){server.kick_player(id,&reason);}
+                    }
+                }
+                Null
+            }
             (V_SERVER,"getPluginManager")=>self.named(V_MANAGER,"Calcite")?,
             (V_SERVER,"getCommandManager")=>self.named(commands::MANAGER,"Calcite")?,
             (V_SERVER,"getEventManager")=>self.named(EVENTS,"Calcite")?,

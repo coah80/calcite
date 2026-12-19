@@ -151,6 +151,9 @@ impl Execution<'_>{
         let first=||arg(args,0);
         if config::native(m.class){return self.sqlite_config(m,this,args);}
         if m.class==MANAGER||m.class==DRIVER{
+            if m.class==MANAGER&&matches!(m.name,"getConnection"|"getDriver")&&first()?==Null{
+                return Err(invalid("The url cannot be null"));
+            }
             return Ok(Some(match m.name{
                 "<init>"=>Null,
                 "setLoginTimeout"=>{self.vm.plugins[self.principal].login_timeout=first()?.int()?;Null}
@@ -285,7 +288,13 @@ impl Execution<'_>{
             }
             "nativeSQL"=>first()?,
             "getWarnings"|"clearWarnings"|"getCatalog"|"getSchema"=>Null,
-            "getTransactionIsolation"=>Int(8),
+            "getTransactionIsolation"=>Int(self.field(this,"transactionIsolation").int().unwrap_or(8)),
+            "setTransactionIsolation"=>{
+                let level=first()?.int()?;
+                if !matches!(level,1|8){return Err(invalid("unsupported transaction isolation level"));}
+                self.put(this,"transactionIsolation",Int(level))?;
+                Null
+            }
             "isReadOnly"=>false.into(),
             _=>return Ok(None)
         }))

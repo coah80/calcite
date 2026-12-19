@@ -1,3 +1,4 @@
+pub(super) const LINKED_TREE_MAP:&str="com/google/gson/internal/LinkedTreeMap";
 mod writer;
 pub(super) use writer::ADAPTER;
 mod reader;

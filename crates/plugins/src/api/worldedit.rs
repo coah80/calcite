@@ -17,6 +17,8 @@ const BINARY_IO:&str="org/enginehub/linbus/stream/LinBinaryIO";
 const ROOT:&str="org/enginehub/linbus/tree/LinRootEntry";
 const REFERENCE:&str="com/sk89q/worldedit/util/concurrency/LazyReference";
 const DIRECTION:&str="com/sk89q/worldedit/util/Direction";
+const FAWE_COMPOUND:&str="com/fastasyncworldedit/core/nbt/FaweCompoundTag";
+const LEGACY_COMPOUND:&str="com/sk89q/jnbt/CompoundTag";
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
     matches!((name,target),(ADAPTER,ADAPTER_API)|(ACCESS,ACCESS_API)|(MATERIAL,MATERIAL_API))
@@ -60,9 +62,30 @@ impl Execution<'_>{
         self.allocate("java/util/LinkedHashMap",Data::Map(pairs))
     }
 
-    fn edit_material(&self,object:Value,name:&str)->Result<Option<Value>>{
+    fn edit_material(&mut self,object:Value,name:&str)->Result<Option<Value>>{
         let spec=self.edit_spec(self.text(object)?)?;
+        let state=calcite_data::Block::from_name(self.text(object)?).or_else(||calcite_data::Block::from_name("minecraft:air"))
+            .ok_or_else(||illegal("unknown block"))?.default_state();
         let result=match name {
+            "isTile"=>state.block_entity_type().is_some().into(),
+            "getLightOpacity"=>Value::Int(i32::from(state.light().dampening())),
+            "getMapColor"=>Value::Int(super::registry::blocks::map_base_color(state.map_color().into()).unwrap_or_default()),
+            "defaultTile"|"getDefaultTile"=>{
+                let Some(kind)=state.block_entity_type() else{return Ok(Some(Value::Null));};
+                let id=(self.vm.environment.registry)("minecraft:block_entity_type").get(usize::from(kind)).ok_or_else(||illegal("unknown block entity type"))?;
+                let mut compound=calcite_nbt::Compound::new();
+                compound.insert("id".into(),calcite_nbt::Tag::String((*id).into()));
+                let mut bytes=Vec::new();
+                if !calcite_nbt::write_named(&compound,&mut bytes).is_empty(){return Err(illegal("invalid block entity data"));}
+                let tag=self.edit_compound(bytes)?;
+                if name=="defaultTile"{
+                    self.invoke(Member::new(FAWE_COMPOUND,"of","(Lorg/enginehub/linbus/tree/LinCompoundTag;)Lcom/fastasyncworldedit/core/nbt/FaweCompoundTag;"),None,&[tag],true)?
+                }else{
+                    let legacy=self.new_object(LEGACY_COMPOUND)?;
+                    self.invoke(Member::new(LEGACY_COMPOUND,"<init>","(Lorg/enginehub/linbus/tree/LinCompoundTag;)V"),Some(legacy),&[tag],true)?;
+                    legacy
+                }
+            }
             "isAir"=>spec.air.into(),
             "isFullCube"=>spec.full_cube.into(),
             "isOpaque"=>spec.opaque.into(),
@@ -133,11 +156,15 @@ impl Execution<'_>{
     }
 
 
-    fn edit_reference(&mut self,bytes:Vec<u8>)->Result<Value>{
+    fn edit_compound(&mut self,bytes:Vec<u8>)->Result<Value>{
         let input=self.allocate("java/io/DataInputStream",Data::Bytes(bytes))?;
         let stream=self.invoke(Member::new(BINARY_IO,"read","(Ljava/io/DataInput;)Lorg/enginehub/linbus/stream/LinStream;"),None,&[input],true)?;
         let entry=self.invoke(Member::new(ROOT,"readFrom","(Lorg/enginehub/linbus/stream/LinStream;)Lorg/enginehub/linbus/tree/LinRootEntry;"),None,&[stream],true)?;
-        let tag=self.virtual_call(entry,"value","()Lorg/enginehub/linbus/tree/LinCompoundTag;",&[])?;
+        self.virtual_call(entry,"value","()Lorg/enginehub/linbus/tree/LinCompoundTag;",&[])
+    }
+
+    fn edit_reference(&mut self,bytes:Vec<u8>)->Result<Value>{
+        let tag=self.edit_compound(bytes)?;
         self.invoke(Member::new(REFERENCE,"computed","(Ljava/lang/Object;)Lcom/sk89q/worldedit/util/concurrency/LazyReference;"),None,&[tag],true)
     }
 
@@ -242,8 +269,11 @@ impl Execution<'_>{
                 for name in ["LIGHTING","NEIGHBORS","UPDATE","NETWORK","VALIDATION"] {effects.push(self.edit_enum(EFFECT,name)?);}
                 self.set(effects)?
             }
-            (ADAPTER,"getProperties"|"getBlockMaterial")=>{
-                let id=self.virtual_call(first()?,"id","()Ljava/lang/String;",&[])?;
+            (ADAPTER,"getProperties"|"getBlockMaterial"|"getMaterial")=>{
+                let kind=if m.descriptor.starts_with("(Lcom/sk89q/worldedit/world/block/BlockState;"){
+                    self.virtual_call(first()?,"getBlockType","()Lcom/sk89q/worldedit/world/block/BlockType;",&[])?
+                }else{first()?};
+                let id=self.virtual_call(kind,"id","()Ljava/lang/String;",&[])?;
                 let kind=self.text(id)?.to_owned();
                 if m.name=="getProperties"{
                     let properties=self.edit_properties(&kind)?;

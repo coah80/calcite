@@ -61,6 +61,7 @@ pub(super) fn supertypes(name: &str) -> &'static [&'static str] {
         "java/util/zip/ZipOutputStream" | "java/util/zip/GZIPOutputStream" => &["java/util/zip/DeflaterOutputStream"],
         "java/util/zip/DeflaterOutputStream" | "java/util/zip/CheckedOutputStream" | "java/security/DigestOutputStream"
         | "javax/crypto/CipherOutputStream" => &[FILTER_OUTPUT],
+        "java/io/LineNumberReader" => &["java/io/BufferedReader"],
         FILTER_INPUT => &["java/io/InputStream"],
         FILTER_OUTPUT => &["java/io/OutputStream"],
         "java/io/InputStream" | "java/io/OutputStream" => &[CLOSEABLE],

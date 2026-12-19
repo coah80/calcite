@@ -198,7 +198,7 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
     match target {
         "com/google/common/collect/Multimap"=>name==profiles::auth::PROPERTY_MAP,
         "org/slf4j/Logger"=>name=="net/kyori/adventure/text/logger/slf4j/ComponentLogger",
-        "net/kyori/adventure/text/serializer/ComponentSerializer"=>name==adventure::MINI,
+        "net/kyori/adventure/text/serializer/ComponentSerializer"=>matches!(name,adventure::MINI|adventure::PLAIN|adventure::LEGACY|adventure::ANSI),
         maps::VIEW=>name==maps::CRAFT_VIEW,
         "net/kyori/adventure/text/event/HoverEventSource"=>name=="net/kyori/adventure/text/event/HoverEvent",
         registry::game::HOLDER=>name==registry::game::REFERENCE,
@@ -274,7 +274,7 @@ impl Execution<'_> {
             | "io/papermc/paper/threadedregions/scheduler/RegionScheduler"
             | adventure::MINI | adventure::PLAIN | adventure::PLAIN_BUILDER | adventure::PACK_INFO
             | "org/bukkit/generator/ChunkGenerator" | "org/bukkit/generator/BlockPopulator" | "org/bukkit/generator/BiomeProvider" | mth::CONVERSIONS
-            | "org/bukkit/plugin/PluginLoader" | structures::MANAGER | structures::STRUCTURE
+            | "org/bukkit/plugin/PluginLoader" | structures::MANAGER | structures::STRUCTURE | structures::LEGACY
             | CONFIGURATION | keys::BUILD_INFO | PAPER_META | messaging::MESSENGER | messaging::STANDARD | "org/bukkit/command/CommandMap" | "co/aikar/timings/TimingsManager"
             | entities::FACTORY | entities::SNAPSHOT | "org/bukkit/event/Event" | "org/bukkit/entity/Entity" | "org/bukkit/entity/LivingEntity")
     }
@@ -386,9 +386,14 @@ impl Execution<'_> {
             angle::ANGLE if field.name=="ZERO"=>self.euler_angle([0.;3])?,
             transformation::TRANSFORMATION if field.name=="IDENTITY"=>self.identity_transformation()?,
             color::COLOR|color::AWT=>self.color_constant(field.class,field.name)?,
+            structures::LEGACY=>return self.legacy_structure_type(field.name),
             inventory::MATERIAL=>self.material_constant(field.name)?,
             inventory::DATA_TYPE=>self.data_type(field.name)?,
-            "org/bukkit/entity/EntityType"=>self.named(field.class,field.name)?,
+            entities::ENTITY_TYPE=>{
+                let key=inventory::material_id(field.name);
+                if self.vm.classes.entities.entity_class(&key).is_some(){self.registry_entry(field.class,&key)?}
+                else{self.named(field.class,field.name)?}
+            }
             adventure::render::FORMAT=>self.standard_format(field.name)?,
             adventure::NAMED_COLOR=>self.named(field.class,&field.name.to_ascii_lowercase())?,
             _ => return Ok(None),
@@ -426,13 +431,12 @@ impl Execution<'_> {
             "getCommands" => {
                 if let Some(value) = self.object(this)?.get("commands") {
                     value
-                } else if info.metadata["commands"].is_object() {
-                    let commands = self.decode_data(info.metadata["commands"].clone(), "java/util/LinkedHashMap")?;
+                } else {
+                    let declared = serde_json::Value::Object(info.metadata["commands"].as_object().cloned().unwrap_or_default());
+                    let commands = self.decode_data(declared, "java/util/LinkedHashMap")?;
                     self.put(commands, "immutable", true.into())?;
                     self.put(this, "commands", commands)?;
                     commands
-                } else {
-                    Value::Null
                 }
             }
             "getPermissions" => {
@@ -566,7 +570,7 @@ impl Execution<'_> {
             ("net/minecraft/util/RandomSource","nextInt"|"nextLong"|"nextFloat"|"nextDouble"|"nextBoolean"|"setSeed")=>{
                 return self.library(Member::new("java/util/Random",if m.name=="setSeed"{"<init>"}else{m.name},m.descriptor),self.field(this,"random"),args)
             }
-            (structures::MANAGER|structures::STRUCTURE,_)=>return self.structure_api(m,this,args),
+            (structures::MANAGER|structures::STRUCTURE|structures::LEGACY,_)=>return self.structure_api(m,this,args),
             (rules::RULE,_)=>return self.rule_api(m,this,args),
             (tags::SET_TAG,_)=>return self.set_tag_api(m,this,args),
             (_,_) if ty==tags::SET_TAG=>return self.set_tag_api(m,this,args),
@@ -766,6 +770,7 @@ impl Execution<'_> {
                 let plugins = self.vm.plugins.iter().filter(|p|!p.info.platform.proxy()).map(|p| p.instance).filter(|&v| v != Null).collect();
                 self.allocate("[Lorg/bukkit/plugin/Plugin;", Data::Values(plugins))?
             }
+            (MANAGER,"loadPlugin")=>self.load_plugin(first()?)?,
             (_, "getPluginLoader") if plugin=>self.named("org/bukkit/plugin/PluginLoader","java")?,
             (MANAGER|"org/bukkit/plugin/PluginLoader","disablePlugin"|"enablePlugin")=>{
                 let plugin=first()?;

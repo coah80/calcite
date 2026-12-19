@@ -22,6 +22,7 @@ const FORMAT_BUILDER:&str="java/time/format/DateTimeFormatterBuilder";
 const INSTANT: &str = "java/time/Instant";
 const MIN_INSTANT: i128 = -31557014167219200 * 1_000_000_000;
 const MAX_INSTANT: i128 = 31556889864403199 * 1_000_000_000 + 999_999_999;
+pub(super) const PERIOD:&str="java/time/Period";
 const OFFSET_DATE:&str="java/time/OffsetDateTime";
 pub(super) const RESOLVER:&str="java/time/format/ResolverStyle";
 pub(super) const STYLES:&[&str]=&["STRICT","SMART","LENIENT"];
@@ -42,7 +43,7 @@ const ZONED: &str = "java/time/ZonedDateTime";
 const RULES:&str="java/time/zone/ZoneRules";
 const OFFSET:&str="java/time/ZoneOffset";
 const ZONE: &str = "java/time/ZoneId";
-const DURATION: &str = "java/time/Duration";
+pub(super) const DURATION: &str = "java/time/Duration";
 
 fn invalid(reason: impl ToString) -> Fault {
     Fault::new("java/lang/IllegalArgumentException", reason.to_string())
@@ -286,7 +287,7 @@ impl Execution<'_> {
         Ok(value)
     }
 
-    fn epoch_nanos(&self,date:Value)->Result<i128>{
+    pub(super) fn epoch_nanos(&self,date:Value)->Result<i128>{
         if let Value::Long(seconds)=self.field(date,"wideSeconds"){
             return Ok(i128::from(seconds)*1_000_000_000+i128::from(self.field(date,"nano").int()?));
         }
@@ -372,6 +373,38 @@ impl Execution<'_> {
         self.string(text)
     }
 
+    pub(super) fn period(&mut self,years:i32,months:i32,days:i32)->Result<Value>{
+        let value=if years==0&&months==0&&days==0{self.named(PERIOD,"P0D")?}else{self.new_object(PERIOD)?};
+        for (name,n) in [("Years",years),("Months",months),("Days",days)]{self.put(value,name,Value::Int(n))?;}
+        Ok(value)
+    }
+
+    pub(super) fn amount_text(&self,value:Value)->Result<String>{
+        let mut text=String::from("P");
+        if self.vm.heap.class(value)?==PERIOD{
+            for key in ["Years","Months","Days"]{
+                let n=self.field(value,key).int()?;
+                if n!=0{text.push_str(&n.to_string());text.push_str(&key[..1]);}
+            }
+            if text.len()==1{text.push_str("0D");}
+        }else{
+            text.push('T');
+            let nanos=self.duration_value(value)?;
+            let seconds=nanos/1_000_000_000;
+            let fraction=nanos.abs()%1_000_000_000;
+            for (amount,unit) in [(seconds/3600,'H'),(seconds/60%60,'M')]{
+                if amount!=0{text.push_str(&amount.to_string());text.push(unit);}
+            }
+            if seconds%60!=0||fraction!=0||text.len()==2{
+                if nanos<0{text.push('-');}
+                text.push_str(&(seconds.abs()%60).to_string());
+                if fraction!=0{text.push_str(format!(".{fraction:09}").trim_end_matches('0'));}
+                text.push('S');
+            }
+        }
+        Ok(text)
+    }
+
     fn duration_value(&self,duration:Value)->Result<i128>{
         Ok(i128::from(self.field(duration,"seconds").long()?)*1_000_000_000+i128::from(self.field(duration,"nano").int()?))
     }
@@ -428,6 +461,14 @@ impl Execution<'_> {
         use Value::{Long, Null};
         let first = || arg(args, 0);
         let result = match (m.class, m.name) {
+            (OFFSET_DATE,"timeLineOrder")=>self.named("java/util/Comparator","timeLineOrder")?,
+            (PERIOD,"of")=>self.period(first()?.int()?,arg(args,1)?.int()?,arg(args,2)?.int()?)?,
+            (PERIOD,"ofDays")=>self.period(0,0,first()?.int()?)?,
+            (PERIOD,"ofMonths")=>self.period(0,first()?.int()?,0)?,
+            (PERIOD,"ofYears")=>self.period(first()?.int()?,0,0)?,
+            (PERIOD,"getDays"|"getMonths"|"getYears")=>self.field(this,&m.name[3..]),
+            (PERIOD,"isZero")=>["Years","Months","Days"].iter().all(|key|self.field(this,key)==Value::Int(0)).into(),
+            (PERIOD,"toTotalMonths")=>Long(i64::from(self.field(this,"Years").int()?)*12+i64::from(self.field(this,"Months").int()?)),
             (DURATION,"parse")=>{
                 let input=self.text(first()?)?.to_ascii_uppercase();
                 let fail=||Fault::new("java/time/format/DateTimeParseException","invalid duration");
@@ -662,6 +703,19 @@ impl Execution<'_> {
             (INSTANT|LOCAL|ZONED|OFFSET_DATE|DAY,method) if method.starts_with("plus")||method.starts_with("minus")=>{
                 let subtract=method.starts_with("minus");
                 let unit=&method[if subtract{5}else{4}..];
+                if unit.is_empty()&&args.len()==1&&self.vm.heap.class(first()?).ok()==Some(PERIOD){
+                    let period=first()?;
+                    let months=self.virtual_call(period,"toTotalMonths","()J",&[])?;
+                    let days=Long(i64::from(self.field(period,"Days").int()?));
+                    let mut value=this;
+                    for (unit,count) in [("Months",months),("Days",days)]{
+                        if count!=Long(0){
+                            let descriptor=format!("(J){}",m.result());
+                            value=self.virtual_call(value,&format!("{method}{unit}"),&descriptor,&[count])?;
+                        }
+                    }
+                    return Ok(Some(value));
+                }
                 let exact=args.len()==1&&matches!(first()?,Value::Ref(_))&&self.vm.heap.class(first()?)?==DURATION;
                 if exact&&m.class==DAY{return Err(Fault::new("java/time/temporal/UnsupportedTemporalTypeException","Unsupported unit: Seconds"));}
                 let raw=if exact{0}else{first()?.long()?};

@@ -54,6 +54,7 @@ impl Execution<'_> {
                 };
                 self.string(output.to_owned())?
             }
+            (KEY|ADVENTURE_KEY, "key") if args.is_empty() && this != Value::Null => this,
             (_, "<init>" | "minecraft" | "key" | "fromString"|"parse"|"tryParse"|"fromNamespaceAndPath"|"withDefaultNamespace"|"tryBuild") => {
                 let source = first()?;
                 let name = if self.is_plugin(source) {

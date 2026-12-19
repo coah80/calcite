@@ -105,6 +105,7 @@ fn listed_variants(ty: &str) -> Option<&'static [&'static str]> {
         "org/bukkit/event/entity/EntityTransformEvent$TransformReason"=>&["CURED","FROZEN","INFECTION","DROWNED","SHEARED","LIGHTNING","SPLIT","PIGLIN_ZOMBIFIED","METAMORPHOSIS","UNKNOWN"],
         "org/bukkit/event/entity/EntityUnleashEvent$UnleashReason"=>&["HOLDER_GONE","PLAYER_UNLEASH","DISTANCE","LEASHED_GONE","UNKNOWN"],
         "org/bukkit/event/player/PlayerExpCooldownChangeEvent$ChangeReason"=>&["PICKUP_ORB","PLUGIN"],
+        "org/bukkit/event/block/BlockIgniteEvent$IgniteCause"=>&["LAVA","FLINT_AND_STEEL","SPREAD","LIGHTNING","FIREBALL","ENDER_CRYSTAL","EXPLOSION","ARROW"],
         "org/bukkit/event/entity/VillagerCareerChangeEvent$ChangeReason"=>&["LOSING_JOB","EMPLOYED"],
         super::profiles::MODEL=>&["CLASSIC","SLIM"],
         super::scoreboards::SLOT=>super::scoreboards::SLOTS,

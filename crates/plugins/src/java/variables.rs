@@ -74,7 +74,13 @@ impl Execution<'_>{
                 let class=first()?;
                 let owner=self.object(class)?.owner;
                 let name=self.text(class)?.to_owned();
-                if self.vm.classes.find(owner,&name)?.is_none_or(|ty|ty.file.access_flags.contains(ristretto_classfile::ClassAccessFlags::ABSTRACT)){
+                let concrete=if let Some(ty)=self.vm.classes.find(owner,&name)?{
+                    !ty.file.access_flags.contains(ristretto_classfile::ClassAccessFlags::ABSTRACT)
+                }else{
+                    self.native_class(&name)&&!super::members::catalog::fields(&name).is_empty()
+                        &&self.virtual_call(class,"getModifiers","()I",&[])?.int()?&0x600==0
+                };
+                if !concrete{
                     return Err(Fault::new("java/lang/InstantiationException",name));
                 }
                 self.in_loader(owner,|exec|exec.new_object(&name))?
@@ -139,8 +145,14 @@ impl Execution<'_>{
                     let index=offset.checked_sub(1_i64<<32).ok_or_else(invalid)?;
                     let handle=self.field(this,&format!("handle:{index}"));
                     if handle==Null||!compatible(self.text(self.field(handle,"field"))?){return Err(invalid());}
-                    let mut coords:smallvec::SmallVec<[Value;3]>=smallvec::smallvec![target];
                     let field=self.field(handle,"field");
+                    if kind=="Boolean"&&self.override_alias(field,target)?{
+                        let old=self.field(target,"accessible").truth().into();
+                        let (result,write)=exchange(op,old,&args[2..])?.ok_or_else(invalid)?;
+                        if let Some(value)=write{self.put(target,"accessible",value.truth().into())?;}
+                        return Ok(Some(result));
+                    }
+                    let mut coords:smallvec::SmallVec<[Value;3]>=smallvec::smallvec![target];
                     if self.field(field,"modifiers").int()?&8!=0{
                         if target!=self.field(field,"class"){return Err(invalid());}
                         coords.clear();
@@ -150,6 +162,18 @@ impl Execution<'_>{
                 }
             }
         }))
+    }
+
+    fn override_alias(&mut self,field:Value,target:Value)->Result<bool>{
+        if self.field(field,"modifiers").int()?&8!=0||self.text(field)?!="Z"
+            ||!self.is_instance(target,"java/lang/reflect/AccessibleObject")?{return Ok(false);}
+        let class=self.field(field,"class");
+        let name=self.text(class)?.to_owned();
+        if self.is_instance(target,&name)?{return Ok(false);}
+        let fields=self.virtual_call(class,"getDeclaredFields","()[Ljava/lang/reflect/Field;",&[])?;
+        let fields=self.vm.heap.values(fields)?.into_owned();
+        let first=fields.into_iter().find(|&item|self.field(item,"modifiers").int().is_ok_and(|flags|flags&8==0));
+        Ok(first.is_some_and(|item|self.text(self.field(item,"name")).ok()==self.text(self.field(field,"name")).ok()))
     }
 
     pub(super) fn variable_handle(&mut self,op:&str,args:&[Value])->Result<Value>{

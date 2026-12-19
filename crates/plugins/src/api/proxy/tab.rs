@@ -5,11 +5,15 @@ use crate::{EntityPacket,ProfileEntry};
 
 const TAB:&str="com/velocitypowered/api/proxy/player/TabList";
 const INTERNAL:&str="com/velocitypowered/proxy/tablist/InternalTabList";
+const KEYED:&str="com/velocitypowered/proxy/tablist/KeyedVelocityTabList";
+const MODERN:&str="com/velocitypowered/proxy/tablist/VelocityTabList";
 const ENTRY:&str="com/velocitypowered/api/proxy/player/TabListEntry";
 const BUILDER:&str="com/velocitypowered/api/proxy/player/TabListEntry$Builder";
 
-pub(super) fn native(class:&str)->bool{matches!(class,TAB|INTERNAL|ENTRY|BUILDER)}
-pub(super) fn assignable(name:&str,target:&str)->bool{matches!((name,target),(TAB,INTERNAL)|(INTERNAL,TAB))}
+pub(super) fn native(class:&str)->bool{matches!(class,TAB|INTERNAL|KEYED|MODERN|ENTRY|BUILDER)}
+pub(super) fn assignable(name:&str,target:&str)->bool{
+    matches!((name,target),(KEYED|MODERN,INTERNAL|TAB)|(INTERNAL,TAB))
+}
 
 impl Execution<'_>{
     fn tab_packet(&mut self,tab:Value,packet:EntityPacket)->Result<()>{
@@ -41,14 +45,16 @@ impl Execution<'_>{
             (V_PLAYER,"getTabList")=>{
                 let cached=self.field(this,"tabList");
                 if cached!=Null{return Ok(Some(cached));}
-                let tab=self.new_object(TAB)?;
+                let version=self.player_protocol(this)?;
+                let protocol=self.virtual_call(version,"getProtocol","()I",&[])?.int()?;
+                let tab=self.new_object(if protocol>=761{MODERN}else{KEYED})?;
                 let entries=self.allocate("java/util/LinkedHashMap",Data::Map(Vec::new()))?;
                 self.put(this,"tabList",tab)?;
                 self.put(tab,"player",this)?;
                 self.put(tab,"entries",entries)?;
                 tab
             }
-            (TAB|INTERNAL|V_PLAYER,"setHeaderAndFooter"|"clearHeaderAndFooter"|"sendPlayerListHeaderAndFooter"|"sendPlayerListHeader"|"sendPlayerListFooter"|"getHeader"|"getFooter")=>{
+            (TAB|INTERNAL|KEYED|MODERN|V_PLAYER,"setHeaderAndFooter"|"clearHeaderAndFooter"|"sendPlayerListHeaderAndFooter"|"sendPlayerListHeader"|"sendPlayerListFooter"|"getHeader"|"getFooter")=>{
                 let player=if m.class==V_PLAYER{this}else{self.field(this,"player")};
                 let name=match m.name{
                     "getHeader"=>"playerListHeader","getFooter"=>"playerListFooter",
@@ -58,7 +64,7 @@ impl Execution<'_>{
                 let input=if m.name=="clearHeaderAndFooter"{&[Null,Null][..]}else{args};
                 return self.player_list(Member::new(m.class,name,m.descriptor),self.field(player,"sender"),input);
             }
-            (TAB|INTERNAL,name)=>{
+            (TAB|INTERNAL|KEYED|MODERN,name)=>{
                 let entries=self.field(this,"entries");
                 match name{
                     "addEntry"=>{

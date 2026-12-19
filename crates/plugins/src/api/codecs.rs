@@ -1,3 +1,4 @@
+mod patch;
 pub(super) mod records;
 pub(super) mod saved;
 
@@ -30,6 +31,7 @@ const PAYLOAD_TYPE:&str="net/minecraft/network/protocol/common/custom/CustomPack
 const PAYLOAD:&str="net/minecraft/network/protocol/common/custom/CustomPacketPayload";
 const BUFFERS:&str="net/minecraft/network/codec/ByteBufCodecs";
 pub(super) const STREAM:&str="net/minecraft/network/codec/StreamCodec";
+const OPERATION:&str="net/minecraft/network/codec/StreamCodec$CodecOperation";
 pub(super) const DECODER:&str="net/minecraft/network/codec/StreamDecoder";
 pub(super) const ENCODER:&str="net/minecraft/network/codec/StreamEncoder";
 pub(super) const SYNCHRONIZER:&str="net/minecraft/server/level/ServerPlayer$1";
@@ -39,7 +41,7 @@ const CUSTOM:&str="minecraft:custom_data";
 const PAIR:&str="com/mojang/datafixers/util/Pair";
 
 pub(super) fn native(class:&str)->bool{
-    records::native(class)||saved::native(class)||matches!(class,PATCHED|"net/minecraft/core/component/DataComponentMap"|TYPED|HASH_LOADER|SUCCESS|ERROR|VALUE_DECODER|VALUE_ENCODER|PAYLOAD|PAYLOAD_TYPE|BUFFERS|STREAM|DECODER|ENCODER|FIXERS|FIXER|DYNAMIC|REFERENCE|CODEC|OPS|RESULT|JSON_OPS|NBT_OPS|CUSTOM_DATA|TYPE|REPORTER|PAIR)
+    records::native(class)||saved::native(class)||patch::native(class)||matches!(class,PATCHED|"net/minecraft/core/component/DataComponentMap"|TYPED|HASH_LOADER|SUCCESS|ERROR|VALUE_DECODER|VALUE_ENCODER|PAYLOAD|PAYLOAD_TYPE|BUFFERS|STREAM|OPERATION|DECODER|ENCODER|FIXERS|FIXER|DYNAMIC|REFERENCE|CODEC|OPS|RESULT|JSON_OPS|NBT_OPS|CUSTOM_DATA|TYPE|REPORTER|PAIR)
 }
 
 impl Execution<'_>{
@@ -68,6 +70,7 @@ impl Execution<'_>{
     }
 
     pub(super) fn codec_field(&mut self,m:Member<'_>)->Result<Option<Value>>{
+        if let Some(value)=self.patch_field(m)?{return Ok(Some(value));}
         Ok(Some(match (m.class,m.name){
             (BUFFERS,"STRING_UTF8")=>self.boxed(STREAM,Value::Int(32767))?,
             (BUFFERS,"BOOL"|"BYTE_ARRAY")=>self.named(STREAM,m.name)?,
@@ -116,6 +119,44 @@ impl Execution<'_>{
             }
         }
         self.native_state(state)
+    }
+
+    fn sized_stream(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Value>{
+        let buffer=arg(args,0)?;
+        let limit=self.field(this,"limit").int()?;
+        let codecs:Vec<Value>=if self.field(this,"element")!=Value::Null{vec![self.field(this,"element")]}
+            else{vec![self.field(this,"keys"),self.field(this,"values")]};
+        let too_big=|size:i32|Fault::new("io/netty/handler/codec/DecoderException",format!("{size} elements exceeded max size of: {limit}"));
+        if m.name=="decode"{
+            let size=self.read_packet(buffer,|reader|reader.varint().map_err(|_|Fault::new("io/netty/handler/codec/DecoderException","missing collection size")))?;
+            if size<0||size>limit{return Err(too_big(size));}
+            let mut values=Vec::with_capacity(usize::try_from(size).unwrap_or(0).min(4096));
+            for _ in 0..size{
+                for &codec in &codecs{
+                    values.push(self.virtual_call(codec,"decode","(Ljava/lang/Object;)Ljava/lang/Object;",&[buffer])?);
+                }
+            }
+            if codecs.len()==1{return self.allocate("java/util/ArrayList",Data::Values(values));}
+            let map=self.virtual_call(self.field(this,"factory"),"apply","(I)Ljava/lang/Object;",&[Value::Int(size)])?;
+            for pair in values.chunks_exact(2){
+                self.virtual_call(map,"put","(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",pair)?;
+            }
+            return Ok(map);
+        }
+        let source=arg(args,1)?;
+        let values:Vec<Value>=if codecs.len()==1{self.iterable_items(source)?}
+            else{self.pairs(source)?.iter().flat_map(|&(key,value)|[key,value]).collect()};
+        let size=i32::try_from(values.len()/codecs.len()).map_err(|_|too_big(i32::MAX))?;
+        if size>limit{return Err(Fault::new("io/netty/handler/codec/EncoderException",format!("{size} elements exceeded max size of: {limit}")));}
+        let mut bytes=Vec::new();
+        calcite_protocol::write_varint(&mut bytes,size);
+        self.write_packet_bytes(buffer,&bytes)?;
+        for chunk in values.chunks_exact(codecs.len()){
+            for (&codec,&value) in codecs.iter().zip(chunk){
+                self.virtual_call(codec,"encode","(Ljava/lang/Object;Ljava/lang/Object;)V",&[buffer,value])?;
+            }
+        }
+        Ok(Value::Null)
     }
 
     fn custom_data(&mut self,data:&Compound)->Result<Value>{
@@ -282,6 +323,7 @@ impl Execution<'_>{
         let first=||arg(args,0);
         if saved::native(m.class)||m.class==super::MINECRAFT_SERVER{return self.saved_api(m,this,args);}
         if let Some(value)=self.record_api(m,this,args)?{return Ok(Some(value));}
+        if let Some(value)=self.patch_api(m,this,args)?{return Ok(Some(value));}
         let answer=match (m.class,m.name){
             (PAYLOAD_TYPE,"<init>")=>{
                 let id=self.text(first()?)?.to_owned();
@@ -291,6 +333,29 @@ impl Execution<'_>{
             }
             (PAYLOAD_TYPE,"id")=>self.field(this,"id"),
             (BUFFERS,"stringUtf8")=>self.boxed(STREAM,first()?)?,
+            (BUFFERS,"list")=>{
+                let operation=self.new_object(OPERATION)?;
+                let limit=if args.is_empty(){Value::Int(i32::MAX)}else{first()?};
+                self.put(operation,"limit",limit)?;
+                operation
+            }
+            (STREAM,"apply") if self.vm.heap.class(first()?).ok()==Some(OPERATION)=>{
+                let codec=self.new_object(STREAM)?;
+                self.put(codec,"element",this)?;
+                self.put(codec,"limit",self.field(first()?,"limit"))?;
+                codec
+            }
+            (BUFFERS,"map") if args.len()>=3=>{
+                let codec=self.new_object(STREAM)?;
+                self.put(codec,"factory",first()?)?;
+                self.put(codec,"keys",arg(args,1)?)?;
+                self.put(codec,"values",arg(args,2)?)?;
+                self.put(codec,"limit",args.get(3).copied().unwrap_or(Value::Int(i32::MAX)))?;
+                codec
+            }
+            (STREAM|DECODER|ENCODER,"decode"|"encode") if self.field(this,"element")!=Null||self.field(this,"factory")!=Null=>{
+                return self.sized_stream(m,this,args).map(Some);
+            }
             (STREAM,"composite") if args.len()>=3&&args.len()%2==1=>{
                 let codec=self.new_object(STREAM)?;
                 let parts=self.list(args.to_vec())?;

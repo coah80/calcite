@@ -307,6 +307,28 @@ impl Execution<'_> {
             }
             ("collect/LinkedHashMultiset"|"collect/Multiset",_)=>return self.multiset(m,this,args),
             ("collect/Maps","synchronizedBiMap")=>{let map=first()?;self.object(map)?;map}
+            ("primitives/Bytes","contains"|"indexOf")=>{
+                let bytes=self.bytes(first()?)?;
+                let index=match arg(args,1)?{
+                    Value::Int(byte)=>bytes.iter().position(|&b|b==byte as u8),
+                    target=>{
+                        let needle=self.bytes(target)?;
+                        if needle.is_empty(){Some(0)}else{bytes.windows(needle.len()).position(|part|part==needle)}
+                    }
+                };
+                if m.name=="contains"{index.is_some().into()}else{Value::Int(index.map_or(-1,|i|i as i32))}
+            }
+            ("primitives/Bytes","concat")=>{
+                let arrays=self.vm.heap.values(first()?)?;
+                let mut len=0;
+                for &array in arrays.iter(){
+                    len+=self.bytes(array)?.len();
+                    if len>super::io::MAX_TRANSFER{return Err(Fault::invalid("byte array exceeds transfer limit"));}
+                }
+                let mut bytes=Vec::with_capacity(len);
+                for &array in arrays.iter(){bytes.extend_from_slice(self.bytes(array)?);}
+                self.allocate("[B",Data::Bytes(bytes))?
+            }
             ("primitives/Ints","constrainToRange")=>{
                 let (min,max)=(arg(args,1)?.int()?,arg(args,2)?.int()?);
                 if min>max{return Err(Fault::new("java/lang/IllegalArgumentException","min exceeds max"));}
@@ -533,6 +555,27 @@ impl Execution<'_> {
                 let array=first()?;
                 let len=self.object(array)?.data.array_len()?;
                 self.list_view(array,0,len,true)?
+            }
+            (ty,"toArray") if ty.starts_with("primitives/")=>{
+                let (class,getter,descriptor)=match ty{
+                    "primitives/Booleans"=>("[Z","booleanValue","()Z"),
+                    "primitives/Chars"=>("[C","charValue","()C"),
+                    "primitives/Bytes"=>("[B","byteValue","()B"),
+                    "primitives/Shorts"=>("[S","shortValue","()S"),
+                    "primitives/Ints"=>("[I","intValue","()I"),
+                    "primitives/Longs"=>("[J","longValue","()J"),
+                    "primitives/Floats"=>("[F","floatValue","()F"),
+                    "primitives/Doubles"=>("[D","doubleValue","()D"),
+                    _=>return Ok(None),
+                };
+                let items=self.iterable_items(first()?)?;
+                let array=self.array(class,&[Value::Int(items.len() as i32)])?;
+                for (i,item) in items.into_iter().enumerate(){
+                    if item==Null{return Err(Fault::null());}
+                    let value=self.virtual_call(item,getter,descriptor,&[])?;
+                    self.object_mut(array)?.data.array_set(i,value)?;
+                }
+                array
             }
             (ty,"tryParse") if ty.starts_with("primitives/")=>{
                 let class=reference_type(m.result()).ok_or_else(||Fault::missing(&m))?;

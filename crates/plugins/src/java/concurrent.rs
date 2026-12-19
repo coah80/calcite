@@ -31,6 +31,16 @@ const SERVICE: &str = "java/util/concurrent/ExecutorService";
 const DELAYED: &str = "java/util/concurrent/ScheduledExecutorService";
 const EXECUTORS: &str = "java/util/concurrent/Executors";
 const ADAPTER: &str = "java/util/concurrent/Executors$RunnableAdapter";
+const SERVER_FRAMES:&[(&str,&str,&str)]=&[
+    ("net/minecraft/server/MinecraftServer","tickServer","(Ljava/util/function/BooleanSupplier;)V"),
+    ("net/minecraft/server/MinecraftServer","runServer","()V"),
+    (THREAD,"run","()V"),
+];
+const WORKER_FRAMES:&[(&str,&str,&str)]=&[
+    ("java/util/concurrent/ThreadPoolExecutor","runWorker","(Ljava/util/concurrent/ThreadPoolExecutor$Worker;)V"),
+    ("java/util/concurrent/ThreadPoolExecutor$Worker","run","()V"),
+    (THREAD,"run","()V"),
+];
 
 pub(super) fn assignable(name: &str, target: &str) -> bool {
     match target {
@@ -307,7 +317,15 @@ impl Execution<'_> {
                 entries
             }
             "getStackTrace" => {
-                let frames = self.stack_trace(false)?;
+                let mut frames=Vec::new();
+                if this==self.current_thread()?{
+                    frames.push(self.trace_element(false,0,THREAD,m.name,m.descriptor)?);
+                    frames.extend(self.stack_trace(false)?);
+                }
+                let base=if this==self.named(THREAD,"Server thread")?{SERVER_FRAMES}else{WORKER_FRAMES};
+                for &(class,name,desc) in &base[base.len().saturating_sub(3usize.saturating_sub(frames.len()))..]{
+                    frames.push(self.trace_element(false,self.owner,class,name,desc)?);
+                }
                 self.allocate("[Ljava/lang/StackTraceElement;", Data::Values(frames))?
             }
             "getName" => {
@@ -351,7 +369,9 @@ impl Execution<'_> {
                     return Err(Fault::new("java/lang/IllegalArgumentException","invalid sleep duration"));
                 }
                 self.check_interrupted()?;
-                if self.active_worker().is_some()&&(millis!=0||nanos!=0){
+                if let Some(task)=self.active_worker()&&(millis!=0||nanos!=0){
+                    let wake=super::monotonic_nanos().saturating_add(millis.saturating_mul(1_000_000).saturating_add(i64::from(nanos)));
+                    self.put(task,"wakeAt",Value::Long(wake))?;
                     return Err(self.pause_worker(time_ticks("MILLISECONDS",millis.saturating_add(i64::from(nanos>0)))?,false));
                 }
                 self.step_worker(0)?;
@@ -364,8 +384,10 @@ impl Execution<'_> {
                 let task=self.field(this,"task");
                 if task!=Null{
                     let target=self.field(task,"id").int()?;
-                    while self.task_pending(task)&&self.step_worker(target.saturating_sub(1))?{}
-                    let timed=args.first().is_some_and(|&millis|millis.long().is_ok_and(|millis|millis>0));
+                    let millis=args.first().and_then(|millis|millis.long().ok()).unwrap_or(0);
+                    let until=crate::api::scheduler::shutdown_deadline(if millis>0{i128::from(millis)*1_000_000}else{i128::MAX});
+                    while self.task_pending(task)&&(self.step_worker(target.saturating_sub(1))?||self.wait_timed_workers(until)?){}
+                    let timed=millis>0;
                     if self.task_pending(task)&&!(timed&&self.active_worker().is_none()){return Err(self.pause_worker(1,true));}
                 }
                 Null
@@ -524,6 +546,7 @@ impl Execution<'_> {
         self.check_interrupted()?;
         if timeout<=0{return Ok(());}
         let limit=u64::try_from(timeout).ok().and_then(|nanos|std::time::Instant::now().checked_add(std::time::Duration::from_nanos(nanos)));
+        let until=crate::api::scheduler::shutdown_deadline(timeout);
         loop{
             let now=self.executor_time()?;
             let deadline=i128::from(now)+timeout;
@@ -564,8 +587,8 @@ impl Execution<'_> {
             }
             if self.pool_tasks(pool).is_empty()||limit.is_some_and(|limit|std::time::Instant::now()>=limit){return Ok(());}
             if !progressed{
-                if !self.step_other_threads()?{return Ok(());}
-                std::thread::sleep(std::time::Duration::from_millis(1));
+                if self.step_other_threads()?{std::thread::sleep(std::time::Duration::from_millis(1));}
+                else if !self.wait_timed_workers(until)?{return Ok(());}
             }
             self.check_interrupted()?;
         }

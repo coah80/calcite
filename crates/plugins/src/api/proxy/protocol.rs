@@ -6,6 +6,9 @@ pub(super) const SERVER:&str="com/velocitypowered/proxy/VelocityServer";
 const REGISTERED:&str="com/velocitypowered/proxy/server/VelocityRegisteredServer";
 const PLAYER:&str="com/velocitypowered/proxy/connection/client/ConnectedPlayer";
 const BACKEND:&str="com/velocitypowered/proxy/connection/backend/VelocityServerConnection";
+const BACKEND_PLAY:&str="com/velocitypowered/proxy/connection/backend/BackendPlaySessionHandler";
+const BACKEND_CONFIG:&str="com/velocitypowered/proxy/connection/backend/ConfigSessionHandler";
+const SESSION:&str="com/velocitypowered/proxy/connection/MinecraftSessionHandler";
 const PHASES:&str="com/velocitypowered/proxy/connection/backend/BackendConnectionPhases";
 const PHASE:&str="com/velocitypowered/proxy/connection/backend/BackendConnectionPhase";
 const CLIENT_PHASE:&str="com/velocitypowered/proxy/connection/client/ClientConnectionPhase";
@@ -62,7 +65,7 @@ fn constants(class:&str)->Option<&'static [&'static str]>{
 
 pub(super) fn native(class:&str)->bool{
     constants(class).is_some()||matches!(class,SERVER|REGISTERED|PLAYER|BACKEND|PHASES|PHASE|CLIENT_PHASE|DECODER|ENCODER|DISCONNECT|STATUS_REQUEST|STATUS_RESPONSE|STATUS_PING|LIMITERS|LIMITER|
-        "com/velocitypowered/proxy/connection/MinecraftSessionHandler"|"com/velocitypowered/proxy/protocol/MinecraftPacket")
+        SESSION|BACKEND_PLAY|BACKEND_CONFIG|"com/velocitypowered/proxy/protocol/MinecraftPacket")
 }
 
 pub(super) fn interface(class:&str)->&str{
@@ -71,8 +74,9 @@ pub(super) fn interface(class:&str)->&str{
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
     matches!((name,target),(V_SERVER,SERVER)|(V_PLAYER,PLAYER)|(V_LINK,BACKEND)|(super::network::V_REGISTERED,REGISTERED)|
+        (BACKEND_PLAY|BACKEND_CONFIG|channels::V_LOGIN,SESSION)|
         (super::codecs::MESSAGE|super::codecs::LOGIN_MESSAGE,"io/netty/buffer/ByteBufHolder"|"io/netty/util/ReferenceCounted")|
-        (DISCONNECT|STATUS_REQUEST|STATUS_RESPONSE|STATUS_PING|channels::V_HANDSHAKE|channels::V_HELLO|super::encryption::RESPONSE|super::registry::RESPAWN|super::codecs::MESSAGE|super::codecs::LOGIN_MESSAGE,"com/velocitypowered/proxy/protocol/MinecraftPacket")|
+        (DISCONNECT|STATUS_REQUEST|STATUS_RESPONSE|STATUS_PING|channels::V_HANDSHAKE|channels::V_HELLO|super::encryption::RESPONSE|super::registry::RESPAWN|super::registry::PLAYER_LIST|super::registry::UPSERT_INFO|super::registry::REMOVE_INFO|super::codecs::MESSAGE|super::codecs::LOGIN_MESSAGE,"com/velocitypowered/proxy/protocol/MinecraftPacket")|
         (DECODER|channels::V_CONNECTION,"io/netty/channel/ChannelInboundHandler"|"io/netty/channel/ChannelHandler"|"io/netty/channel/SimpleChannelInboundHandler")|
         (ENCODER,"io/netty/channel/ChannelOutboundHandler"|"io/netty/channel/ChannelHandler"|"io/netty/handler/codec/MessageToByteEncoder"))
         ||constants(name).is_some()&&matches!(target,"java/lang/Enum"|"java/lang/Comparable")
@@ -106,6 +110,12 @@ impl Execution<'_>{
             }
         }
         Ok(value)
+    }
+
+    pub(super) fn player_protocol(&mut self,player:Value)->Result<Value>{
+        let network=self.network_connection(self.id(player)?)?;
+        let version=self.field(self.field(network,"inbound"),"protocolVersion");
+        if version==Value::Null{self.velocity_version(self.vm.environment.protocol)}else{Ok(version)}
     }
 
     pub(super) fn velocity_version(&mut self,id:i32)->Result<Value>{
@@ -216,12 +226,10 @@ impl Execution<'_>{
                 (id<=self.vm.environment.protocol&&IDS[2..].contains(&id)).into()
             }
             (V_PROTOCOL,"getVersionIntroducedIn"|"getMostRecentSupportedVersion"|"toString")=>self.field(this,"versionName"),
-            (V_PLAYER|PLAYER|INBOUND|channels::V_HANDSHAKE|channels::V_CONNECTION,"getProtocolVersion")=>{
-                let object=if matches!(m.class,V_PLAYER|PLAYER){
-                    let network=self.network_connection(self.id(this)?)?;
-                    self.field(network,"inbound")
-                }else{this};
-                let version=self.field(object,"protocolVersion");
+            (V_PLAYER|PLAYER,"getProtocolVersion")=>self.player_protocol(this)?,
+            (INBOUND|channels::V_HANDSHAKE|channels::V_CONNECTION,"getProtocolVersion")=>{
+                let delegate=self.field(this,"delegate");
+                let version=self.field(if delegate==Null{this}else{delegate},"protocolVersion");
                 if version==Null{self.velocity_version(self.vm.environment.protocol)?}else{version}
             }
             (V_PLAYER|PLAYER|BACKEND,"getConnection")=>{

@@ -114,7 +114,8 @@ impl Execution<'_>{
     }
 
     fn backend_message(&mut self,m:Member<'_>,target:Value,args:&[Value])->Result<Value>{
-        let name=logical(self.text(arg(args,0)?)?).to_owned();
+        let channel=self.text(arg(args,0)?)?;
+        let name=if m.name=="sendData"{super::bungee::channel(channel)?}else{logical(channel).to_owned()};
         let data=arg(args,1)?;
         if self.bytes(data)?.len()>MAX_PAYLOAD{return Err(Fault::invalid("plugin message exceeds 1 MiB"));}
         let object=self.vm.heap.class(target)?;
@@ -136,9 +137,12 @@ impl Execution<'_>{
         use Value::Null;
         let first=||arg(args,0);
         let value=match (m.class,m.name){
-            (CHANNELS,"register"|"unregister")|(B_SERVER,"registerChannel"|"unregisterChannel")=>{
-                let channels=if m.class==CHANNELS{self.vm.heap.values(first()?)?.to_vec()}else{vec![first()?]};
-                for channel in channels{
+            (B_SERVER,"registerChannel"|"unregisterChannel")=>{
+                self.bungee_channel(first()?,m.name=="registerChannel")?;
+                Null
+            }
+            (CHANNELS,"register"|"unregister")=>{
+                for channel in self.vm.heap.values(first()?)?.into_owned(){
                     let name=logical(self.text(channel)?).to_owned();
                     if !valid_channel(&name){return Err(Fault::new("java/lang/IllegalArgumentException",name));}
                     let entry=(self.owner,name);
@@ -147,11 +151,7 @@ impl Execution<'_>{
                 }
                 Null
             }
-            (B_SERVER,"getChannels")=>{
-                let names=self.vm.bindings.messaging.proxy.iter().map(|(_,n)|n.clone()).collect::<Vec<_>>();
-                let values=names.into_iter().map(|n|self.string(n)).collect::<Result<_>>()?;
-                self.set(values)?
-            }
+            (B_SERVER,"getChannels")=>self.bungee_channels()?,
             (V_KEY,"from"|"create")=>{
                 let key=if args.len()==2{format!("{}:{}",self.text(first()?)?,self.text(arg(args,1)?)?)}else{self.text(first()?)?.to_owned()};
                 if !valid_channel(&key){return Err(Fault::new("java/lang/IllegalArgumentException",key));}

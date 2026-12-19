@@ -134,17 +134,22 @@ impl Execution<'_> {
                 self.set(entries)?
             }
             (_, "get" | "getOrElse" | "getInt" | "getIntOrElse" | "set" | "contains" | "remove") => {
-                let path = self.text(first()?)?.to_owned();
+                let path = first()?;
+                let parts = if self.is_instance(path, "java/util/List")? {
+                    let items = self.iterable_items(path)?;
+                    items.into_iter().map(|item| self.text(item).map(str::to_owned)).collect::<Result<Vec<_>>>()?
+                } else {
+                    self.text(path)?.split('.').map(str::to_owned).collect()
+                };
                 let mut parent = self.field(this, "data");
-                let mut parts = path.split('.').peekable();
                 let mut value = Null;
-                while let Some(part) = parts.next() {
-                    let key = self.string(part)?;
+                for (index, part) in parts.iter().enumerate() {
+                    let key = self.string(part.as_str())?;
                     if self.pairs(parent).is_err() {
                         value = Null;
                         break;
                     }
-                    if matches!(m.name,"set"|"remove") && parts.peek().is_none() {
+                    if matches!(m.name,"set"|"remove") && index + 1 == parts.len() {
                         value = if m.name == "remove" {
                             self.virtual_call(parent,"remove","(Ljava/lang/Object;)Ljava/lang/Object;",&[key])?
                         } else {

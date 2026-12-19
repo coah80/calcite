@@ -1,11 +1,24 @@
 use crate::java::arg;
-use crate::vm::{Execution,Member,Result,Value};
+use crate::vm::{Data,Execution,Member,Result,Value};
 use calcite_nbt::{Compound,Tag};
 
 pub(super) const MANAGER:&str="org/bukkit/structure/StructureManager";
 pub(super) const STRUCTURE:&str="org/bukkit/structure/Structure";
+pub(super) const LEGACY:&str="org/bukkit/StructureType";
+const LEGACY_TYPES:&[(&str,&str)]=&[
+    ("MINESHAFT","mineshaft"),("VILLAGE","village"),("NETHER_FORTRESS","fortress"),("STRONGHOLD","stronghold"),
+    ("JUNGLE_PYRAMID","jungle_pyramid"),("OCEAN_RUIN","ocean_ruin"),("DESERT_PYRAMID","desert_pyramid"),("IGLOO","igloo"),
+    ("SWAMP_HUT","swamp_hut"),("OCEAN_MONUMENT","monument"),("END_CITY","endcity"),("WOODLAND_MANSION","mansion"),
+    ("BURIED_TREASURE","buried_treasure"),("SHIPWRECK","shipwreck"),("PILLAGER_OUTPOST","pillager_outpost"),
+    ("NETHER_FOSSIL","nether_fossil"),("RUINED_PORTAL","ruined_portal"),("BASTION_REMNANT","bastion_remnant"),
+];
 
 impl Execution<'_>{
+    pub(super) fn legacy_structure_type(&mut self,field:&str)->Result<Option<Value>>{
+        let Some(&(_,name))=LEGACY_TYPES.iter().find(|(constant,_)|*constant==field)else{return Ok(None)};
+        self.named(LEGACY,name).map(Some)
+    }
+
     fn structure_value(&mut self,data:Compound)->Result<Value>{
         let structure=self.new_object(STRUCTURE)?;
         let contents=self.native_tag(&Tag::Compound(data))?;
@@ -16,6 +29,15 @@ impl Execution<'_>{
     pub(super) fn structure_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         let first=||arg(args,0);
         Ok(Some(match (m.class,m.name){
+            (LEGACY,"getStructureTypes")=>{
+                let mut entries=Vec::with_capacity(LEGACY_TYPES.len());
+                for &(_,name) in LEGACY_TYPES{entries.push((self.string(name)?,self.named(LEGACY,name)?));}
+                let map=self.allocate("java/util/LinkedHashMap",Data::Map(entries))?;
+                self.put(map,"immutable",true.into())?;
+                map
+            }
+            (LEGACY,"getName")=>self.string(self.text(this)?.to_owned())?,
+            (LEGACY,"getKey"|"key")=>self.key(&format!("minecraft:{}",self.text(this)?))?,
             (MANAGER,"createStructure")=>{
                 let mut data=Compound::new();
                 data.insert("DataVersion".into(),Tag::Int(self.vm.environment.data_version));

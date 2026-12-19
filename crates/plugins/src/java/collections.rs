@@ -24,6 +24,7 @@ pub(super) fn kind(ty: &str) -> &str {
 }
 
 pub fn assignable(ty: &str, target: &str) -> bool {
+    if ty==super::gson::LINKED_TREE_MAP{return matches!(target,"java/util/Map"|"java/util/AbstractMap"|"java/io/Serializable");}
     if !ty.starts_with("java/util/")&&fastutil(ty).is_none(){return false;}
     if let Some(base)=fastutil(target){
         return specialized::assignable(ty,target,base);
@@ -1245,7 +1246,15 @@ impl Execution<'_> {
                 for pair in args.chunks_exact(2) { self.map_put(map, pair[0], pair[1])?; }
                 map
             }
-            ("Collections","unmodifiableSequencedCollection"|"unmodifiableSequencedSet"|"unmodifiableSequencedMap" | "unmodifiableList" | "unmodifiableSet" | "unmodifiableCollection"
+            ("Collections","unmodifiableCollection")=>{
+                let source=first()?;
+                if self.vm.heap.class(source)?=="java/util/Collections$UnmodifiableCollection"{return Ok(Some(source));}
+                let view=self.new_object("java/util/Collections$UnmodifiableCollection")?;
+                self.put(view,"collectionSource",source)?;
+                self.put(view,"immutable",true.into())?;
+                view
+            }
+            ("Collections","unmodifiableSequencedCollection"|"unmodifiableSequencedSet"|"unmodifiableSequencedMap" | "unmodifiableList" | "unmodifiableSet"
                 | "unmodifiableMap" | "unmodifiableSortedMap" | "unmodifiableNavigableMap" | "unmodifiableSortedSet" | "unmodifiableNavigableSet"
                 | "synchronizedMap" | "synchronizedCollection" | "synchronizedList" | "synchronizedSet"
                 | "synchronizedSortedSet" | "synchronizedSortedMap" | "synchronizedNavigableSet" | "synchronizedNavigableMap") => {

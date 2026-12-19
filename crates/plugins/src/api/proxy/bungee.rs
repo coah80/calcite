@@ -1,8 +1,24 @@
 use calcite_java_core::{mutf8,uuid::uuid_to_string};
 use calcite_nbt::json_to_tag;
 use super::network::LOCAL;
+use crate::api::messaging::{logical,valid_channel};
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 use crate::{Message,Sender};
+
+pub(super) fn channel(tag:&str)->Result<String>{
+    let name=logical(tag);
+    if valid_channel(name){return Ok(name.to_owned());}
+    if !name.is_empty()&&name.len()<=20&&name.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'|'|b'_'|b'-'|b'.')){
+        return Ok(match name{
+            "MC|Brand"=>"minecraft:brand".into(),
+            "FML|HS"=>"fml:handshake".into(),
+            "REGISTER"=>"minecraft:register".into(),
+            "UNREGISTER"=>"minecraft:unregister".into(),
+            _=>format!("legacy:{}",name.to_ascii_lowercase().replace('|',"_"))
+        });
+    }
+    Err(Fault::new("java/lang/IllegalArgumentException",tag))
+}
 
 fn read_utf(input:&mut &[u8])->Result<String>{
     mutf8::read_prefixed(input).map_err(|err|Fault::new("java/io/IOException",err.to_string()))
@@ -16,6 +32,40 @@ fn write_utf(bytes:&mut Vec<u8>,text:&str)->Result<()>{
 }
 
 impl Execution<'_>{
+    pub(super) fn bungee_channel(&mut self,tag:Value,register:bool)->Result<()>{
+        let name=channel(self.text(tag)?)?;
+        let loader=self.loader_object(self.owner)?;
+        let mut tags=self.field(loader,"bungeeChannels");
+        if tags==Value::Null{
+            if !register{return Ok(());}
+            tags=self.allocate("java/util/LinkedHashMap",Data::Map(Vec::new()))?;
+            self.put(loader,"bungeeChannels",tags)?;
+        }
+        if register{
+            let key=self.string(name.clone())?;
+            self.map_put(tags,tag,key)?;
+            self.vm.bindings.messaging.proxy.insert((self.owner,name));
+        }else{
+            let removed=self.virtual_call(tags,"remove","(Ljava/lang/Object;)Ljava/lang/Object;",&[tag])?;
+            if removed!=Value::Null&&!self.pairs(tags)?.iter().any(|&(_,key)|self.text(key).ok()==Some(&name)){
+                self.vm.bindings.messaging.proxy.remove(&(self.owner,name));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn bungee_channels(&mut self)->Result<Value>{
+        let mut tags=std::collections::BTreeMap::new();
+        for (id,plugin) in self.vm.plugins.iter().enumerate(){
+            if !plugin.loaded||plugin.info.platform!=crate::Platform::Waterfall{continue;}
+            let map=self.field(self.vm.classes.loaders[id].instance,"bungeeChannels");
+            if map!=Value::Null{
+                for &(tag,_) in self.pairs(map)?{tags.insert(self.text(tag)?,tag);}
+            }
+        }
+        self.set(tags.into_values().collect())
+    }
+
     fn local_player(&mut self,name:&str)->Result<Option<u128>>{
         let id=self.server_mut()?.profile_id(name,true);
         Ok(id.filter(|&id|self.server.as_deref().is_some_and(|s|s.player_name(id).is_some())))

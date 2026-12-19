@@ -144,6 +144,48 @@ impl Execution<'_>{
         Ok(node)
     }
 
+    fn flatten_mapping(&mut self,node:Value,depth:usize,allow_duplicates:bool)->Result<Vec<Value>>{
+        if depth>=64{return Err(Fault::invalid("YAML merge nesting exceeds 64"));}
+        if !self.vm.heap.class(node)?.ends_with("/MappingNode"){
+            return Err(Fault::new("org/yaml/snakeyaml/constructor/ConstructorException","expected mapping for merge"));
+        }
+        let pairs=self.vm.heap.values(self.field(node,"Value"))?.into_owned();
+        self.charge(pairs.len())?;
+        let mut entries=Vec::with_capacity(pairs.len());
+        let mut keys=std::collections::HashMap::new();
+        let mut add=|vm:&Self,tuple:Value,explicit:bool|->Result<()>{
+            let key=vm.field(tuple,"KeyNode");
+            let value=vm.field(key,"Value");
+            if let Ok(name)=vm.text(value){
+                let tag=vm.text(vm.field(key,"Tag")).unwrap_or_default();
+                let (index,local)=keys.entry((tag.to_owned(),name.to_owned())).or_insert((entries.len(),false));
+                if *index<entries.len(){
+                    if !explicit{return Ok(());}
+                    if *local&&!allow_duplicates{return Err(Fault::new("org/yaml/snakeyaml/constructor/DuplicateKeyException",name));}
+                    entries[*index]=tuple;
+                    *local=true;
+                    return Ok(());
+                }
+                *local=explicit;
+            }
+            entries.push(tuple);
+            Ok(())
+        };
+        for tuple in pairs{
+            let key=self.field(tuple,"KeyNode");
+            if matches!(self.text(self.field(key,"Tag")),Ok("MERGE"|"tag:yaml.org,2002:merge")){
+                let source=self.field(tuple,"ValueNode");
+                let maps=if self.vm.heap.class(source)?.ends_with("/SequenceNode"){
+                    self.vm.heap.values(self.field(source,"Value"))?.into_owned()
+                }else{vec![source]};
+                for map in maps{
+                    for inherited in self.flatten_mapping(map,depth+1,allow_duplicates)?{add(self,inherited,false)?;}
+                }
+            }else{add(self,tuple,true)?;}
+        }
+        Ok(entries)
+    }
+
     fn yaml_value(&mut self,node:Value,depth:usize)->Result<Json>{
         if depth>=64{return Err(Fault::invalid("YAML nesting exceeds 64"));}
         self.charge(1)?;
@@ -271,6 +313,16 @@ impl Execution<'_>{
             return self.io(Member::new("java/io/Reader",m.name,m.descriptor),this,args);
         }
         let value=match m.name{
+            "flattenMapping" if m.class.ends_with("/SafeConstructor")||m.class.ends_with("/Constructor")=>{
+                let node=first()?;
+                let options=self.field(this,"LoaderOptions");
+                let duplicates=self.field(options,"AllowDuplicateKeys")!=Value::Int(0);
+                let pairs=self.flatten_mapping(node,0,duplicates)?;
+                let value=self.list(pairs)?;
+                self.put(node,"Value",value)?;
+                self.put(node,"Merged",false.into())?;
+                Null
+            }
             "<init>" if m.class.ends_with("/nodes/NodeTuple")=>{
                 self.put(this,"KeyNode",first()?)?;
                 self.put(this,"ValueNode",arg(args,1)?)?;

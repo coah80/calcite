@@ -212,11 +212,17 @@ impl Execution<'_> {
             }else{
                 if let Some((name,_))=search&&let Some((desc,flags))=api_method(&ty,name)
                     &&include(self,name,desc,flags)?{return Ok(members);}
-                if public&&kind==METHOD{
-                    if crate::api::enum_class(&ty)||!super::enum_constants(&ty).is_empty(){
-                        pending.push(self.vm.heap.class_object(owner,"java/lang/Enum")?);
-                    }else if let Some(parent)=crate::api::internals::superclass(&ty){
-                        pending.push(self.vm.heap.class_object(owner,parent)?);
+                if kind==METHOD{
+                    let is_enum=ty==super::unicode_blocks::SCRIPT||crate::api::enum_class(&ty)||!super::enum_constants(&ty).is_empty();
+                    if is_enum{
+                        if search.is_none_or(|(name,_)|name=="valueOf")
+                            &&include(self,"valueOf",&format!("(Ljava/lang/String;)L{ty};"),9)?{return Ok(members);}
+                        if search.is_none_or(|(name,_)|name=="values")
+                            &&include(self,"values",&format!("()[L{ty};"),9)?{return Ok(members);}
+                    }
+                    if public{
+                        let parent=if is_enum{Some("java/lang/Enum")}else{crate::api::internals::superclass(&ty)};
+                        if let Some(parent)=parent{pending.push(self.vm.heap.class_object(owner,parent)?);}
                     }
                 }
             }
@@ -277,6 +283,18 @@ impl Execution<'_> {
                     }
                 }
                 _=>return Ok(None),
+            }));
+        }
+        if self.vm.heap.class(this).ok()==Some(types::ARRAY){
+            return Ok(Some(match m.name{
+                "getGenericComponentType"=>self.component_type(this)?,
+                "getTypeName"|"toString"=>{
+                    let component=self.component_type(this)?;
+                    let name=self.virtual_call(component,"getTypeName","()Ljava/lang/String;",&[])?;
+                    let name=format!("{}[]",self.text(name)?);
+                    self.string(name)?
+                }
+                _=>return Ok(None)
             }));
         }
         if self.vm.heap.class(this).ok()==Some(types::GENERIC){

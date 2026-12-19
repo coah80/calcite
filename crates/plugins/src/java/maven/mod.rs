@@ -4,6 +4,8 @@ mod pom;
 mod resolve;
 pub(super) mod version;
 
+use ristretto_classfile::{Constant,ConstantPool,byte_reader::ByteReader};
+
 use crate::java::arg;
 use crate::vm::{Execution,Fault,Member,Result,Value};
 use artifact::Artifact;
@@ -31,6 +33,19 @@ pub(super) fn native(name:&str)->bool{
     matches!(name,RESOLVER|LIBRARY|BUILDER|STORE|JAR|CONTEXT|LOADER|ARTIFACT|DEFAULT|DEPENDENCY|REPOSITORY|REMOTE|FAILURE)
 }
 
+fn references_nbt(jar:&crate::archive::Archive)->Result<bool>{
+    const MODULE:&str="net/kyori/adventure/nbt/";
+    let unshaded=|constant:&Constant<'_>|matches!(constant,Constant::Utf8(text)
+        if text.as_str().and_then(|text|text.strip_prefix(MODULE)).is_some_and(|rest|!rest.starts_with("api/")));
+    for name in jar.paths().filter(|name|name.ends_with(".class")){
+        let Some(bytes)=jar.read(name).map_err(error)? else{continue};
+        if bytes.len()<10||!bytes.windows(MODULE.len()).any(|window|window==MODULE.as_bytes()){continue;}
+        let Ok(pool)=ConstantPool::from_bytes(&mut ByteReader::new(&bytes[8..])) else{continue};
+        if pool.iter().any(unshaded){return Ok(true);}
+    }
+    Ok(false)
+}
+
 pub(super) fn assignable(name:&str,target:&str)->bool{
     matches!((name,target),(RESOLVER|JAR,LIBRARY)|(DEFAULT,ARTIFACT)|(FAILURE,"java/lang/Exception"))
 }
@@ -43,11 +58,21 @@ impl Execution<'_>{
             &&jar.has("jakarta/inject/Inject.class")&&jar.has("org/aopalliance/intercept/MethodInvocation.class")
             &&jar.read(&format!("{}.class",info.main)).map_err(error)?
             .is_some_and(|bytes|bytes.windows(b"Lcom/google/inject/Injector;".len()).any(|w|w==b"Lcom/google/inject/Injector;"));
-        let dependency=if guice{"com.google.inject:guice:7.0.0"}
+        let required=if guice{Some("com.google.inject:guice:7.0.0")}
             else if jar.paths().any(|name|name.ends_with("com/google/inject/Guice.class"))&&!jar.has("com/google/common/base/Stopwatch.class"){
-                "com.google.guava:guava:33.8.0-jre"
-            }else{return Ok(())};
-        self.resolve_artifacts(vec![Artifact::parse(dependency)?],vec![CENTRAL.into()])
+                Some("com.google.guava:guava:33.8.0-jre")
+            }else{None};
+        let nbt=!jar.has("net/kyori/adventure/nbt/BinaryTag.class")&&references_nbt(jar)?;
+        if let Some(required)=required{self.resolve_artifacts(vec![Artifact::parse(required)?],vec![CENTRAL.into()])?;}
+        if nbt{
+            const NBT:&str="net.kyori:adventure-nbt:4.25.0";
+            match self.resolve_artifacts(vec![Artifact::parse(NBT)?],vec![CENTRAL.into()]){
+                Err(fault) if fault.class.is_empty()=>return Err(fault),
+                Err(fault)=>self.log(crate::Log::Warn,&format!("Skipped optional library {NBT}: {}",fault.message)),
+                Ok(())=>{}
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn setup_classpath(&mut self,loader:Option<String>)->Result<()>{

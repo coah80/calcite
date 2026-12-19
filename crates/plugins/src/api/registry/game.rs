@@ -164,8 +164,11 @@ impl Execution<'_>{
             &&(self.vm.environment.entry_id)(registry,&id).is_some(){
             return self.named(entry,&id);
         }
-        if field.class==REGISTRIES&&class==RESOURCE_KEY&&!(self.vm.environment.registry)(&id).is_empty(){
-            return self.resource_key("minecraft:root",&id);
+        if field.class==REGISTRIES&&class==RESOURCE_KEY{
+            let worldgen=id.replacen("minecraft:","minecraft:worldgen/",1);
+            let known=if matches!(field.name,"DIMENSION"|"LEVEL_STEM"){Some("minecraft:dimension")}
+                else{[id.as_str(),worldgen.as_str()].into_iter().find(|id|!(self.vm.environment.registry)(id).is_empty())};
+            if let Some(known)=known{return self.resource_key("minecraft:root",known);}
         }
         if !matches!(class,REGISTRY|DEFAULTED)||(self.vm.environment.registry)(&id).is_empty(){
             return Err(Fault::new("java/lang/NoSuchFieldError",field.to_string()));

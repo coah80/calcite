@@ -10,6 +10,7 @@ pub(in crate::java) const SOCKET: &str = "java/net/Socket";
 pub(in crate::java) const FACTORY: &str = "com/sun/jndi/dns/DnsContextFactory";
 pub(in crate::java) const CONTEXT: &str = "javax/naming/directory/InitialDirContext";
 const ERROR: &str = "java/net/SocketException";
+const SERVER_WAIT: Duration = Duration::from_secs(5);
 
 impl Execution<'_> {
     pub(crate) fn check_tcp_destination(&self, addr: SocketAddr) -> Result<()> {
@@ -372,23 +373,31 @@ impl Execution<'_> {
         Ok(())
     }
 
-    fn client_result<T>(
+    fn client_io<T>(
         &mut self,
         this: Value,
-        result: io::Result<T>,
         handshake: bool,
+        mut op: impl FnMut(&mut Client) -> io::Result<T>,
     ) -> Result<T> {
         let timeout = self.field(this, "timeout").int().unwrap_or(0);
-        let client = self.client(this)?;
-        if result
-            .as_ref()
-            .is_err_and(|e| e.kind() == ErrorKind::WouldBlock)
-        {
-            let duration = if timeout > 0 {
-                Some(Duration::from_millis(timeout as u64))
-            } else {
-                handshake.then_some(super::TIMEOUT)
-            };
+        let mut duration = if timeout > 0 {
+            Some(Duration::from_millis(timeout as u64))
+        } else {
+            handshake.then_some(super::TIMEOUT)
+        };
+        let server = self.active_worker().is_none();
+        if server {
+            duration = duration.map(|limit| limit.min(SERVER_WAIT));
+        }
+        let result = loop {
+            let client = self.client(this)?;
+            let result = op(client);
+            if !result
+                .as_ref()
+                .is_err_and(|e| e.kind() == ErrorKind::WouldBlock)
+            {
+                break result;
+            }
             if let Some(duration) = duration {
                 let now = Instant::now();
                 if now >= *client.deadline.get_or_insert(now + duration) {
@@ -399,9 +408,12 @@ impl Execution<'_> {
                     ));
                 }
             }
-            return Err(self.pause_worker(1, true));
-        }
-        client.deadline = None;
+            if !server || duration.is_none() {
+                return Err(self.pause_worker(1, true));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        self.client(this)?.deadline = None;
         result.map_err(|e| {
             Fault::new(
                 if handshake {
@@ -427,16 +439,14 @@ impl Execution<'_> {
         {
             return Ok(());
         }
-        let result = client.handshake();
-        self.client_result(this, result, true)?;
+        self.client_io(this, true, Client::handshake)?;
         self.handshake_completed(this)
     }
 
     pub(in crate::java) fn socket_write(&mut self, this: Value, bytes: &[u8]) -> Result<()> {
         self.charge(bytes.len())?;
         self.handshake(this)?;
-        let result = self.client(this)?.write(bytes);
-        self.client_result(this, result, false)
+        self.client_io(this, false, |client| client.write(bytes))
     }
 
     pub(in crate::java) fn socket_stream(
@@ -496,8 +506,7 @@ impl Execution<'_> {
         }
         let ahead = self.field(this, "readAhead").int().unwrap_or(0) as usize;
         let mut bytes = vec![0; len.max(ahead).min(65536)];
-        let result = self.client(this)?.read(&mut bytes);
-        let count = self.client_result(this, result, false)?;
+        let count = self.client_io(this, false, |client| client.read(&mut bytes))?;
         let count = if count > len {
             self.client(this)?.pending_input.extend(&bytes[len..count]);
             len

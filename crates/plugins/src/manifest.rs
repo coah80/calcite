@@ -93,7 +93,7 @@ impl Manifest {
         Ok(Platform::Bukkit)
     }
 
-    fn parse(archive: &Archive) -> Result<Self, String> {
+    pub(crate) fn parse(archive: &Archive) -> Result<Self, String> {
         for (file, platform) in [
             ("paper-plugin.yml", Platform::Paper),
             ("plugin.yml", Platform::Bukkit),

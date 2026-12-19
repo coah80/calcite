@@ -6,6 +6,7 @@ pub(super) const VARIABLE:&str="java/lang/reflect/TypeVariable";
 pub(super) const PARAMETER:&str="java/lang/reflect/Parameter";
 pub(super) const GENERIC:&str="java/lang/reflect/ParameterizedType";
 pub(super) const WILDCARD:&str="java/lang/reflect/WildcardType";
+pub(super) const ARRAY:&str="java/lang/reflect/GenericArrayType";
 pub(super) const ANNOTATED_VARIABLE:&str="java/lang/reflect/AnnotatedTypeVariable";
 pub(super) const ANNOTATED_ARRAY:&str="java/lang/reflect/AnnotatedArrayType";
 pub(super) const ANNOTATED_WILDCARD:&str="java/lang/reflect/AnnotatedWildcardType";
@@ -62,7 +63,8 @@ impl Execution<'_>{
 
     pub(super) fn generic_type(&mut self,owner:usize,sig:&str)->Result<Value>{
         if sig.starts_with(['+','-','*']){return self.vm.heap.allocate(owner,WILDCARD,Data::Text(sig.into()));}
-        if sig.contains('<'){self.vm.heap.allocate(owner,GENERIC,Data::Text(sig.into()))}
+        if sig.starts_with('[')&&sig.contains('<'){self.vm.heap.allocate(owner,ARRAY,Data::Text(sig.into()))}
+        else if sig.contains('<'){self.vm.heap.allocate(owner,GENERIC,Data::Text(sig.into()))}
         else if sig.starts_with('T')&&sig.ends_with(';'){self.vm.heap.class_object(owner,"java/lang/Object")}
         else{self.class_for_descriptor(owner,sig)}
     }
@@ -96,8 +98,21 @@ impl Execution<'_>{
         }).collect()
     }
 
+    pub(super) fn component_type(&mut self,ty:Value)->Result<Value>{
+        let owner=self.object(ty)?.owner;
+        let sig=self.text(ty)?[1..].to_owned();
+        self.generic_type(owner,&sig)
+    }
+
     pub(crate) fn raw_type(&mut self,ty:Value)->Result<Value>{
-        if self.vm.heap.class(ty)?!="java/lang/reflect/ParameterizedType"{return Ok(ty);}
+        let kind=self.vm.heap.class(ty)?;
+        if kind==ARRAY{
+            let component=self.component_type(ty)?;
+            let raw=self.raw_type(component)?;
+            let name=format!("[{}",descriptor(self.text(raw)?));
+            return self.vm.heap.class_object(self.object(ty)?.owner,&name);
+        }
+        if kind!=GENERIC{return Ok(ty);}
         let owner=self.object(ty)?.owner;
         let name=self.text(ty)?.trim_start_matches('L').split_once('<').ok_or_else(||Fault::invalid("bad signature"))?.0.to_owned();
         self.vm.heap.class_object(owner,&name)
@@ -106,7 +121,7 @@ impl Execution<'_>{
     pub(super) fn annotated_type(&mut self,ty:Value)->Result<Value>{
         if ty==Value::Null{return Ok(ty);}
         let kind=match self.vm.heap.class(ty)?{
-            GENERIC=>ANNOTATED_GENERIC,WILDCARD=>ANNOTATED_WILDCARD,VARIABLE=>ANNOTATED_VARIABLE,
+            GENERIC=>ANNOTATED_GENERIC,WILDCARD=>ANNOTATED_WILDCARD,VARIABLE=>ANNOTATED_VARIABLE,ARRAY=>ANNOTATED_ARRAY,
             "java/lang/Class" if self.text(ty)?.starts_with('[')=>ANNOTATED_ARRAY,_=>ANNOTATED,
         };
         let value=self.new_object(kind)?;
@@ -275,8 +290,9 @@ impl Execution<'_>{
             "getType"=>ty,
             "getAnnotatedOwnerType"=>Value::Null,
             "getAnnotatedGenericComponentType"=>{
-                let raw=self.virtual_call(ty,"getComponentType","()Ljava/lang/Class;",&[])?;
-                self.annotated_type(raw)?
+                let component=if self.vm.heap.class(ty)?==ARRAY{self.component_type(ty)?}
+                    else{self.virtual_call(ty,"getComponentType","()Ljava/lang/Class;",&[])?};
+                self.annotated_type(component)?
             }
             "getAnnotatedBounds"=>self.virtual_call(ty,"getAnnotatedBounds","()[Ljava/lang/reflect/AnnotatedType;",&[])?,
             "getAnnotatedUpperBounds"|"getAnnotatedLowerBounds"=>self.wildcard_bounds(ty,m.name=="getAnnotatedUpperBounds",true)?,

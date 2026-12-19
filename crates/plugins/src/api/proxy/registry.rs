@@ -10,16 +10,31 @@ const REGISTRY:&str="com/velocitypowered/proxy/protocol/StateRegistry$PacketRegi
 const MAPPING:&str="com/velocitypowered/proxy/protocol/StateRegistry$PacketMapping";
 
 pub(super) const RESPAWN:&str="com/velocitypowered/proxy/protocol/packet/RespawnPacket";
+pub(super) const PLAYER_LIST:&str="com/velocitypowered/proxy/protocol/packet/LegacyPlayerListItemPacket";
+pub(super) const UPSERT_INFO:&str="com/velocitypowered/proxy/protocol/packet/UpsertPlayerInfoPacket";
+pub(super) const REMOVE_INFO:&str="com/velocitypowered/proxy/protocol/packet/RemovePlayerInfoPacket";
+const PLAY_CLIENTBOUND:&[&str]=&[RESPAWN,PLAYER_LIST,UPSERT_INFO,REMOVE_INFO];
 
-pub(super) fn native(class:&str)->bool{matches!(class,PACKETS|REGISTRY|MAPPING|RESPAWN)}
+pub(super) fn native(class:&str)->bool{matches!(class,PACKETS|REGISTRY|MAPPING)||PLAY_CLIENTBOUND.contains(&class)}
 
-fn respawn_id(protocol:i32)->i32{
-    match protocol{
-        ..107=>0x07,107..335=>0x33,335=>0x34,336..393=>0x35,393..477=>0x38,477..573=>0x3a,
-        573..735=>0x3b,735..751=>0x3a,751..755=>0x39,755..759=>0x3d,759=>0x3b,760=>0x3e,
-        761=>0x3d,762..764=>0x41,764=>0x43,765=>0x45,766..768=>0x47,768..770=>0x4c,
-        770..773=>0x4b,773..775=>0x50,775..779=>0x52,_=>calcite_data::packets::play::clientbound::RESPAWN
-    }
+fn play_id(class:&str,protocol:i32)->Option<i32>{
+    use calcite_data::packets::play::clientbound as current;
+    Some(match class{
+        RESPAWN=>match protocol{
+            ..107=>0x07,107..335=>0x33,335=>0x34,336..393=>0x35,393..477=>0x38,477..573=>0x3a,
+            573..735=>0x3b,735..751=>0x3a,751..755=>0x39,755..759=>0x3d,759=>0x3b,760=>0x3e,
+            761=>0x3d,762..764=>0x41,764=>0x43,765=>0x45,766..768=>0x47,768..770=>0x4c,
+            770..773=>0x4b,773..775=>0x50,775..777=>0x52,777=>0x54,_=>current::RESPAWN
+        },
+        PLAYER_LIST=>match protocol{
+            ..107=>0x38,107..338=>0x2d,338..393=>0x2e,393..477=>0x30,477..573=>0x33,573..735=>0x34,
+            735..751=>0x33,751..755=>0x32,755..759=>0x36,759=>0x34,760=>0x37,_=>return None
+        },
+        _=>i32::from(class==UPSERT_INFO)+match protocol{
+            ..761=>return None,761=>0x35,762..764=>0x39,764..766=>0x3b,766..768=>0x3d,768..770=>0x3f,
+            770..773=>0x3e,773..775=>0x43,775..777=>0x45,777=>0x46,_=>current::PLAYER_INFO_REMOVE
+        }
+    })
 }
 
 fn invalid(message:&str)->Fault{Fault::new("java/lang/IllegalArgumentException",message)}
@@ -38,9 +53,10 @@ impl Execution<'_>{
             ("LOGIN","CLIENTBOUND")=>&[protocol::DISCONNECT],
             _=>&[]
         };
-        let respawn=if self.text(state)?=="PLAY"&&self.text(direction)?=="CLIENTBOUND"{
-            Some(self.vm.heap.class_object(self.owner,RESPAWN)?)
-        }else{None};
+        let mut play=Vec::new();
+        if self.text(state)?=="PLAY"&&self.text(direction)?=="CLIENTBOUND"{
+            for &name in PLAY_CLIENTBOUND{play.push((name,self.vm.heap.class_object(self.owner,name)?));}
+        }
         let mut ids=Vec::with_capacity(types.len());
         let mut suppliers=Vec::with_capacity(types.len());
         for (id,&class) in types.iter().enumerate(){
@@ -65,8 +81,9 @@ impl Execution<'_>{
             for &(class,id) in &ids{
                 self.virtual_call(by_type,"put","(Ljava/lang/Object;I)I",&[class,id])?;
             }
-            if let Some(class)=respawn{
-                self.virtual_call(by_type,"put","(Ljava/lang/Object;I)I",&[class,Value::Int(respawn_id(id))])?;
+            for &(name,class) in &play{
+                let Some(packet)=play_id(name,id)else{continue};
+                self.virtual_call(by_type,"put","(Ljava/lang/Object;I)I",&[class,Value::Int(packet)])?;
             }
             self.put(registry,"packetClassToId",by_type)?;
             let by_id=self.allocate("io/netty/util/collection/IntObjectHashMap",Data::Map(suppliers.clone()))?;
@@ -129,7 +146,7 @@ impl Execution<'_>{
         use Value::Null;
         let first=||arg(args,0);
         let result=match (m.class,m.name){
-            (RESPAWN,"<init>") if args.is_empty()=>Null,
+            (RESPAWN|PLAYER_LIST|UPSERT_INFO|REMOVE_INFO,"<init>") if args.is_empty()=>Null,
             (RESPAWN,"decode")=>{
                 let data=self.read_packet(first()?,|reader|Ok(reader.rest().to_vec()))?;
                 let bytes=self.allocate("[B",Data::Bytes(data))?;

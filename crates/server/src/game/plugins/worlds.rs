@@ -78,6 +78,17 @@ impl Game{
         Some(level)
     }
 
+    fn data_target(&self,uuid:u128)->Option<Target>{
+        self.player_by_uuid(uuid).map(Target::Player).or_else(||self.target_by_uuid(uuid))
+    }
+
+    fn hold_plugin_chunk(&mut self,index:usize,(x,z):(i32,i32))->bool{
+        self.shared.world.levels[index].load_now((x,z),crate::world::chunk_map::ChunkStatus::Full);
+        self.mark_ready_chunks();
+        self.run_chunk_reports();
+        self.shared.world.levels[index].loaded_chunk(x,z).is_some()
+    }
+
     fn plugin_container_slot(&mut self,inventory:BlockInventory,slot:usize,unpack:bool)->Option<(&mut crate::world::Level,[i32;3],usize)>{
         let (pos,index)=inventory.slot(slot)?;
         let level=self.plugin_level_at(inventory.world,pos)?;
@@ -376,7 +387,7 @@ impl Worlds for Game {
     fn persistent_values(&self, holder: DataHolder) -> Option<calcite_nbt::Compound> {
         let levels=&self.shared.world.levels;
         let data = match holder {
-            DataHolder::Entity(uuid)=>match self.view(self.target_by_uuid(uuid)?)? {
+            DataHolder::Entity(uuid)=>match self.view(self.data_target(uuid)?)? {
                 View::Player(player) => player.plugin_values(),
                 View::Entity(_,entity) => entity.plugin_values.as_deref(),
             },
@@ -395,7 +406,7 @@ impl Worlds for Game {
             DataHolder::Tile(level,pos)=>return levels.get_mut(level).is_some_and(|l|l.set_tile_values(pos,data)),
             DataHolder::World(level)=>return levels.get_mut(level).is_some_and(|l|l.plugin_data.set(data)),
         };
-        match self.target_by_uuid(uuid) {
+        match self.data_target(uuid) {
             Some(Target::Player(id)) => {
                 let Some(player) = self.player_mut(id) else { return false };
                 player.set_plugin_values(data);
@@ -446,7 +457,8 @@ impl Worlds for Game {
         let Some(mut entity)=super::super::entities::load_reserved(kind,spawn.id,&spawn.data,position,&mut self.shared) else{return false;};
         if entity.removed||entity.uuid!=spawn.uuid{return false;}
         entity.persistent=spawn.persistent;
-        self.shared.world.levels[level].load_chunk_at(position.map(|n|n.floor() as i32));
+        let [x,_,z]=position.map(|n|n.floor() as i32);
+        self.hold_plugin_chunk(level,(x>>4,z>>4));
         self.spawn_entity(level,entity);
         self.target_by_uuid(spawn.uuid).is_some()
     }
@@ -637,8 +649,8 @@ impl Worlds for Game {
 
     fn load_chunk(&mut self, index: usize, x: i32, z: i32, generate: bool) -> bool {
         if !valid_chunk(x, z) { return false; }
-        let Some(level) = self.shared.world.levels.get_mut(index) else { return false };
-        if generate || level.is_chunk_generated((x, z)) { level.load_chunk((x, z)); }
+        let Some(level) = self.shared.world.levels.get(index) else { return false };
+        if generate || level.is_chunk_generated((x, z)) { return self.hold_plugin_chunk(index,(x,z)); }
         level.loaded_chunk(x, z).is_some()
     }
 

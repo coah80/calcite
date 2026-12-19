@@ -9,6 +9,10 @@ pub(super) fn native(name:&str)->bool{
     matches!(name.strip_suffix('c').unwrap_or(name),VECTOR|QUATERNION|DOUBLE_VECTOR)
 }
 
+fn quaternion_product([x,y,z,w]:[f64;4],[i,j,k,r]:[f64;4])->[f64;4]{
+    [w*i+x*r+y*k-z*j,w*j-x*k+y*r+z*i,w*k+x*j-y*i+z*r,w*r-x*i-y*j-z*k]
+}
+
 fn width(class:&str)->usize{
     if class==QUATERNION{4}else{3}
 }
@@ -92,6 +96,24 @@ impl Execution<'_>{
                 }
                 component(if matches!(m.name,"length"|"distance"){result.sqrt()}else{result})
             }
+            "rotationZYX"|"rotateZYX"|"setAngleAxis" if n==4=>{
+                let (rotation,dest)=if m.name=="setAngleAxis"{
+                    let [angle,x,y,z]=self.vector_input(args,4)?;
+                    let (s,c)=(angle*0.5).sin_cos();
+                    ([x*s,y*s,z*s,c],this)
+                }else{
+                    let [z,y,x,rest @ ..]=args else{return Err(Fault::missing(&m));};
+                    let (sz,cz)=(z.number()?*0.5).sin_cos();
+                    let (sy,cy)=(y.number()?*0.5).sin_cos();
+                    let (sx,cx)=(x.number()?*0.5).sin_cos();
+                    let rotation=[cz*cy*sx-sz*sy*cx,cz*sy*cx+sz*cy*sx,sz*cy*cx-cz*sy*sx,cz*cy*cx+sz*sy*sx];
+                    if m.name=="rotateZYX"{
+                        (quaternion_product(self.vector_values(this,4,false)?,rotation),rest.first().copied().unwrap_or(this))
+                    }else{(rotation,this)}
+                };
+                for (key,num) in COMPONENTS.into_iter().zip(rotation){self.put(dest,key,component(num))?;}
+                dest
+            }
             "<init>"|"set"|"zero"|"identity"|"add"|"sub"|"mul"|"div"|"min"|"max"|"normalize"|"negate"|"absolute"=>{
                 let (args,dest)=if !matches!(m.name,"<init>"|"set")&&let Some((&dest,params))=args.split_last()
                     && self.vm.heap.class(dest).ok()==Some(class)&&(args.len()>1||matches!(m.name,"normalize"|"negate"|"absolute")){
@@ -105,9 +127,7 @@ impl Execution<'_>{
                         let a=self.vector_values(this,n,double)?;
                         let length=if m.name=="normalize"{a[..n].iter().map(|v|v*v).sum::<f64>().sqrt()}else{1.};
                         if m.name=="mul"&&n==4&&args.len()==1&&matches!(args[0],Value::Ref(_)){
-                            let [x,y,z,w]=a;
-                            let [i,j,k,r]=b;
-                            [w*i+x*r+y*k-z*j,w*j-x*k+y*r+z*i,w*k+x*j-y*i+z*r,w*r-x*i-y*j-z*k]
+                            quaternion_product(a,b)
                         }else{
                             std::array::from_fn(|i|match m.name{
                                 "add"=>a[i]+b[i],

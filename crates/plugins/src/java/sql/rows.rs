@@ -88,8 +88,15 @@ impl Execution<'_>{
     }
 
     pub(super) fn close_result(&mut self,result:Value)->Result<()>{
+        let statement=self.field(result,"statement");
         self.object_mut(result)?.data=Data::Empty;
-        self.put(result,"statement",Value::Null)
+        self.put(result,"statement",Value::Null)?;
+        if statement!=Value::Null&&self.field(statement,"closeOnCompletion").truth()&&self.field(statement,"result")==result{
+            self.put(statement,"result",Value::Null)?;
+            let class=self.vm.heap.class(statement)?.to_owned();
+            self.statement_method(Member::new(&class,"close","()V"),statement,&[])?;
+        }
+        Ok(())
     }
 
     fn column_index(&self, data:&ResultSet,key:Value)->Result<usize>{

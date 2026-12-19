@@ -19,7 +19,7 @@ const BORDER: &str = "org/bukkit/WorldBorder";
 const NATIVE_BORDER:&str="net/minecraft/world/level/border/WorldBorder";
 pub(super) const SNAPSHOT:&str="org/bukkit/block/BlockState";
 const TILE:&str="org/bukkit/block/TileState";
-use super::inventory::containers::{CONTAINER,container_class,is_container};
+use super::inventory::containers::{CONTAINER,container_class,is_container,known_container};
 const ENV: &str = "org/bukkit/World$Environment";
 
 pub(super) fn assignable(name: &str, target: &str) -> bool {
@@ -190,6 +190,21 @@ impl Execution<'_> {
             "getAllowMonsters"|"getAllowAnimals"=>{
                 let flag=self.field(this,if m.name=="getAllowMonsters"{"allowMonsters"}else{"allowAnimals"});
                 (flag==Null||flag.truth()).into()
+            }
+            "getPluginChunkTickets" if args.is_empty()=>{
+                let tickets=self.field(this,"pluginTickets");
+                let held=if tickets==Null{Vec::new()}else{self.vm.heap.values(tickets)?.into_owned()};
+                let mut grouped:Vec<(Value,Vec<Value>)>=Vec::new();
+                for entry in held.chunks(3){
+                    let chunk=self.chunk_object(this,entry[1].int()?,entry[2].int()?)?;
+                    match grouped.iter_mut().find(|(plugin,_)|*plugin==entry[0]){
+                        Some((_,chunks))=>chunks.push(chunk),
+                        None=>grouped.push((entry[0],vec![chunk])),
+                    }
+                }
+                let mut entries=Vec::with_capacity(grouped.len());
+                for (plugin,chunks) in grouped{entries.push((plugin,self.list(chunks)?));}
+                self.allocate("java/util/HashMap",Data::Map(entries))?
             }
             "addPluginChunkTicket"|"removePluginChunkTicket"|"removePluginChunkTickets"|"getPluginChunkTickets" if !args.is_empty()=>{
                 let tickets=match self.field(this,"pluginTickets"){
@@ -366,6 +381,18 @@ impl Execution<'_> {
         if is_container(class){self.capture_inventory(snapshot)?;}
         let data=self.block_data(state)?;
         self.put(snapshot,"snapshot",data)?;
+        Ok(snapshot)
+    }
+
+    pub(super) fn unplaced_snapshot(&mut self,data:Value)->Result<Value>{
+        let state=calcite_data::BlockState::from_id(self.state_id(data)?).ok_or_else(||illegal("invalid block state"))?;
+        let kind=state.block().name();
+        let class=if !state.has_block_entity(){SNAPSHOT}
+            else{signs::sign_class(kind).or_else(||known_container(kind)).unwrap_or(TILE)};
+        let snapshot=self.new_object(class)?;
+        self.set_coordinates(snapshot,[0.;3])?;
+        let copy=self.copy_object(data,&self.vm.heap.class(data)?.to_owned())?;
+        self.put(snapshot,"snapshot",copy)?;
         Ok(snapshot)
     }
 

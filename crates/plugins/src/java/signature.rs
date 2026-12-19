@@ -19,6 +19,7 @@ const GENERATOR: &str = "java/security/KeyPairGenerator";
 const FACTORY: &str = "java/security/KeyFactory";
 const PAIR: &str = "java/security/KeyPair";
 const PRIVATE: &str = "java/security/PrivateKey";
+const RSA_GEN: &str = "java/security/spec/RSAKeyGenParameterSpec";
 const RSA_SPEC: &str = "java/security/spec/RSAPublicKeySpec";
 const RSA_KEY: &str = "java/security/interfaces/RSAKey";
 const RSA_PRIVATE: &str = "java/security/interfaces/RSAPrivateKey";
@@ -52,6 +53,7 @@ pub(super) fn native(class: &str) -> bool {
                 | RSA_PUBLIC
                 | RSA_PRIVATE
                 | RSA_SPEC
+                | RSA_GEN
                 | RSA_KEY
                 | PRIVATE
                 | EC_SPEC
@@ -72,6 +74,7 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
         )
         | (RSA_PRIVATE, PRIVATE | RSA_KEY | "java/security/Key" | "java/io/Serializable")
     ) || name == RSA_SPEC && target == "java/security/spec/KeySpec"
+        || name == RSA_GEN && target == "java/security/spec/AlgorithmParameterSpec"
         || ec::assignable(name, target)
         || matches!(
             (name, target),
@@ -187,10 +190,18 @@ impl Execution<'_> {
             (EC_SPEC, "getName") => Ok(self.field(this, "curve")),
             (GENERATOR, "initialize") => {
                 let bits = if self.text(self.field(this, "algorithm"))?.eq_ignore_ascii_case("RSA") {
-                    let bits = first()?.int()?;
+                    let (bits, exponent) = if self.vm.heap.class(first()?).ok() == Some(RSA_GEN) {
+                        (self.field(first()?, "bits").int()?, self.field(first()?, "exponent"))
+                    } else {
+                        (first()?.int()?, Null)
+                    };
+                    if exponent != Null && !self.text(exponent)?.parse::<u32>().is_ok_and(|n| n >= 3 && n % 2 == 1) {
+                        return Err(Fault::new("java/security/InvalidAlgorithmParameterException", "invalid RSA public exponent"));
+                    }
                     if !(1024..=4096).contains(&bits) || bits % 8 != 0 {
                         return Err(Fault::new("java/security/InvalidParameterException", "unsupported RSA key size"));
                     }
+                    self.put(this, "exponent", exponent)?;
                     bits
                 } else {
                     self.ec_bits(first()?)?
@@ -203,7 +214,13 @@ impl Execution<'_> {
                 let rsa = self.text(self.field(this, "algorithm"))?.eq_ignore_ascii_case("RSA");
                 let (private, public) = if rsa {
                     let bits = self.field(this, "bits").int().unwrap_or(2048) as usize;
-                    let key = rsa::PrivateKey::new(&mut getrandom::SysRng, bits).map_err(invalid_key)?;
+                    let key = match self.field(this, "exponent") {
+                        Null => rsa::PrivateKey::new(&mut getrandom::SysRng, bits),
+                        value => {
+                            let exponent = rsa::BoxedUint::from_str_radix_vartime(self.text(value)?, 10).map_err(invalid_key)?;
+                            rsa::PrivateKey::new_with_exp(&mut getrandom::SysRng, bits, exponent)
+                        }
+                    }.map_err(invalid_key)?;
                     (key.to_pkcs8_der(), key.to_public_key().to_public_key_der())
                 } else if self.field(this, "bits") == Value::Int(384) {
                     let key = p384::ecdsa::SigningKey::try_generate().map_err(rng_error)?;
@@ -225,13 +242,16 @@ impl Execution<'_> {
             }
             (PAIR, "getPublic") => Ok(self.field(this, "public")),
             (PAIR, "getPrivate") => Ok(self.field(this, "private")),
-            (RSA_SPEC, "<init>") => {
-                self.put(this, "modulus", first()?)?;
+            (RSA_GEN | RSA_SPEC, "<init>") => {
+                self.put(this, if m.class == RSA_GEN { "bits" } else { "modulus" }, first()?)?;
+                if let Some(&params) = args.get(2) { self.put(this, "params", params)?; }
                 self.put(this, "exponent", arg(args, 1)?)?;
                 Ok(Null)
             }
             (RSA_SPEC, "getModulus") => Ok(self.field(this, "modulus")),
-            (RSA_SPEC, "getPublicExponent") => Ok(self.field(this, "exponent")),
+            (RSA_GEN, "getKeysize") => Ok(self.field(this, "bits")),
+            (RSA_GEN, "getKeyParams") => Ok(self.field(this, "params")),
+            (RSA_GEN | RSA_SPEC, "getPublicExponent") => Ok(self.field(this, "exponent")),
             (RSA_PUBLIC | RSA_KEY, "getModulus" | "getPublicExponent") => {
                 let key = rsa::PublicKey::from_public_key_der(self.key_bytes(this, RSA_PUBLIC)?)
                     .map_err(|_| Fault::new("java/security/InvalidKeyException", "invalid RSA key"))?;

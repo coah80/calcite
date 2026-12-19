@@ -42,8 +42,9 @@ impl Execution<'_>{
         let mut profile=Value::Null;
         let mut reason=Value::Null;
         if inbound!=Value::Null{
+            let login=self.login_connection(inbound)?;
             let event=self.new_object(V_PRE)?;
-            self.put(event,"connection",inbound)?;
+            self.put(event,"connection",login)?;
             let allowed=self.named(V_RESULT,"allowed")?;
             self.put(event,"result",allowed)?;
             self.put(event,"name",name)?;
@@ -59,7 +60,7 @@ impl Execution<'_>{
                 self.put(original,"properties",properties)?;
                 self.put(request,"profile",original)?;
                 self.put(request,"original",original)?;
-                self.put(request,"connection",inbound)?;
+                self.put(request,"connection",login)?;
                 self.fire(request)?;
                 let replacement=self.field(request,"profile");
                 if replacement!=original{profile=replacement;}

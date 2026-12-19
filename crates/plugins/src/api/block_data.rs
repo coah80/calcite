@@ -138,6 +138,7 @@ impl Execution<'_>{
                 }
                 "getMaterial"=>{let state=self.resolve_block(self.text(this)?)?;self.material(state.kind)?}
                 "getAsString"=>self.string(self.text(this)?.to_owned())?,
+                "createBlockState"=>self.unplaced_snapshot(this)?,
                 "getSoundGroup"=>{let id=self.state_id(this)?;self.sound_group(id)?}
                 "getLightEmission"=>self.field(this,"light"),
                 "getMapColor"=>{

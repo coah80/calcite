@@ -16,6 +16,7 @@ pub(crate) const PAPER_TASK: &str = "io/papermc/paper/threadedregions/scheduler/
 const MAX_PENDING: usize = 16_384;
 const MAX_IMMEDIATE_ROUNDS: usize = 64;
 const TICK_BUDGET: Duration = Duration::from_millis(35);
+const SHUTDOWN_WAIT:i128=5_000_000_000;
 
 #[derive(Clone, Copy)]
 struct Task {
@@ -171,6 +172,10 @@ pub(crate) fn time_nanos(unit: &str, amount: i64) -> Result<i128> {
     Ok(i128::from(amount) * scale)
 }
 
+pub(crate) fn shutdown_deadline(nanos:i128)->i64{
+    (i128::from(crate::java::monotonic_nanos())+nanos.clamp(0,SHUTDOWN_WAIT)) as i64
+}
+
 pub(crate) fn time_ticks(unit: &str, amount: i64) -> Result<u64> {
     Ok(((time_nanos(unit, amount)?.max(0) + 49_999_999) / 50_000_000).min(u64::MAX.into()) as u64)
 }
@@ -209,6 +214,11 @@ impl Execution<'_> {
             if self.field(task.object,"monitor")!=Value::Null && self.field(task.object,"conditionHolds")==Value::Null{
                 self.put(task.object,"monitor",Value::Null)?;
                 self.put(task.object,"notified",Value::Null)?;
+            }
+            if self.field(task.object,"conditionHolds")==Value::Null{
+                for key in ["wakeAt","notified"]{
+                    if self.field(task.object,key)!=Value::Null{self.put(task.object,key,Value::Null)?;}
+                }
             }
             self.resume_worker(state,top_level);
         }
@@ -269,8 +279,44 @@ impl Execution<'_> {
         }
         let delay=if millis==0&&nanos==0{u64::MAX}
             else{time_ticks("MILLISECONDS",millis.saturating_add(i64::from(nanos!=0)))?};
-        if let Some(task)=self.active_worker(){self.put(task,"monitor",monitor)?;}
+        if let Some(task)=self.active_worker(){
+            self.put(task,"monitor",monitor)?;
+            if delay!=u64::MAX{
+                let nanos=i64::from(nanos).saturating_add(millis.saturating_mul(1_000_000));
+                self.put(task,"wakeAt",Value::Long(crate::java::monotonic_nanos().saturating_add(nanos)))?;
+            }
+        }
         Err(self.pause_worker(delay,false))
+    }
+
+    pub(crate) fn wake_expired(&mut self)->Result<bool>{
+        let now=crate::java::monotonic_nanos();
+        let scheduler=&self.vm.bindings.scheduler;
+        let expired=scheduler.suspended.keys().filter_map(|id|scheduler.tasks.get(id).map(|task|(*id,task)))
+            .filter(|(_,task)|task.owner==self.principal&&!self.field(task.object,"notified").truth()
+                &&matches!(self.field(task.object,"wakeAt"),Value::Long(at) if at<=now))
+            .map(|(id,task)|(id,task.object)).collect::<Vec<_>>();
+        for &(id,task) in &expired{
+            self.put(task,"wakeAt",Value::Null)?;
+            self.put(task,"notified",true.into())?;
+            let scheduler=&mut self.vm.bindings.scheduler;
+            if let Some(entry)=scheduler.tasks.get_mut(&id){entry.due=scheduler.tick;}
+        }
+        Ok(!expired.is_empty())
+    }
+
+    pub(crate) fn wait_timed_workers(&mut self,until:i64)->Result<bool>{
+        if !self.vm.stopping||self.active_worker().is_some(){return Ok(false);}
+        let now=crate::java::monotonic_nanos();
+        let Some(at)=self.next_wake().filter(|&at|at<=until&&now<until)else{return Ok(false)};
+        std::thread::sleep(Duration::from_nanos(at.saturating_sub(now).clamp(0,1_000_000) as u64));
+        Ok(true)
+    }
+
+    fn next_wake(&self)->Option<i64>{
+        let scheduler=&self.vm.bindings.scheduler;
+        scheduler.suspended.keys().filter_map(|id|scheduler.tasks.get(id)).filter(|task|task.owner==self.principal)
+            .filter_map(|task|self.field(task.object,"wakeAt").long().ok()).min()
     }
 
     pub(crate) fn monitor_notify(&mut self,monitor:Value,all:bool)->Result<()>{
@@ -289,23 +335,26 @@ impl Execution<'_> {
 
     pub(crate) fn await_queue(&mut self,queue:Value,delay:Option<u64>)->Result<usize>{
         self.check_interrupted()?;
+        let nanos=delay.map_or(i128::MAX,|ticks|i128::from(ticks)*50_000_000);
         if delay!=Some(0){
-            while self.vm.heap.values(queue)?.is_empty()&&self.step_worker(0)?{}
+            let until=shutdown_deadline(nanos);
+            while self.vm.heap.values(queue)?.is_empty()&&(self.step_worker(0)?||self.wait_timed_workers(until)?){}
         }
         let count=self.vm.heap.values(queue)?.len();
         let Some(task)=self.active_worker()else{
             if count==0&&delay.is_none(){return Err(self.pause_worker(1,true));}
             return Ok(count);
         };
-        let now=self.vm.bindings.scheduler.tick;
+        let now=crate::java::monotonic_nanos();
         let until=if self.field(task,"waitingQueue")==queue{
-            self.field(task,"queueDeadline").long()? as u64
+            self.field(task,"queueDeadline").long()?
         }else{
-            now.saturating_add(delay.unwrap_or(u64::MAX))
+            i128::from(now).saturating_add(nanos).min(i128::from(i64::MAX)) as i64
         };
         if count==0&&now<until{
             self.put(task,"waitingQueue",queue)?;
-            self.put(task,"queueDeadline",Value::Long(until as i64))?;
+            self.put(task,"queueDeadline",Value::Long(until))?;
+            if delay.is_some(){self.put(task,"wakeAt",Value::Long(until))?;}
             return Err(self.pause_worker(1,true));
         }
         self.put(task,"waitingQueue",Value::Null)?;
@@ -328,7 +377,9 @@ impl Execution<'_> {
                     || self.background && pool.is_none() && task.background_sync)
                 &&self.field(task.object,"timerNext")==Value::Null).then_some((id,task))
         });
-        let Some((id,task))=ready else{return Ok(false);};
+        let Some((id,task))=ready else{
+            return if self.wake_expired()?{self.step_pool(after,pool)}else{Ok(false)};
+        };
         if self.vm.stopping&&scheduler.suspended.contains_key(&id)&&!self.field(task.object,"notified").truth(){
             self.put(task.object,"shutdownStep",true.into())?;
         }

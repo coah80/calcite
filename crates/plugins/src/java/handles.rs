@@ -150,7 +150,7 @@ impl Execution<'_> {
         self.vm.heap.class_object(class.owner, &class.name)
     }
 
-    fn trace_element(&mut self,frame:bool,owner:usize,class:&str,name:&str,descriptor:&str)->Result<Value>{
+    pub(super) fn trace_element(&mut self,frame:bool,owner:usize,class:&str,name:&str,descriptor:&str)->Result<Value>{
         let v = self.new_object(if frame{FRAME}else{ELEMENT})?;
         let ty=self.vm.heap.class_object(owner,class)?;
         let method=self.string(name)?;

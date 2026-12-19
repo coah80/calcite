@@ -1,7 +1,8 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use crate::manifest::{self, Candidate, text};
+use crate::archive::Archive;
+use crate::manifest::{self, Candidate, Manifest, text};
 use crate::vm::{Data, Execution, Fault, Loader, Member, Result, Value};
 use crate::{DataPack, Environment, Log, Platform, Plugin, Plugins, Server};
 
@@ -45,24 +46,10 @@ impl Plugins {
             let collision=info.platform.proxy()&&counts[&info.name.to_ascii_lowercase()]>1;
             let policy_name=if collision{info.platform.key(&info.name)}else{info.name.clone()};
             let data_dir=if collision{directory.join(format!(".{}",policy_name.replace(':',"-")))}else{directory.join(&info.name)};
-            vm.plugins.push(Plugin { info, data_dir,policy_name, instance: Value::Null, bootstrapper: Value::Null, context: Value::Null,
-                delete_on_exit: Vec::new(),shutdown_hooks:Vec::new(),drivers:Vec::new(),login_timeout:0,properties:Value::Null,data_packs: Vec::new(), loaded: false, enabled: false });
-            vm.classes.loaders.push(Loader::new(jar));
+            vm.register(jar,info,data_dir,policy_name);
         }
         vm.names = manifest::providers(&vm.plugins.iter().map(|p| &p.info).collect::<Vec<_>>());
-        for (i, plugin) in vm.plugins.iter().enumerate() {
-            let loader = &mut vm.classes.loaders[i];
-            for dep in &plugin.info.dependencies {
-                if dep.classpath && let Some(id) = vm.names.get(&plugin.info.platform.key(&dep.name)) {
-                    loader.imports.push(*id);
-                }
-            }
-            if plugin.info.platform == Platform::Bukkit {
-                let group:Vec<_>=(0..vm.plugins.len())
-                    .filter(|&j| j!=i&&vm.plugins[j].info.platform==Platform::Bukkit&&!loader.imports.contains(&j)).collect();
-                loader.imports.extend(group);
-            }
-        }
+        for id in 0..vm.plugins.len() { vm.link(id); }
         for id in 0..vm.plugins.len() {
             let loaded = vm.attempt(None, id, "bootstrap", |exec| exec.bootstrap()).is_some();
             vm.plugins[id].loaded = loaded;
@@ -70,6 +57,26 @@ impl Plugins {
         }
         vm.collect();
         Ok(vm)
+    }
+
+    fn register(&mut self,jar:Archive,info:Manifest,data_dir:PathBuf,policy_name:String)->usize{
+        self.plugins.push(Plugin { info, data_dir,policy_name, instance: Value::Null, bootstrapper: Value::Null, context: Value::Null,
+            delete_on_exit: Vec::new(),shutdown_hooks:Vec::new(),drivers:Vec::new(),login_timeout:0,properties:Value::Null,data_packs: Vec::new(), loaded: false, enabled: false });
+        self.classes.loaders.push(Loader::new(jar));
+        self.plugins.len()-1
+    }
+
+    fn link(&mut self,id:usize){
+        let info=&self.plugins[id].info;
+        let mut imports:Vec<usize>=info.dependencies.iter().filter(|dep|dep.classpath)
+            .filter_map(|dep|self.names.get(&info.platform.key(&dep.name)).copied()).collect();
+        if info.platform==Platform::Bukkit{
+            imports.extend(self.plugins.iter().enumerate().filter(|(_,p)|p.info.platform==Platform::Bukkit).map(|(j,_)|j));
+        }
+        let loader=&mut self.classes.loaders[id];
+        for j in imports{
+            if j!=id&&!loader.imports.contains(&j){loader.imports.push(j);}
+        }
     }
 
     pub fn packs(&self) -> Vec<DataPack> {
@@ -123,8 +130,9 @@ impl Plugins {
     }
 
     fn load_plugins(&mut self,server:&mut dyn Server,proxy:bool){
+        let count=self.plugins.len();
         for stage in ["construction","load"]{
-            for id in 0..self.plugins.len(){
+            for id in 0..count{
                 if self.plugins[id].info.platform.proxy()!=proxy||!self.available(id,false){continue;}
                 let loaded=self.attempt(Some(server),id,stage,|exec|{
                     if stage=="construction"{exec.create_instance()}
@@ -140,7 +148,7 @@ impl Plugins {
     fn enable_phase(&mut self,server:&mut dyn Server,backend:Option<(&[bool],bool)>){
         for id in 0..self.plugins.len() {
             if self.plugins[id].info.platform.proxy()!=backend.is_none(){continue;}
-            if let Some((early,startup))=backend&&early[id]!=startup{continue;}
+            if let Some((early,startup))=backend&&early.get(id)!=Some(&startup){continue;}
             if !self.available(id,true){continue;}
             if self.attempt(Some(server),id,"enable",|exec|exec.change_enabled(id,true)).is_none()
                 ||!self.plugins[id].enabled {
@@ -218,18 +226,19 @@ impl Plugins {
             if matches!(stage,"bootstrap"|"construction"|"load"|"enable"|"disable"|"org/bukkit/event/world/WorldInitEvent"|"org/bukkit/event/world/WorldLoadEvent") {exec.allow_lifecycle_work();}
             if stage=="org/bukkit/event/server/ServerLoadEvent"{exec.allow_server_load_work();}
             callback(&mut exec).map_err(|mut fault|{
-                if fault.object!=Value::Null
-                    &&let Ok(Some(message))=exec.override_call(fault.object,"getMessage","()Ljava/lang/String;",&[])
+                if fault.object==Value::Null{return fault.to_string();}
+                if let Ok(Some(message))=exec.override_call(fault.object,"getMessage","()Ljava/lang/String;",&[])
                     &&let Ok(text)=exec.text(message){
                     fault.message=text.to_owned();
                 }
-                fault
+                let causes=exec.cause_chain(fault.object);
+                format!("{fault}{causes}")
             })
         }));
         self.heap.leave(scope);
         let problem = match result {
             Ok(Ok(value)) => return Some(value),
-            Ok(Err(error)) => error.to_string(),
+            Ok(Err(error)) => error,
             Err(error) => error.downcast_ref::<String>().cloned().unwrap_or_else(||
                 error.downcast_ref::<&str>().copied().unwrap_or("interpreter panic").to_owned()),
         };
@@ -261,10 +270,101 @@ impl Execution<'_> {
         Ok(value)
     }
 
+    fn cause_chain(&mut self,error:Value)->String{
+        let mut text=String::new();
+        let mut seen=vec![error];
+        let mut current=self.field(error,"cause");
+        while current!=Value::Null&&!seen.contains(&current)&&seen.len()<=8&&text.len()<32768{
+            seen.push(current);
+            let Ok(object)=self.object(current) else{break};
+            let class=object.class.replace('/',".");
+            let fallback=object.string().map(str::to_owned);
+            let message=match self.override_call(current,"getMessage","()Ljava/lang/String;",&[]){
+                Ok(Some(value)) if value!=Value::Null=>self.text(value).ok().map(str::to_owned),
+                Ok(Some(_))=>None,
+                _=>fallback,
+            };
+            text.push_str("\nCaused by: ");
+            text.push_str(&class);
+            if let Some(message)=message{
+                text.push_str(": ");
+                text.push_str(&message);
+            }
+            if let Ok(stack)=self.text(self.field(current,"stack")){
+                for frame in stack.lines().filter(|line|line.starts_with("    at ")).take(12){
+                    text.push('\n');
+                    text.push_str(frame);
+                }
+            }
+            current=self.field(current,"cause");
+        }
+        text
+    }
+
+    pub(crate) fn load_plugin(&mut self,file:Value)->Result<Value>{
+        const INVALID:&str="org/bukkit/plugin/InvalidPluginException";
+        let (path,external)=self.input_path(file)?;
+        if !path.is_file(){
+            let missing=Fault::new("java/io/FileNotFoundException",format!("{} does not exist",self.text(file)?));
+            let cause=self.exception_object(missing)?;
+            return Err(self.caused_by(INVALID,cause)?);
+        }
+        self.charge(64+std::fs::metadata(&path).map_or(0,|meta|meta.len() as usize/32))?;
+        let parsed=Archive::open(&path).and_then(|jar|{
+            let info=Manifest::parse(&jar)?;
+            if !matches!(info.platform,Platform::Bukkit|Platform::Paper){return Err("Jar does not contain plugin.yml".to_owned());}
+            Ok((jar,info))
+        });
+        let (jar,info)=match parsed{
+            Ok(parsed)=>parsed,
+            Err(message)=>{
+                let cause=self.exception_object(Fault::new("org/bukkit/plugin/InvalidDescriptionException",message))?;
+                return Err(self.caused_by(INVALID,cause)?);
+            }
+        };
+        if self.vm.names.contains_key(&info.platform.key(&info.name)){
+            return Err(Fault::new(INVALID,format!("Plugin {} is already loaded",info.name)));
+        }
+        if let Some(dep)=info.dependencies.iter().find(|dep|dep.required
+            &&self.vm.names.get(&info.platform.key(&dep.name)).is_none_or(|&id|!self.vm.plugins[id].loaded)){
+            return Err(Fault::new("org/bukkit/plugin/UnknownDependencyException",
+                format!("Unknown dependency {0}. Please download and install {0} to run this plugin.",dep.name)));
+        }
+        let folder=if external{self.vm.plugins[self.principal].data_dir.parent()}else{path.parent()};
+        let data_dir=folder.ok_or_else(Fault::null)?.join(&info.name);
+        let policy_name=info.name.clone();
+        let vm=&mut *self.vm;
+        let id=vm.register(jar,info,data_dir,policy_name);
+        vm.names=manifest::providers(&vm.plugins.iter().map(|p|&p.info).collect::<Vec<_>>());
+        vm.link(id);
+        vm.classes.loaders[id].imports.retain(|&j|vm.plugins[j].loaded);
+        let bukkit=vm.plugins[id].info.platform==Platform::Bukkit;
+        for j in 0..id{
+            if vm.plugins[j].loaded&&(bukkit&&vm.plugins[j].info.platform==Platform::Bukkit||vm.joins_classpath(j,id,false)){
+                vm.classes.loaders[j].imports.push(id);
+            }
+        }
+        let created=self.as_plugin(id,|exec|{
+            exec.bootstrap()?;
+            exec.vm.plugins[id].loaded=true;
+            exec.create_instance()
+        });
+        if let Err(fault)=created{
+            self.vm.release(id);
+            let cause=self.exception_object(fault)?;
+            return Err(self.caused_by(INVALID,cause)?);
+        }
+        if let Err(fault)=self.as_plugin(id,|exec|exec.lifecycle("onLoad")){
+            self.vm.release(id);
+            return Err(fault);
+        }
+        Ok(self.vm.plugins[id].instance)
+    }
+
     fn bootstrap(&mut self) -> Result<()> {
         self.platform_libraries()?;
         let info = &self.vm.plugins[self.owner].info;
-        if info.platform.proxy(){return Ok(());}
+        if info.platform.proxy(){return if info.platform==crate::Platform::Waterfall{self.setup_classpath(None)}else{Ok(())};}
         let loader = text(&info.metadata["loader"]).or_else(|| text(&info.metadata["paper-plugin-loader"]));
         let bootstrapper = text(&info.metadata["bootstrapper"]);
         self.setup_classpath(loader)?;

@@ -18,19 +18,29 @@ const B_PENDING:&str="net/md_5/bungee/connection/InitialHandler";
 const B_WRAPPER:&str="net/md_5/bungee/netty/ChannelWrapper";
 pub(super) const V_CONNECTION:&str="com/velocitypowered/proxy/connection/MinecraftConnection";
 const V_INITIAL:&str="com/velocitypowered/proxy/connection/client/InitialInboundConnection";
+pub(in crate::api) const LOGIN_INBOUND:&str="com/velocitypowered/proxy/connection/client/LoginInboundConnection";
+const LOGIN_DELEGATE:&str="com/velocitypowered/proxy/connection/client/LoginInboundConnection.delegate";
+const LOGIN_PHASE:&str="com/velocitypowered/api/proxy/LoginPhaseConnection";
 pub(super) const V_LOGIN:&str="com/velocitypowered/proxy/connection/client/InitialLoginSessionHandler";
 pub(super) const V_HANDSHAKE:&str="com/velocitypowered/proxy/protocol/packet/HandshakePacket";
 pub(super) const V_HELLO:&str="com/velocitypowered/proxy/protocol/packet/ServerLoginPacket";
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
-    matches!(name,SERVER_INIT|BACKEND_INIT)&&matches!(target,INIT|"io/netty/channel/ChannelInboundHandlerAdapter"|"io/netty/channel/ChannelInboundHandler"|"io/netty/channel/ChannelHandler")
+    matches!((name,target),(V_INITIAL|LOGIN_INBOUND|LOGIN_PHASE,super::players::INBOUND)|(LOGIN_INBOUND,LOGIN_PHASE))
+        ||matches!(name,SERVER_INIT|BACKEND_INIT)&&matches!(target,INIT|"io/netty/channel/ChannelInboundHandlerAdapter"|"io/netty/channel/ChannelInboundHandler"|"io/netty/channel/ChannelHandler")
 }
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,SERVER_INIT|BACKEND_INIT|TRANSPORT|PIPELINE_UTILS|CM|FRONT|BACK|B_ACCESS|B_INIT|B_ACCEPT|B_BOSS|B_PENDING|B_WRAPPER|B_PACKET|B_HANDSHAKE|B_HELLO|V_CONNECTION|V_INITIAL|V_LOGIN|V_HANDSHAKE|V_HELLO)
+    matches!(class,SERVER_INIT|BACKEND_INIT|TRANSPORT|PIPELINE_UTILS|CM|FRONT|BACK|B_ACCESS|B_INIT|B_ACCEPT|B_BOSS|B_PENDING|B_WRAPPER|B_PACKET|B_HANDSHAKE|B_HELLO|V_CONNECTION|V_INITIAL|LOGIN_INBOUND|LOGIN_PHASE|V_LOGIN|V_HANDSHAKE|V_HELLO)
 }
 
 impl Execution<'_>{
+    pub(super) fn login_connection(&mut self,inbound:Value)->Result<Value>{
+        let login=self.new_object(LOGIN_INBOUND)?;
+        self.put(login,LOGIN_DELEGATE,inbound)?;
+        Ok(login)
+    }
+
     pub(in crate::api) fn server_write_mark(&mut self) -> Result<Value> {
         let class = "io/netty/channel/WriteBufferWaterMark";
         let mark = self.named(class, CM)?;
@@ -170,7 +180,21 @@ impl Execution<'_>{
             (B_HANDSHAKE,"getHost")=>self.field(this,"host"),
             (B_HANDSHAKE,"setHost")=>{self.put(this,"host",first()?)?;Null}
             (B_WRAPPER,"getHandle")=>self.field(this,"channel"),
+            (LOGIN_INBOUND|LOGIN_PHASE|super::players::INBOUND,"getVirtualHost"|"getRemoteAddress"|"isActive"|"getProtocolVersion")
+                if self.vm.heap.class(this)?==LOGIN_INBOUND=>{
+                self.virtual_call(self.field(this,LOGIN_DELEGATE),m.name,m.descriptor,args)?
+            }
+            (LOGIN_INBOUND,"delegatedConnection")=>{
+                self.virtual_call(self.field(this,LOGIN_DELEGATE),"getConnection","()Lcom/velocitypowered/proxy/connection/MinecraftConnection;",&[])?
+            }
             (V_INITIAL,"getConnection")=>self.field(this,&format!("{V_INITIAL}.connection")),
+            (V_INITIAL,"getVirtualHost")=>self.boxed("java/util/Optional",self.field(this,"host"))?,
+            (V_INITIAL,"getProtocolVersion")=>self.field(this,"protocolVersion"),
+            (V_INITIAL|super::players::INBOUND,"getRemoteAddress"|"isActive") if self.vm.heap.class(this)?==V_INITIAL=>{
+                let connection=self.field(this,&format!("{V_INITIAL}.connection"));
+                if m.name=="isActive"{(!self.virtual_call(connection,"isClosed","()Z",&[])?.truth()).into()}
+                else{self.virtual_call(connection,m.name,m.descriptor,args)?}
+            }
             (V_CONNECTION,"<init>")=>{self.put(this,&format!("{V_CONNECTION}.channel"),first()?)?;Null}
             (V_CONNECTION,"channelRead")=>{
                 let packet=arg(args,1)?;

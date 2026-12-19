@@ -3,6 +3,7 @@ use crate::java::arg;
 use crate::vm::{Data,Execution,Member,Result,Value};
 
 pub(super) const STRING_UTILS:&str="org/apache/commons/lang3/StringUtils";
+pub(super) const ENUM_UTILS:&str="org/apache/commons/lang3/EnumUtils";
 pub(super) const OBJECT_UTILS:&str="org/apache/commons/lang3/ObjectUtils";
 
 fn utf16_len(text:&str)->usize{text.encode_utf16().count()}
@@ -35,6 +36,37 @@ fn replace(text:&str,search:&str,with:&str,limit:Option<usize>,ignore_case:bool)
 }
 
 impl Execution<'_>{
+    pub(super) fn enum_utils(&mut self,m:Member<'_>,args:&[Value])->Result<Option<Value>>{
+        let class=arg(args,0)?;
+        let constants=self.virtual_call(class,"getEnumConstants","()[Ljava/lang/Object;",&[])?;
+        let values=if constants==Value::Null{Vec::new()}else{self.vm.heap.values(constants)?.into_owned()};
+        Ok(Some(match m.name{
+            "getEnumList"=>self.list(values)?,
+            "getEnumMap"=>{
+                let mut entries=Vec::with_capacity(values.len());
+                for value in values{
+                    let key=if let Some(&mapper)=args.get(1){
+                        self.virtual_call(mapper,"apply","(Ljava/lang/Object;)Ljava/lang/Object;",&[value])?
+                    }else{self.virtual_call(value,"name","()Ljava/lang/String;",&[])?};
+                    entries.push((key,value));
+                }
+                self.allocate("java/util/LinkedHashMap",Data::Map(entries))?
+            }
+            "getEnum"|"isValidEnum"=>{
+                let name=arg(args,1)?;
+                let mut found=None;
+                if name!=Value::Null{
+                    for value in values{
+                        let key=self.virtual_call(value,"name","()Ljava/lang/String;",&[])?;
+                        if self.text(key)?==self.text(name)?{found=Some(value);break;}
+                    }
+                }
+                if m.name=="isValidEnum"{found.is_some().into()}else{found.or_else(||args.get(2).copied()).unwrap_or_default()}
+            }
+            _=>return Ok(None),
+        }))
+    }
+
     fn nullable_text(&self,value:Value)->Result<Option<String>>{
         if value==Value::Null{Ok(None)}else{Ok(Some(self.text(value)?.to_owned()))}
     }

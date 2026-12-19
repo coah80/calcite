@@ -687,6 +687,29 @@ impl Execution<'_> {
                 if found == Some(Null) { return Err(Fault::null()); }
                 self.boxed(output, found.unwrap_or_default())?
             }
+            (INT|LONG|DOUBLE,"average")=>{
+                let mut count=0_u64;
+                let mut total=0_i64;
+                let (mut sum,mut correction,mut simple)=(0.0,0.0,0.0);
+                self.stream_items(this,|_,item|{
+                    count+=1;
+                    match item{
+                        Int(n)=>total=total.wrapping_add(i64::from(n)),
+                        Long(n)=>total=total.wrapping_add(n),
+                        Value::Double(n)=>{
+                            simple+=n;
+                            let adjusted=n-correction;
+                            let next=sum+adjusted;
+                            correction=(next-sum)-adjusted;
+                            sum=next;
+                        }
+                        _=>return Err(Fault::missing(&m)),
+                    }
+                    Ok(true)
+                })?;
+                let sum=if m.class!=DOUBLE{total as f64}else if (sum-correction).is_nan()&&simple.is_infinite(){simple}else{sum-correction};
+                self.boxed(output,if count==0{Null}else{Value::Double(sum/count as f64)})?
+            }
             (_, "sum") => {
                 let mut sum = Value::zero(m.result());
                 self.stream_items(this, |_, item| {

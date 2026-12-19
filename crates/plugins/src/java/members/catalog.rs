@@ -9,7 +9,9 @@ pub(in crate::java) fn fields(class:&str)->&'static [(&'static str,&'static str,
     match class{
         "org/bukkit/plugin/PluginDescriptionFile"=>&[("permissions","Ljava/util/List;",2)],
         crate::api::JAVA_PLUGIN=>&[("description","Lorg/bukkit/plugin/PluginDescriptionFile;",2)],
+        "java/util/Collections$UnmodifiableCollection"=>&[("c","Ljava/util/Collection;",16)],
         "org/bukkit/inventory/SmithingRecipe"=>&[
+            ("result","Lorg/bukkit/inventory/ItemStack;",18),
             ("base","Lorg/bukkit/inventory/RecipeChoice;",18),
             ("addition","Lorg/bukkit/inventory/RecipeChoice;",18),
             ("template","Lorg/bukkit/inventory/RecipeChoice;",18)],
@@ -39,6 +41,9 @@ pub(in crate::java) fn fields(class:&str)->&'static [(&'static str,&'static str,
             ("transportType","Lcom/velocitypowered/proxy/network/TransportType;",18)],
         "com/velocitypowered/proxy/network/TransportType"=>&[("datagramChannelFactory","Lio/netty/channel/ChannelFactory;",18)],
         "com/velocitypowered/proxy/connection/client/ConnectedPlayer"=>&[("connectionInFlight","Lcom/velocitypowered/proxy/connection/backend/VelocityServerConnection;",2)],
+        "com/velocitypowered/proxy/connection/backend/BackendPlaySessionHandler"|"com/velocitypowered/proxy/connection/backend/ConfigSessionHandler"=>&[("serverConn","Lcom/velocitypowered/proxy/connection/backend/VelocityServerConnection;",18)],
+        "com/velocitypowered/proxy/tablist/KeyedVelocityTabList"=>&[("entries","Ljava/util/Map;",20)],
+        "com/velocitypowered/proxy/tablist/VelocityTabList"=>&[("entries","Ljava/util/Map;",18)],
         "com/velocitypowered/proxy/connection/backend/VelocityServerConnection"=>&[("registeredServer","Lcom/velocitypowered/proxy/server/VelocityRegisteredServer;",18)],
         "java/lang/Thread"=>&[("threadLocalRandomProbe","I",2),("contextClassLoader","Ljava/lang/ClassLoader;",2)],
         "sun/misc/Unsafe"=>&[("theInternalUnsafe","Ljdk/internal/misc/Unsafe;",26)],
@@ -73,7 +78,15 @@ impl Execution<'_>{
         if !fields(m.class).iter().any(|entry|entry.0==m.name)
             ||crate::api::internals::fields(m.class).iter().any(|entry|entry.0==m.name){return Ok(None);}
         self.object(this)?;
+        if m.class=="java/util/Collections$UnmodifiableCollection"{
+            if let Some(value)=write{self.put(this,"collectionSource",value)?;}
+            return Ok(Some(self.field(this,"collectionSource")));
+        }
         if m.name=="initializer"{return self.velocity_initializer(this,write).map(Some);}
+        if m.name=="override"{
+            if let Some(value)=write{self.put(this,"accessible",value.truth().into())?;}
+            return Ok(Some(self.field(this,"accessible").truth().into()));
+        }
         if m.name=="contextClassLoader"{
             if let Some(value)=write{
                 self.virtual_call(this,"setContextClassLoader","(Ljava/lang/ClassLoader;)V",&[value])?;
@@ -85,7 +98,6 @@ impl Execution<'_>{
         let existing=self.field(this,m.name);
         if existing!=Value::Null{return Ok(Some(existing));}
         let value=match m.name{
-            "override"=>false.into(),
             "fuelValues"=>self.named("net/minecraft/world/level/block/entity/FuelValues","server")?,
             "base"=>self.virtual_call(this,"getBase","()Lorg/bukkit/inventory/RecipeChoice;",&[])?,
             "addition"=>self.virtual_call(this,"getAddition","()Lorg/bukkit/inventory/RecipeChoice;",&[])?,
@@ -189,10 +201,14 @@ pub(crate) fn methods(class:&str)->Vec<Signature>{
         "java/util/HashMap"|"java/util/LinkedHashMap"|"java/util/TreeMap"|"java/util/ArrayList"|"java/util/LinkedList"
         |"java/util/HashSet"|"java/util/LinkedHashSet"|"java/util/TreeSet"=>add("<init>","()V",1),
         "jdk/internal/misc/Unsafe"|"sun/misc/Unsafe"=>{
+            add("allocateInstance","(Ljava/lang/Class;)Ljava/lang/Object;",1);
+            for method in ["getObject","getObjectVolatile"]{add(method,"(Ljava/lang/Object;J)Ljava/lang/Object;",1);}
+            for method in ["putObject","putObjectVolatile"]{add(method,"(Ljava/lang/Object;JLjava/lang/Object;)V",1);}
             add("objectFieldOffset","(Ljava/lang/reflect/Field;)J",1);
             add("staticFieldOffset","(Ljava/lang/reflect/Field;)J",1);
             add("staticFieldBase","(Ljava/lang/reflect/Field;)Ljava/lang/Object;",1);
         }
+        "org/bukkit/craftbukkit/map/CraftMapView"=>add("isContextual","()Z",2),
         "java/lang/Thread"=>add("dumpStack","()V",9),
         "java/util/ServiceLoader"=>{
             add("load","(Ljava/lang/Class;Ljava/lang/ClassLoader;)Ljava/util/ServiceLoader;",9);
@@ -495,7 +511,13 @@ pub(crate) fn methods(class:&str)->Vec<Signature>{
         "org/bukkit/command/CommandMap" | "org/bukkit/command/SimpleCommandMap"=>add("getKnownCommands","()Ljava/util/Map;",1),
         "org/bukkit/craftbukkit/CraftOfflinePlayer"=>add("<init>",
             "(Lorg/bukkit/craftbukkit/CraftServer;Lnet/minecraft/server/players/NameAndId;)V",0),
-        "org/bukkit/craftbukkit/block/data/CraftBlockData"=>add("getState","()Lnet/minecraft/world/level/block/state/BlockState;",1),
+        "org/bukkit/craftbukkit/block/data/CraftBlockData"=>{
+            add("getState","()Lnet/minecraft/world/level/block/state/BlockState;",1);
+            for name in ["fromData","createData"]{
+                add(name,"(Lnet/minecraft/world/level/block/state/BlockState;)Lorg/bukkit/craftbukkit/block/data/CraftBlockData;",9);
+            }
+        }
+        "org/bukkit/Particle$DustOptions"=>add("<init>","(Lorg/bukkit/Color;F)V",1),
         "org/bukkit/craftbukkit/CraftParticle"=>{
             add("minecraftToBukkit","(Lnet/minecraft/core/particles/ParticleType;)Lorg/bukkit/Particle;",9);
             add("bukkitToMinecraft","(Lorg/bukkit/Particle;)Lnet/minecraft/core/particles/ParticleType;",9);
@@ -612,6 +634,17 @@ pub(crate) fn methods(class:&str)->Vec<Signature>{
         crate::api::brigadier::COMMAND=>add("removeCommand","(Ljava/lang/String;)V",1),
         "net/kyori/adventure/text/serializer/legacy/LegacyComponentSerializer"=>{
             add("toBuilder","()Lnet/kyori/adventure/text/serializer/legacy/LegacyComponentSerializer$Builder;",1025);
+            for name in ["legacyAmpersand","legacySection"]{
+                add(name,"()Lnet/kyori/adventure/text/serializer/legacy/LegacyComponentSerializer;",9);
+            }
+        }
+        "net/kyori/adventure/text/serializer/gson/GsonComponentSerializer"=>{
+            for name in ["gson","colorDownsamplingGson"]{
+                add(name,"()Lnet/kyori/adventure/text/serializer/gson/GsonComponentSerializer;",9);
+            }
+        }
+        "net/kyori/adventure/text/serializer/plain/PlainTextComponentSerializer"=>{
+            add("plainText","()Lnet/kyori/adventure/text/serializer/plain/PlainTextComponentSerializer;",9);
         }
         "javax/net/ssl/SSLContext"=>{
             add("getInstance","(Ljava/lang/String;)Ljavax/net/ssl/SSLContext;",9);
@@ -747,6 +780,7 @@ pub(crate) fn methods(class:&str)->Vec<Signature>{
                 add("playSound","(Lorg/bukkit/Location;Ljava/lang/String;Lorg/bukkit/SoundCategory;FF)V",1025);
                 add("getLocale","()Ljava/lang/String;",1025);
                 add("spigot","()Lorg/bukkit/entity/Player$Spigot;",1025);
+                add("spawnParticle","(Lorg/bukkit/Particle;DDDILjava/lang/Object;)V",1025);
                 for op in ["hidePlayer","showPlayer"]{
                     add(op,"(Lorg/bukkit/plugin/Plugin;Lorg/bukkit/entity/Player;)V",1025);
                 }

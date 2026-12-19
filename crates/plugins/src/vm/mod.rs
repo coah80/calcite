@@ -96,7 +96,7 @@ impl<'a> Execution<'a> {
 
     pub(crate) fn allow_lifecycle_work(&mut self) {
         self.remaining = LIFECYCLE_INSTRUCTIONS;
-        self.write_allowance = 256 << 20;
+        self.write_allowance = crate::java::io::MAX_DOWNLOAD;
     }
 
     pub(crate) fn allow_server_load_work(&mut self){

@@ -122,6 +122,8 @@ impl Execution<'_> {
     fn material_api(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
         let entry = self.vm.environment.entry_id;
         let result = match m.name {
+            "getMaterial" if arg(args,0)?==Value::Null=>Value::Null,
+            "matchMaterial" if arg(args,0)?==Value::Null=>return Err(Fault::new("java/lang/IllegalArgumentException","Name cannot be null")),
             "getMaterial" | "matchMaterial" | "valueOf" => {
                 let name = self.text(arg(args, 0)?)?.to_owned();
                 if let Some(material)=self.material_lookup(&name)? {

@@ -20,10 +20,18 @@ const TYPES:&[(&str,&str,&str)]=&[
     ("crafter","org/bukkit/block/Crafter","CRAFTER"),
 ];
 
-pub(super) fn container_type(kind:&str)->(&'static str,&'static str){
+fn container_entry(kind:&str)->Option<&'static (&'static str,&'static str,&'static str)>{
     let key=kind.strip_prefix("minecraft:").unwrap_or(kind);
     let key=if key.ends_with("_shulker_box"){"shulker_box"}else{key};
-    TYPES.iter().find(|entry|entry.0==key).map_or((CONTAINER,"CHEST"),|entry|(entry.1,entry.2))
+    TYPES.iter().find(|entry|entry.0==key)
+}
+
+pub(super) fn container_type(kind:&str)->(&'static str,&'static str){
+    container_entry(kind).map_or((CONTAINER,"CHEST"),|entry|(entry.1,entry.2))
+}
+
+pub(in crate::api) fn known_container(kind:&str)->Option<&'static str>{
+    container_entry(kind).map(|entry|entry.1)
 }
 
 pub(in crate::api) fn is_container(class:&str)->bool{

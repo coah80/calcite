@@ -10,6 +10,8 @@ use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 const COMPOSITE:&str="io/netty/buffer/CompositeByteBuf";
 const BUF:&str="io/netty/buffer/ByteBuf";
 const PREFERRED:&str="io/netty/channel/unix/PreferredDirectByteBufAllocator";
+const FIXED_RECV:&str="io/netty/channel/FixedRecvByteBufAllocator";
+const RECV_HANDLE:&str="io/netty/channel/FixedRecvByteBufAllocator$HandleImpl";
 const ALLOC:&str="io/netty/buffer/ByteBufAllocator";
 const POOL:&str="io/netty/buffer/PooledByteBufAllocator";
 const UNPOOLED_ALLOC:&str="io/netty/buffer/UnpooledByteBufAllocator";
@@ -23,11 +25,13 @@ pub(super) const REGISTRY:&str="net/minecraft/network/RegistryFriendlyByteBuf";
 const LIMIT:usize=64<<20;
 
 pub(super) fn native(class:&str)->bool{
-    class==matcher::MATCHER||pool::native(class)||is_stream(class)||matches!(class,COMPOSITE|BUF|ALLOC|PREFERRED|POOL|UNPOOLED_ALLOC|UNPOOLED|UTIL|ABSTRACT|COUNTED|COUNTS|FRIENDLY|REGISTRY)
+    class==matcher::MATCHER||pool::native(class)||is_stream(class)||matches!(class,FIXED_RECV|RECV_HANDLE|"io/netty/channel/RecvByteBufAllocator"|"io/netty/channel/RecvByteBufAllocator$Handle"|"io/netty/channel/RecvByteBufAllocator$ExtendedHandle"|COMPOSITE|BUF|ALLOC|PREFERRED|POOL|UNPOOLED_ALLOC|UNPOOLED|UTIL|ABSTRACT|COUNTED|COUNTS|FRIENDLY|REGISTRY)
 }
 
 pub(super) fn assignable(class:&str,target:&str)->bool{
-    matches!((class,target),(streams::INPUT,"java/io/InputStream"|"java/io/DataInput"|"java/io/Closeable"|"java/lang/AutoCloseable")|
+    matches!((class,target),(FIXED_RECV,"io/netty/channel/RecvByteBufAllocator"|"io/netty/channel/MaxMessagesRecvByteBufAllocator"|"io/netty/channel/DefaultMaxMessagesRecvByteBufAllocator")|
+        (RECV_HANDLE,"io/netty/channel/RecvByteBufAllocator$Handle"|"io/netty/channel/RecvByteBufAllocator$ExtendedHandle")|
+        (streams::INPUT,"java/io/InputStream"|"java/io/DataInput"|"java/io/Closeable"|"java/lang/AutoCloseable")|
         (streams::OUTPUT,"java/io/OutputStream"|"java/io/DataOutput"|"java/io/Closeable"|"java/lang/AutoCloseable"|"java/io/Flushable")|
         (POOL|UNPOOLED_ALLOC|PREFERRED,ALLOC)|(REGISTRY,FRIENDLY)|(FRIENDLY|REGISTRY,BUF)|
         (ABSTRACT,COUNTED)|(COMPOSITE,BUF)|(COMPOSITE|BUF|FRIENDLY|REGISTRY,COUNTED|"java/lang/Comparable"))

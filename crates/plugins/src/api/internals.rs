@@ -137,6 +137,7 @@ pub(crate) fn fields(class:&str)->&'static [(&'static str,&'static str,u16)]{
             ("workerGroup","Lio/netty/channel/IoEventLoopGroup;",18),
             ("serverChannelInitializer","Lcom/velocitypowered/proxy/network/ServerChannelInitializerHolder;",18),("backendChannelInitializer","Lcom/velocitypowered/proxy/network/BackendChannelInitializerHolder;",18)],
         "com/velocitypowered/proxy/connection/client/InitialInboundConnection"=>&[("connection","Lcom/velocitypowered/proxy/connection/MinecraftConnection;",18),("handshake","Lcom/velocitypowered/proxy/protocol/packet/HandshakePacket;",18)],
+        super::proxy::channels::LOGIN_INBOUND=>&[("delegate","Lcom/velocitypowered/proxy/connection/client/InitialInboundConnection;",18)],
         "com/velocitypowered/proxy/connection/MinecraftConnection"=>&[("channel","Lio/netty/channel/Channel;",18),("remoteAddress","Ljava/net/SocketAddress;",2)],
         "com/velocitypowered/proxy/connection/client/InitialLoginSessionHandler"=>&[("forceKeyAuthentication","Z",2)],
         "com/velocitypowered/proxy/protocol/packet/HandshakePacket"=>&[("serverAddress","Ljava/lang/String;",2)],
@@ -152,7 +153,7 @@ pub(crate) fn fields(class:&str)->&'static [(&'static str,&'static str,u16)]{
         "org/bukkit/inventory/meta/SkullMeta"=>&[("profile","Lcom/mojang/authlib/GameProfile;",2)],
         super::inventory::CRAFT_META=>&[
             ("unhandledTags","Ljava/util/Map;",18),("displayName","Lnet/minecraft/network/chat/Component;",2),
-            ("lore","Ljava/util/List;",2)],
+            ("lore","Ljava/util/List;",2),("customTag","Lnet/minecraft/nbt/CompoundTag;",2)],
         super::codecs::CUSTOM_DATA=>&[("tag","Lnet/minecraft/nbt/CompoundTag;",18)],
         super::registry::game::BIOME=>&[("climateSettings","Lnet/minecraft/world/level/biome/Biome$ClimateSettings;",18)],
         super::registry::game::CLIMATE=>&[("downfall","F",18),("temperature","F",18)],

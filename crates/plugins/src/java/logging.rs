@@ -7,6 +7,9 @@ const FILE_HANDLER:&str="java/util/logging/FileHandler";
 const LOGGER:&str="java/util/logging/Logger";
 const RECORD:&str="java/util/logging/LogRecord";
 const LEVEL:&str="java/util/logging/Level";
+pub(super) const NOP:&str="org/slf4j/helpers/NOPLogger";
+pub(super) const BUILDER:&str="org/slf4j/spi/LoggingEventBuilder";
+const SLF_LOGGER:&str="org/slf4j/Logger";
 pub(super) const SLF_LEVEL:&str="org/slf4j/event/Level";
 pub(super) const SLF_LEVELS:&[&str]=&["ERROR","WARN","INFO","DEBUG","TRACE"];
 
@@ -224,8 +227,86 @@ impl Execution<'_>{
         Ok(Some(value))
     }
 
+    pub(super) fn logging_event(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        use Value::Null;
+        let logger=self.field(this,"logger");
+        if logger==Null{return Ok(Some(if m.name=="log"{Null}else{this}));}
+        let supplier=m.arguments().last()==Some("Ljava/util/function/Supplier;");
+        let supplied=|vm:&mut Self,value|if supplier{vm.virtual_call(value,"get","()Ljava/lang/Object;",&[])}else{Ok(value)};
+        match m.name{
+            "setMessage"|"setCause"=>{
+                let value=supplied(self,arg(args,0)?)?;
+                self.put(this,&m.name[3..],value)?;
+            }
+            "addArgument"=>{
+                let value=supplied(self,arg(args,0)?)?;
+                self.add_element(this,value,false)?;
+            }
+            "addMarker"|"addKeyValue"=>{
+                let mut prefix=self.text(self.field(this,"prefix")).unwrap_or_default().to_owned();
+                if m.name=="addMarker"{
+                    let name=self.virtual_call(arg(args,0)?,"getName","()Ljava/lang/String;",&[])?;
+                    prefix.push_str(self.text(name)?);
+                }else{
+                    prefix.push_str(self.text(arg(args,0)?)?);
+                    prefix.push('=');
+                    let value=supplied(self,arg(args,1)?)?;
+                    prefix.push_str(&self.describe(value,"")?);
+                }
+                prefix.push(' ');
+                let prefix=self.string(prefix)?;
+                self.put(this,"prefix",prefix)?;
+            }
+            "log"=>{
+                let mut message=if let Some(&value)=args.first(){supplied(self,value)?}else{self.field(this,"Message")};
+                if let Ok(prefix)=self.text(self.field(this,"prefix")){
+                    let mut text=prefix.to_owned();
+                    text.push_str(&self.describe(message,"")?);
+                    message=self.string(text)?;
+                }
+                let mut values=vec![message];
+                values.extend_from_slice(&self.vm.heap.values(this)?);
+                if m.arguments().last()==Some("[Ljava/lang/Object;"){
+                    let array=arg(args,1)?;
+                    if array!=Null{values.extend_from_slice(&self.vm.heap.values(array)?);}
+                }else if args.len()>1{values.extend_from_slice(&args[1..]);}
+                let cause=self.field(this,"Cause");
+                if cause!=Null{values.push(cause);}
+                let method=self.text(self.field(this,"method"))?.to_owned();
+                return self.logger(Member::new(SLF_LOGGER,&method,"(Ljava/lang/String;)V"),logger,&values);
+            }
+            _=>return Ok(None),
+        }
+        Ok(Some(this))
+    }
+
     pub(super) fn logger(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
         use Value::Null;
+        if matches!(m.class,SLF_LOGGER|NOP){
+            let silent=self.vm.heap.class(this)?==NOP;
+            if matches!(m.name,"atLevel"|"makeLoggingEventBuilder"|"atInfo"|"atWarn"|"atError"|"atDebug"|"atTrace"|"isEnabledForLevel"){
+                let level=match m.name{
+                    "atInfo"=>"INFO","atWarn"=>"WARN","atError"=>"ERROR","atDebug"=>"DEBUG","atTrace"=>"TRACE",
+                    _=>self.text(arg(args,0)?)?,
+                };
+                let enabled=!silent&&severity(level)>=severity("INFO");
+                if m.name=="isEnabledForLevel"{return Ok(Some(enabled.into()));}
+                if !enabled{return self.named(BUILDER,"NOP").map(Some);}
+                let method=self.vm.heap.intern(&level.to_ascii_lowercase())?;
+                let builder=self.allocate(BUILDER,Data::Values(Vec::new()))?;
+                self.put(builder,"method",method)?;
+                self.put(builder,"logger",this)?;
+                return Ok(Some(builder));
+            }
+            if silent{
+                return Ok(Some(match m.name{
+                    "getName"=>self.string("NOP")?,
+                    "trace"|"debug"|"info"|"warn"|"error"=>Null,
+                    name if name.starts_with("is")&&name.ends_with("Enabled")=>false.into(),
+                    _=>return Ok(None),
+                }));
+            }
+        }
         if m.class==LOGGER||m.class=="org/bukkit/plugin/PluginLogger"{
             let requested=match m.name{
                 "log" if m.descriptor.starts_with("(Ljava/util/logging/LogRecord;")=>Some(self.field(arg(args,0)?,"Level")),
@@ -392,7 +473,7 @@ const APPENDER_API:&str="org/apache/logging/log4j/core/Appender";
 const LIFECYCLE:&str="org/apache/logging/log4j/core/LifeCycle";
 
 pub(super) fn native(name:&str)->bool{
-    matches!(name,FILE|FILE_BUILDER|BASE_BUILDER|STREAM_BUILDER|PATTERN|PATTERN_BUILDER|MATCH|MATCH_BUILDER|FILTER_BUILDER|COMPOSITE|APPENDER_API|LIFECYCLE|LOGGER_CONFIG|CONFIGURATION|"org/apache/logging/log4j/core/config/AppenderRef"|"org/apache/logging/log4j/core/config/Property"|"org/apache/logging/log4j/core/Filter"|"org/apache/logging/log4j/core/Layout")
+    matches!(name,NOP|BUILDER|FILE|FILE_BUILDER|BASE_BUILDER|STREAM_BUILDER|PATTERN|PATTERN_BUILDER|MATCH|MATCH_BUILDER|FILTER_BUILDER|COMPOSITE|APPENDER_API|LIFECYCLE|LOGGER_CONFIG|CONFIGURATION|"org/apache/logging/log4j/core/config/AppenderRef"|"org/apache/logging/log4j/core/config/Property"|"org/apache/logging/log4j/core/Filter"|"org/apache/logging/log4j/core/Layout")
 }
 
 pub(super) const APPENDER:&str="org/apache/logging/log4j/core/appender/AbstractAppender";
@@ -407,7 +488,7 @@ const FILTER_RESULT:&str="org/apache/logging/log4j/core/Filter$Result";
 const ABSTRACT_FILTER:&str="org/apache/logging/log4j/core/filter/AbstractFilter";
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
-    matches!((name,target),(LOG_CONTEXT,"org/apache/logging/log4j/spi/LoggerContext")|(FILE_HANDLER|"java/util/logging/ConsoleHandler","java/util/logging/StreamHandler"|"java/util/logging/Handler")
+    matches!((name,target),(NOP,SLF_LOGGER|"java/io/Serializable")|(LOG_CONTEXT,"org/apache/logging/log4j/spi/LoggerContext")|(FILE_HANDLER|"java/util/logging/ConsoleHandler","java/util/logging/StreamHandler"|"java/util/logging/Handler")
         |("java/util/logging/StreamHandler","java/util/logging/Handler")|(CORE_LOGGER,LOGGER_API)|(APPENDER|FILE,APPENDER_API|LIFECYCLE)|(FILE,APPENDER)|(FILE_BUILDER,BASE_BUILDER|STREAM_BUILDER)|(PATTERN,"org/apache/logging/log4j/core/Layout")|(MATCH_BUILDER,FILTER_BUILDER)|(ABSTRACT_FILTER|MATCH|COMPOSITE,"org/apache/logging/log4j/core/Filter"))
 }
 
@@ -433,7 +514,7 @@ impl Execution<'_>{
         let first=||arg(args,0);
         let value=match (m.class,m.name) {
             ("org/apache/logging/log4j/LogManager","getRootLogger")=>self.log4j_logger("")?,
-            ("org/apache/logging/log4j/LogManager","getContext")=>self.named(LOG_CONTEXT,&self.principal.to_string())?,
+            ("org/apache/logging/log4j/LogManager"|LOG_CONTEXT,"getContext")=>self.named(LOG_CONTEXT,&self.principal.to_string())?,
             (LOG_CONTEXT,"stop"|"start")=>{self.put(this,"stopped",(m.name=="stop").into())?;Null}
             (LOG_CONTEXT,"isStarted")=>(!self.field(this,"stopped").truth()).into(),
             (LOG_LEVEL,"name")=>self.string(self.text(this)?.to_owned())?,

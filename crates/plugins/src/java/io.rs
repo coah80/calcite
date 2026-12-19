@@ -18,12 +18,15 @@ use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 const MAX_FILE: usize = crate::archive::MAX_ENTRY;
 pub(crate) const MAX_TRANSFER: usize = 64 << 20;
 pub(crate) const MAX_DOWNLOAD: usize = 256 << 20;
+const LINE_READER: &str = "java/io/LineNumberReader";
 pub(super) const PATH_SEPARATOR:&str=if cfg!(windows){";"}else{":"};
 const FILE: &str = "java/io/File";
 const PATH: &str = "java/nio/file/Path";
 const FILES: &str = "java/nio/file/Files";
 const FILTER_OUTPUT: &str = "java/io/FilterOutputStream";
 const FILE_STORE: &str = "java/nio/file/FileStore";
+const BUKKIT_COMMANDS:&str="commands.yml";
+const DEFAULT_COMMANDS:&[u8]=b"command-block-overrides: []\nignore-vanilla-permissions: false\naliases:\n  icanhasbukkit:\n  - version $1-\n";
 
 fn create_file(path: impl AsRef<Path>) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
@@ -41,6 +44,10 @@ pub(super) fn create_directory(path: impl AsRef<Path>, recursive: bool) -> std::
     builder.create(path)
 }
 
+pub(crate) fn oversized_file() -> Fault {
+    Fault::new("java/io/IOException", format!("plugin file exceeds {} MiB", MAX_DOWNLOAD >> 20))
+}
+
 fn denied() -> Fault {
     Fault::new("java/nio/file/AccessDeniedException", "path outside plugin data directory")
 }
@@ -48,6 +55,10 @@ fn denied() -> Fault {
 fn absolute(path:impl AsRef<Path>)->std::io::Result<PathBuf>{
     let path=path.as_ref();
     if path.as_os_str().is_empty(){std::env::current_dir()}else{std::path::absolute(path)}
+}
+
+fn lexical(path:impl AsRef<Path>)->std::io::Result<PathBuf>{
+    absolute(path).map(|path|normalized(&path))
 }
 
 fn path_string(path: &Path) -> String {
@@ -95,6 +106,16 @@ fn world_relative<'a>(path:&'a Path,level:Option<&Path>,folder:&Path,name:&str)-
     None
 }
 
+fn seed_commands(path:&Path)->std::io::Result<()>{
+    if path.exists(){return Ok(());}
+    if let Some(parent)=path.parent(){create_directory(parent,true)?;}
+    match create_file(path){
+        Ok(mut file)=>file.write_all(DEFAULT_COMMANDS),
+        Err(error) if error.kind()==ErrorKind::AlreadyExists=>Ok(()),
+        Err(error)=>Err(error),
+    }
+}
+
 fn move_children(source:&Path,target:&Path,kept:&std::ffi::OsStr)->std::io::Result<()>{
     create_directory(target,true)?;
     for entry in fs::read_dir(source)?{
@@ -130,7 +151,7 @@ pub(super) fn checked_path(root: &Path, path: &Path) -> Result<PathBuf> {
 
 fn resolve_path(root: &Path, path: &Path, inspect_link: bool) -> Result<PathBuf> {
     let root = absolute(root)?;
-    let path = absolute(path)?;
+    let path = lexical(path)?;
     let suffix = path.strip_prefix(&root).map_err(|_| denied())?;
     let mut current = root.parent().ok_or_else(denied)?.to_owned();
     for component in root.file_name().map(Component::Normal).into_iter().chain(suffix.components()) {
@@ -220,7 +241,7 @@ impl Execution<'_> {
         if let Ok(path) = self.file_path(value) {
             return Ok((path, false));
         }
-        let path=absolute(self.text(value)?)?;
+        let path=lexical(self.text(value)?)?;
         for (id,other) in self.vm.plugins.iter().enumerate(){
             if id!=self.principal&&path.starts_with(absolute(&other.data_dir)?){
                 return Ok((checked_path(&other.data_dir,&path)?,true));
@@ -234,7 +255,7 @@ impl Execution<'_> {
 
     fn metadata_path(&self,value:Value)->Result<(PathBuf,bool)>{
         if let Ok(path)=self.input_path(value){return Ok(path);}
-        let path=absolute(self.text(value)?)?;
+        let path=lexical(self.text(value)?)?;
         if absolute(&self.vm.plugins[self.principal].data_dir)?.parent()==Some(&path){
             return Ok((checked_path(&path,&path)?,true));
         }
@@ -272,7 +293,7 @@ impl Execution<'_> {
     fn resolve_named_path(&self, path: &str, inspect_link: bool) -> Result<PathBuf> {
         let checked_path = |root:&Path,path:&Path| resolve_path(root, path, inspect_link);
         let root = absolute(&self.vm.plugins[self.principal].data_dir)?;
-        let path = absolute(path)?;
+        let path = lexical(path)?;
         if path.starts_with(&root) { return checked_path(&root, &path); }
         if self.owner!=self.principal && self.vm.joins_classpath(self.principal,self.owner,false) {
             let library=absolute(&self.vm.plugins[self.owner].data_dir)?;
@@ -300,7 +321,9 @@ impl Execution<'_> {
             if plugin.info.platform.proxy()||config_file(relative)||relative.starts_with(format!("{}-Data",plugin.info.name))
                 ||["config","logs","crash-reports","debug"].iter().any(|folder|relative.starts_with(folder))
                 ||self.new_root_entry(&server_root,relative)?{
-                return checked_path(&root,&root.join(relative));
+                let target=checked_path(&root,&root.join(relative))?;
+                if !plugin.info.platform.proxy()&&relative==Path::new(BUKKIT_COMMANDS){seed_commands(&target)?;}
+                return Ok(target);
             }
         }
         let relative = path.strip_prefix(parent).map_err(|_| denied())?;
@@ -334,17 +357,17 @@ impl Execution<'_> {
 
     pub(crate) fn read_file(&mut self, path: &Path) -> Result<Vec<u8>> {
         let mut input = Vec::new();
-        File::open(path)?.take(MAX_TRANSFER as u64 + 1).read_to_end(&mut input)?;
-        if input.len() > MAX_TRANSFER {
-            return Err(Fault::new("java/io/IOException", "plugin file exceeds 64 MiB"));
+        File::open(path)?.take(MAX_DOWNLOAD as u64 + 1).read_to_end(&mut input)?;
+        if input.len() > MAX_DOWNLOAD {
+            return Err(oversized_file());
         }
         self.charge(64 + input.len() / 32)?;
         Ok(input)
     }
 
     pub(crate) fn write_file(&mut self, path: &Path, bytes: &[u8]) -> Result<()> {
-        if bytes.len() > MAX_TRANSFER {
-            return Err(Fault::new("java/io/IOException", "plugin file exceeds 64 MiB"));
+        if bytes.len() > MAX_DOWNLOAD {
+            return Err(oversized_file());
         }
         self.charge_write(bytes.len())?;
         let parent = path.parent().ok_or_else(denied)?;
@@ -525,7 +548,7 @@ impl Execution<'_> {
         if max_depth < 0 { return Err(Fault::new("java/lang/IllegalArgumentException", "negative depth")); }
         if self.field(directory,archive::PROVIDER)!=Value::Null{return self.archive_directory(directory,walking,max_depth);}
         let region=self.region_path(&absolute(self.text(directory)?)?);
-        let root=if let Some(path)=&region{path.clone()}else{self.file_path(directory)?};
+        let root=if let Some(path)=&region{path.clone()}else{self.input_path(directory)?.0};
         let base=PathBuf::from(self.text(directory)?);
         let mut pending = vec![(root.clone(), 0)];
         let mut items = Vec::new();
@@ -1060,7 +1083,7 @@ impl Execution<'_> {
             }
             ("java/io/FileInputStream" | "java/io/FileReader" | "java/io/InputStreamReader"
                 | "java/io/PushbackInputStream" | "java/io/DataInputStream" | "java/io/BufferedReader" | "java/io/BufferedInputStream" | "java/io/ByteArrayInputStream"
-                | "java/io/StringReader"|"java/io/CharArrayReader", "<init>") => {
+                | "java/io/StringReader"|"java/io/CharArrayReader"|LINE_READER, "<init>") => {
                 if m.class=="java/io/BufferedInputStream"&&self.field(first()?,"tcpSocket")!=Null{
                     let socket=self.field(first()?,"tcpSocket");
                     let size=args.get(1).map_or(Ok(8192),|v|v.int())?;
@@ -1239,7 +1262,7 @@ impl Execution<'_> {
                 Null
             }
             (class,"mark"|"markSupported"|"reset") if class.ends_with("InputStream")||class.ends_with("Reader")=>{
-                let supported=matches!(self.vm.heap.class(this)?,"java/io/BufferedReader"|"java/io/StringReader"|"java/io/BufferedInputStream"|"java/io/ByteArrayInputStream");
+                let supported=matches!(self.vm.heap.class(this)?,"java/io/BufferedReader"|LINE_READER|"java/io/StringReader"|"java/io/BufferedInputStream"|"java/io/ByteArrayInputStream");
                 let cursor=self.field(this,"cursor").int().unwrap_or_default();
                 match m.name{
                     "markSupported"=>supported.into(),
@@ -1249,16 +1272,18 @@ impl Execution<'_> {
                         if supported{
                             self.put(this,"mark",Int(cursor))?;
                             self.put(this,"markLimit",Int(cursor.saturating_add(limit)))?;
+                            self.put(this,"markLine",self.field(this,"lineNumber"))?;
                         }else if class.ends_with("Reader"){return Err(Fault::new("java/io/IOException","mark not supported"));}
                         Null
                     }
                     _=>{
                         let mark=self.field(this,"mark").int().ok();
-                        let bounded=matches!(self.vm.heap.class(this)?,"java/io/BufferedReader"|"java/io/BufferedInputStream");
+                        let bounded=matches!(self.vm.heap.class(this)?,"java/io/BufferedReader"|LINE_READER|"java/io/BufferedInputStream");
                         if !supported||bounded&&(mark.is_none()||self.field(this,"markLimit").int()?<cursor){
                             return Err(Fault::new("java/io/IOException","invalid stream mark"));
                         }
                         self.put(this,"cursor",Int(mark.unwrap_or_default()))?;
+                        self.put(this,"lineNumber",self.field(this,"markLine"))?;
                         Null
                     }
                 }
@@ -1297,6 +1322,16 @@ impl Execution<'_> {
                     total+=n;
                 }
                 if args.len()==1{self.allocate("[B",Data::Bytes(collected))?}else{Int(total)}
+            }
+            (LINE_READER,"getLineNumber")=>Int(self.field(this,"lineNumber").int().unwrap_or_default()),
+            (LINE_READER,"setLineNumber")=>{self.put(this,"lineNumber",first()?)?;Null}
+            (_, "readLine") if this != Null && self.vm.heap.class(this)? == LINE_READER => {
+                let line=self.read_stream(m, this, args)?;
+                if line!=Null{
+                    let number=self.field(this,"lineNumber").int().unwrap_or_default();
+                    self.put(this,"lineNumber",Int(number.wrapping_add(1)))?;
+                }
+                line
             }
             (_, "ready" | "available" | "read" | "readLine" | "readAllBytes" | "skip" | "skipBytes") if this != Null => {
                 return self.read_stream(m, this, args).map(Some);
