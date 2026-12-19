@@ -293,6 +293,7 @@ impl Execution<'_> {
             }
             "toCompletableFuture" => this,
             "getNumberOfDependents" => Value::Int(self.vm.heap.values(this)?.len() as i32),
+            "defaultExecutor"=>self.named(super::concurrent::FORK,"commonPool")?,
             "delayedExecutor" => {
                 let delay = time_ticks(self.text(arg(args,1)?)?, first()?.long()?)?;
                 let executor = self.new_object("java/util/concurrent/Executor")?;

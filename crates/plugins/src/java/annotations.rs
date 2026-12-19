@@ -136,6 +136,13 @@ impl Execution<'_> {
             let attrs = match self.vm.heap.class(this)? {
                 types::ANNOTATED|types::ANNOTATED_GENERIC|types::ANNOTATED_WILDCARD|types::ANNOTATED_ARRAY|types::ANNOTATED_VARIABLE=>&[],
                 "java/lang/Class" => class.file.attributes.as_slice(),
+                super::members::RECORD_COMPONENT=>{
+                    let name=self.text(self.field(this,"name"))?;
+                    class.file.attributes.iter().find_map(|a|{
+                        let Attribute::Record{records,..}=a else{return None};
+                        records.iter().find(|r|class.utf8(r.name_index).ok()==Some(name)).map(|r|r.attributes.as_slice())
+                    }).unwrap_or_default()
+                }
                 FIELD => {
                     let name = self.text(self.field(this, "name"))?;
                     class.file.fields.iter().find(|f| class.utf8(f.name_index).ok() == Some(name))

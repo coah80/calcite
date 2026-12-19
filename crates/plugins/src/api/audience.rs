@@ -1,3 +1,4 @@
+use super::adventure::pointers::{POINTER,POINTERED};
 use super::worlds::WORLD;
 use crate::java::arg;
 use crate::vm::{Execution,Fault,Member,Result,Value};
@@ -16,6 +17,7 @@ const TIMES:&str="net/kyori/adventure/title/Title$Times";
 
 pub(super) fn applies(m:Member<'_>)->bool{
     matches!(m.class,PLAYER_SPIGOT|AUDIENCE|FORWARDING|FORWARDING_SINGLE|PROVIDER|BUKKIT_AUDIENCES|BUNGEE_AUDIENCES|TITLE|TIMES)
+        ||matches!(m.class,AUDIENCE|POINTERED)&&matches!(m.name,"get"|"getOrDefault"|"getOrDefaultFrom")
         ||matches!(m.name,"spigot"|"sendTitle"|"showTitle"|"clearTitle"|"resetTitle"|"sendActionBar"|"showBossBar"|"hideBossBar"|"activeBossBars"|"sendMessage"|"sendRichMessage"|"sendRawMessage"|"sendPlainMessage"|"broadcastMessage"|"broadcast"|"showDialog"|"closeDialog")
 }
 
@@ -121,6 +123,17 @@ impl Execution<'_>{
         })
     }
 
+    fn sender_pointer(&mut self,this:Value,pointer:Value)->Result<Value>{
+        let Some(sender)=self.as_sender(this) else{return Ok(Value::Null)};
+        let key=self.text(self.field(pointer,"key"))?.to_owned();
+        Ok(match (sender,key.as_str()){
+            (Sender::Player(_),"adventure:uuid")=>self.virtual_call(this,"getUniqueId","()Ljava/util/UUID;",&[])?,
+            (_,"adventure:name")=>self.virtual_call(this,"getName","()Ljava/lang/String;",&[])?,
+            (_,"adventure:display_name")=>self.virtual_call(this,"name","()Lnet/kyori/adventure/text/Component;",&[])?,
+            _=>Value::Null,
+        })
+    }
+
     pub(super) fn audience_api(&mut self,m:Member<'_>,this:Value,args:&[Value],server:bool)->Result<Option<Value>>{
         use Value::Null;
         let first=||arg(args,0);
@@ -144,6 +157,10 @@ impl Execution<'_>{
             (PROVIDER|BUKKIT_AUDIENCES|BUNGEE_AUDIENCES,"console")=>self.sender(Sender::Console)?,
             (PROVIDER|BUKKIT_AUDIENCES|BUNGEE_AUDIENCES,"all"|"players"|"permission"|"player"|"world")=>self.audience_group(m.name,args.first().copied().unwrap_or(Null))?,
             (AUDIENCE,"empty")=>self.audience_group("empty",Null)?,
+            (AUDIENCE|POINTERED,"get"|"getOrDefault"|"getOrDefaultFrom") if self.vm.heap.class(first()?).ok()==Some(POINTER)=>{
+                let value=self.sender_pointer(this,first()?)?;
+                self.pointer_result(m.name,value,args)?
+            }
             (AUDIENCE,"audience")=>{
                 let members=self.iterable_items(first()?)?;
                 let list=self.list(members)?;

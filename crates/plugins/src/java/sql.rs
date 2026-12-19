@@ -186,6 +186,7 @@ impl Execution<'_>{
                 "getURL"=>self.field(connection,"url"),
                 "getUserName"=>Null,
                 "getColumns"|"getTables"=>self.schema_metadata(connection,m.name,args)?,
+                "getIdentifierQuoteString"=>self.string("\"")?,
                 "getDatabaseProductName"=>self.string("SQLite")?,
                 "getDriverName"=>self.string("Calcite SQLite")?,
                 "supportsTransactions"|"supportsBatchUpdates"|"supportsGetGeneratedKeys"=>true.into(),

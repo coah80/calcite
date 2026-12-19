@@ -38,6 +38,21 @@ impl Execution<'_> {
         Ok(Some(result))
     }
 
+    pub(super) fn module_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        let name=self.field(this,"name");
+        Ok(Some(match m.name{
+            "getName"=>name,
+            "isNamed"=>(name!=Value::Null).into(),
+            "getClassLoader"=>self.field(this,"loader"),
+            "getResourceAsStream"=>{
+                if name!=Value::Null{return Ok(Some(Value::Null));}
+                let path=self.text(arg(args,0)?)?.trim_start_matches('/').to_owned();
+                self.resource(self.object(this)?.owner,&path)?
+            }
+            _=>return Ok(None),
+        }))
+    }
+
     pub(super) fn reflection(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
         if m.name == "forName" {
             let name = self.text(arg(args, 0)?)?.replace('.', "/");
@@ -95,6 +110,41 @@ impl Execution<'_> {
             }
             "getPackageName" => self.string(class.rsplit_once('/').map_or("", |p| p.0).replace('/', "."))?,
             "desiredAssertionStatus" => false.into(),
+            "getModule"=>{
+                let leaf=class.trim_start_matches('[');
+                let ty=leaf.strip_prefix('L').and_then(|s|s.strip_suffix(';')).unwrap_or(leaf);
+                if ty.starts_with("java/")||ty.starts_with("javax/")||ty.len()==1&&class.starts_with('[')||super::PRIMITIVES.iter().any(|p|p.0==ty){
+                    let module=match ty{
+                        s if s.starts_with("java/sql/")||s.starts_with("javax/sql/")=>"java.sql",
+                        s if s.starts_with("java/util/logging/")=>"java.logging",
+                        s if s.starts_with("java/awt/")||s.starts_with("javax/imageio/")=>"java.desktop",
+                        s if s.starts_with("javax/xml/")=>"java.xml",
+                        _=>"java.base",
+                    };
+                    let value=self.named("java/lang/Module",module)?;
+                    let name=self.vm.heap.intern(module)?;
+                    self.put(value,"name",name)?;
+                    value
+                }else{
+                    let loader=self.virtual_call(this,"getClassLoader","()Ljava/lang/ClassLoader;",&[])?;
+                    self.unnamed_module(loader)?
+                }
+            }
+            "getRecordComponents"=>{
+                let mut components=Vec::new();
+                if let Some(info)=self.vm.classes.metadata(owner,&class)?
+                    &&info.parent.as_deref()==Some("java/lang/Record")
+                    &&let Some(records)=info.file.attributes.iter().find_map(|a|if let Attribute::Record{records,..}=a{Some(records)}else{None}){
+                    for record in records{
+                        components.push(self.reflected(this,super::members::RECORD_COMPONENT,info.utf8(record.name_index)?,info.utf8(record.descriptor_index)?,1)?);
+                    }
+                }else if class=="net/minecraft/network/codec/IdDispatchCodec$Entry"{
+                    for (name,desc,_) in super::members::catalog::methods(&class){
+                        components.push(self.reflected(this,super::members::RECORD_COMPONENT,name,&desc[2..],1)?);
+                    }
+                }else{return Ok(Some(Value::Null));}
+                self.allocate("[Ljava/lang/reflect/RecordComponent;",Data::Values(components))?
+            }
             "isRecord" if class=="net/minecraft/network/codec/IdDispatchCodec$Entry"=>true.into(),
             "isRecord" => self.vm.classes.metadata(owner,&class)?.is_some_and(|info|
                 info.parent.as_deref()==Some("java/lang/Record") && info.file.attributes.iter().any(|attribute|matches!(attribute,Attribute::Record{..}))

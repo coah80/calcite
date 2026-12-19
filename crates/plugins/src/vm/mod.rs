@@ -28,6 +28,7 @@ const MAX_INSTRUCTIONS: usize = 4_000_000;
 const COMPLETION_INSTRUCTIONS: usize = MAX_INSTRUCTIONS * 3;
 const LIFECYCLE_INSTRUCTIONS: usize = 1_536_000_000;
 const MAX_WRITTEN: usize = crate::java::io::MAX_TRANSFER;
+const LIBBY: &str = "com/alessiodp/libby/maven/";
 
 pub(crate) struct Execution<'a> {
     pub vm: &'a mut Plugins,
@@ -357,6 +358,7 @@ impl<'a> Execution<'a> {
             && self.relocate_jar(member.class,this)? { return Ok(Value::Null); }
         if member.class.ends_with("/snakeyaml/Yaml")
             &&let Some(value)=self.yaml_document(member,this,args)?{return Ok(value);}
+        if member.class.starts_with(LIBBY)&&let Some(value)=self.libby_collector(member,this,args)?{return Ok(value);}
         let cached = site.and_then(|key| self.vm.classes.links.method(key, owner, receiver_type.as_deref(), exact));
         let native_cached = matches!(cached, Some(ResolvedLink::Native));
         let target = match cached {
@@ -370,6 +372,7 @@ impl<'a> Execution<'a> {
                         crate::java::signaling::HEADERS | crate::java::signaling::DEFAULT_HEADERS
                     ) && !member.class.ends_with("/jarrelocator/JarRelocator")
                         && !member.class.ends_with("/snakeyaml/Yaml")
+                        && !member.class.starts_with(LIBBY)
                         && !class.name.starts_with("org/cloudburstmc/netty/")
                         && !class.name.starts_with("tel/schich/libdatachannel/")
                         && !class.name.starts_with("org/cloudburstmc/nbt/");

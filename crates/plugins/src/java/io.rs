@@ -241,7 +241,7 @@ impl Execution<'_> {
         let root = absolute(&self.vm.plugins[self.principal].data_dir)?;
         let path = absolute(self.text(value)?)?;
         if path.starts_with(&root) { return checked_path(&root, &path); }
-        if self.owner!=self.principal && self.vm.requires_classpath(self.principal,self.owner) {
+        if self.owner!=self.principal && self.vm.joins_classpath(self.principal,self.owner,false) {
             let library=absolute(&self.vm.plugins[self.owner].data_dir)?;
             if path.starts_with(&library){return checked_path(&library,&path);}
         }
@@ -258,13 +258,15 @@ impl Execution<'_> {
         if let Ok(config)=path.strip_prefix(parent.join("..").join("config")){
             return checked_path(&root,&root.join("config").join(config));
         }
-        if !path.starts_with(parent)&&let Ok(relative)=path.strip_prefix(std::env::current_dir()?){
+        let server_root=std::env::current_dir()?;
+        if !path.starts_with(parent)&&let Ok(relative)=path.strip_prefix(&server_root){
             if let Some(Component::Normal(name))=relative.components().next()
                 && name.to_str().is_some_and(|s|s.eq_ignore_ascii_case(&plugin.info.name)) {
                 return checked_path(&root,&root.join(relative.strip_prefix(name).map_err(|_|denied())?));
             }
             if plugin.info.platform.proxy()||config_file(relative)||relative.starts_with(format!("{}-Data",plugin.info.name))
-                ||["config","logs","crash-reports","debug"].iter().any(|folder|relative.starts_with(folder)){
+                ||["config","logs","crash-reports","debug"].iter().any(|folder|relative.starts_with(folder))
+                ||self.new_root_entry(&server_root,relative)?{
                 return checked_path(&root,&root.join(relative));
             }
         }
@@ -282,6 +284,18 @@ impl Execution<'_> {
         if !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
             || self.vm.plugins.iter().any(|other|name.eq_ignore_ascii_case(&other.info.name)) { return Err(denied()); }
         checked_path(&root, &root.join(".libraries").join(relative))
+    }
+
+    fn new_root_entry(&self,server_root:&Path,relative:&Path)->Result<bool>{
+        let Some(Component::Normal(name))=relative.components().next() else{return Ok(false)};
+        let Some(server)=self.server.as_deref() else{return Ok(false)};
+        let folder=server_root.join(name);
+        if absolute(server.world_directory())?.starts_with(&folder){return Ok(false);}
+        match fs::symlink_metadata(&folder){
+            Err(error) if error.kind()==ErrorKind::NotFound=>Ok(true),
+            Err(error)=>Err(error.into()),
+            Ok(_)=>Ok(false),
+        }
     }
 
     pub(crate) fn read_file(&mut self, path: &Path) -> Result<Vec<u8>> {

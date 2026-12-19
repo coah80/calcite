@@ -7,6 +7,7 @@ use crate::vm::{Data,Execution,Member,Result,Value};
 
 pub(in crate::java) fn fields(class:&str)->&'static [(&'static str,&'static str,u16)]{
     match class{
+        "org/bukkit/Material"=>&[("BY_NAME","Ljava/util/Map;",26)],
         crate::api::MINECRAFT_SERVER=>tick_data::FIELDS,
         "org/bukkit/configuration/file/YamlConfiguration"=>&[("yamlOptions","Lorg/yaml/snakeyaml/DumperOptions;",18)],
         "org/bukkit/permissions/PermissionAttachment"=>&[("permissions","Ljava/util/Map;",18)],
@@ -16,6 +17,21 @@ pub(in crate::java) fn fields(class:&str)->&'static [(&'static str,&'static str,
 }
 
 impl Execution<'_>{
+    pub(in crate::java) fn material_by_name(&mut self)->Result<Value>{
+        let class=self.vm.heap.class_object(self.owner,"org/bukkit/Material")?;
+        let cached=self.field(class,"BY_NAME");
+        if cached!=Value::Null{return Ok(cached);}
+        let values=self.virtual_call(class,"getEnumConstants","()[Ljava/lang/Object;",&[])?;
+        let mut entries=Vec::new();
+        for material in self.vm.heap.values(values)?.into_owned(){
+            let name=self.virtual_call(material,"name","()Ljava/lang/String;",&[])?;
+            entries.push((name,material));
+        }
+        let map=self.allocate("java/util/HashMap",Data::Map(entries))?;
+        self.put(class,"BY_NAME",map)?;
+        Ok(map)
+    }
+
     pub(super) fn catalog_field(&mut self,m:Member<'_>,this:Value,write:Option<Value>)->Result<Option<Value>>{
         if !fields(m.class).iter().any(|entry|entry.0==m.name)
             ||crate::api::internals::fields(m.class).iter().any(|entry|entry.0==m.name){return Ok(None);}
@@ -49,10 +65,25 @@ impl Execution<'_>{
     }
 }
 
-pub(super) fn methods(class:&str)->Vec<Signature>{
+pub(in crate::java) fn methods(class:&str)->Vec<Signature>{
     let mut entries=Vec::new();
     let mut add=|name,desc:&str,flags|entries.push((name,desc.to_owned(),flags));
     match class{
+        "org/bukkit/plugin/SimplePluginManager"=>add("getEventListeners","(Ljava/lang/Class;)Lorg/bukkit/event/HandlerList;",2),
+        "io/papermc/paper/adventure/PaperAdventure"=>add("asVanilla","(Lnet/kyori/adventure/text/Component;)Lnet/minecraft/network/chat/Component;",9),
+        "java/lang/Class"=>{
+            add("getModule","()Ljava/lang/Module;",1);
+            add("isRecord","()Z",1);
+            add("getRecordComponents","()[Ljava/lang/reflect/RecordComponent;",1);
+        }
+        super::RECORD_COMPONENT=>{
+            add("getType","()Ljava/lang/Class;",1);
+            add("getName","()Ljava/lang/String;",1);
+            add("getGenericType","()Ljava/lang/reflect/Type;",1);
+            add("getAnnotatedType","()Ljava/lang/reflect/AnnotatedType;",1);
+            add("getDeclaringRecord","()Ljava/lang/Class;",1);
+            add("getAccessor","()Ljava/lang/reflect/Method;",1);
+        }
         "net/minecraft/network/codec/IdDispatchCodec$Entry"=>{
             add("serializer","()Lnet/minecraft/network/codec/StreamCodec;",1);
             add("type","()Ljava/lang/Object;",1);
@@ -227,6 +258,7 @@ pub(super) fn methods(class:&str)->Vec<Signature>{
             }
         }
         "io/netty/buffer/ByteBuf"=>{
+            for name in ["readBytes","writeBytes"]{add(name,"([B)Lio/netty/buffer/ByteBuf;",1025);}
             add("readableBytes","()I",1025);
             for name in ["writeByte","writeShort","writeShortLE","writeMedium","writeMediumLE","writeInt","writeIntLE","writeChar"]{
                 add(name,"(I)Lio/netty/buffer/ByteBuf;",1025);

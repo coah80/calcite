@@ -4,13 +4,16 @@ use ristretto_classfile::ReferenceKind;
 
 use super::{Class, Data, Execution, Fault, Handle, Member, Result, Value};
 
+const CALL_SITE: &str = "java/lang/invoke/CallSite";
+const HANDLE: &str = "java/lang/invoke/MethodHandle";
+
 pub(crate) fn reference_type(descriptor: &str) -> Option<&str> {
     descriptor.strip_prefix('L')?.strip_suffix(';')
 }
 
 impl Execution<'_> {
     pub(super) fn dynamic(
-        &mut self, class: &Class, index: u16, site: Member<'_>, args: &[Value],
+        &mut self, class: &Class, index: u16, site: Member<'_>, args: &[Value], instruction: (usize, usize),
     ) -> Result<Value> {
         let bootstrap = class.bootstrap(index)?;
         let method = class.handle(bootstrap.bootstrap_method_ref)?;
@@ -84,8 +87,58 @@ impl Execution<'_> {
                 }
                 self.string(result)
             }
-            _ => Err(Fault::new("java/lang/BootstrapMethodError", method.member().to_string())),
+            _ => {
+                let key = format!("invokedynamic/{}/{}", instruction.0, instruction.1);
+                let linked = match self.vm.classes.runtime[class.slot].statics.get(&key) {
+                    Some(&linked) => linked,
+                    None => {
+                        let linked = self.call_site(class, &method, constants, site)?;
+                        self.vm.classes.runtime[class.slot].statics.insert(key, linked);
+                        linked
+                    }
+                };
+                let target = self.invoke(Member::new(CALL_SITE, "getTarget", "()Ljava/lang/invoke/MethodHandle;"),
+                    Some(linked), &[], false)?;
+                let boxed = args.iter().zip(site.arguments())
+                    .map(|(&value, desc)| self.adapt_result(value, desc, "Ljava/lang/Object;"))
+                    .collect::<Result<Vec<_>>>()?;
+                let array = self.allocate("[Ljava/lang/Object;", Data::Values(boxed))?;
+                let value = self.invoke(Member::new(HANDLE, "invokeWithArguments", "([Ljava/lang/Object;)Ljava/lang/Object;"),
+                    Some(target), &[array], false)?;
+                self.adapt(value, site.result())
+            }
         }
+    }
+
+    fn call_site(&mut self, class: &Class, bootstrap: &Handle, constants: &[u16], site: Member<'_>) -> Result<Value> {
+        let mirror = self.vm.heap.class_object(class.owner, &class.name)?;
+        let lookup = self.allocate("java/lang/invoke/MethodHandles$Lookup", Data::Empty)?;
+        self.put(lookup, "class", mirror)?;
+        let name = self.string(site.name)?;
+        let ty = self.allocate("java/lang/invoke/MethodType", Data::Text(site.descriptor.into()))?;
+        let mut values = vec![lookup, name, ty];
+        for &index in constants {
+            values.push(self.constant(class, index)?);
+        }
+        let member = bootstrap.member();
+        let count = member.arguments().count();
+        if let Some(last) = member.arguments().last().filter(|last| last.starts_with('['))
+            && (values.len() != count || values.last().is_some_and(|&value| !self.is_array_value(value)))
+            && values.len() + 1 >= count
+        {
+            let rest = values.split_off(count - 1);
+            let rest = rest.iter().map(|&value| self.adapt(value, &last[1..])).collect::<Result<Vec<_>>>()?;
+            values.push(self.allocate(last, Data::Values(rest))?);
+        }
+        let linked = self.call_handle(bootstrap, &values, "Ljava/lang/invoke/CallSite;")?;
+        if linked == Value::Null {
+            return Err(Fault::new("java/lang/BootstrapMethodError", "bootstrap method returned null"));
+        }
+        Ok(linked)
+    }
+
+    fn is_array_value(&self, value: Value) -> bool {
+        self.vm.heap.class(value).is_ok_and(|class| class.starts_with('['))
     }
 
     pub fn call_handle(&mut self, handle: &Handle, args: &[Value], result: &str) -> Result<Value> {

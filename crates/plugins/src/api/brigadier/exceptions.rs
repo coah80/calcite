@@ -3,14 +3,22 @@ use crate::java::arg;
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 
 const DYNAMIC:&str="com/mojang/brigadier/exceptions/DynamicCommandExceptionType";
+const DYNAMIC_2:&str="com/mojang/brigadier/exceptions/Dynamic2CommandExceptionType";
+const DYNAMIC_3:&str="com/mojang/brigadier/exceptions/Dynamic3CommandExceptionType";
+const DYNAMIC_4:&str="com/mojang/brigadier/exceptions/Dynamic4CommandExceptionType";
+const DYNAMIC_N:&str="com/mojang/brigadier/exceptions/DynamicNCommandExceptionType";
 const LITERAL:&str="com/mojang/brigadier/LiteralMessage";
 const TYPE:&str="com/mojang/brigadier/exceptions/CommandExceptionType";
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
-    matches!((name,target),(LITERAL,"com/mojang/brigadier/Message")|(DYNAMIC|SIMPLE_EXCEPTION,TYPE))
+    matches!((name,target),(LITERAL,"com/mojang/brigadier/Message")|(DYNAMIC|DYNAMIC_2|DYNAMIC_3|DYNAMIC_4|DYNAMIC_N|SIMPLE_EXCEPTION,TYPE))
 }
 
-pub(super) fn native(class:&str)->bool{matches!(class,DYNAMIC|LITERAL|TYPE)}
+pub(super) fn native(class:&str)->bool{matches!(class,DYNAMIC|DYNAMIC_2|DYNAMIC_3|DYNAMIC_4|DYNAMIC_N|LITERAL|TYPE)}
+
+fn arity(class:&str)->Option<usize>{
+    match class{DYNAMIC_2=>Some(2),DYNAMIC_3=>Some(3),DYNAMIC_4=>Some(4),_=>None}
+}
 
 impl Execution<'_>{
     fn syntax_context(&self,input:Value,cursor:i32)->Result<Option<String>>{
@@ -50,15 +58,23 @@ impl Execution<'_>{
                 Null
             }
             (LITERAL,"getString"|"toString")=>self.string(self.text(this)?.to_owned())?,
-            (SIMPLE_EXCEPTION|DYNAMIC,"<init>")=>{
+            (SIMPLE_EXCEPTION|DYNAMIC|DYNAMIC_2|DYNAMIC_3|DYNAMIC_4|DYNAMIC_N,"<init>")=>{
                 self.put(this,"factory",arg(args,0)?)?;
                 Null
             }
-            (SIMPLE_EXCEPTION|DYNAMIC,"create"|"createWithContext")=>{
+            (SIMPLE_EXCEPTION|DYNAMIC|DYNAMIC_2|DYNAMIC_3|DYNAMIC_4|DYNAMIC_N,"create"|"createWithContext")=>{
                 let context=m.name=="createWithContext";
                 let factory=self.field(this,"factory");
+                let inputs=args.get(usize::from(context)..).unwrap_or_default();
                 let raw=if m.class==DYNAMIC{
-                    self.virtual_call(factory,"apply","(Ljava/lang/Object;)Ljava/lang/Object;",&[arg(args,usize::from(context))?])?
+                    self.virtual_call(factory,"apply","(Ljava/lang/Object;)Ljava/lang/Object;",&[arg(inputs,0)?])?
+                }else if let Some(count)=arity(m.class){
+                    if inputs.len()!=count{return Err(Fault::invalid("wrong number of exception arguments"));}
+                    let descriptor=format!("({})Lcom/mojang/brigadier/Message;","Ljava/lang/Object;".repeat(count));
+                    self.virtual_call(factory,"apply",&descriptor,inputs)?
+                }else if m.class==DYNAMIC_N{
+                    let values=if m.descriptor.contains("[Ljava/lang/Object;"){arg(inputs,0)?}else{self.allocate("[Ljava/lang/Object;",Data::Values(inputs.to_vec()))?};
+                    self.virtual_call(factory,"apply","([Ljava/lang/Object;)Lcom/mojang/brigadier/Message;",&[values])?
                 }else if factory!=Null{factory}else{
                     self.allocate(LITERAL,Data::Text(self.text(this)?.to_owned()))?
                 };

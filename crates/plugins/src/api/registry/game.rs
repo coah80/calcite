@@ -1,5 +1,5 @@
 use crate::java::arg;
-use crate::vm::{Execution,Fault,Member,Result,Value,reference_type};
+use crate::vm::{Data,Execution,Fault,Member,Result,Value,reference_type};
 pub(crate) use super::super::keys::IDENTIFIER;
 
 pub(crate) const CRAFT_SPAWN_CATEGORY: &str = "org/bukkit/craftbukkit/util/CraftSpawnCategory";
@@ -194,6 +194,21 @@ impl Execution<'_>{
             "keySet"=>{
                 let names=keys.iter().map(|key|self.named(IDENTIFIER,key)).collect::<Result<_>>()?;
                 let set=self.set(names)?;
+                self.put(set,"immutable",true.into())?;
+                set
+            }
+            "entrySet"=>{
+                let Some(class)=entry_class(&registry)else{return Ok(None)};
+                let mut entries=Vec::with_capacity(keys.len());
+                for key in keys{
+                    let entry=self.allocate("java/util/AbstractMap$SimpleImmutableEntry",Data::Empty)?;
+                    let id=self.resource_key(&registry,key)?;
+                    let value=self.named(class,key)?;
+                    self.put(entry,"key",id)?;
+                    self.put(entry,"value",value)?;
+                    entries.push(entry);
+                }
+                let set=self.set(entries)?;
                 self.put(set,"immutable",true.into())?;
                 set
             }

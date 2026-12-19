@@ -7,8 +7,12 @@ use crate::{DataPack, Environment, Log, Platform, Plugin, Plugins, Server};
 
 impl Plugins {
     pub(crate) fn requires_classpath(&self,plugin:usize,dependency:usize)->bool{
+        self.joins_classpath(plugin,dependency,true)
+    }
+
+    pub(crate) fn joins_classpath(&self,plugin:usize,dependency:usize,required:bool)->bool{
         self.plugins[plugin].info.dependencies.iter().any(|dep| {
-            dep.required && dep.classpath && self.names.get(&self.plugins[plugin].info.platform.key(&dep.name))==Some(&dependency)
+            (dep.required||!required) && dep.classpath && self.names.get(&self.plugins[plugin].info.platform.key(&dep.name))==Some(&dependency)
         })
     }
 

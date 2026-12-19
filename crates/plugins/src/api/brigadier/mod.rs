@@ -193,6 +193,13 @@ impl Execution<'_> {
                 self.put(this, m.name, first()?)?;
                 this
             }
+            "redirect" | "fork" | "forward" if args.len() >= 2 => {
+                self.put(this,"redirect",first()?)?;
+                self.put(this,"modifier",arg(args,1)?)?;
+                let fork=m.name=="fork"||m.name=="forward"&&arg(args,2)?.truth();
+                self.put(this,"fork",fork.into())?;
+                this
+            }
             "then" | "addChild" => {
                 self.add_child(this,first()?)?;
                 if m.result() == "V" { Null } else { this }
@@ -341,7 +348,7 @@ impl Execution<'_> {
             (ty, _) if ty.starts_with("com/mojang/brigadier/suggestion/") => return self.suggestion_api(m,this,args),
             (COMMANDS,"getDispatcher"|"register"|"registerWithFlags") if self.field(this,"invalid").truth()=>
                 return Err(Fault::new("java/lang/IllegalStateException","command registration event has finished")),
-            (COMMANDS,"getDispatcher")=>self.paper_dispatcher(this)?,
+            (COMMANDS|NMS_COMMANDS,"getDispatcher")=>self.paper_dispatcher(this)?,
             (COMMANDS, "register"|"registerWithFlags") => self.register_paper_command(m,args)?,
             (_, "registerCommand") if plugin => self.register_paper_command(m,args)?,
             (COMMANDS | LITERAL | BUILDER | REQUIRED | COMMAND | ARGUMENT_NODE | LITERAL_NODE | dispatcher::ROOT_NODE | dispatcher::MIRROR_ROOT, _) =>

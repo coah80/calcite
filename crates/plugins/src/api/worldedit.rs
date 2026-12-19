@@ -244,6 +244,15 @@ impl Execution<'_>{
                 let id=self.edit_state_id(first()?)?;
                 self.boxed("java/util/OptionalInt",Value::Int(i32::from(id)))?
             }
+            (ADAPTER,"getRegisteredBiomes")=>{
+                let keys=(self.vm.environment.registry)("minecraft:worldgen/biome").iter().map(|key|self.key(key)).collect::<Result<_>>()?;
+                self.list(keys)?
+            }
+            (ADAPTER,"getInternalBiomeId")=>{
+                let id=self.virtual_call(first()?,"id","()Ljava/lang/String;",&[])?;
+                let index=(self.vm.environment.entry_id)("minecraft:worldgen/biome",self.text(id)?);
+                Value::Int(index.map_or(-1,|index|index as i32))
+            }
             (ADAPTER,"getBlock"|"getFullBlock")=>self.edit_read(first()?,m.name=="getFullBlock")?,
             (ADAPTER,"clearContainerBlockContents")=>{
                 let level=self.level_index(first()?)?;

@@ -67,6 +67,55 @@ pub(crate) fn decode(class:&str,input:&str)->Result<Value>{
 }
 
 impl Execution<'_> {
+    pub(super) fn double_statistics(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        use Value::{Double,Long,Null};
+        if m.name=="<init>"{
+            let count=args.first().copied().unwrap_or(Long(0)).long()?;
+            let (min,max,sum)=if count>0{(arg(args,1)?.double()?,arg(args,2)?.double()?,arg(args,3)?.double()?)}else{(f64::INFINITY,f64::NEG_INFINITY,0.0)};
+            if count<0||count>0&&(min>max||min.is_nan()!=max.is_nan()||min.is_nan()!=sum.is_nan()){
+                return Err(Fault::new("java/lang/IllegalArgumentException","invalid summary statistics"));
+            }
+            self.put(this,"count",Long(count))?;
+            for (key,value) in [("min",min),("max",max),("sum",sum),("simple",sum),("correction",0.0)]{self.put(this,key,Double(value))?;}
+            return Ok(Some(Null));
+        }
+        let count=self.field(this,"count").long()?;
+        let mut sum=self.field(this,"sum").double()?;
+        let mut correction=self.field(this,"correction").double()?;
+        let simple=self.field(this,"simple").double()?;
+        let total=if (sum-correction).is_nan()&&simple.is_infinite(){simple}else{sum-correction};
+        Ok(Some(match m.name{
+            "getCount"=>Long(count),
+            "getSum"=>Double(total),
+            "getAverage"=>Double(if count>0{total/count as f64}else{0.0}),
+            "getMin"=>self.field(this,"min"),
+            "getMax"=>self.field(this,"max"),
+            "accept"|"combine"=>{
+                let other=arg(args,0)?;
+                let combine=m.name=="combine";
+                let read=|key|if combine{self.field(other,key).double()}else{other.double()};
+                let n=if combine{self.field(other,"count").long()?}else{1};
+                let (min,max,naive)=(read("min")?,read("max")?,read("simple")?);
+                for x in [Some(read("sum")?),if combine{Some(-read("correction")?)}else{None}].into_iter().flatten(){
+                    let adjusted=x-correction;
+                    let next=sum+adjusted;
+                    correction=(next-sum)-adjusted;
+                    sum=next;
+                }
+                self.put(this,"count",Long(count.wrapping_add(n)))?;
+                self.put(this,"simple",Double(simple+naive))?;
+                self.put(this,"sum",Double(sum))?;
+                self.put(this,"correction",Double(correction))?;
+                for (key,x,order) in [("min",min,std::cmp::Ordering::Less),("max",max,std::cmp::Ordering::Greater)]{
+                    let previous=self.field(this,key).double()?;
+                    if x.is_nan()||!previous.is_nan()&&x.total_cmp(&previous)==order{self.put(this,key,Double(x))?;}
+                }
+                Null
+            }
+            _=>return Ok(None),
+        }))
+    }
+
     pub fn id(&self, value: Value) -> Result<u128> {
         match self.object(value)?.data {
             Data::Id(id) => Ok(id),

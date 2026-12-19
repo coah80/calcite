@@ -1,4 +1,5 @@
 mod artifact;
+mod libby;
 mod pom;
 mod resolve;
 pub(super) mod version;

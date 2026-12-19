@@ -12,6 +12,7 @@ const LOGIN:&str="net/minecraft/network/protocol/login/LoginProtocols";
 const STATUS:&str="net/minecraft/network/protocol/status/StatusProtocols";
 const HANDSHAKE:&str="net/minecraft/network/protocol/handshake/HandshakeProtocols";
 const TEMPLATE:&str="net/minecraft/network/protocol/SimpleUnboundProtocol";
+const MODIFIER:&str="net/minecraft/network/protocol/CodecModifier";
 const INFO:&str="net/minecraft/network/ProtocolInfo";
 const TYPE:&str="net/minecraft/network/protocol/PacketType";
 const FLOW:&str="net/minecraft/network/protocol/PacketFlow";
@@ -22,7 +23,7 @@ const HEALTH:&str="net/minecraft/network/protocol/game/ClientboundSetHealthPacke
 const REMOVE:&str="net/minecraft/network/protocol/game/ClientboundRemoveEntitiesPacket";
 
 pub(super) fn native(name:&str)->bool{
-    matches!(name,PROTOCOLS|CONFIGURATION|LOGIN|STATUS|HANDSHAKE|TEMPLATE|INFO|TYPE|ENTRY|CODEC|HEALTH)
+    matches!(name,PROTOCOLS|CONFIGURATION|LOGIN|STATUS|HANDSHAKE|TEMPLATE|MODIFIER|INFO|TYPE|ENTRY|CODEC|HEALTH)
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
@@ -99,6 +100,7 @@ impl Execution<'_>{
                 return Ok(Some(value));
             }
         }
+        if m.class==PROTOCOLS&&m.name=="HAS_INFINITE_MATERIALS"{return self.named(MODIFIER,m.name).map(Some);}
         if m.class=="net/minecraft/network/protocol/handshake/HandshakePacketTypes"&&m.name=="CLIENT_INTENTION"{
             return self.game_packet_type(false,"intention").map(Some);
         }
@@ -240,6 +242,7 @@ impl Execution<'_>{
                 self.put(info,"decorator",first()?)?;
                 info
             }
+            (MODIFIER,"apply")=>first()?,
             (INFO,"id")=>self.field(this,"state"),
             (INFO,"flow")=>self.field(this,"flow"),
             (INFO,"codec")=>self.protocol_codec(this)?,

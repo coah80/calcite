@@ -17,7 +17,8 @@ const LOCAL: &str = "java/lang/ThreadLocal";
 pub(super) const FAST_LOCAL:&str="io/netty/util/concurrent/FastThreadLocal";
 const RUNNABLE: &str = "java/lang/Runnable";
 const FORK_TASK:&str="java/util/concurrent/ForkJoinTask";
-const FORK: &str = "java/util/concurrent/ForkJoinPool";
+pub(super) const FORK: &str = "java/util/concurrent/ForkJoinPool";
+const REJECTION:&str="java/util/concurrent/RejectedExecutionHandler";
 const POOL: &str = "java/util/concurrent/ThreadPoolExecutor";
 const SCHEDULED: &str = "java/util/concurrent/ScheduledThreadPoolExecutor";
 const FACTORY: &str = "java/util/concurrent/ThreadFactory";
@@ -32,6 +33,7 @@ const EXECUTORS: &str = "java/util/concurrent/Executors";
 
 pub(super) fn assignable(name: &str, target: &str) -> bool {
     match target {
+        REJECTION=>matches!(name.strip_prefix("java/util/concurrent/ThreadPoolExecutor$"),Some("AbortPolicy"|"CallerRunsPolicy"|"DiscardPolicy"|"DiscardOldestPolicy")),
         BUILDER=>matches!(name,PLATFORM|VIRTUAL),
         "java/util/concurrent/ScheduledFuture"|"java/util/concurrent/Delayed"|"java/util/concurrent/RunnableScheduledFuture"|super::futures::TASK
             if name==super::futures::SCHEDULED=>true,
@@ -324,7 +326,13 @@ impl Execution<'_> {
                 if millis<0 || !(0..1_000_000).contains(&nanos){
                     return Err(Fault::new("java/lang/IllegalArgumentException","invalid sleep duration"));
                 }
-                return Err(self.pause_worker(time_ticks("MILLISECONDS",millis.saturating_add(i64::from(nanos>0)))?,false));
+                self.check_interrupted()?;
+                if self.active_worker().is_some()&&(millis!=0||nanos!=0){
+                    return Err(self.pause_worker(time_ticks("MILLISECONDS",millis.saturating_add(i64::from(nanos>0)))?,false));
+                }
+                self.step_worker(0)?;
+                self.check_interrupted()?;
+                Null
             }
             "yield"|"onSpinWait" if self.active_worker().is_some()=>return Err(self.pause_worker(1,false)),
             "yield"|"onSpinWait"=>{self.step_worker(0)?;Null},
@@ -794,6 +802,15 @@ impl Execution<'_> {
                 if m.name=="submit"{self.virtual_call(this,"execute","(Ljava/lang/Runnable;)V",&[task])?;}
                 task
             }
+            (POOL|SCHEDULED,"setRejectedExecutionHandler")=>{
+                if first()?==Null{return Err(Fault::null());}
+                self.put(this,"handler",first()?)?;
+                Null
+            }
+            (POOL|SCHEDULED,"getRejectedExecutionHandler")=>match self.field(this,"handler"){
+                Null=>self.named("java/util/concurrent/ThreadPoolExecutor$AbortPolicy","default")?,
+                handler=>handler,
+            },
             (POOL | SCHEDULED, "<init>") => {
                 self.put(this, "size", first()?)?;
                 if m.descriptor.starts_with("(II"){
@@ -801,6 +818,10 @@ impl Execution<'_> {
                     self.keep_alive(this,arg(args,2)?,arg(args,3)?)?;
                 }
                 for (desc, &v) in m.arguments().zip(args) {
+                    if desc.ends_with("/RejectedExecutionHandler;"){
+                        if v==Null{return Err(Fault::null());}
+                        self.put(this,"handler",v)?;
+                    }
                     if desc.ends_with("/ThreadFactory;") { self.put(this, "factory", v)?; }
                     if desc.ends_with("/BlockingQueue;"){self.put(this,"queue",v)?;}
                 }
@@ -855,9 +876,6 @@ impl Execution<'_> {
                 let nested=self.vm.heap.class(this).ok()==Some(FORK)
                     &&self.active_worker().is_some_and(|task|self.field(task,"pool")==this)
                     &&!self.field(this,"stopped").truth();
-                if self.field(this, "shutdown").truth()&&!nested {
-                    return Err(Fault::new("java/util/concurrent/RejectedExecutionException", "executor shut down"));
-                }
                 let (delay, period) = if m.name.starts_with("schedule") {
                     let unit = self.text(*args.last().ok_or_else(|| Fault::missing(&m))?)?;
                     let delay = time_ticks(unit, arg(args, 1)?.long()?)?;
@@ -873,6 +891,12 @@ impl Execution<'_> {
                         self.future_task_as(first()?,default,super::futures::SCHEDULED)?
                     }else{self.future_task(first()?,default,listening)?}
                 }else{first()?};
+                if self.field(this,"shutdown").truth()&&!nested{
+                    let handler=self.field(this,"handler");
+                    if handler==Null{return Err(Fault::new("java/util/concurrent/RejectedExecutionException","executor shut down"));}
+                    self.virtual_call(handler,"rejectedExecution","(Ljava/lang/Runnable;Ljava/util/concurrent/ThreadPoolExecutor;)V",&[action,this])?;
+                    return Ok(Some(if m.result()=="V"{Null}else{action}));
+                }
                 if self.field(this,"direct").truth(){
                     self.virtual_call(action,"run","()V",&[])?;
                     return Ok(Some(if m.result()=="V"{Null}else{action}))

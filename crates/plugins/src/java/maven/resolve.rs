@@ -88,13 +88,28 @@ impl Execution<'_>{
     }
 
     pub(super) fn resolve_artifacts(&mut self,dependencies:Vec<Artifact>,repositories:Vec<String>)->Result<()>{
-        let repositories=Repositories(repositories.iter().map(|url|repository(url)).collect::<Result<Vec<_>>>()?);
+        let repositories=repositories.iter().map(|url|repository(url)).collect::<Result<Vec<_>>>()?;
+        self.walk_artifacts(dependencies,Repositories(repositories),true).map(drop)
+    }
+
+    pub(super) fn list_artifacts(&mut self,dependencies:Vec<Artifact>,repositories:&[String])->Result<Vec<(Artifact,String)>>{
+        let named=repositories.iter().filter_map(|url|Some((repository(url).ok()?,url.clone()))).collect::<Vec<_>>();
+        if named.is_empty(){return Err(error("no usable Maven repository"));}
+        let found=self.walk_artifacts(dependencies,Repositories(named.iter().map(|(base,_)|base.clone()).collect()),false)?;
+        Ok(found.into_iter().map(|(artifact,base)|{
+            let url=named.iter().find(|(known,_)|*known==base).map_or(base,|(_,url)|url.clone());
+            (artifact,url)
+        }).collect())
+    }
+
+    fn walk_artifacts(&mut self,dependencies:Vec<Artifact>,repositories:Repositories,install:bool)->Result<Vec<(Artifact,String)>>{
         let mut queue=dependencies.into_iter().map(Library::new).collect::<VecDeque<_>>();
         let mut models=256;
         let mut seen=HashSet::new();
+        let mut found=Vec::new();
         'libraries: while let Some(mut lib)=queue.pop_front(){
             let mut relocations=HashSet::new();
-            let (path,url)=loop{
+            let url=loop{
                 let spec=&lib.artifact;
                 if !seen.insert(spec.key()){continue 'libraries;}
                 if seen.len()>128{return Err(error("plugin library count exceeds 128"));}
@@ -110,10 +125,16 @@ impl Execution<'_>{
                     _=>{}
                 }
                 if spec.extension!="jar"{return Err(error(format!("unsupported library extension for {spec}")));}
-                if let Some(jar)=repositories.fetch(self,spec)?{break jar;}
-                let Some((pom,_))=repositories.fetch(self,&spec.pom())? else{return Err(error(format!("cannot resolve {spec}")))};
+                if install&&let Some((path,url))=repositories.fetch(self,spec)?{
+                    self.install_library(&path)?;
+                    break url;
+                }
+                let Some((pom,url))=repositories.fetch(self,&spec.pom())? else{return Err(error(format!("cannot resolve {spec}")))};
                 let project=Project::parse(&self.read_file(&pom)?)?;
-                let Some(artifact)=project.relocation(spec)? else{return Err(error(format!("cannot resolve {spec}")))};
+                let Some(artifact)=project.relocation(spec)? else{
+                    if install{return Err(error(format!("cannot resolve {spec}")));}
+                    break url;
+                };
                 relocations.insert(spec.clone());
                 if relocations.len()>16||relocations.contains(&artifact){
                     return Err(error(format!("cyclic or excessive Maven relocation of {spec}")));
@@ -122,7 +143,10 @@ impl Execution<'_>{
                 lib.artifact=artifact;
             };
             let spec=&lib.artifact;
-            self.install_library(&path)?;
+            if !install{
+                let base=url.strip_suffix(&spec.pom().relative()).unwrap_or(&url).to_owned();
+                found.push((spec.clone(),base));
+            }
             let transitive=if let Some(pinned)=pinned_dependencies(&url)?{
                 pinned.into_iter().map(Library::new).collect::<Vec<_>>()
             }else{
@@ -136,6 +160,6 @@ impl Execution<'_>{
                 }
             }
         }
-        Ok(())
+        Ok(found)
     }
 }

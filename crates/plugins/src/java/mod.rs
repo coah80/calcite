@@ -100,8 +100,10 @@ fn direct_library_class(class: &str) -> bool {
 }
 
 pub(crate) fn native_class(class: &str) -> bool {
+    if matches!(class,"java/lang/Module"|members::RECORD_COMPONENT|"java/net/ProxySelector"|"java/util/Vector"|"java/util/EventObject"|"java/util/DoubleSummaryStatistics"|"java/util/logging/LogManager"|"java/util/logging/FileHandler"|"java/nio/file/Path"|"java/nio/file/DirectoryStream"|"org/apache/commons/io/FileUtils"|"kotlin/jvm/internal/FunctionReferenceImpl"|"kotlin/Unit"){return true;}
     if matches!(class,data::OBJECT|data::ARRAY|data::PARSER|data::JSON_VALUE|"java/lang/RuntimePermission"|"java/security/BasicPermission"|"java/security/Permission"){return true;}
-    if matches!(class,handles::HANDLE|handles::TYPE|random_access::FILE|random_access::MAP_MODE|logging::CORE_LOGGER|logging::LOGGER_API|gson::UUID_ADAPTER|gson::ADAPTER|loaders::PAPER|jars::ATTRIBUTE_NAME|collections::KEY_VIEW|"java/lang/Package"|"java/util/concurrent/atomic/AtomicMarkableReference"|"java/util/concurrent/atomic/LongAccumulator"|"kotlin/jvm/internal/Intrinsics"|"org/apache/commons/io/FilenameUtils"|"org/apache/commons/lang/ArrayUtils"){return true;}
+    if matches!(class,handles::SITE|handles::MUTABLE|handles::VOLATILE|handles::CONSTANT|handles::HANDLE|handles::TYPE|random_access::FILE|random_access::MAP_MODE|logging::CORE_LOGGER|logging::LOGGER_API|gson::UUID_ADAPTER|gson::ADAPTER|loaders::PAPER|jars::ATTRIBUTE_NAME|collections::KEY_VIEW|"java/lang/Package"|"java/util/concurrent/atomic/AtomicMarkableReference"|"java/util/concurrent/atomic/LongAccumulator"|"kotlin/jvm/internal/Intrinsics"|"org/apache/commons/io/FilenameUtils"|"org/apache/commons/lang/ArrayUtils"){return true;}
+    if loaders::classgraph(class){return true;}
     if tick_data::native(class){return true;}
     if asm::native(class)||beans::native(class){return true;}
     if class.strip_prefix("java/util/function/").and_then(functions::abstract_method).is_some(){return true;}
@@ -131,6 +133,7 @@ pub(crate) fn native_class(class: &str) -> bool {
 }
 
 pub(crate) fn assignable(name: &str, target: &str) -> bool {
+    if target==handles::SITE && matches!(name,handles::MUTABLE|handles::VOLATILE|handles::CONSTANT){return true;}
     if let Some(base)=data::simple_base(name){return base==target||collections::assignable(base,target)||matches!(target,"org/json/simple/JSONAware"|"org/json/simple/JSONStreamAware");}
     if matches!((name,target),("java/lang/RuntimePermission","java/security/BasicPermission"|"java/security/Permission")|("java/security/BasicPermission","java/security/Permission")){return true;}
     if name==signaling::DEFAULT_HEADERS && target==signaling::HEADERS{return true;}
@@ -151,6 +154,7 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
     match target {
         "java/lang/annotation/Annotation"=>annotations::native(name),
         bundles::BUNDLE=>matches!(name,bundles::PROPERTIES|bundles::LIST),
+        "java/util/function/DoubleConsumer"=>name=="java/util/DoubleSummaryStatistics",
         "java/net/CookieHandler"=>name==network::cookies::MANAGER,
         "java/net/URLConnection" => matches!(name,"java/net/HttpURLConnection"|"javax/net/ssl/HttpsURLConnection"|"java/net/JarURLConnection"),
         "java/net/HttpURLConnection" => name=="javax/net/ssl/HttpsURLConnection",
@@ -226,13 +230,13 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
         "java/io/Reader" => name.ends_with("Reader"),
         "java/io/OutputStream" => name.ends_with("OutputStream") || name == "java/io/PrintStream",
         "java/io/Closeable" | "java/lang/AutoCloseable" => name.starts_with("java/io/")
-            || matches!(name,jars::JAR | "java/util/zip/ZipFile" | "java/net/URLClassLoader" | "java/net/http/HttpClient"),
+            || matches!(name,"java/nio/file/DirectoryStream"|jars::JAR | "java/util/zip/ZipFile" | "java/net/URLClassLoader" | "java/net/http/HttpClient"),
         "java/lang/Appendable"=>matches!(name,"java/lang/StringBuilder"|"java/lang/StringBuffer"|"java/nio/CharBuffer"|"java/io/PrintStream")||(name.starts_with("java/io/")&&name.ends_with("Writer")),
         "java/lang/CharSequence" => matches!(name, STRING | "java/lang/StringBuffer" | "java/lang/StringBuilder"|"java/nio/CharBuffer"),
         "java/util/random/RandomGenerator"=>matches!(name,random::SPLIT|random::RANDOM|"java/util/Random"|"java/util/concurrent/ThreadLocalRandom"),
         "java/util/random/RandomGenerator$SplittableGenerator"=>name==random::SPLIT,
         "java/lang/Number" => numbers::is_number(name)||decimal::is_numeric(name),
-        "java/lang/Comparable" => matches!(name,"java/lang/Enum"|"java/lang/Boolean"|"java/lang/Character") || name==maven::version::COMPARABLE || name == STRING || decimal::is_numeric(name) || numbers::is_number(name) || name == "java/util/UUID",
+        "java/lang/Comparable" => matches!(name,"java/nio/file/Path"|"java/lang/Enum"|"java/lang/Boolean"|"java/lang/Character") || name==maven::version::COMPARABLE || name == STRING || decimal::is_numeric(name) || numbers::is_number(name) || name == "java/util/UUID",
         "java/io/Serializable" => name == STRING || name.starts_with("java/util/") || numbers::is_number(name),
         _ => signature::assignable(name,target)||network::tls::assignable(name,target)||geometry::assignable(name,target) || guava::assignable(name,target) || concurrent::assignable(name, target) || gson::assignable(name, target) || collections::assignable(name, target) || management::assignable(name, target),
     }
@@ -381,6 +385,9 @@ impl Execution<'_> {
         if field.class==maven::RESOLVER&&field.name=="MAVEN_CENTRAL_DEFAULT_MIRROR"{return self.string(maven::CENTRAL).map(Some);}
         if netty::native(field.class)&&let Some(value)=self.buffer_field(field)?{return Ok(Some(value));}
         let value = match (field.class, field.name) {
+            ("org/bukkit/Material","BY_NAME") if field.descriptor=="Ljava/util/Map;"=>self.material_by_name()?,
+            ("kotlin/Unit","INSTANCE")=>self.named(field.class,"kotlin.Unit")?,
+            (xml::CONSTANTS,"NODE"|"NODESET"|"NUMBER"|"BOOLEAN"|"STRING")=>self.xpath_constant(field.name)?,
             (cipher::MGF,name @ ("SHA1"|"SHA224"|"SHA256"|"SHA384"|"SHA512"|"SHA512_224"|"SHA512_256"|"SHA3_224"|"SHA3_256"|"SHA3_384"|"SHA3_512"))=>{
                 let value=self.named(field.class,name)?;
                 let algorithm=if name.starts_with("SHA3_"){name.replace('_',"-")}else{format!("SHA-{}",&name[3..].replace('_',"/"))};
@@ -486,6 +493,7 @@ impl Execution<'_> {
         let first = || arg(args, 0);
         if m.class.starts_with("org/apache/logging/log4j/")&&let Some(value)=self.log4j(m,this,args)?{return Ok(Some(value));}
         if matches!(m.class,data::OBJECT|data::ARRAY|data::PARSER|data::JSON_VALUE){return self.simple_json(m,this,args);}
+        if loaders::classgraph(m.class){return self.classgraph_call(m,this,args);}
         if asm::native(m.class){return self.asm(m,this,args);}
         if beans::native(m.class){return self.beans(m,this,args);}
         if system_info::native(m.class)&&let Some(value)=self.system_info(m,this)?{return Ok(Some(value));}
@@ -593,7 +601,7 @@ impl Execution<'_> {
         if matches!(name, "isAnnotationPresent" | "getAnnotation" | "getDeclaredAnnotation" | "getAnnotations"
             | "getDeclaredAnnotations" | "getAnnotationsByType" | "getDeclaredAnnotationsByType" | "getDefaultValue")
             && matches!(m.class, "java/lang/Class" | "java/lang/reflect/AnnotatedElement" | "java/lang/reflect/Method"
-                | types::PARAMETER|types::VARIABLE|types::ANNOTATED|types::ANNOTATED_GENERIC|types::ANNOTATED_WILDCARD|types::ANNOTATED_ARRAY|types::ANNOTATED_VARIABLE|"java/lang/reflect/Executable"
+                | members::RECORD_COMPONENT|types::PARAMETER|types::VARIABLE|types::ANNOTATED|types::ANNOTATED_GENERIC|types::ANNOTATED_WILDCARD|types::ANNOTATED_ARRAY|types::ANNOTATED_VARIABLE|"java/lang/reflect/Executable"
                 | "java/lang/reflect/Field" | "java/lang/reflect/Constructor" | "java/lang/reflect/AccessibleObject")
         {
             return self.annotations_api(m,this,args).map(Some);
@@ -604,6 +612,9 @@ impl Execution<'_> {
         }
         if core_language_class(m.class) {
             return self.object_library(m, this, args);
+        }
+        if m.class=="java/util/function/DoubleConsumer"&&name=="accept"&&self.vm.heap.class(this)?=="java/util/DoubleSummaryStatistics"{
+            return self.double_statistics(m,this,args);
         }
         if (m.class.starts_with("java/util/function/") || matches!(m.class, "java/util/Comparator"|"java/util/Map$Entry") ||
             (matches!(name,"sort"|"parallelSort"|"min"|"max"|"binarySearch"|"reverseOrder") && m.class.starts_with("java/util/"))) && let Some(result) = self.functions(m, this, args)? {
@@ -631,6 +642,39 @@ impl Execution<'_> {
         }
         let result = match (m.class, name) {
             (gson::UUID_ADAPTER,_)=>return self.gson(m,this,args),
+            ("org/apache/commons/io/FileUtils","copyInputStreamToFile")=>{
+                let input=first()?;
+                let copy=(||{
+                    let path=self.private_path(self.principal,&self.file_path(arg(args,1)?)?)?;
+                    let bytes=self.remaining_bytes(input)?;
+                    self.write_file(&path,&bytes)
+                })();
+                let close=self.virtual_call(input,"close","()V",&[]);
+                copy?;
+                close?;
+                Null
+            }
+            ("kotlin/jvm/internal/FunctionReferenceImpl","<init>")=>{
+                let bound=m.descriptor.starts_with("(ILjava/lang/Object;");
+                self.put(this,"arity",first()?)?;
+                if bound{
+                    let class=self.vm.heap.class(this)?.to_owned();
+                    self.put(this,&format!("{class}.receiver"),arg(args,1)?)?;
+                }
+                for (key,&value) in ["owner","name","signature","flags"].into_iter().zip(args.iter().skip(1+usize::from(bound))){
+                    self.put(this,key,value)?;
+                }
+                Null
+            }
+            ("kotlin/jvm/internal/FunctionReferenceImpl","getArity"|"getName"|"getSignature")=>self.field(this,match name{"getArity"=>"arity","getName"=>"name",_=>"signature"}),
+            ("org/bukkit/plugin/SimplePluginManager","getEventListeners")=>{
+                let class=self.text(first()?)?.to_owned();
+                self.invoke(Member::new(&class,"getHandlerList","()Lorg/bukkit/event/HandlerList;"),None,&[],false)?
+            }
+            ("java/nio/file/Path"|"java/lang/Comparable","compareTo") if self.vm.heap.class(this)?=="java/nio/file/Path"=>{
+                if self.vm.heap.class(first()?)?!="java/nio/file/Path"{return Err(Fault::new("java/lang/ClassCastException","expected Path"));}
+                Int(self.text(this)?.cmp(self.text(first()?)?) as i32)
+            }
             ("kotlin/jvm/internal/Intrinsics","areEqual")=>self.java_equals(first()?,arg(args,1)?)?.into(),
             ("kotlin/jvm/internal/Intrinsics","checkNotNullParameter"|"checkParameterIsNotNull"|"checkNotNullExpressionValue"|"checkExpressionValueIsNotNull"|"checkNotNull"|"checkReturnedValueIsNotNull"|"checkFieldIsNotNull")=>{
                 if first()?==Null{
@@ -649,6 +693,7 @@ impl Execution<'_> {
                 }
                 Null
             }
+            (unicode_blocks::SCRIPT,"of")=>self.unicode_script(unicode_blocks::script_of(first()?.int()?)?)?,
             (unicode_blocks::SCRIPT,"values")=>{
                 let scripts=unicode_blocks::SCRIPTS.iter().map(|name|self.unicode_script(name)).collect::<Result<_>>()?;
                 self.allocate("[Ljava/lang/Character$UnicodeScript;",Data::Values(scripts))?
@@ -922,7 +967,11 @@ impl Execution<'_> {
             (datagram::SOCKET|datagram::PACKET,_)=>return self.java_datagram(m,this,args),
             (network::socket::SOCKET|network::socket::FACTORY|network::socket::CONTEXT,_)=>return self.socket_api(m,this,args),
             (network::cookies::MANAGER|network::cookies::STORE,_)=>return self.cookies(m,this,args),
-            ("java/net/ProxySelector","getDefault"|"<init>")=>Null,
+            ("java/net/ProxySelector","<init>")=>Null,
+            ("java/net/ProxySelector","getDefault"|"setDefault")=>{
+                let loader=self.loader_object(self.principal)?;
+                if name=="setDefault"{self.put(loader,"proxySelector",first()?)?;Null}else{self.field(loader,"proxySelector")}
+            }
             ("java/net/Proxy","type")=>self.named("java/net/Proxy$Type",&self.text(this)?.to_owned())?,
             ("java/net/Proxy","address") if self.text(this)?=="DIRECT"=>Null,
             (random::SPLIT|"java/util/random/RandomGenerator"|"java/util/random/RandomGenerator$SplittableGenerator",_) if self.vm.heap.class(this).ok()==Some(random::SPLIT)=>return self.split_random(m,this,args),
@@ -968,6 +1017,7 @@ impl Execution<'_> {
             (ty, _) if ty.starts_with("java/lang/invoke/") || ty.starts_with("java/lang/Stack") =>
                 return self.handles(m, this, args),
             (ty, _) if ty.starts_with("java/lang/reflect/")&&!ty.ends_with("Exception") => return self.reflected_call(m, this, args),
+            ("java/lang/Module",_)=>return self.module_api(m,this,args),
             ("java/lang/ClassValue",_)=>return self.class_value(m,this,args),
             ("java/lang/Class", _) => return self.reflection(m, this, args),
             ("java/util/Objects", "requireNonNull" | "requireNonNullElse" | "requireNonNullElseGet") => {
@@ -1001,6 +1051,13 @@ impl Execution<'_> {
                     self.string(text)?
                 }
             }
+            ("java/util/EventObject","<init>")=>{
+                if first()?==Null{return Err(Fault::new("java/lang/IllegalArgumentException","null source"));}
+                self.put(this,"source",first()?)?;
+                Null
+            }
+            ("java/util/EventObject","getSource")=>self.field(this,"source"),
+            ("java/util/DoubleSummaryStatistics",_)=>return self.double_statistics(m,this,args),
             ("java/util/Scanner",_)=>return self.scanner(m,this,args),
             ("java/util/BitSet", _) => return self.bit_set(m,this,args),
             ("java/util/UUID", _) => return self.uuid_method(m, this, args),

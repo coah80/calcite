@@ -16,8 +16,24 @@ pub(crate) fn parse_yaml(bytes:&[u8])->std::result::Result<Json,String>{
     let text=std::str::from_utf8(bytes).map_err(|e|e.to_string())?.trim_start_matches('\u{feff}');
     if text.trim().is_empty(){Ok(Json::Null)}
     else{
-        let options=serde_saphyr::options!{duplicate_keys:serde_saphyr::DuplicateKeyPolicy::LastWins};
-        serde_saphyr::from_str_with_options(text,options).map_err(|e|e.to_string())
+        let mut source=std::borrow::Cow::Borrowed(text);
+        let mut repairs=0;
+        loop{
+            let options=serde_saphyr::options!{duplicate_keys:serde_saphyr::DuplicateKeyPolicy::LastWins};
+            let error=match serde_saphyr::from_str_with_options(&source,options){
+                Ok(value)=>return Ok(value),
+                Err(error)=>error,
+            };
+            let message=error.to_string();
+            if repairs>=16||!message.contains("comments must be separated from other tokens by whitespace"){return Err(message);}
+            let Some(location)=error.location()else{return Err(message)};
+            let offset=source.split_inclusive('\n').take(location.line().saturating_sub(1) as usize).map(str::len).sum::<usize>();
+            let Some((column,'#'))=source[offset..].char_indices().nth(location.column().saturating_sub(1) as usize)else{return Err(message)};
+            let index=offset+column;
+            if !source[..index].ends_with(['\'','"']){return Err(message);}
+            source.to_mut().insert(index,' ');
+            repairs+=1;
+        }
     }
 }
 

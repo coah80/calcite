@@ -1,5 +1,6 @@
 pub(crate) mod game;
 pub(super) mod blocks;
+pub(super) mod tags;
 use super::inventory::{material_id,MATERIAL};
 use crate::java::arg;
 use crate::vm::{Data, Execution, Fault, Member, Result, Value};
@@ -322,6 +323,7 @@ impl Execution<'_> {
         }
         let &(_, registry, class) = TYPES.iter().find(|t| t.0 == name).ok_or_else(|| Fault::missing(&m))?;
         let result = match m.name {
+            "getTag" | "getTagValues" | "hasTag" => self.registry_tag(m.name, class, first()?)?,
             "get" | "getOrThrow" | "getOrNull" | "match" => {
                 let id = material_id(self.text(first()?)?);
                 if (self.vm.environment.entry_id)(registry, &id).is_some() || class==MATERIAL && self.vm.environment.is_material(&id) { self.registry_entry(class, &id)? }

@@ -5,7 +5,107 @@ pub(super) const PAPER:&str="io/papermc/paper/plugin/entrypoint/classloader/Pape
 pub(crate) const URL_PATH:&str="jdk/internal/loader/URLClassPath";
 pub(crate) const URL_LOADER: &str = "java/net/URLClassLoader";
 
+pub(crate) fn classgraph(name:&str)->bool{
+    name.rsplit_once('/').is_some_and(|(package,class)|{
+        (package=="io/github/classgraph"||package.ends_with("/io/github/classgraph"))&&matches!(class,"ClassGraph"|"ScanResult"|"ClassInfoList")
+    })
+}
+
+fn superclass(bytes:&[u8])->Option<String>{
+    let mut reader=ristretto_classfile::byte_reader::ByteReader::new(bytes.get(8..)?);
+    let constants=ristretto_classfile::ConstantPool::from_bytes(&mut reader).ok()?;
+    reader.read_u16().ok()?;
+    reader.read_u16().ok()?;
+    let parent=reader.read_u16().ok()?;
+    Some(constants.try_get_class(parent).ok()?.to_rust_string())
+}
+
 impl Execution<'_> {
+    pub(super) fn classpath_entries(&self,owner:usize)->Result<Vec<(usize,String)>>{
+        let mut names=Vec::new();
+        let mut seen=std::collections::HashSet::new();
+        let loaders=&self.vm.classes.loaders;
+        let mut bytes=0usize;
+        for id in std::iter::once(owner).chain(loaders[owner].imports.iter().copied()){
+            for archive in loaders[id].archives(){
+                for path in archive.names(){
+                    if path=="META-INF/MANIFEST.MF"||path.ends_with('/')||!seen.insert(path){continue;}
+                    bytes=bytes.saturating_add(path.len());
+                    if names.len()>=65_536||bytes>8*1024*1024{return Err(Fault::invalid("class path too large"));}
+                    names.push((id,path.to_owned()));
+                }
+            }
+        }
+        Ok(names)
+    }
+
+    fn scanned_subclasses(&mut self,scan:Value,base:Value)->Result<Vec<Value>>{
+        let owner=self.object(scan)?.owner;
+        let target=self.text(base)?.replace('.',"/");
+        let packages=self.field(scan,"packages");
+        let mut filters=Vec::new();
+        if packages!=Value::Null{
+            for &item in self.vm.heap.values(packages)?.iter(){
+                let package=self.text(item)?.replace('.',"/");
+                if package.is_empty()||package=="*"{filters.clear();break;}
+                filters.push(format!("{}/",package.trim_end_matches("/*")));
+            }
+        }
+        let mut children=std::collections::HashMap::<String,Vec<(usize,String)>>::new();
+        let mut total=0usize;
+        for (id,path) in self.classpath_entries(owner)?{
+            let Some(name)=path.strip_suffix(".class")else{continue};
+            if name.starts_with("META-INF/")||name=="module-info"{continue;}
+            let Some(bytes)=self.vm.classes.loaders[id].read(&path)?else{continue};
+            total=total.saturating_add(bytes.len());
+            if total>128<<20{return Err(Fault::invalid("class graph exceeds 128 MiB"));}
+            self.charge(16+bytes.len()/32)?;
+            if let Some(parent)=superclass(&bytes){children.entry(parent).or_default().push((id,name.to_owned()));}
+        }
+        let mut pending=vec![target.clone()];
+        let mut matches=Vec::new();
+        while let Some(parent)=pending.pop(){
+            for (id,name) in children.remove(&parent).unwrap_or_default(){
+                if name!=target&&(filters.is_empty()||filters.iter().any(|prefix|name.starts_with(prefix))){
+                    matches.push((name.clone(),id));
+                }
+                pending.push(name);
+            }
+        }
+        matches.sort_unstable();
+        matches.into_iter().map(|(name,id)|self.resolve_class(id,&name,false,true)).collect()
+    }
+
+    pub(super) fn classgraph_call(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        let result=match m.name{
+            "<init>"=>Value::Null,
+            "enableAllInfo"|"enableClassInfo"=>this,
+            "acceptPackages"=>{
+                self.put(this,"packages",arg(args,0)?)?;
+                this
+            }
+            "scan"=>self.copy_object(this,crate::vm::reference_type(m.result()).ok_or_else(||Fault::missing(&m))?)?,
+            "getSubclasses"=>{
+                if self.field(this,"closed").truth(){return Err(Fault::new("java/lang/IllegalArgumentException","scan result is closed"));}
+                let classes=self.scanned_subclasses(this,arg(args,0)?)?;
+                self.allocate(crate::vm::reference_type(m.result()).ok_or_else(||Fault::missing(&m))?,Data::Values(classes))?
+            }
+            "loadClasses" if args.is_empty()=>self.list(self.vm.heap.values(this)?.into_owned())?,
+            "close"=>{self.put(this,"closed",true.into())?;Value::Null}
+            _=>return Ok(None),
+        };
+        Ok(Some(result))
+    }
+
+    pub(super) fn unnamed_module(&mut self,loader:Value)->Result<Value>{
+        let module=self.field(loader,"unnamedModule");
+        if module!=Value::Null{return Ok(module);}
+        let module=self.vm.heap.allocate(self.object(loader)?.owner,"java/lang/Module",Data::Empty)?;
+        self.put(module,"loader",loader)?;
+        self.put(loader,"unnamedModule",module)?;
+        Ok(module)
+    }
+
     pub(super) fn archive_url(&mut self,owner:usize,path:&std::path::Path)->Result<Value>{
         let path=std::path::absolute(path)?;
         let file=self.vm.heap.allocate(owner,"java/io/File",Data::Text(path.to_string_lossy().into_owned()))?;
@@ -141,6 +241,7 @@ impl Execution<'_> {
                     }else{Null}
                 }
             }
+            (_,"getUnnamedModule")=>self.unnamed_module(this)?,
             (_, "registerAsParallelCapable") => true.into(),
             (_, "getSystemClassLoader" | "getPlatformClassLoader") => self.loader_object(owner)?,
             (URL_LOADER, "<init>" | "newInstance") => {

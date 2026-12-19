@@ -5,9 +5,14 @@ use crate::ProfileProperty;
 pub(in crate::api) const GAME_PROFILE: &str = "com/mojang/authlib/GameProfile";
 pub(in crate::api) const PROPERTY_MAP: &str = "com/mojang/authlib/properties/PropertyMap";
 pub(in crate::api) const PROPERTY: &str = "com/mojang/authlib/properties/Property";
+const SERIALIZER: &str = "com/mojang/authlib/properties/PropertyMap$Serializer";
 
 pub(in crate::api) fn native(class:&str) -> bool {
-    matches!(class, GAME_PROFILE | PROPERTY_MAP | PROPERTY)
+    matches!(class, GAME_PROFILE | PROPERTY_MAP | PROPERTY | SERIALIZER)
+}
+
+pub(in crate::api) fn assignable(name:&str,target:&str)->bool{
+    name==SERIALIZER&&matches!(target,"com/google/gson/JsonSerializer"|"com/google/gson/JsonDeserializer")
 }
 
 impl Execution<'_> {
@@ -33,7 +38,10 @@ impl Execution<'_> {
     }
 
     pub(in crate::api) fn profile_values(&self, profile:Value)->Result<Vec<ProfileProperty>> {
-        let map=self.field(profile,"properties");
+        self.property_map_values(self.field(profile,"properties"))
+    }
+
+    fn property_map_values(&self, map:Value)->Result<Vec<ProfileProperty>> {
         if map==Value::Null {return Ok(Vec::new());}
         let items=if self.vm.heap.class(map)?==PROPERTY_MAP{
             self.multi_pairs(map)?.into_iter().map(|(_,item)|item).collect()
@@ -59,13 +67,50 @@ impl Execution<'_> {
         Ok(profile)
     }
 
-    pub(in crate::api) fn make_game_profile(&mut self,id:u128,name:String,properties:Vec<ProfileProperty>)->Result<Value>{
+    fn serialize_property_map(&mut self,map:Value)->Result<Value>{
+        let entries=self.property_map_values(map)?.into_iter().map(|property|{
+            let mut entry=serde_json::Map::new();
+            entry.insert("name".into(),property.name.into());
+            entry.insert("value".into(),property.value.into());
+            if let Some(signature)=property.signature{entry.insert("signature".into(),signature.into());}
+            serde_json::Value::Object(entry)
+        }).collect();
+        self.json_element(serde_json::Value::Array(entries),0)
+    }
+
+    fn deserialize_property_map(&mut self,json:Value)->Result<Value>{
+        let text=|value:&serde_json::Value|value.as_str().map(str::to_owned);
+        let mut properties=Vec::new();
+        match self.encode_data(json)?{
+            serde_json::Value::Object(map)=>for (name,values) in map{
+                for value in values.as_array().into_iter().flatten(){
+                    let value=text(value).ok_or_else(||Fault::new("com/google/gson/JsonParseException","property value is not a string"))?;
+                    properties.push(ProfileProperty{name:name.clone(),value,signature:None});
+                }
+            },
+            serde_json::Value::Array(entries)=>for entry in entries{
+                let (Some(name),Some(value))=(entry.get("name").and_then(text),entry.get("value").and_then(text)) else{
+                    return Err(Fault::new("com/google/gson/JsonParseException","property needs a name and value"));
+                };
+                properties.push(ProfileProperty{name,value,signature:entry.get("signature").and_then(text)});
+            },
+            _=>{}
+        }
+        self.property_map(properties)
+    }
+
+    fn property_map(&mut self,properties:Vec<ProfileProperty>)->Result<Value>{
         let values=self.allocate(PROPERTY_MAP,Data::Map(Vec::new()))?;
-        for property in properties {
+        for property in properties{
             let item=self.property_value(PROPERTY,property)?;
             self.multi_add(values,self.field(item,"name"),item)?;
         }
         self.freeze_multi(values)?;
+        Ok(values)
+    }
+
+    pub(in crate::api) fn make_game_profile(&mut self,id:u128,name:String,properties:Vec<ProfileProperty>)->Result<Value>{
+        let values=self.property_map(properties)?;
         let profile=self.new_object(GAME_PROFILE)?;
         let name=self.string(name)?;
         let uuid=self.uuid(id)?;
@@ -98,6 +143,9 @@ impl Execution<'_> {
                 self.freeze_multi(this)?;
                 Null
             }
+            (SERIALIZER,"<init>")=>Null,
+            (SERIALIZER,"serialize")=>self.serialize_property_map(first()?)?,
+            (SERIALIZER,"deserialize")=>self.deserialize_property_map(first()?)?,
             (PROPERTY_MAP,_)=>return self.guava_multimap(m,this,args,"ImmutableMultimap",false),
             (PROPERTY,"<init>")=>{
                 self.put(this,"name",first()?)?;

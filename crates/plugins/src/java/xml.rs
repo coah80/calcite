@@ -4,6 +4,9 @@ use super::arg;
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 
 const DATATYPE:&str="javax/xml/datatype/DatatypeFactory";
+pub(super) const CONSTANTS:&str="javax/xml/xpath/XPathConstants";
+const QNAME:&str="javax/xml/namespace/QName";
+const XPATH_NS:&str="http://www.w3.org/1999/XSL/Transform";
 const XPATH_FACTORY:&str="javax/xml/xpath/XPathFactory";
 const XPATH:&str="javax/xml/xpath/XPath";
 const FACTORY:&str="javax/xml/parsers/DocumentBuilderFactory";
@@ -19,7 +22,7 @@ const SAX:&str="org/xml/sax/SAXException";
 const PARSE:&str="org/xml/sax/SAXParseException";
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,DATATYPE|XPATH_FACTORY|XPATH|FACTORY|BUILDER|DOCUMENT|ELEMENT|NODE|LIST|TEXT|CDATA|COMMENT|SAX|PARSE|"javax/xml/parsers/ParserConfigurationException")
+    matches!(class,QNAME|CONSTANTS|DATATYPE|XPATH_FACTORY|XPATH|FACTORY|BUILDER|DOCUMENT|ELEMENT|NODE|LIST|TEXT|CDATA|COMMENT|SAX|PARSE|"javax/xml/parsers/ParserConfigurationException")
 }
 
 pub(super) fn assignable(class:&str,target:&str)->bool{
@@ -169,11 +172,67 @@ impl Execution<'_>{
         if tag.is_some(){self.allocate(LIST,Data::Values(found))}else{self.string(output)}
     }
 
+    pub(super) fn xpath_constant(&mut self,key:&str)->Result<Value>{
+        let value=self.named(QNAME,&format!("{{{XPATH_NS}}}{key}"))?;
+        let local=self.vm.heap.intern(key)?;
+        let namespace=self.vm.heap.intern(XPATH_NS)?;
+        self.put(value,"localName",local)?;
+        self.put(value,"namespace",namespace)?;
+        Ok(value)
+    }
+
+    fn xpath_evaluate(&mut self,path:&str,context:Value,kind:&str)->Result<Value>{
+        let document=self.field(context,"ownerDocument");
+        let root=if path.starts_with('/')&&document!=Value::Null{document}else{context};
+        let mut nodes=vec![root];
+        let mut steps=path.trim_start_matches('/').split('/');
+        if path.starts_with("//")&&let Some(tag)=steps.next(){
+            let found=self.xml_search(root,Some(tag))?;
+            nodes=self.vm.heap.values(found)?.into_owned();
+        }
+        for step in steps{
+            if step=="."{continue;}
+            if step.is_empty()||step.contains(['[',']','(',')','@']){
+                return Err(Fault::new("javax/xml/xpath/XPathExpressionException",path));
+            }
+            let mut next=Vec::new();
+            for parent in nodes{
+                let children=self.field(parent,"children");
+                self.charge(1+self.vm.heap.values(children)?.len())?;
+                for &child in self.vm.heap.values(children)?.iter(){
+                    if self.vm.heap.class(child)?==ELEMENT&&(step=="*"||self.text(child)?==step){next.push(child);}
+                }
+            }
+            nodes=next;
+        }
+        let first=nodes.first().copied().unwrap_or_default();
+        match kind{
+            "NODE"=>Ok(first),
+            "NODESET"=>self.allocate(LIST,Data::Values(nodes)),
+            "BOOLEAN"=>self.boxed("java/lang/Boolean",(!nodes.is_empty()).into()),
+            "NUMBER"|"STRING"=>{
+                let text=if first==Value::Null{self.string("")?}else{self.xml_search(first,None)?};
+                if kind=="STRING"{Ok(text)}else{
+                    let number=self.text(text)?.trim().parse().unwrap_or(f64::NAN);
+                    self.boxed("java/lang/Double",Value::Double(number))
+                }
+            }
+            _=>Err(Fault::new("java/lang/IllegalArgumentException","unsupported XPath return type")),
+        }
+    }
+
     pub(super) fn xml_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::{Null,Int};
         let first=||arg(args,0);
         let result=match (m.class,m.name){
             (FACTORY|DATATYPE|XPATH_FACTORY,"newInstance"|"newDefaultInstance")=>self.new_object(m.class)?,
+            (QNAME,"getLocalPart")=>self.field(this,"localName"),
+            (QNAME,"getPrefix")=>self.string("")?,
+            (XPATH,"evaluate")=>{
+                let path=self.text(first()?)?.to_owned();
+                let kind=if let Some(&value)=args.get(2){self.text(self.field(value,"localName"))?.to_owned()}else{"STRING".into()};
+                self.xpath_evaluate(&path,arg(args,1)?,&kind)?
+            }
             (XPATH_FACTORY,"newXPath")=>self.new_object(XPATH)?,
             (FACTORY,"setNamespaceAware")=>{self.put(this,"namespaceAware",first()?)?;Null}
             (FACTORY|BUILDER,"isNamespaceAware")=>self.field(this,"namespaceAware").truth().into(),

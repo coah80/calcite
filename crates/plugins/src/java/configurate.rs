@@ -1,6 +1,7 @@
 use super::{arg, yaml::parse_yaml};
 use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 
+const COMPONENT_SERIALIZER:&str="net/kyori/adventure/serializer/configurate4/ConfigurateComponentSerializer";
 const REFLECTOR:&str="io/leangen/geantyref/GenericTypeReflector";
 const TOKEN:&str="io/leangen/geantyref/TypeToken";
 const GEYSER_YAML:&str="org/geysermc/configurate/yaml/YamlConfigurationLoader";
@@ -20,7 +21,7 @@ pub(super) fn assignable(class:&str,target:&str)->bool{
 }
 
 pub(super) fn native(class: &str) -> bool {
-    matches!(class, GEYSER_YAML | GEYSER_BUILDER | ABSTRACT | ABSTRACT_BUILDER | REFLECTOR | TOKEN | YAML | BUILDER | OPTIONS | NODE | SERIALIZERS | STYLE)
+    matches!(class, COMPONENT_SERIALIZER | GEYSER_YAML | GEYSER_BUILDER | ABSTRACT | ABSTRACT_BUILDER | REFLECTOR | TOKEN | YAML | BUILDER | OPTIONS | NODE | SERIALIZERS | STYLE)
 }
 
 impl Execution<'_> {
@@ -68,6 +69,31 @@ impl Execution<'_> {
                 .unwrap_or_else(|| Value::zero(m.result()))
         };
         let result = match (m.class, m.name) {
+            (COMPONENT_SERIALIZER,"configurate")=>self.named(COMPONENT_SERIALIZER,"configurate")?,
+            (COMPONENT_SERIALIZER,"serializers")=>{
+                let collection=self.new_object("org/spongepowered/configurate/serialize/TypeSerializerCollection")?;
+                self.put(collection,"net/kyori/adventure/text/Component",this)?;
+                collection
+            }
+            (COMPONENT_SERIALIZER,"deserialize")=>{
+                let data=self.field(arg(args,1)?,"data");
+                if data==Null{return Ok(Some(Null));}
+                let json=self.encode_data(data)?;
+                let input=self.string(json.to_string())?;
+                let ty="net/kyori/adventure/text/serializer/gson/GsonComponentSerializer";
+                let serializer=self.invoke(Member::new(ty,"gson","()Lnet/kyori/adventure/text/serializer/gson/GsonComponentSerializer;"),None,&[],false)?;
+                self.virtual_call(serializer,"deserialize","(Ljava/lang/String;)Lnet/kyori/adventure/text/Component;",&[input])?
+            }
+            (REFLECTOR,"annotate")=>self.annotated_type(first()?)?,
+            (REFLECTOR,"toCanonicalBoxed")=>{
+                let annotated=first()?;
+                let ty=self.field(annotated,"type");
+                if ty==Null{return Err(Fault::null());}
+                if self.vm.heap.class(ty)?=="java/lang/Class"&&let Some(&(_,_,wrapper))=super::PRIMITIVES.iter().find(|p|self.text(ty).ok()==Some(p.0)){
+                    let boxed=self.vm.heap.class_object(0,wrapper)?;
+                    self.annotated_type(boxed)?
+                }else{annotated}
+            }
             (REFLECTOR,"isMissingTypeParameters")=>{
                 let ty=first()?;
                 if self.vm.heap.class(ty)?=="java/lang/Class"{

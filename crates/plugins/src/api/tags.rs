@@ -18,6 +18,11 @@ fn registry(id:&str)->Option<&'static str>{
     })
 }
 
+pub(super) fn tag_named(registry:&str,constant:&str)->Option<String>{
+    let constant_of=|name:&str|name.strip_prefix("minecraft:").unwrap_or(name).to_ascii_uppercase().replace(['/','.'],"_");
+    calcite_data::tags().names(registry).find(|name|constant_of(name)==constant).map(str::to_owned)
+}
+
 impl Execution<'_>{
     fn tag_value(&mut self,registry:&str,name:&str)->Result<Value>{
         let tag=self.named(TAG,&format!("{registry}/{name}"))?;
@@ -36,7 +41,8 @@ impl Execution<'_>{
         }
         let (registry,key)=[("ITEMS_",ITEMS),("ENTITY_TYPES_",ENTITIES),("FLUIDS_",FLUIDS)]
             .into_iter().find_map(|(prefix,kind)|name.strip_prefix(prefix).map(|s|(kind,s))).unwrap_or((BLOCKS,name));
-        self.tag_value(registry,&material_id(key))
+        let id=tag_named(registry,key).unwrap_or_else(||material_id(key));
+        self.tag_value(registry,&id)
     }
 
     pub(super) fn tag_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{

@@ -1,6 +1,7 @@
 mod rays;
 mod angle;
 mod mth;
+mod targeting;
 mod damage;
 pub(crate) mod commands;
 pub(crate) mod internals;
@@ -178,6 +179,7 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
     if proxy::assignable(name,target){return true;}
     if target=="java/util/Comparator"&&matches!(name,help::COMPARATOR|help::NAME_COMPARATOR){return true;}
     if spark::assignable(name,target)||conversations::assignable(name,target)||providers::assignable(name,target)||adventure::translator::assignable(name,target){return true;}
+    if profiles::auth::assignable(name,target){return true;}
     if registry::blocks::assignable(name,target)||packets::assignable(name,target)||nbt::assignable(name,target)||internals::assignable(name,target){return true;}
     if worldedit::assignable(name,target){return true;}
     match target {
@@ -231,7 +233,7 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
 
 impl Execution<'_> {
     pub(crate) fn native_class(&self, class: &str) -> bool {
-        class.starts_with("net/minecraft/")&&calcite_data::vanilla_class(class).is_some()||spark::native(class)||conversations::native(class)||moonrise::native(class)||dialogs::native(class)||config::configuration_class(class)||effects::particles::native(class)||lifecycle::native(class)||block_data::native(class)||signs::native(class)||rays::native(class)||damage::native(class)||matches!(class,adventure::DECORATION_STATE|adventure::CLICK_PAYLOAD|adventure::CLICK_TEXT)||adventure::pointers::native(class)||events::chat::native(class)||codecs::native(class)||inventory::vanilla::native(class)||adventure::json::native(class)||ping::native(class)||proxy::native(class)||attributes::native(class)||class==angle::ANGLE||matches!(class,bounds::BOX|bounds::SHAPE|features::FLAG|features::HOLDER|features::DEPENDENT)||matches!(class,scheduler::TASK|scheduler::PAPER_TASK|scheduler::WORKER|scheduler::RUNNABLE|scheduler::SCHEDULER)||bossbars::native(class)||scoreboards::native(class)||profiles::auth::native(class)||registry::blocks::native(class)||packets::native(class)||!self.data_accessors(class).is_empty()||nbt::native(class)||registry::game::native(class)||self.is_entity_class(class) || internals::superclass(class).is_some() || crate::java::native_class(class) || brigadier::native(class) || registry::entry_type(class) || recipes::native(class) || inventory::native(class) || enums::variants(class).is_some() || matches!(class, worldedit::ADAPTER | CRAFT_SERVER | MINECRAFT_SERVER | SERVER | BUKKIT | PLAYER | PLAYER_API | permissions::BASE | "org/bukkit/permissions/Permissible" | "org/bukkit/permissions/ServerOperator" | profiles::storage::LIST | profiles::storage::STORAGE | rules::RULE | rules::RULES | profiles::TEXTURES | profiles::PROFILE | profiles::API_PROFILE | profiles::PROPERTY | profiles::OFFLINE | profiles::OFFLINE_API | JAVA_PLUGIN | PLUGIN | COMPONENT | audience::AUDIENCE | audience::FORWARDING | audience::FORWARDING_SINGLE | MANAGER | SIMPLE_MANAGER
+        class.starts_with("net/minecraft/")&&calcite_data::vanilla_class(class).is_some()||spark::native(class)||conversations::native(class)||moonrise::native(class)||dialogs::native(class)||config::configuration_class(class)||effects::particles::native(class)||lifecycle::native(class)||block_data::native(class)||signs::native(class)||rays::native(class)||damage::native(class)||matches!(class,adventure::DECORATION_STATE|adventure::CLICK_PAYLOAD|adventure::CLICK_TEXT)||adventure::pointers::native(class)||events::chat::native(class)||codecs::native(class)||inventory::vanilla::native(class)||adventure::json::native(class)||ping::native(class)||proxy::native(class)||attributes::native(class)||class==angle::ANGLE||matches!(class,bounds::BOX|bounds::SHAPE|features::FLAG|features::HOLDER|features::DEPENDENT)||matches!(class,scheduler::TASK|scheduler::PAPER_TASK|scheduler::WORKER|scheduler::RUNNABLE|scheduler::SCHEDULER)||bossbars::native(class)||scoreboards::native(class)||profiles::auth::native(class)||registry::blocks::native(class)||packets::native(class)||!self.data_accessors(class).is_empty()||nbt::native(class)||registry::game::native(class)||self.is_entity_class(class) || internals::superclass(class).is_some() || crate::java::native_class(class) || brigadier::native(class) || registry::entry_type(class) || registry::tags::native(class) || recipes::native(class) || inventory::native(class) || enums::variants(class).is_some() || matches!(class, worldedit::ADAPTER | CRAFT_SERVER | MINECRAFT_SERVER | SERVER | BUKKIT | PLAYER | PLAYER_API | permissions::BASE | "org/bukkit/permissions/Permissible" | "org/bukkit/permissions/ServerOperator" | profiles::storage::LIST | profiles::storage::STORAGE | rules::RULE | rules::RULES | profiles::TEXTURES | profiles::PROFILE | profiles::API_PROFILE | profiles::PROPERTY | profiles::OFFLINE | profiles::OFFLINE_API | JAVA_PLUGIN | PLUGIN | COMPONENT | audience::AUDIENCE | audience::FORWARDING | audience::FORWARDING_SINGLE | MANAGER | SIMPLE_MANAGER
             | enums::BUNGEE_COLOR | commands::tab::STRING_UTIL | commands::tab::ASYNC | commands::tab::COMPLETE | commands::tab::ENTRY | events::PAPER_CHAT | events::INITIAL_SPAWN | events::CONFIGURATION | events::OPEN_SIGN | events::ADVANCEMENT_GRANT | events::PRE_CREATURE_SPAWN | events::PLAYER_SET_SPAWN | events::PLAYER_SPAWN_CHANGE | events::ENTITY_PORTAL_READY | audience::PLAYER_SPIGOT | audience::SENDER_SPIGOT | settings::GLOBAL | settings::PROXIES | settings::BUNGEE_CONFIG | settings::VELOCITY_CONFIG | settings::EXTENSIONS | settings::PAPER | settings::SPIGOT | events::MOUNT | events::DISMOUNT | events::SNEAK | events::SWIM | events::HANDLERS | events::REGISTERED | interact::EVENT | events::FOOD | events::REGAIN | potions::EFFECT | potions::MOB_EFFECT | potions::EFFECTS | potions::INSTANCE | tags::TAG | "org/bukkit/UnsafeValues" | color::AWT | color::COLOR | effects::SOUND_GROUP | location::BLOCK | location::CRAFT_BLOCK | worlds::ACCESSOR | worlds::WORLD_API | worlds::WORLD | worlds::LEVEL | worlds::LEVEL_DATA | worlds::RESPAWN_DATA | worlds::PALETTES | worlds::STRATEGY | "org/bukkit/Material" | "org/bukkit/Location" | "org/bukkit/ChatColor"
             | "org/bukkit/command/Command" | commands::FORMATTED | commands::PLUGIN_COMMAND | "org/bukkit/command/SimpleCommandMap"
             | help::MAP | help::SIMPLE | "org/bukkit/help/HelpTopic" | "org/bukkit/help/HelpTopicFactory" | "org/bukkit/Keyed" | "org/bukkit/event/Listener" | "org/bukkit/event/server/ServerLoadEvent"
@@ -255,6 +257,8 @@ impl Execution<'_> {
         if let Some(value) = self.moonrise_field(field)? { return Ok(Some(value)); }
         if let Some(value) = self.vanilla_static(field)? { return Ok(Some(value)); }
         let value = match field.class {
+            class if field.name=="LOGGER"&&field.descriptor=="Lorg/slf4j/Logger;"&&class.starts_with("net/minecraft/")
+                =>self.named("org/slf4j/Logger",class.rsplit(['/','$']).next().unwrap_or(class))?,
             "co/aikar/timings/TimingsManager" if field.name == "hiddenConfigs" => self.list(Vec::new())?,
             packets::position::BLOCK if field.name=="ZERO"=>self.native_block_pos([0,0,0])?,
             "com/velocitypowered/proxy/network/ConnectionManager" if field.name=="SERVER_WRITE_MARK"=>self.server_write_mark()?,
@@ -303,10 +307,12 @@ impl Execution<'_> {
             registry::game::BUILTIN|registry::game::REGISTRIES|registry::game::ITEMS|registry::game::ENTITY_TYPE|registry::game::ENTITY_TYPES|registry::game::ATTRIBUTES|registry::game::GAME_EVENT=>self.built_in_registry(field)?,
             registry::REGISTRY => self.registry(field.name)?,
             registry::KEY=> self.registry_key(field.name)?,
+            class if registry::tags::native(class)=>self.tag_key_constant(class,field.name)?,
             scoreboards::CRITERIA=>self.criteria_constant(field.name)?,
             rules::RULE|rules::RULES=>self.rule_constant(field.name)?,
             damage::EFFECT if calcite_data::damage_effect_sound(&field.name.to_ascii_lowercase()).is_some()=>self.named(field.class,field.name)?,
             effects::ADVENTURE_SOURCE => self.named(field.class, field.name)?,
+            adventure::pointers::IDENTITY=>self.identity_pointer(field.name)?,
             class if registry::entry_type(class)&&!matches!(class,"org/bukkit/Material"|"org/bukkit/entity/EntityType") => self.registry_constant(field.class, field.name)?,
             brigadier::SYNTAX if field.name == "BUILT_IN_EXCEPTIONS" => self.named(brigadier::EXCEPTIONS, "exceptions")?,
             lifecycle::REGISTRY_EVENTS=>{
@@ -464,6 +470,7 @@ impl Execution<'_> {
         if (server || matches!(m.class,settings::GLOBAL|settings::PROXIES|settings::EXTENSIONS)) && let Some(value)=self.settings_api(m)? {return Ok(Some(value));}
         let plugin = self.is_plugin(this) || matches!(m.class, JAVA_PLUGIN | PLUGIN | PROXY_PLUGIN);
         if m.class==angle::ANGLE||ty==angle::ANGLE{return self.euler_angle_api(m,this,args);}
+        if m.class==targeting::CONDITIONS&&let Some(value)=self.targeting_api(m,this,args)?{return Ok(Some(value));}
         if m.class==mth::MTH{return self.mth_api(m,args);}
         if m.class==mth::CONVERSIONS{return self.number_conversions(m,args);}
         if matches!(m.class,color::COLOR|color::DYE|color::AWT)||matches!(ty.as_str(),color::COLOR|color::AWT){
@@ -521,6 +528,7 @@ impl Execution<'_> {
             (ty,_) if effects::particles::native(ty)||m.name=="spawnParticle"=>return self.particles_api(m,this,args),
             (effects::SOUND_GROUP | effects::EMITTER | effects::EFFECT | effects::ADVENTURE_SOUND | effects::SOUND_BUILDER, _) | (_, "playEffect" | "playSound") => return self.effects(m, this, args),
             (entities::ENTITY_TYPE,"getEntityClass"|"getName"|"fromName"|"isAlive"|"isSpawnable")=>return self.entity_type_api(m,this,args).map(Some),
+            _ if registry::tags::handles(m.class,&ty)=>return self.tag_set_api(m,this,args),
             (class,_) if matches!(class,registry::REGISTRY|registry::KEY|registry::TAG|registry::TYPED|registry::ACCESS) || (registry::entry_type(class) && class!="org/bukkit/Material" && matches!(m.name,"name"|"getKey"|"getDataType"|"key"|"values"|"valueOf")) => return self.registry_api(m, this, args),
             (_, "selectEntities") if server=>{
                 let sender=self.as_sender(first()?).ok_or_else(Fault::null)?;

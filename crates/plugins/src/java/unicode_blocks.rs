@@ -30,6 +30,18 @@ pub(super) const SCRIPTS:&[&str]=&[
     "KIRAT_RAI","OL_ONAL","UNKNOWN",
 ];
 
+pub(super) fn script_of(code:i32)->Result<&'static str>{
+    if !(0..=0x10ffff).contains(&code){return Err(Fault::new("java/lang/IllegalArgumentException","invalid Unicode code point"));}
+    let Some(ch)=char::from_u32(code as u32)else{return Ok("UNKNOWN")};
+    if ch.is_ascii(){return Ok(if ch.is_ascii_alphabetic(){"LATIN"}else{"COMMON"});}
+    static SCRIPTS_BY_REGEX:LazyLock<Vec<(fancy_regex::Regex,&str)>>=LazyLock::new(||{
+        SCRIPTS.iter().filter_map(|&name|fancy_regex::Regex::new(&format!(r"\p{{sc={name}}}")).ok().map(|pattern|(pattern,name))).collect()
+    });
+    let mut bytes=[0;4];
+    let text=ch.encode_utf8(&mut bytes);
+    Ok(SCRIPTS_BY_REGEX.iter().find(|(pattern,_)|pattern.is_match(text).unwrap_or(false)).map_or("UNKNOWN",|entry|entry.1))
+}
+
 impl Execution<'_>{
     pub(super) fn unicode_script(&mut self,name:&str)->Result<Value>{
         let ordinal=SCRIPTS.iter().position(|&script|script==name)

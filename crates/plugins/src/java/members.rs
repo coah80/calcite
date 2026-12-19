@@ -3,6 +3,7 @@ pub(super) mod catalog;
 use crate::vm::{Data, Execution, Fault, Member, Result, Value, reference_type};
 use super::{arg,types};
 
+pub(super) const RECORD_COMPONENT:&str="java/lang/reflect/RecordComponent";
 pub(super) const FIELD: &str = "java/lang/reflect/Field";
 pub(super) const METHOD: &str = "java/lang/reflect/Method";
 pub(super) const CONSTRUCTOR: &str = "java/lang/reflect/Constructor";
@@ -333,7 +334,7 @@ impl Execution<'_> {
             for value in members{self.put(value,"accessible",setting)?;}
             return Ok(Some(Null));
         }
-        if !matches!(m.class, types::PARAMETER | FIELD | METHOD | CONSTRUCTOR | "java/lang/reflect/AccessibleObject"
+        if !matches!(m.class, RECORD_COMPONENT | types::PARAMETER | FIELD | METHOD | CONSTRUCTOR | "java/lang/reflect/AccessibleObject"
             | "java/lang/reflect/Member" | "java/lang/reflect/Executable") { return Ok(None); }
         let class = self.field(this, "class");
         let ty = self.text(class)?.to_owned();
@@ -344,6 +345,8 @@ impl Execution<'_> {
         let flags = self.field(this, "modifiers").int()?;
         let is_static = flags & 8 != 0;
         let result = match m.name {
+            "getDeclaringRecord" if m.class==RECORD_COMPONENT=>class,
+            "getAccessor" if m.class==RECORD_COMPONENT=>self.lookup_member(class,METHOD,&name,"()",true)?,
             "getDeclaringClass" => class,
             "getTypeParameters"=>self.type_variables(this,class,Some(member))?,
             "getName" => self.field(this, "name"),

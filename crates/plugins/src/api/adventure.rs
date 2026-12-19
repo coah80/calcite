@@ -70,14 +70,18 @@ impl Execution<'_> {
     }
 
     pub(super) fn message(&mut self, value: Value) -> Result<Message> {
-        match value {
-            Value::Ref(_) => match &self.object(value)?.data {
-                Data::Rich(message) => Ok(message.as_ref().clone()),
-                Data::Text(text) => Ok(Message::legacy(text, '§')),
-                _ => Ok(Message::literal(&self.describe(value, "")?)),
-            },
-            _ => Ok(Message::literal(&self.describe(value, "")?)),
+        if let Value::Ref(_) = value {
+            match &self.object(value)?.data {
+                Data::Rich(message) => return Ok(message.as_ref().clone()),
+                Data::Text(text) => return Ok(Message::legacy(text, '§')),
+                _ => {}
+            }
+            if self.is_instance(value, "net/kyori/adventure/text/ComponentLike")? {
+                let component = self.virtual_call(value, "asComponent", "()Lnet/kyori/adventure/text/Component;", &[])?;
+                if component != value { return self.message(component); }
+            }
         }
+        Ok(Message::literal(&self.describe(value, "")?))
     }
 
     fn merge_resolvers(&mut self, map: Value, values: &[Value]) -> Result<()> {
@@ -271,6 +275,10 @@ impl Execution<'_> {
             }
             (STYLE,"isEmpty")=>self.message(this)?.is_plain().into(),
             (STYLE,"toBuilder")=>self.copy_object(this,STYLE_BUILDER)?,
+            (_,"toBuilder") if matches!(self.vm.heap.class(this).ok(),Some(TEXT|OBJECT|TRANSLATION|"net/kyori/adventure/text/KeybindComponent"))=>{
+                let builder=match self.vm.heap.class(this)?{TEXT=>BUILDER,OBJECT=>OBJECT_BUILDER,TRANSLATION=>TRANSLATION_BUILDER,_=>KEYBIND_BUILDER};
+                self.copy_object(this,builder)?
+            }
             (_,"build") if self.vm.heap.class(this).ok()==Some(STYLE_BUILDER)=>self.copy_object(this,STYLE)?,
             (_,"applyFallbackStyle")=>{
                 let mut fallback=Message::style_only(Style::default());

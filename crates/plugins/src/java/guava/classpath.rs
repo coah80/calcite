@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 use crate::java::arg;
 
@@ -14,20 +13,7 @@ fn class_name(path:&str)->String{
 impl Execution<'_>{
     fn scan_resources(&mut self,loader:Value)->Result<Value>{
         let owner=self.object(loader)?.owner;
-        let mut names=Vec::new();
-        let mut seen=HashSet::new();
-        let loaders=&self.vm.classes.loaders;
-        let mut bytes=0usize;
-        for id in std::iter::once(owner).chain(loaders[owner].imports.iter().copied()){
-            for archive in loaders[id].archives(){
-                for path in archive.names(){
-                    if path=="META-INF/MANIFEST.MF"||path.ends_with('/')||!seen.insert(path){continue;}
-                    bytes=bytes.saturating_add(path.len());
-                    if names.len()>=65_536||bytes>8*1024*1024{return Err(Fault::invalid("class path too large"));}
-                    names.push((id,path.to_owned()));
-                }
-            }
-        }
+        let names=self.classpath_entries(owner)?;
         let mut resources=Vec::with_capacity(names.len());
         for (id,path) in names{
             let class=if path.ends_with(".class"){CLASS}else{RESOURCE};

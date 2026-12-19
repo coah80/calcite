@@ -27,6 +27,7 @@ const FIXER:&str="com/mojang/datafixers/DataFixer";
 const REFERENCE:&str="com/mojang/datafixers/DSL$TypeReference";
 const DYNAMIC:&str="com/mojang/serialization/Dynamic";
 const PAYLOAD_TYPE:&str="net/minecraft/network/protocol/common/custom/CustomPacketPayload$Type";
+const PAYLOAD:&str="net/minecraft/network/protocol/common/custom/CustomPacketPayload";
 const BUFFERS:&str="net/minecraft/network/codec/ByteBufCodecs";
 pub(super) const STREAM:&str="net/minecraft/network/codec/StreamCodec";
 pub(super) const DECODER:&str="net/minecraft/network/codec/StreamDecoder";
@@ -38,7 +39,7 @@ const CUSTOM:&str="minecraft:custom_data";
 const PAIR:&str="com/mojang/datafixers/util/Pair";
 
 pub(super) fn native(class:&str)->bool{
-    records::native(class)||saved::native(class)||matches!(class,PATCHED|"net/minecraft/core/component/DataComponentMap"|TYPED|HASH_LOADER|SUCCESS|ERROR|VALUE_DECODER|VALUE_ENCODER|PAYLOAD_TYPE|BUFFERS|STREAM|DECODER|ENCODER|FIXERS|FIXER|DYNAMIC|REFERENCE|CODEC|OPS|RESULT|JSON_OPS|NBT_OPS|CUSTOM_DATA|TYPE|REPORTER|PAIR)
+    records::native(class)||saved::native(class)||matches!(class,PATCHED|"net/minecraft/core/component/DataComponentMap"|TYPED|HASH_LOADER|SUCCESS|ERROR|VALUE_DECODER|VALUE_ENCODER|PAYLOAD|PAYLOAD_TYPE|BUFFERS|STREAM|DECODER|ENCODER|FIXERS|FIXER|DYNAMIC|REFERENCE|CODEC|OPS|RESULT|JSON_OPS|NBT_OPS|CUSTOM_DATA|TYPE|REPORTER|PAIR)
 }
 
 impl Execution<'_>{
@@ -353,9 +354,9 @@ impl Execution<'_>{
                     Null
                 }
             }
-            (STREAM,"of"|"ofMember")=>{
+            (STREAM,"of"|"ofMember")|(PAYLOAD,"codec") if args.len()==2=>{
                 let codec=self.new_object(STREAM)?;
-                self.put(codec,"member",(m.name=="ofMember").into())?;
+                self.put(codec,"member",(m.name!="of").into())?;
                 self.put(codec,"encode",first()?)?;
                 self.put(codec,"decode",arg(args,1)?)?;
                 codec

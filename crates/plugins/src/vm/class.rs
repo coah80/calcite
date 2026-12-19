@@ -205,6 +205,9 @@ impl Loader {
     }
 
     pub fn read(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        if name == "version.json" {
+            return Ok(Some(version_json()));
+        }
         match self.archives().find(|a| a.has(name)) {
             Some(jar) => jar.read(name).map_err(Fault::invalid),
             None => Ok(None),
@@ -228,6 +231,28 @@ impl Loader {
         self.libraries.push((archive,loader));
         Ok(())
     }
+}
+
+fn version_json() -> Vec<u8> {
+    let (resource_major, resource_minor) = calcite_data::RESOURCE_PACK_VERSION.split_once('.')
+        .map_or((0, 0), |(major, minor)| (major.parse().unwrap_or(0), if minor == "*" { i32::MAX } else { minor.parse().unwrap_or(0) }));
+    let [data_major, data_minor] = calcite_data::DATA_PACK_FORMAT;
+    let version = serde_json::json!({
+        "id": calcite_data::VERSION_ID,
+        "name": calcite_data::VERSION_NAME,
+        "world_version": calcite_data::WORLD_VERSION,
+        "series_id": calcite_data::VERSION_SERIES,
+        "protocol_version": calcite_data::PROTOCOL_VERSION,
+        "pack_version": {
+            "resource_major": resource_major,
+            "resource_minor": resource_minor,
+            "data_major": data_major,
+            "data_minor": data_minor,
+        },
+        "build_time": calcite_data::BUILD_TIME,
+        "stable": calcite_data::STABLE,
+    });
+    serde_json::to_vec_pretty(&version).unwrap_or_default()
 }
 
 pub(crate) struct ClassState {
@@ -271,7 +296,7 @@ impl Classes {
     }
 
     pub(crate) fn platform(name:&str)->bool{
-        if crate::java::sql::native(name) || name.starts_with("javax/net/") || name.starts_with("com/sun/net/httpserver/") { return true; }
+        if crate::java::sql::native(name) || crate::java::loaders::classgraph(name) || name.starts_with("javax/net/") || name.starts_with("com/sun/net/httpserver/") { return true; }
         matches!(name,"org/slf4j/LoggerFactory"|"org/slf4j/Logger"|"org/slf4j/ILoggerFactory")||name.starts_with('[') || name.starts_with("java/") || name.starts_with("net/minecraft/")&&calcite_data::vanilla_class(name).is_some() || name.starts_with("org/bukkit/")
             || name.starts_with("io/papermc/paper/") || name.starts_with("com/mojang/brigadier/")
             || name.starts_with("net/kyori/adventure/")&&!name.starts_with("net/kyori/adventure/nbt/") || name.starts_with("com/google/gson/") || crate::java::guava_class(name)

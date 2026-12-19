@@ -514,7 +514,8 @@ impl Execution<'_> {
         use Value::{Int, Null};
         let first = || arg(args, 0);
         let second = || arg(args, 1);
-        if self.field(this,"abstractView").truth()&&matches!(m.name,"size"|"isEmpty"|"get"|"getOrDefault"|"containsKey"|"containsValue"|"values"|"keySet"|"forEach"){
+        if (self.field(this,"abstractView").truth() || !matches!(self.object(this)?.data,Data::Map(_)))
+            && matches!(m.name,"size"|"isEmpty"|"get"|"getOrDefault"|"containsKey"|"containsValue"|"values"|"keySet"|"forEach"){
             if matches!(m.name,"size"|"isEmpty"){
                 let entries=self.virtual_call(this,"entrySet","()Ljava/util/Set;",&[])?;
                 return self.virtual_call(entries,m.name,m.descriptor,&[]).map(Some);
@@ -1404,6 +1405,8 @@ impl Execution<'_> {
                         if start>end{return Err(Fault::new("java/lang/IllegalArgumentException","invalid list range"));}
                         self.list_view(this,start,end,false)?
                     }
+                    "elements" if m.class=="java/util/Vector"=>self.enumeration(list.to_vec())?,
+                    "elementAt" => *list.get(first()?.int()? as usize).ok_or_else(||Fault::new("java/lang/ArrayIndexOutOfBoundsException","vector index"))?,
                     "get" => *list.get(first()?.int()? as usize).ok_or_else(index_error)?,
                     "remainingCapacity" if k=="Queue"=>Int(self.field(this,"capacity").int().unwrap_or(i32::MAX)-list.len() as i32),
                     "take"|"takeFirst"|"takeLast"|"poll"|"pollFirst"|"pollLast" if k=="Queue"&&(!args.is_empty()||m.name.starts_with("take"))=>{
@@ -1457,9 +1460,9 @@ impl Execution<'_> {
                         *self.vm.heap.values_mut(this)? = kept;
                         changed.into()
                     }
-                    "element"|"getFirst"|"getLast"|"first"|"last" if list.is_empty()=>return Err(Fault::new("java/util/NoSuchElementException","empty collection")),
-                    "element" | "first" | "getFirst" | "peek" | "peekFirst" => list.first().copied().unwrap_or_default(),
-                    "last" | "getLast" | "peekLast" => list.last().copied().unwrap_or_default(),
+                    "element"|"firstElement"|"lastElement"|"getFirst"|"getLast"|"first"|"last" if list.is_empty()=>return Err(Fault::new("java/util/NoSuchElementException","empty collection")),
+                    "element" | "firstElement" | "first" | "getFirst" | "peek" | "peekFirst" => list.first().copied().unwrap_or_default(),
+                    "lastElement" | "last" | "getLast" | "peekLast" => list.last().copied().unwrap_or_default(),
                     "lastIndexOf"=>{
                         let item=first()?;
                         let mut index=-1;
@@ -1516,21 +1519,25 @@ impl Execution<'_> {
                         }
                         Int(count)
                     }
-                    "add" | "addLast" | "offer" | "offerLast" | "push" => {
+                    "add" | "addElement" | "addLast" | "offer" | "offerLast" | "push" => {
                         let item = first()?;
                         if args.len() == 2 {
                             let index = item.int()? as usize;
                             if index > list.len() { return Err(index_error()); }
                             self.vm.heap.values_mut(this)?.insert(index, second()?);
                             Null
-                        }else{let set=self.is_set(this)?;self.add_element(this,item,set)?.into()}
+                        }else{
+                            let set=self.is_set(this)?;
+                            let added=self.add_element(this,item,set)?;
+                            if m.result()=="V"{Null}else{added.into()}
+                        }
                     }
                     "remove" if m.descriptor.starts_with("(I") => {
                         let index = first()?.int()? as usize;
                         if index >= list.len() { return Err(index_error()); }
                         self.vm.heap.values_mut(this)?.remove(index)
                     }
-                    "remove" => {
+                    "remove" | "removeElement" => {
                         let item = first()?;
                         let index = self.collection_index(this,item)?;
                         if let Some(i) = index { self.vm.heap.values_mut(this)?.remove(i); }

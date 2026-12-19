@@ -6,6 +6,7 @@ use ristretto_classfile::{Constant, ConstantPool, byte_reader::ByteReader};
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 use crate::archive::MAX_ENTRY;
+use super::io::MAX_TRANSFER;
 use crate::vm::{Execution, Fault, Result, Value};
 
 const SERVICES:&str="META-INF/services/";
@@ -116,9 +117,11 @@ impl Relocation {
             remaining=remaining.checked_sub(data.len()+destination.len()+96).ok_or_else(||zip_error("library size exceeds limit"))?;
             writer.start_file(destination.as_ref(),options).map_err(zip_error)?;
             writer.write_all(&data)?;
-            if writer.get_ref().is_some_and(|cursor|cursor.position()>MAX_ENTRY as u64){return Err(zip_error("library exceeds 16 MiB"));}
+            if writer.get_ref().is_some_and(|cursor|cursor.position()>MAX_TRANSFER as u64){return Err(zip_error("relocated library exceeds transfer limit"));}
         }
-        Ok(writer.finish().map_err(zip_error)?.into_inner())
+        let output=writer.finish().map_err(zip_error)?.into_inner();
+        if output.len()>MAX_TRANSFER{return Err(zip_error("relocated library exceeds transfer limit"));}
+        Ok(output)
     }
 }
 

@@ -10,6 +10,9 @@ pub(super) const CONTENTS_VALUE:&str="io/papermc/paper/datacomponent/item/Potion
 pub(super) const CONTENTS_BUILDER:&str="io/papermc/paper/datacomponent/item/PotionContents$Builder";
 const CONTENTS_FIELDS:[&str;3]=["potion","customColor","customName"];
 const BASE:&str="org/bukkit/potion/PotionType";
+pub(super) const DATA:&str="org/bukkit/potion/PotionData";
+const POTIONS:&str="minecraft:potion";
+const VARIANTS:[(&str,&str);2]=[("extended","long_"),("upgraded","strong_")];
 const EFFECTS:&str="custom_effects";
 
 fn effect_type(tag:&Tag)->Option<&str>{
@@ -44,6 +47,23 @@ impl Execution<'_>{
             "setBasePotionType"=>{
                 let ty=first()?;
                 let tag=if ty==Null{None}else{Some(Tag::String(self.text(self.field(ty,"registryKey"))?.into()))};
+                set_tag(&mut potion,"potion",tag);
+                Null
+            }
+            "getBasePotionData"=>{
+                let Some(key)=potion.string("potion")else{return Ok(Some(Null))};
+                let (namespace,path)=key.split_once(':').unwrap_or(("minecraft",key));
+                let base=VARIANTS.iter().find_map(|(_,prefix)|path.strip_prefix(prefix)).unwrap_or(path);
+                let flags=VARIANTS.map(|(flag,prefix)|(flag,path.starts_with(prefix)));
+                let ty=self.registry_entry(BASE,&format!("{namespace}:{base}"))?;
+                let value=self.new_object(DATA)?;
+                self.put(value,"type",ty)?;
+                for (flag,set) in flags{self.put(value,flag,set.into())?;}
+                return Ok(Some(value));
+            }
+            "setBasePotionData"=>{
+                let value=first()?;
+                let tag=if value==Null{None}else{Some(Tag::String(self.legacy_potion_key(value)?))};
                 set_tag(&mut potion,"potion",tag);
                 Null
             }
@@ -101,6 +121,33 @@ impl Execution<'_>{
         set_tag(data,CONTENTS,(!potion.is_empty()).then_some(Tag::Compound(potion)));
         self.set_item_data(this,data)?;
         Ok(Some(result))
+    }
+
+    fn legacy_potion_key(&self,value:Value)->Result<String>{
+        let key=self.text(self.field(self.field(value,"type"),"registryKey"))?;
+        let (namespace,path)=key.split_once(':').unwrap_or(("minecraft",key));
+        for (flag,prefix) in VARIANTS{
+            let variant=format!("{namespace}:{prefix}{path}");
+            if self.field(value,flag).truth()&&(self.vm.environment.entry_id)(POTIONS,&variant).is_some(){return Ok(variant);}
+        }
+        Ok(key.to_owned())
+    }
+
+    pub(super) fn potion_data_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        let field=match m.name{
+            "<init>"=>{
+                self.put(this,"type",arg(args,0)?)?;
+                for (index,(flag,_)) in VARIANTS.into_iter().enumerate(){
+                    self.put(this,flag,args.get(index+1).is_some_and(|v|v.truth()).into())?;
+                }
+                return Ok(Some(Value::Null));
+            }
+            "getType"=>"type",
+            "isExtended"=>"extended",
+            "isUpgraded"=>"upgraded",
+            _=>return Ok(None),
+        };
+        Ok(Some(self.field(this,field)))
     }
 
     fn stored_effect(&self,tag:&Tag)->Option<PotionEffect>{

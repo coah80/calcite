@@ -11,6 +11,29 @@ const REDIRECT:&str="java/net/http/HttpClient$Redirect";
 const VERSION:&str="java/net/http/HttpClient$Version";
 
 impl Execution<'_>{
+    fn save_http_body(&mut self,handler:Value,bytes:&[u8])->Result<Value>{
+        use std::io::Write;
+        let file=self.field(handler,"path");
+        let path=self.private_path(self.principal,&self.file_path(file)?)?;
+        let mut options=std::fs::OpenOptions::new();
+        let append=self.field(handler,"APPEND").truth();
+        let truncate=self.field(handler,"TRUNCATE_EXISTING").truth();
+        options.write(true).append(append).truncate(truncate)
+            .create(self.field(handler,"CREATE").truth()).create_new(self.field(handler,"CREATE_NEW").truth());
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options,0o600);
+        let offset=if append{path.metadata().map_or(0,|meta|meta.len())}else{0};
+        if offset.saturating_add(bytes.len() as u64)>crate::java::io::MAX_TRANSFER as u64{
+            return Err(Fault::new(IO,"plugin file exceeds 64 MiB"));
+        }
+        self.charge_write(bytes.len())?;
+        let mut output=options.open(path)?;
+        output.write_all(bytes)?;
+        if self.field(handler,"SYNC").truth(){output.sync_all()?;}
+        else if self.field(handler,"DSYNC").truth(){output.sync_data()?;}
+        Ok(file)
+    }
+
     pub(super) fn http_response(&mut self,req:Value,handler:Value,reply:Reply)->Result<Value>{
         use Value::Null;
         let response=reply.map_err(|msg|Fault::new(IO,msg))?;
@@ -18,6 +41,7 @@ impl Execution<'_>{
         let headers=self.response_headers(response.headers())?;
         let bytes=response.into_body();
         let body=match self.text(handler)?{
+            "ofFile"=>self.save_http_body(handler,&bytes)?,
             "discarding"=>Null,
             "ofInputStream"=>self.allocate("java/io/ByteArrayInputStream",Data::Bytes(bytes))?,
             "ofByteArray"=>self.allocate("[B",Data::Bytes(bytes))?,
@@ -164,6 +188,27 @@ impl Execution<'_>{
                 self.allocate("java/net/http/HttpRequest$BodyPublisher",Data::Bytes(bytes))?
             }
             ("java/net/http/HttpRequest$BodyPublisher","contentLength")=>Value::Long(self.bytes(this)?.len() as i64),
+            (HANDLERS,"ofFile")=>{
+                let handler=self.allocate("java/net/http/HttpResponse$BodyHandler",Data::Text(m.name.into()))?;
+                self.put(handler,"path",first()?)?;
+                if args.len()==1{
+                    self.put(handler,"CREATE",true.into())?;
+                }else{
+                    for option in self.vm.heap.values(second()?)?.to_vec(){
+                        let name=self.text(option)?.to_owned();
+                        match name.as_str(){
+                            "WRITE"|"SPARSE"=>(),
+                            "APPEND"|"CREATE"|"CREATE_NEW"|"TRUNCATE_EXISTING"|"SYNC"|"DSYNC"=>self.put(handler,&name,true.into())?,
+                            "READ"=>return Err(Fault::new(ILLEGAL,"read option for HTTP output")),
+                            _=>return Err(Fault::new("java/lang/UnsupportedOperationException",name)),
+                        }
+                    }
+                    if self.field(handler,"APPEND").truth()&&self.field(handler,"TRUNCATE_EXISTING").truth(){
+                        return Err(Fault::new(ILLEGAL,"cannot append and truncate"));
+                    }
+                }
+                handler
+            }
             (HANDLERS,"ofString"|"ofLines"|"ofInputStream"|"discarding"|"replacing"|"ofByteArray")=>{
                 let handler=self.allocate("java/net/http/HttpResponse$BodyHandler",Data::Text(m.name.into()))?;
                 if let Some(&value)=args.first(){self.put(handler,if m.name=="replacing"{"replacement"}else{"charset"},value)?;}

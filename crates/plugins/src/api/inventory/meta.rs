@@ -18,7 +18,6 @@ const INSTRUMENT:&str="minecraft:instrument";
 const POTION_META:&str="org/bukkit/inventory/meta/PotionMeta";
 const LEATHER_META:&str="org/bukkit/inventory/meta/LeatherArmorMeta";
 const STORAGE_META:&str="org/bukkit/inventory/meta/EnchantmentStorageMeta";
-const ENCHANTMENT:&str="org/bukkit/enchantments/Enchantment";
 const CUSTOM_NAME:&str="minecraft:custom_name";
 const ITEM_NAME:&str="minecraft:item_name";
 const LORE:&str="minecraft:lore";
@@ -353,17 +352,7 @@ impl Execution<'_>{
         let mut entries=data.compound(component).cloned().unwrap_or_default();
         match m.name{
             "hasEnchants"|"hasStoredEnchants"=>return Ok(Some((!entries.is_empty()).into())),
-            "getEnchants"|"getStoredEnchants"|"getEnchantments"=>{
-                let mut values=Vec::new();
-                for (name,_) in entries.iter(){
-                    let key=self.registry_entry(ENCHANTMENT,&material_id(name))?;
-                    let level=self.boxed("java/lang/Integer",Int(entries.int(name).unwrap_or_default()))?;
-                    values.push((key,level));
-                }
-                let map=self.allocate("java/util/LinkedHashMap",Data::Map(values))?;
-                self.put(map,"immutable",true.into())?;
-                return Ok(Some(map));
-            }
+            "getEnchants"|"getStoredEnchants"|"getEnchantments"=>return self.enchantment_levels_map(&entries).map(Some),
             "removeEnchantments"=>{
                 data.remove(component);
                 self.set_item_data(this,data)?;

@@ -7,6 +7,8 @@ pub(super) const IO:&str="javax/imageio/ImageIO";
 pub(super) const IMAGE:&str="java/awt/image/BufferedImage";
 pub(super) const MODEL:&str="java/awt/image/ColorModel";
 const REGISTRY:&str="javax/imageio/spi/IIORegistry";
+const SPI:&str="javax/imageio/spi/ImageReaderSpi";
+const SPI_FIELDS:[&str;18]=["VendorName","Version","FormatNames","FileSuffixes","MIMETypes","PluginClassName","InputTypes","ImageWriterSpiNames","StandardStreamMetadataFormatSupported","NativeStreamMetadataFormatName","NativeStreamMetadataFormatClassName","ExtraStreamMetadataFormatNames","ExtraStreamMetadataFormatClassNames","StandardImageMetadataFormatSupported","NativeImageMetadataFormatName","NativeImageMetadataFormatClassName","ExtraImageMetadataFormatNames","ExtraImageMetadataFormatClassNames"];
 const READER:&str="javax/imageio/ImageReader";
 pub(super) const WRITER:&str="javax/imageio/ImageWriter";
 pub(super) const WRITE_PARAM:&str="javax/imageio/ImageWriteParam";
@@ -15,11 +17,11 @@ pub(super) const OUT_STREAM:&str="javax/imageio/stream/ImageOutputStream";
 const MAX_PIXELS:usize=4_194_304;
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,REGISTRY|IO|IMAGE|MODEL|READER|WRITER|WRITE_PARAM|IIO_IMAGE|OUT_STREAM)
+    matches!(class,SPI|"javax/imageio/spi/ImageReaderWriterSpi"|"javax/imageio/spi/IIOServiceProvider"|REGISTRY|IO|IMAGE|MODEL|READER|WRITER|WRITE_PARAM|IIO_IMAGE|OUT_STREAM)
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
-    matches!((name,target),(IMAGE,"java/awt/Image"|"java/awt/image/RenderedImage")|(OUT_STREAM,"java/io/Closeable"|"java/lang/AutoCloseable"))
+    matches!((name,target),(SPI,"javax/imageio/spi/ImageReaderWriterSpi"|"javax/imageio/spi/IIOServiceProvider")|(IMAGE,"java/awt/Image"|"java/awt/image/RenderedImage")|(OUT_STREAM,"java/io/Closeable"|"java/lang/AutoCloseable"))
 }
 
 fn bounds()->Fault{
@@ -136,6 +138,20 @@ impl Execution<'_>{
         let first=||arg(args,0);
         let int=|i|arg(args,i)?.int();
         let value=match (m.class,m.name){
+            (SPI,"<init>")=>{
+                if !args.is_empty(){
+                    for i in [0,1,2,5,6]{
+                        let v=arg(args,i)?;
+                        if v==Null||matches!(i,2|6)&&self.vm.heap.values(v)?.is_empty(){
+                            return Err(Fault::new("java/lang/IllegalArgumentException",SPI_FIELDS[i]));
+                        }
+                    }
+                    for (key,&v) in SPI_FIELDS.into_iter().zip(args){self.put(this,key,v)?;}
+                }
+                Null
+            }
+            (SPI|"javax/imageio/spi/ImageReaderWriterSpi"|"javax/imageio/spi/IIOServiceProvider",name)
+                if let Some(key)=name.strip_prefix("get").or_else(||name.strip_prefix("is"))&&SPI_FIELDS.contains(&key)=>self.field(this,key),
             (REGISTRY,"getDefaultInstance")=>self.named(REGISTRY,"default")?,
             (REGISTRY,"registerServiceProvider"|"deregisterServiceProvider")=>{
                 let provider=first()?;

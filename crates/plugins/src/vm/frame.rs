@@ -531,7 +531,8 @@ impl Execution<'_> {
                 let (&bootstrap, &index) = class.file.constant_pool.try_get_invoke_dynamic(i)?;
                 let site = class.named(&class.name, index)?;
                 let start=f.argument_start(site.arguments().count())?;
-                let result=self.dynamic(class,bootstrap,site,&f.stack[start..])?;
+                let method=self.frames.last().map_or(0,|frame|frame.1);
+                let result=self.dynamic(class,bootstrap,site,&f.stack[start..],(method,f.pc-1))?;
                 f.stack.truncate(start);
                 if site.result() != "V" { f.stack.push(result); }
             }

@@ -10,11 +10,111 @@ const HANDLES: &str = "java/lang/invoke/MethodHandles";
 pub(super) const LOOKUP: &str = "java/lang/invoke/MethodHandles$Lookup";
 pub(super) const TYPE: &str = "java/lang/invoke/MethodType";
 pub(super) const HANDLE: &str = "java/lang/invoke/MethodHandle";
+pub(super) const SITE:&str="java/lang/invoke/CallSite";
+pub(super) const MUTABLE:&str="java/lang/invoke/MutableCallSite";
+pub(super) const VOLATILE:&str="java/lang/invoke/VolatileCallSite";
+pub(super) const CONSTANT:&str="java/lang/invoke/ConstantCallSite";
 const WALKER: &str = "java/lang/StackWalker";
 const FRAME: &str = "java/lang/StackWalker$StackFrame";
 pub(super) const ELEMENT: &str = "java/lang/StackTraceElement";
 
+fn wrong_type()->Fault{
+    Fault::new("java/lang/invoke/WrongMethodTypeException","incompatible method types")
+}
+
+fn signature(desc:&str)->Member<'_>{
+    Member::new(HANDLE,"invoke",desc)
+}
+
 impl Execution<'_> {
+    fn typed_handle(&mut self,kind:&str,ty:Value,target:Value)->Result<Value>{
+        let handle=self.new_object(HANDLE)?;
+        let kind=self.string(kind)?;
+        self.put(handle,"adapterKind",kind)?;
+        self.put(handle,"type",ty)?;
+        self.put(handle,"target",target)?;
+        Ok(handle)
+    }
+
+    fn collector_handle(&mut self,target:Value,args:&[Value])->Result<Value>{
+        let invalid=||Fault::new("java/lang/IllegalArgumentException","invalid array collector");
+        let (position,array,count)=match args{
+            [array,count]=>(None,*array,count.int()?),
+            [pos,array,count]=>(Some(pos.int()? as usize),*array,count.int()?),
+            _=>return Err(invalid()),
+        };
+        let sig=self.handle_signature(target)?;
+        let mut params=signature(&sig).arguments().collect::<Vec<_>>();
+        let index=position.unwrap_or(params.len().saturating_sub(1));
+        let param=params.get(index).ok_or_else(invalid)?;
+        let class=self.text(array)?.to_owned();
+        let element=class.strip_prefix('[').ok_or_else(invalid)?;
+        if !(0..=255).contains(&count)||!self.vm.classes.is_a(self.owner,&class,crate::vm::reference_type(param).unwrap_or(param))?{
+            return Err(invalid());
+        }
+        params.splice(index..=index,std::iter::repeat_n(element,count as usize));
+        if params.iter().map(|p|if matches!(*p,"J"|"D"){2}else{1}).sum::<usize>()>255{return Err(invalid());}
+        let ty=self.allocate(TYPE,Data::Text(format!("({}){}",params.concat(),signature(&sig).result())))?;
+        let handle=self.typed_handle("collect",ty,target)?;
+        self.put(handle,"array",array)?;
+        self.put(handle,"index",Value::Int(index as i32))?;
+        self.put(handle,"count",Value::Int(count))?;
+        Ok(handle)
+    }
+
+    fn cast_handle_value(&mut self,value:Value,source:&str,dest:&str)->Result<Value>{
+        use Value::*;
+        if dest=="V"||source=="V"||value==Null{return Ok(Value::zero(dest));}
+        if dest.len()>1{
+            let value=self.adapt_result(value,source,dest)?;
+            let ty=crate::vm::reference_type(dest).unwrap_or(dest);
+            if !self.is_instance(value,ty)?{return Err(Fault::new("java/lang/ClassCastException",ty));}
+            return Ok(value);
+        }
+        let value=self.adapt(value,dest)?;
+        Ok(match (dest,value){
+            ("J",Float(n))=>Long(n as i64),
+            ("J",Double(n))=>Long(n as i64),
+            ("F",Double(n))=>Float(n as f32),
+            ("Z"|"B"|"C"|"S"|"I",v)=>{
+                let n=match v{Int(n)=>n,Long(n)=>n as i32,Float(n)=>n as i32,Double(n)=>n as i32,_=>return Err(wrong_type())};
+                Int(match dest{"Z"=>n&1,"B"=>n as i8 as i32,"C"=>n as u16 as i32,"S"=>n as i16 as i32,_=>n})
+            }
+            _=>value,
+        })
+    }
+
+    fn run_typed_handle(&mut self,handle:Value,ty:Member<'_>,mut args:Vec<Value>)->Result<Value>{
+        let mut target=self.field(handle,"target");
+        match self.text(self.field(handle,"adapterKind"))?{
+            "constant"=>return Ok(target),
+            "uninitialized"=>return Err(Fault::new("java/lang/IllegalStateException","uninitialized call site")),
+            "dynamic"=>target=self.field(target,"target"),
+            "collect"=>{
+                let index=self.field(handle,"index").int()? as usize;
+                let count=self.field(handle,"count");
+                let class=self.text(self.field(handle,"array"))?.to_owned();
+                let array=self.array(&class,&[count])?;
+                for (i,value) in args.drain(index..index+count.int()? as usize).enumerate(){
+                    let value=self.adapt(value,&class[1..])?;
+                    self.object_mut(array)?.data.array_set(i,value)?;
+                }
+                args.insert(index,array);
+            }
+            "cast"=>{
+                let sig=self.handle_signature(target)?;
+                for ((v,src),dst) in args.iter_mut().zip(ty.arguments()).zip(signature(&sig).arguments()){
+                    *v=self.cast_handle_value(*v,src,dst)?;
+                }
+                let value=self.virtual_call(target,"invoke",&sig,&args)?;
+                return self.cast_handle_value(value,signature(&sig).result(),ty.result());
+            }
+            _=>return Err(wrong_type()),
+        }
+        let sig=self.handle_signature(target)?;
+        self.virtual_call(target,"invoke",&sig,&args)
+    }
+
     fn reflected_handle(&mut self, reflected: Value, op: &str) -> Result<Value> {
         let class = self.text(self.field(reflected, "class"))?.to_owned();
         let name = self.text(self.field(reflected, "name"))?.to_owned();
@@ -89,7 +189,7 @@ impl Execution<'_> {
         let first = || arg(args, 0);
         let result = match (m.class, m.name) {
             ("java/lang/invoke/LambdaMetafactory","metafactory")=>{
-                let site=self.new_object("java/lang/invoke/ConstantCallSite")?;
+                let site=self.new_object(CONSTANT)?;
                 let target=self.new_object(HANDLE)?;
                 self.put(target,"factory",arg(args,4)?)?;
                 self.put(target,"type",arg(args,2)?)?;
@@ -98,7 +198,65 @@ impl Execution<'_> {
                 self.put(site,"target",target)?;
                 site
             }
-            ("java/lang/invoke/CallSite"|"java/lang/invoke/ConstantCallSite","dynamicInvoker"|"getTarget")=>self.field(this,"target"),
+            (MUTABLE|VOLATILE|CONSTANT,"<init>")=>{
+                let initial=first()?;
+                let target=if self.vm.heap.class(initial)?==TYPE{
+                    if m.class==CONSTANT{
+                        let hook=arg(args,1)?;
+                        let sig=self.handle_signature(hook)?;
+                        self.virtual_call(hook,"invoke",&sig,&[this])?
+                    }else{
+                        self.typed_handle("uninitialized",initial,Null)?
+                    }
+                }else{initial};
+                let actual=self.handle_signature(target)?;
+                if self.vm.heap.class(initial)?==TYPE && self.text(initial)?!=actual{return Err(wrong_type());}
+                self.put(this,"target",target)?;
+                Null
+            }
+            (SITE|MUTABLE|VOLATILE|CONSTANT,"getTarget")=>self.field(this,"target"),
+            (SITE|MUTABLE|VOLATILE|CONSTANT,"type"|"dynamicInvoker")=>{
+                let target=self.field(this,"target");
+                if m.name=="dynamicInvoker"&&self.vm.heap.class(this)?==CONSTANT{return Ok(Some(target));}
+                let ty=self.allocate(TYPE,Data::Text(self.handle_signature(target)?))?;
+                if m.name=="type"{ty}else{self.typed_handle("dynamic",ty,this)?}
+            }
+            (SITE|MUTABLE|VOLATILE|CONSTANT,"setTarget")=>{
+                if self.vm.heap.class(this)?==CONSTANT{
+                    return Err(Fault::new("java/lang/UnsupportedOperationException","constant call site"));
+                }
+                let target=first()?;
+                if self.handle_signature(target)?!=self.handle_signature(self.field(this,"target"))?{return Err(wrong_type());}
+                self.put(this,"target",target)?;
+                Null
+            }
+            (MUTABLE,"syncAll")=>{
+                if self.vm.heap.values(first()?)?.contains(&Null){return Err(Fault::null());}
+                Null
+            }
+            (HANDLES,"constant")=>{
+                let result=descriptor(self.text(first()?)?);
+                if result=="V"{return Err(Fault::new("java/lang/IllegalArgumentException","void constant"));}
+                let value=arg(args,1)?;
+                if value==Null&&result.len()==1{return Err(Fault::null());}
+                let value=self.cast_handle_value(value,"Ljava/lang/Object;",&result)?;
+                let ty=self.allocate(TYPE,Data::Text(format!("(){result}")))?;
+                self.typed_handle("constant",ty,value)?
+            }
+            (HANDLES,"explicitCastArguments")=>{
+                let ty=arg(args,1)?;
+                let sig=self.handle_signature(first()?)?;
+                if signature(&sig).arguments().count()!=signature(self.text(ty)?).arguments().count(){return Err(wrong_type());}
+                self.typed_handle("cast",ty,first()?)?
+            }
+            (HANDLE,"asCollector")=>self.collector_handle(this,args)?,
+            (HANDLE,"invoke"|"invokeExact"|"invokeWithArguments") if self.field(this,"adapterKind")!=Null=>{
+                let values=if m.name=="invokeWithArguments"{self.vm.heap.values(first()?)?.to_vec()}else{args.to_vec()};
+                let sig=self.handle_signature(this)?;
+                if signature(&sig).arguments().count()!=values.len(){return Err(wrong_type());}
+                let result=self.run_typed_handle(this,signature(&sig),values)?;
+                self.adapt_result(result,signature(&sig).result(),m.result())?
+            }
             (HANDLE,"invoke"|"invokeExact"|"invokeWithArguments") if self.field(this,"factory")!=Null=>{
                 let factory=self.field(this,"factory");
                 let Data::Lambda(handle,mut captured)=self.object(factory)?.data.clone() else{return Err(Fault::invalid("expected method handle"))};

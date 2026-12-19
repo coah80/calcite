@@ -26,6 +26,7 @@ impl Execution<'_>{
                     }
                 }
             }
+            "<init>" if args.is_empty()=>Value::Null,
             "getName"=>self.string(self.text(this)?.to_owned())?,
             "getMaxLevel"=>Value::Int(calcite_data::enchantment_rules(self.enchantment_id(this)?).max_level),
             "getStartLevel"=>Value::Int(1),

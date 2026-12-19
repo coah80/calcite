@@ -1,6 +1,8 @@
 mod firework;
 mod model;
 mod modifiers;
+mod enchants;
+mod tool;
 mod potion;
 mod native;
 mod magic;
@@ -67,7 +69,7 @@ pub fn assignable(name: &str, target: &str) -> bool {
 }
 
 pub(super) fn native(name:&str)->bool {
-    matches!(name,flags::DISPLAY|flags::BUILDER)||model::native(name)||components::native(name)||containers::is_container(name)||view::recognized(name)||menu::recognized(name)||native::recognized(name) || matches!(name,magic::MAGIC|STACK|INVENTORY|PLAYER_INVENTORY|MATERIAL|banner::BANNER|banner::PATTERN|firework::BUILDER|firework::EFFECT|meta::FACTORY)
+    matches!(name,flags::DISPLAY|flags::BUILDER)||model::native(name)||components::native(name)||containers::is_container(name)||view::recognized(name)||menu::recognized(name)||native::recognized(name) || matches!(name,magic::MAGIC|STACK|INVENTORY|PLAYER_INVENTORY|MATERIAL|banner::BANNER|banner::PATTERN|firework::BUILDER|firework::EFFECT|meta::FACTORY|potion::DATA)
         || meta::is_meta(name)||persistent::native(name)
 }
 
@@ -300,8 +302,11 @@ impl Execution<'_> {
             ty if meta::is_meta(ty)=>return self.item_meta(m,this,args),
             ty if persistent::native(ty)=>return self.persistent_data(m,this,args),
             modifiers::ATTRIBUTES|modifiers::BUILDER=>return self.modifier_component(m,this,args),
+            enchants::VALUE|enchants::BUILDER=>return self.enchantments_api(m,this,args),
+            tool::VALUE|tool::BUILDER|tool::RULE=>return self.tool_api(m,this,args),
             components::LORE|components::LORE_BUILDER=>return self.lore_api(m,this,args),
             potion::CONTENTS_VALUE|potion::CONTENTS_BUILDER=>return self.potion_contents_api(m,this,args),
+            potion::DATA=>return self.potion_data_api(m,this,args),
             super::profiles::RESOLVABLE|super::profiles::RESOLVABLE_BUILDER=>return self.resolvable_profile_api(m,this,args),
             flags::DISPLAY|flags::BUILDER=>return self.display_api(m,this,args),
             ty if model::native(ty)=>return self.custom_model(m,this,args),

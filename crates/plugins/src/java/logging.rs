@@ -2,6 +2,8 @@ use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 use crate::Log;
 use super::arg;
 
+const MANAGER:&str="java/util/logging/LogManager";
+const FILE_HANDLER:&str="java/util/logging/FileHandler";
 const LOGGER:&str="java/util/logging/Logger";
 const RECORD:&str="java/util/logging/LogRecord";
 const LEVEL:&str="java/util/logging/Level";
@@ -81,10 +83,49 @@ impl Execution<'_>{
         Err(Fault::invalid("logger parent cycle"))
     }
 
+    fn log_file(&mut self,handler:Value,index:i32)->Result<std::path::PathBuf>{
+        let pattern=self.text(self.field(handler,"pattern"))?;
+        let mut name=pattern.replace("%g",&index.to_string()).replace("%u","0").replace("%%","%");
+        if !pattern.contains("%g")&&self.field(handler,"count").int()?>1{name.push_str(&format!(".{index}"));}
+        let file=self.string(name)?;
+        self.private_path(self.principal,&self.file_path(file)?)
+    }
+
+    fn open_log(&mut self,handler:Value,append:bool)->Result<()>{
+        let file=self.log_file(handler,0)?;
+        if !append{
+            let count=self.field(handler,"count").int()?;
+            self.charge((count as usize).saturating_sub(1).saturating_mul(1024))?;
+            for index in (1..count).rev(){
+                let src=self.log_file(handler,index-1)?;
+                if src.try_exists()?{
+                    let dest=self.log_file(handler,index)?;
+                    std::fs::rename(src,dest)?;
+                }
+            }
+        }
+        let file=self.string(file.to_string_lossy().into_owned())?;
+        let stream=self.new_object("java/io/FileOutputStream")?;
+        self.virtual_call(stream,"<init>","(Ljava/lang/String;Z)V",&[file,append.into()])?;
+        self.put(handler,"OutputStream",stream)
+    }
+
     pub(super) fn log_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::Null;
         let first=||arg(args,0);
         let value=match (m.class,m.name){
+            (MANAGER,"getLogManager")=>self.named(MANAGER,"global")?,
+            (MANAGER,"getLogger")=>{
+                let name=self.text(first()?)?.to_owned();
+                if name.is_empty()||name=="global"||self.vm.plugins.iter().any(|p|p.info.name==name){
+                    self.named(LOGGER,&name)?
+                }else{self.vm.heap.constants.get(&(LOGGER.into(),name)).copied().unwrap_or_default()}
+            }
+            (MANAGER,"getLoggerNames")=>{
+                let names=self.vm.heap.constants.keys().filter_map(|(class,name)|(class==LOGGER).then_some(name.clone())).collect::<Vec<_>>();
+                let names=names.into_iter().map(|name|self.string(name)).collect::<Result<_>>()?;
+                self.enumeration(names)?
+            }
             (LEVEL,"getName"|"getLocalizedName"|"toString")=>self.string(self.text(this)?.to_owned())?,
             (LEVEL,"<init>")=>{
                 self.object_mut(this)?.data=Data::Text(self.text(first()?)?.to_owned());
@@ -105,13 +146,18 @@ impl Execution<'_>{
                 self.put(this,"Message",arg(args,1)?)?;
                 Null
             }
-            ("java/util/logging/FileHandler","<init>") if matches!(m.descriptor,"(Ljava/lang/String;Z)V"|"(Ljava/lang/String;)V")=>{
-                let name=self.text(first()?)?.replace("%g","0").replace("%u","0").replace("%%","%");
-                let path=self.string(name)?;
-                let stream=self.new_object("java/io/FileOutputStream")?;
-                self.virtual_call(stream,"<init>","(Ljava/lang/String;Z)V",&[path,args.get(1).copied().unwrap_or(false.into())])?;
+            (FILE_HANDLER,"<init>") if m.descriptor.starts_with("(Ljava/lang/String;")=>{
+                let (limit,count)=if args.len()>=3{
+                    (match args[1]{Value::Long(n)=>n,v=>i64::from(v.int()?)},args[2].int()?)
+                }else{(0,1)};
+                if limit<0||count<1||self.text(first()?)?.is_empty(){
+                    return Err(Fault::new("java/lang/IllegalArgumentException","invalid log pattern, size or count"));
+                }
+                self.put(this,"pattern",first()?)?;
+                self.put(this,"limit",Value::Long(limit))?;
+                self.put(this,"count",Value::Int(count))?;
+                self.open_log(this,m.descriptor.ends_with("Z)V")&&args.last().is_some_and(|v|v.truth()))?;
                 let level=self.named(LEVEL,"ALL")?;
-                self.put(this,"OutputStream",stream)?;
                 self.put(this,"Level",level)?;
                 Null
             }
@@ -151,7 +197,14 @@ impl Execution<'_>{
                         let stream=self.field(this,"OutputStream");
                         if stream!=Null{
                             self.stream_write(stream,text.as_bytes())?;
-                            if self.vm.heap.class(this)?=="java/util/logging/FileHandler"{self.stream_flush(stream)?;}
+                            if self.field(this,"pattern")!=Null{
+                                self.stream_flush(stream)?;
+                                let limit=self.field(this,"limit").long()?;
+                                if limit>0&&self.file_path(self.field(stream,"file"))?.metadata()?.len()>=limit as u64{
+                                    self.virtual_call(stream,"close","()V",&[])?;
+                                    self.open_log(this,false)?;
+                                }
+                            }
                         }
                         else if m.class.ends_with("ConsoleHandler"){self.log(self.record_level(record),&text);}
                     }
@@ -332,7 +385,8 @@ const FILTER_RESULT:&str="org/apache/logging/log4j/core/Filter$Result";
 const ABSTRACT_FILTER:&str="org/apache/logging/log4j/core/filter/AbstractFilter";
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
-    matches!((name,target),(CORE_LOGGER,LOGGER_API)|(ABSTRACT_FILTER,"org/apache/logging/log4j/core/Filter"))
+    matches!((name,target),(FILE_HANDLER|"java/util/logging/ConsoleHandler","java/util/logging/StreamHandler"|"java/util/logging/Handler")
+        |("java/util/logging/StreamHandler","java/util/logging/Handler")|(CORE_LOGGER,LOGGER_API)|(ABSTRACT_FILTER,"org/apache/logging/log4j/core/Filter"))
 }
 
 fn log4j_level(level:&str)->i32{

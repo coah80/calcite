@@ -86,6 +86,10 @@ fn canonical(version:&str)->String{
 
 impl Execution<'_>{
     pub(in crate::java) fn maven_version(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        let parsing=matches!(m.name,"<init>"|"parseVersion");
+        if parsing&&m.descriptor!="(Ljava/lang/String;)V"||!parsing&&!self.object(this).is_ok_and(|object|matches!(object.data,Data::Text(_))){
+            return Ok(None);
+        }
         let result=match m.name{
             "<init>"|"parseVersion"=>{
                 let raw=self.text(arg(args,0)?)?.to_owned();
