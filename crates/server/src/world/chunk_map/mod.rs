@@ -125,6 +125,33 @@ impl ChunkMap {
         if forced { self.add_now(pos, ticket) } else { self.remove_now(pos, ticket) }
     }
 
+    pub fn is_forced(&self,pos:ChunkPos)->bool {
+        self.tickets.has_kind(pos,KINDS.forced)
+    }
+
+    pub(super) fn release_loaded(&mut self,pos:ChunkPos)->bool {
+        self.remove_now(pos,Ticket::new(KINDS.unknown,RULES.levels.full));
+        self.update();
+        self.drops.contains(&pos)
+    }
+
+    pub(super) fn take_drop(&mut self,pos:ChunkPos)->bool {
+        if self.holders.get(&pos).is_some_and(|holder|holder.busy) || !self.drops.remove(&pos){return false;}
+        self.drop_holder(&pos);
+        self.far_ready.get_mut().clear();
+        true
+    }
+
+    fn drop_holder(&mut self, pos: &ChunkPos) {
+        if let Some(holder) = self.holders.remove(pos) {
+            self.reads.remove(&(holder.level, *pos));
+        }
+        self.forget_recent();
+        self.pending_full.remove(pos);
+        self.task_order.remove(pos);
+        self.demand_stale = true;
+    }
+
     pub fn forced(&self) -> Vec<ChunkPos> {
         let mut forced = self.tickets.with_kind(KINDS.forced);
         forced.sort_unstable_by_key(|&(x, z)| (z, x as u32));
@@ -438,15 +465,7 @@ impl ChunkMap {
         let (busy, idle): (Vec<ChunkPos>, Vec<ChunkPos>) =
             drops.into_iter().partition(|pos| self.holders.get(pos).is_some_and(|holder| holder.busy));
         self.drops.extend(busy);
-        for pos in &idle {
-            if let Some(holder) = self.holders.remove(pos) {
-                self.reads.remove(&(holder.level, *pos));
-            }
-            self.forget_recent();
-            self.pending_full.remove(pos);
-            self.task_order.remove(pos);
-            self.demand_stale = true;
-        }
+        for pos in &idle { self.drop_holder(pos); }
         if !idle.is_empty() {
             self.far_ready.get_mut().clear();
         }

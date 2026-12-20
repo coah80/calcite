@@ -7,6 +7,7 @@ mod metadata;
 mod profiles;
 mod resource_packs;
 pub(super) use resource_packs::ResourcePacks;
+mod smp_api;
 mod visibility;
 pub(in crate::game) use visibility::HiddenEntities;
 mod players;
@@ -182,6 +183,7 @@ impl Game {
 
     pub(super) fn plugin_notice(&mut self, uuid: u128, join: bool, original: Tag) -> Option<Tag> {
         let change = self.with_plugins(|plugins, game| {
+            if !join {plugins.close_cookies(game,uuid);}
             plugins.player_notice(game, uuid, join, &calcite_protocol::plain_text(&original))
         });
         if !join{self.plugin_boards.forget(uuid);}
@@ -200,10 +202,25 @@ impl Game {
         use calcite_protocol::play;
         let Some(uuid)=self.player(id).map(|p|p.profile.id) else{return};
         let level=self.shared.players.op_level(uuid);
-        let tree=calcite_data::command_tree(level,super::commands::enabled_features());
-        let names=play::root_commands(tree).unwrap_or_default();
-        let (added,removed)=plugins.player_commands(self,uuid,&names);
+        let nodes = calcite_data::COMMAND_NODES;
+        let roots = nodes[0].children;
+        let mut access = vec![None; roots.iter().max().copied().unwrap_or(0) + 1];
+        for &root in roots {
+            let node = &nodes[root];
+            access[root] = Some(plugins.vanilla_permission(self, uuid, node.name, level >= node.level));
+        }
+        let tree = calcite_data::command_tree(4,super::commands::enabled_features());
+        let mut names = play::root_commands(tree).expect("generated command tree");
+        let mut denied = Vec::new();
+        names.retain(|(index,name)| {
+            let allowed = super::commands::COMMANDS.tree.child(0,name).is_some_and(|id| access[id]==Some(true));
+            if !allowed { denied.push(*index); }
+            allowed
+        });
+        let (added,mut removed)=plugins.player_commands(self,uuid,&names);
+        removed.extend(denied);
         if let Some(player)=self.player_mut(id){
+            player.command_access = Some(access.into());
             player.plugin_commands=play::CommandChanges{added,removed};
         }
         if send && let (Some(player),Some(peer))=(self.player(id),self.peers.get(&id)){

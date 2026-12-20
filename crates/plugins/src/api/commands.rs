@@ -13,6 +13,10 @@ use crate::{Plugins, Sender, Server};
 pub(crate) const FORMATTED: &str = "org/bukkit/command/FormattedCommandAlias";
 pub(crate) const PLUGIN_COMMAND: &str = "org/bukkit/command/PluginCommand";
 const PLUGINS: [&str;4] = ["plugins","pl","bukkit:plugins","bukkit:pl"];
+const PERFORMANCE: [(&str, &str, &str); 2] = [
+    ("tps", "bukkit:tps", "bukkit.command.tps"),
+    ("mspt", "paper:mspt", "paper.command.mspt"),
+];
 const EXECUTE: &str = "(Lorg/bukkit/command/CommandSender;Lorg/bukkit/command/Command;Ljava/lang/String;[Ljava/lang/String;)Z";
 
 #[derive(Clone, Copy)]
@@ -41,6 +45,19 @@ impl Plugins {
         let key = label.to_ascii_lowercase();
         if matches!(key.as_str(),"help"|"bukkit:help"|"?"|"bukkit:?")
             && self.command_help(server,sender,line){return true;}
+        if let Some(&(name,_,node)) = PERFORMANCE.iter().find(|&&(name,alias,_)| key==name || key==alias) {
+            if !self.permission(server,sender,node) {
+                server.send(sender,"You do not have permission to use this command.");
+            } else if name == "tps" {
+                let [one,five,fifteen] = [60,300,900].map(|window| self.bindings.rates.read(window));
+                server.send(sender,&format!("TPS from last 1m, 5m, 15m: {one:.2}, {five:.2}, {fifteen:.2}"));
+            } else {
+                let ms = server.average_tick_ms();
+                let peak = server.tick_times().iter().max().copied().unwrap_or_default() as f64 / 1e6;
+                server.send(sender,&format!("MSPT (average / max): {ms:.2} / {peak:.2} ms"));
+            }
+            return true;
+        }
         if PLUGINS.contains(&key.as_str()) {
             if self.permission(server, sender, "bukkit.command.plugins") {
                 let plugins = self.enabled().map(|(name, _)| name).collect::<Vec<_>>();

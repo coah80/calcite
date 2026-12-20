@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use calcite_brigadier::{Kind, NodeId, StringReader, Suggestions, SuggestionsBuilder};
+use calcite_brigadier::{Family, Kind, NodeId, StringReader, Suggestions, SuggestionsBuilder};
 use calcite_data::{COMMAND_NODES, registry};
 use calcite_java::character::utf16_len;
 use calcite_nbt::Tag;
@@ -201,6 +201,7 @@ impl Game {
             .node(found.parent)
             .children()
             .iter()
+            .filter(|&&id| Vanilla::can_use(&context.source, id, COMMANDS.tree.node(id).flags.level))
             .map(|&child| self.list_suggestions(child, &context, SuggestionsBuilder::new(command, start)))
             .collect();
         if let Some(plugin)=plugin { lists.push(plugin); }

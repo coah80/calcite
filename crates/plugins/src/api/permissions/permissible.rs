@@ -4,14 +4,35 @@ use crate::{Plugins,Sender,Server};
 use super::BASE;
 
 impl Plugins{
-    pub(crate) fn permission(&mut self,server:&mut dyn Server,sender:Sender,permission:&str)->bool{
+    pub fn permission(&mut self,server:&mut dyn Server,sender:Sender,permission:&str)->bool{
+        self.permission_or(server,sender,permission,None)
+    }
+
+    pub fn vanilla_permission(&mut self, server:&mut dyn Server, id:u128, name:&str, fallback:bool)->bool {
+        self.permission_or(server,Sender::Player(id),&format!("minecraft.command.{name}"),Some(fallback))
+    }
+
+    fn permission_or(&mut self,server:&mut dyn Server,sender:Sender,permission:&str,fallback:Option<bool>)->bool{
         let provider=match sender{
             Sender::Player(id)=>self.bindings.senders.get(&id).and_then(|&player|self.heap.object(player).ok())
                 .and_then(|p|p.get("perm")).and_then(|p|self.heap.object(p).ok()).filter(|p|&*p.class!=BASE).map(|p|p.owner),
             _=>None,
         };
         if let Some(owner)=provider{
-            self.attempt(Some(server),owner,"permission check",|exec|exec.allowed(sender,permission)).unwrap_or(false)
+            self.attempt(Some(server),owner,"permission check",|exec|{
+                if let (Some(default), Sender::Player(id)) = (fallback,sender) {
+                    let provider = exec.field(exec.vm.bindings.senders[&id],"perm");
+                    let key = exec.string(permission)?;
+                    if exec.injected_permission(provider,"isPermissionSet","(Ljava/lang/String;)Z",&[key])?
+                        .is_some_and(|set| !set.truth()) {
+                        return Ok(default);
+                    }
+                }
+                exec.allowed(sender,permission)
+            }).unwrap_or(false)
+        }else if let Some(default)=fallback{
+            self.bindings.permissions.grant(sender,self.is_operator(server,sender),permission)
+                .map_or(default,|grant|grant.value)
         }else{
             self.default_permission(server,sender,permission)
         }

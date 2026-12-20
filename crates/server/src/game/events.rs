@@ -144,6 +144,12 @@ impl Game {
             }
             Event::Play { id, mut packet } => {
                 if self.plugins.is_some()&&self.before_player_action(id,&mut packet){return;}
+                if let Serverbound::CookieResponse {key,value} = packet {
+                    if let Some(uuid)=self.player(id).map(|p|p.profile.id) {
+                        self.with_plugins(|vm,game|vm.cookie_response(game,uuid,&key,value));
+                    }
+                    return;
+                }
                 if let Serverbound::CustomPayload(payload) = &packet {
                     self.receive_plugin_message(id, payload);
                     if matches!(payload, calcite_protocol::custom_payload::Payload::Plugin { .. }) { return; }

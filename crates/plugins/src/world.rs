@@ -57,6 +57,7 @@ pub struct WorldCreation {
     pub key: String,
     pub environment: WorldEnvironment,
     pub world_type: WorldType,
+    pub generator_settings:String,
     pub seed: i64,
     pub generate_structures: bool,
     pub hardcore: bool,
@@ -288,6 +289,7 @@ pub trait Worlds {
     fn change_projectile(&mut self, uuid: u128, change: ProjectileChange) -> bool;
     fn entity(&self, uuid: u128) -> Option<Entity>;
     fn entities(&self, world: usize) -> Vec<u128>;
+    fn nearby_entities(&self,world:usize,area:&crate::Aabb)->Vec<u128>;
     fn set_velocity(&mut self, uuid: u128, delta: [f64; 3]) -> bool;
     fn ride(&mut self, passenger: u128, vehicle: Option<u128>) -> bool;
     fn effect(&self, player: Option<u128>, loc: Location, kind: i32, data: i32, radius: Option<i32>);
@@ -306,6 +308,13 @@ pub trait Worlds {
     fn teleport(&mut self, player: u128, location: Location,relative_flags:i32) -> bool;
     fn chunk_load_level(&self, index: usize, x: i32, z: i32) -> &'static str;
     fn loaded_chunks(&self, index: usize) -> Vec<(i32, i32)>;
+    fn forced_chunks(&self,index:usize)->Vec<(i32,i32)>;
+    fn is_forced(&self,index:usize,pos:(i32,i32))->bool;
+    fn force_chunk(&mut self,index:usize,pos:(i32,i32),forced:bool);
+    fn unload_chunk(&mut self,index:usize,pos:(i32,i32),save:bool,request:bool)->bool;
+    fn generate_tree(&mut self,index:usize,pos:[i32;3],tree:&str)->bool;
+    fn falling_block_state(&self,id:u16)->Option<calcite_nbt::Tag>;
+    fn shoot_arrow(&mut self,uuid:u128,direction:[f64;3],speed:f32,spread:f32)->bool;
     fn generated_chunk(&self, index: usize, x: i32, z: i32) -> bool;
     fn has_chunk(&self, index: usize, x: i32, z: i32) -> bool;
     fn section_empty(&self,index:usize,x:i32,y:i32,z:i32)->bool;

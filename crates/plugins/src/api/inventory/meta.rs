@@ -34,6 +34,7 @@ const DAMAGE_RESISTANT:&str="minecraft:damage_resistant";
 const FIRE:&str="#minecraft:is_fire";
 
 pub(super) fn is_meta(class:&str)->bool{
+    if super::meta_extra::is_extra(class){return true;}
     matches!(class,super::CRAFT_META|firework::ROCKET|firework::STAR|META|DAMAGEABLE|REPAIR|BLOCK_META|BANNER_META|BOOK_META|SKULL_META|POTION_META|INSTRUMENT_META|LEATHER_META|ARMOR_META|STORAGE_META|MAP_META)
 }
 
@@ -52,6 +53,7 @@ fn meta_class(item:&Item)->&'static str{
         "potion"|"splash_potion"|"lingering_potion"|"tipped_arrow"=>POTION_META,
         name if name.starts_with("leather_")=>LEATHER_META,
         name if ["_helmet","_chestplate","_leggings","_boots"].iter().any(|slot|name.ends_with(slot))=>ARMOR_META,
+        name if let Some(ty)=super::meta_extra::extra_class(name)=>ty,
         _=>META,
     }
 }
@@ -450,6 +452,8 @@ impl Execution<'_>{
                 save=changed;
                 value
             }
+            _ if super::meta_extra::is_extra(self.vm.heap.class(this)?)
+                && let Some(value)=self.extra_meta(m,this,args,&mut data)?=>return Ok(Some(value)),
             _ if self.vm.heap.class(this)?==POTION_META&&let Some(value)=self.potion_meta(m,this,args,&mut data)?=>return Ok(Some(value)),
             _ if self.vm.heap.class(this)?==SKULL_META&&let Some(value)=self.skull_meta(m,this,args,&mut data)?=>return Ok(Some(value)),
             _ if self.vm.heap.class(this)?==BANNER_META&&banner::pattern_method(m.name)=>return self.banner(m,this,args),

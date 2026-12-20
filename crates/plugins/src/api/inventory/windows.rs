@@ -31,6 +31,7 @@ impl Plugins{
             if let Some(&window)=self.bindings.windows.get(&uuid){
                 let result=self.attempt(Some(server),window.owner,"inventory update",|exec|{
                     let Some(current)=exec.server()?.menu_items(uuid,window.id)else{return exec.close_window(uuid,"PLAYER",false);};
+                    if exec.sync_station(uuid,window,&current)?{return Ok(());}
                     let other=exec.server()?.item(uuid,499);
                     let slots=exec.window_slots(uuid,window,other.as_ref())?;
                     if current.iter().ne(slots.iter().map(|s|&s.item)){
@@ -94,7 +95,8 @@ impl Execution<'_>{
     fn show_window(&mut self,uuid:u128,window:Window,title:&Message)->Result<()>{
         let slots=self.window_slots(uuid,window,None)?;
         let player=self.sender(Sender::Player(uuid))?;
-        if !self.server_mut()?.open_inventory(uuid,window.id,title,&slots){
+        let spec=self.window_spec(window)?;
+        if !self.server_mut()?.open_inventory(uuid,window.id,title,&slots,spec){
             return Err(Fault::new("java/lang/IllegalStateException","could not open container"));
         }
         self.vm.bindings.windows.insert(uuid,window);
@@ -116,15 +118,27 @@ impl Execution<'_>{
 
     pub(super) fn open_window(&mut self,player:Value,top:Value)->Result<Value>{
         let uuid=self.id(player)?;
-        let size=self.virtual_call(top,"getSize","()I",&[])?.int()?;
-        if !(9..=54).contains(&size)||size%9!=0{return Err(invalid_slot());}
-        if self.vm.bindings.windows.contains_key(&uuid){self.close_window(uuid,"OPEN_NEW",true)?;}
         let title=self.field(top,"title");
         let title=if title==Value::Null{self.string("Chest")?}else{title};
         let view=self.build_view(player,top,title)?;
+        self.open_view(uuid,player,view,top,title)
+    }
+
+    pub(super) fn open_view(&mut self,uuid:u128,player:Value,view:Value,top:Value,title:Value)->Result<Value>{
+        let size=self.virtual_call(top,"getSize","()I",&[])?.int()?;
+        self.window_type(top,size)?;
+        if self.vm.bindings.windows.contains_key(&uuid){self.close_window(uuid,"OPEN_NEW",true)?;}
         let event=self.new_object(OPEN)?;
         self.inventory_event(event,view)?;
         if !self.fire_checked(event)?||self.cancelled(event){return Ok(Value::Null);}
+        let merchant=self.field(top,"merchant");
+        if merchant!=Value::Null && self.is_entity_class(self.vm.heap.class(merchant)?){
+            let trader=self.id(merchant)?;
+            let Some(id)=self.server_mut()?.open_trading(uuid,trader)else{return Ok(Value::Null)};
+            self.vm.bindings.windows.insert(uuid,Window{owner:self.principal,id,view,top,handle:Value::Null,size});
+            self.put(player,"opened",view)?;
+            return Ok(view);
+        }
         let id=self.server_mut()?.next_menu_id(uuid);
         let window=Window{owner:self.principal,id,view,top,handle:Value::Null,size};
         let title=self.message(title)?;
@@ -141,7 +155,8 @@ impl Execution<'_>{
         let cached=self.field(window.view,"nativeMenu");
         if cached!=Value::Null{return Ok(cached);}
         let menu=self.new_object(super::ABSTRACT)?;
-        let kind=self.named(super::MENU_TYPE,&format!("GENERIC_9x{}",window.size/9))?;
+        let name=self.window_type(window.top,window.size)?;
+        let kind=self.named(super::MENU_TYPE,&name.to_ascii_uppercase().replace('X',"x"))?;
         let slots=self.allocate("net/minecraft/core/NonNullList",crate::vm::Data::Values(Vec::new()))?;
         self.put(menu,"type",kind)?;
         self.put(menu,"containerId",Value::Int(window.id))?;

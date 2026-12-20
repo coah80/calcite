@@ -223,7 +223,7 @@ pub enum Serverbound {
     },
     DebugSubscriptionRequest(Vec<i32>),
     PingRequest(i64),
-    CookieResponse,
+    CookieResponse { key: String, value: Option<Vec<u8>> },
     ResourcePack {
         id: u128,
         action: i32,
@@ -331,8 +331,8 @@ impl Serverbound {
             serverbound::PICK_ITEM_FROM_ENTITY => Ok(Serverbound::PickItemFromEntity { id: reader.varint()?, include_data: reader.bool()? }),
             serverbound::PING_REQUEST => Ok(Serverbound::PingRequest(reader.i64()?)),
             serverbound::COOKIE_RESPONSE => {
-                cookie::read_response(reader)?;
-                Ok(Serverbound::CookieResponse)
+                let (key,value) = cookie::read_response(reader)?;
+                Ok(Serverbound::CookieResponse { key,value })
             }
             serverbound::RESOURCE_PACK => {
                 let (id, action) = read_resource_pack(reader)?;
@@ -473,6 +473,14 @@ pub fn add_transient_block(position: i64, state: i32) -> Vec<u8> {
         .i64(position)
         .varint(state)
         .finish()
+}
+
+pub fn cookie_packet(key:&str, data:Option<&[u8]>)->Result<Vec<u8>,EncodeError>{
+    let id=if data.is_some(){clientbound::STORE_COOKIE}else{clientbound::COOKIE_REQUEST};
+    let mut packet=PacketWriter::new(id);
+    packet.utf(key,MAX_STRING)?;
+    if let Some(bytes)=data {packet.varint(bytes.len() as i32).bytes(bytes);}
+    Ok(packet.finish())
 }
 
 pub fn transfer(host: &str, port: i32) -> Result<Vec<u8>, EncodeError> {

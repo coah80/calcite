@@ -123,13 +123,21 @@ pub struct MenuSlot{
     pub limit:i32,
 }
 
+pub enum MenuSpec {
+    Storage(&'static str),
+    Station(&'static str,[i32;3]),
+    Merchant(Vec<calcite_items::MerchantOffer>),
+}
+
 pub trait Inventory {
     fn potion_contents(&self,item:&Item)->(i32,Vec<crate::PotionEffect>);
     fn damage_item(&mut self,owner:Option<u128>,item:&Item,amount:i32)->Option<Item>;
     fn parse_predicate(&self,input:&str,block:bool)->Result<usize,String>;
     fn parse_item(&self,input:&str)->Result<(Item,usize),String>;
     fn next_menu_id(&mut self, player:u128) -> i32;
-    fn open_inventory(&mut self,player:u128,menu:i32,title:&crate::Message,slots:&[MenuSlot])->bool;
+    fn open_inventory(&mut self,player:u128,menu:i32,title:&crate::Message,slots:&[MenuSlot],spec:MenuSpec)->bool;
+    fn open_trading(&mut self,player:u128,merchant:u128)->Option<i32>;
+    fn trade_uses(&self,player:u128,menu:i32)->Option<Vec<i32>>;
     fn retitle_inventory(&mut self,player:u128,menu:i32,title:&crate::Message)->bool;
     fn menu_items(&self,player:u128,menu:i32)->Option<Vec<Item>>;
     fn update_inventory(&mut self,player:u128,menu:i32,slots:&[MenuSlot],force:bool)->bool;

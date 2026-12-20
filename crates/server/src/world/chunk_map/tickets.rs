@@ -71,6 +71,10 @@ impl Tickets {
             .collect()
     }
 
+    pub fn has_kind(&self,pos:ChunkPos,kind:TicketKind)->bool {
+        self.chunks.get(&pos).is_some_and(|tickets|tickets.iter().any(|t|t.kind==kind))
+    }
+
     pub fn lowest(&self, pos: ChunkPos, simulation: bool) -> Option<u8> {
         self.chunks
             .get(&pos)?

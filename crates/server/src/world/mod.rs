@@ -451,7 +451,8 @@ fn open_level(parts: &LevelParts<'_>, dimension: &Dimension, seed: i64, generate
         dragon_fight,
         raids,
     });
-    level.plugin_data = plugin_data::WorldData::read(&level_data);
+    let paper_folder=if dimension.name=="minecraft:overworld" {parts.dir}else{&folder};
+    level.plugin_data = plugin_data::WorldData::read(&level_data,paper_folder);
     Ok(OpenedLevel { level, files, source, tickets: level_tickets.unwrap_or_default() })
 }
 

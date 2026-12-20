@@ -50,6 +50,32 @@ impl Execution<'_>{
         let value=arg(args,1)?;
         let mut data=Compound::new();
         let kind=match m.name{
+            "spawnFallingBlock"=>{
+                let id=self.state_id(value)?;
+                let state=self.server()?.falling_block_state(id).ok_or_else(||illegal("invalid falling block"))?;
+                data.insert("BlockState".into(),state);
+                "minecraft:falling_block".into()
+            }
+            "spawnArrow"=>{
+                let direction=self.coordinates(value)?;
+                let speed=arg(args,2)?.float()?;
+                let spread=arg(args,3)?.float()?;
+                if !direction.iter().all(|v|v.is_finite()) || !speed.is_finite() || !spread.is_finite(){
+                    return Err(illegal("invalid arrow trajectory"));
+                }
+                let kind=match args.get(4).map(|&v|self.text(v)).transpose()? {
+                    Some("org/bukkit/entity/SpectralArrow")=>"minecraft:spectral_arrow",
+                    None|Some("org/bukkit/entity/Arrow"|"org/bukkit/entity/TippedArrow"|"org/bukkit/entity/AbstractArrow")=>"minecraft:arrow",
+                    _=>return Err(illegal("not an arrow class")),
+                };
+                let arrow=self.create_world_entity(loc,kind,data)?;
+                let uuid=self.id(arrow)?;
+                if !self.server_mut()?.shoot_arrow(uuid,direction,speed,spread){
+                    self.discard_entity(uuid)?;
+                    return Err(illegal("could not launch arrow"));
+                }
+                return Ok(arrow);
+            }
             "dropItem"|"dropItemNaturally"=>{
                 let stack=self.item_data(value)?.stack().ok_or_else(||illegal("cannot drop an empty item"))?;
                 data.insert("Item".into(),stack.encode());

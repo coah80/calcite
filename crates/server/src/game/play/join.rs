@@ -298,6 +298,7 @@ pub fn place_new_player(
         suggestions: SuggestionRequests::default(),
         hidden_entities: Default::default(),
         plugin_commands: Default::default(),
+        command_access: None,
         debug_subscriptions: Vec::new(),
         swinging: Swinging::default(),
         attacking: Default::default(),

@@ -69,6 +69,7 @@ pub(crate) mod features;
 mod snapshot;
 mod block_data;
 mod signs;
+mod smp;
 mod block_events;
 pub use block_events::{BlockDrops,BlockHooks,Placement};
 mod tags;
@@ -143,12 +144,14 @@ pub(crate) struct Bindings {
     services: Vec<services::Registration>,
     windows: HashMap<u128, inventory::Window>,
     senders: HashMap<u128, Value>,
+    cookies: smp::Cookies,
     recipes: HashMap<String,usize>,
     serializers: HashMap<String,(usize,String)>,
 }
 
 impl Bindings {
     pub fn remove(&mut self, owner: usize) {
+        self.cookies.remove(owner);
         self.recipes.retain(|name,id|{
             if *id!=owner{return true;}
             calcite_data::RecipeData::remove_crafting(name);
@@ -187,6 +190,7 @@ impl Bindings {
         roots.extend(self.commands.values().map(|c| c.object));
         roots.extend(self.registered.values().copied());
         roots.extend(self.senders.values().copied());
+        self.cookies.roots(roots);
         for window in self.windows.values(){window.roots(roots);}
     }
 }
@@ -297,6 +301,7 @@ impl Execution<'_> {
     }
 
     pub fn api_field(&mut self, field: Member<'_>) -> Result<Option<Value>> {
+        if field.class==inventory::stations::MENU {return self.menu_constant(field.name).map(Some);}
         if (field.class==registry::blocks::MAP_COLOR||field.class.starts_with("net/minecraft/world/level/block/"))&&let Some(value)=self.block_constant(field)?{return Ok(Some(value));}
         if let Some(value)=self.codec_field(field)?{return Ok(Some(value));}
         if let Some(value)=self.proxy_field(field)?{return Ok(Some(value));}
@@ -557,7 +562,11 @@ impl Execution<'_> {
         if (dialogs::native(m.class) || dialogs::native(&ty)) && let Some(value) = self.dialog_api(m, this, args)? { return Ok(Some(value)); }
         if matches!(ty.as_str(),login::PRE|login::LOGIN)&&let Some(v)=self.login_api(m,this,args)?{return Ok(Some(v));}
         let server = matches!(m.class, BUKKIT | SERVER | CRAFT_SERVER) || matches!(ty.as_str(),SERVER|CRAFT_SERVER);
-        if bans::native(m.class)||server&&m.name=="getBanList"{return self.ban_api(m,this,args);}
+        if bans::native(m.class) || server && matches!(m.name,"getBanList"|"banIP"|"unbanIP"|"getIPBans"
+            |"getBannedPlayers"|"getOperators"|"getWhitelistedPlayers")
+            || matches!(ty.as_str(),PLAYER|profiles::OFFLINE) && matches!(m.name,"ban"|"banIp") {
+            return self.ban_api(m,this,args);
+        }
         if advancements::handles(m.class,m.name)&&let Some(value)=self.advancement_api(m,this,args,server)?{return Ok(Some(value));}
         if recipes::native(m.class)||ty==recipes::ITERATOR||server&&matches!(m.name,"addRecipe"|"removeRecipe"|"getRecipe"|"getRecipesFor"|"recipeIterator"){
             return self.recipe_api(m,this,args);
@@ -843,6 +852,7 @@ impl Execution<'_> {
                     return Ok(Some(value));
                 }
                 if let Some(value) = self.brigadier(m, this, args, plugin)? { return Ok(Some(value)); }
+                if ty==PLAYER && let Some(value)=self.smp_player(m,this,args)? { return Ok(Some(value)); }
                 if let Some(value) = self.player_list(m,this,args)? { return Ok(Some(value)); }
                 if let Some(value) = self.profiles(m,this,args,server)? {return Ok(Some(value));}
                 if (matches!(m.class,potions::TYPE|potions::EFFECT|potions::INSTANCE|potions::POTION|potions::BREWER)||server&&m.name=="getPotionBrewer"||matches!(ty.as_str(),PLAYER|inventory::NMS_PLAYER)||matches!(m.name,"hasPotionEffect"|"getPotionEffect"|"getActivePotionEffects")&&self.is_entity_class(&ty))&&let Some(value)=self.potions(m,this,args)?{return Ok(Some(value));}

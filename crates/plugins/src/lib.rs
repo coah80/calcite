@@ -32,7 +32,7 @@ pub use api::{Respawn,Motion,ChatInput,ChatOutput,PingQuery,PingReply,SampleEntr
 pub use players::{ClientOptions,PotionEffect,PlayerState,PlayerTime,PlayerUpdate,Players};
 pub use calcite_physics::{Aabb,BlockHitResult,ClipBlock,ClipFluid};
 pub use world::{Biome,DataHolder,TileFormat,Weather,GameRule,ChunkSnapshot,BlockEntity,BlockInventory,BlockSpec,BlockState,EntitySpawn, EntityFlag, DisplayTransformation, Entity, Projectile, ProjectileChange, World, WorldCreation, WorldEnvironment, WorldType, Worlds, Border, Location, Sound};
-pub use items::{Inventory, Item, MenuSlot};
+pub use items::{Inventory, Item, MenuSlot, MenuSpec};
 pub use manifest::{has_plugins,Platform};
 pub use calcite_java_core::ProfileProperty;
 pub use message::{Message, Style, message_tag};
@@ -97,6 +97,17 @@ pub struct Ban {
     pub reason: Option<String>,
 }
 
+pub enum AdminList { Operators, Whitelist, Banned }
+
+pub trait Smp {
+    fn player_transfer(&self,player:u128,host:&str,port:i32)->bool;
+    fn player_cookie(&self,player:u128,key:&str,data:Option<&[u8]>)->bool;
+    fn spectator_target(&self,player:u128)->Option<u128>;
+    fn set_spectator_target(&mut self,player:u128,target:Option<u128>)->bool;
+    fn open_sign(&mut self,player:u128,world:usize,pos:[i32;3],front:bool)->bool;
+    fn send_sign(&self,player:u128,location:Location,data:&calcite_nbt::Compound);
+}
+
 pub trait Profiles {
     fn can_see(&self, viewer: u128, subject: u128) -> bool;
     fn set_hidden(&mut self, viewer: u128, subject: u128, owner: usize, hidden: bool) -> bool;
@@ -127,6 +138,11 @@ pub trait Profiles {
     fn ban(&mut self, id: u128, ban: Ban) -> bool;
     fn pardon(&mut self, id: u128) -> bool;
     fn ban_entry(&self, id: u128) -> Option<Ban>;
+    fn admin_profiles(&self, list:AdminList) -> Vec<(u128,String)>;
+    fn ip_bans(&self) -> Vec<Ban>;
+    fn ip_ban(&self,ip:&str)->Option<Ban>;
+    fn ban_ip(&mut self, ban:Ban);
+    fn pardon_ip(&mut self, ip:&str);
     fn is_whitelisted(&self, id: u128) -> bool;
     fn set_whitelisted(&mut self, id: u128, name: String, allowed: bool);
 }
@@ -167,7 +183,7 @@ pub struct ServerSettings<'a> {
     pub generate_structures: bool,
 }
 
-pub trait Server: Combat + Attributes + Inventory + Worlds + Profiles + Players + scoreboard::Scoreboards + bossbars::BossBars {
+pub trait Server: Smp + Combat + Attributes + Inventory + Worlds + Profiles + Players + scoreboard::Scoreboards + bossbars::BossBars {
     fn accept_local(&self, token: u128, remote: std::net::SocketAddr, stream: tokio::io::DuplexStream) -> std::io::Result<std::sync::Arc<PacketChannel>>;
     fn next_entity_id(&mut self) -> i32;
     fn encode_entity_packet(&self, packet: EntityPacket) -> Option<Vec<u8>>;

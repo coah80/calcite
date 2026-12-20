@@ -37,7 +37,8 @@ impl Execution<'_>{
         use Value::Null;
         let mut potion=data.compound(CONTENTS).cloned().unwrap_or_default();
         if let Some(key)=data.string(CONTENTS){potion.insert("potion".into(),Tag::String(key.into()));}
-        let mut effects=potion.list(EFFECTS).unwrap_or_default().to_vec();
+        let stew=self.vm.heap.class(this)?==super::meta_extra::STEW;
+        let mut effects=if stew{data.list(super::meta_extra::EFFECTS)}else{potion.list(EFFECTS)}.unwrap_or_default().to_vec();
         let first=||arg(args,0);
         let result=match m.name{
             "hasBasePotionType"=>return Ok(Some(potion.contains_key("potion").into())),
@@ -81,6 +82,17 @@ impl Execution<'_>{
                 set_tag(&mut potion,"custom_name",tag);
                 Null
             }
+            "getCustomEffects" if stew=>{
+                let mut values=Vec::new();
+                for tag in &effects {
+                    if let Some(mut effect)=self.stored_effect(tag) {
+                        if let Tag::Compound(data)=tag{effect.duration=data.int("duration").unwrap_or(160);}
+                        let value=self.new_object(EFFECT)?;
+                        values.push(self.potion_fields(value,effect)?);
+                    }
+                }
+                return self.list(values).map(Some);
+            }
             "computeEffectiveColor"|"getAllEffects"|"getCustomEffects"=>{
                 let (color,all)=self.server()?.potion_contents(self.item_data(this)?);
                 if m.name=="computeEffectiveColor"{return self.color(color).map(Some);}
@@ -99,7 +111,10 @@ impl Execution<'_>{
                 true.into()
             }
             "addCustomEffect"=>{
-                let effect=self.potion_effect_tag(first()?)?;
+                let mut effect=self.potion_effect_tag(first()?)?;
+                if stew && let Tag::Compound(tag)=&mut effect {
+                    for key in ["amplifier","ambient","show_particles","show_icon"]{tag.remove(key);}
+                }
                 if let Some(slot)=effects.iter_mut().find(|e|effect_type(e)==effect_type(&effect)){
                     if !arg(args,1)?.truth()||*slot==effect{return Ok(Some(false.into()));}
                     *slot=effect;
@@ -117,8 +132,12 @@ impl Execution<'_>{
             }
             _=>return Ok(None),
         };
-        set_tag(&mut potion,EFFECTS,(!effects.is_empty()).then_some(Tag::List(effects)));
-        set_tag(data,CONTENTS,(!potion.is_empty()).then_some(Tag::Compound(potion)));
+        let effects=(!effects.is_empty()).then_some(Tag::List(effects));
+        if stew {set_tag(data,super::meta_extra::EFFECTS,effects);}
+        else {
+            set_tag(&mut potion,EFFECTS,effects);
+            set_tag(data,CONTENTS,(!potion.is_empty()).then_some(Tag::Compound(potion)));
+        }
         self.set_item_data(this,data)?;
         Ok(Some(result))
     }

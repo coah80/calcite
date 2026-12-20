@@ -82,6 +82,7 @@ impl Kind {
 
 impl PlayListener {
     pub(in super::super) fn menu_still_valid(&self, shared: &mut Shared) -> bool {
+        if !self.menus.active().contents.plugin.is_empty(){return true;}
         let (kind, owners) = (self.menus.active().kind, &self.menus.active().owners);
         if let Kind::Chest { storage: Storage::Entity(id), .. } | Kind::HopperCart(id) = kind {
             return self.chest_vehicle_still_valid(shared, id);

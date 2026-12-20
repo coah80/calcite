@@ -4,7 +4,7 @@ mod old_users;
 mod stored;
 mod user_cache;
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::Path;
 
 use calcite_java::date::{JavaDate, ban_date};
@@ -141,6 +141,10 @@ impl PlayerLists {
         self.bans.get(&uuid_to_string(id)).map(|ban| (ban.user.name.as_str(), &ban.details))
     }
 
+    pub fn ip_ban(&self,ip:&str)->Option<&BanDetails>{
+        self.ip_bans.get(ip).map(|entry|&entry.details)
+    }
+
     pub fn is_ip_banned(&self, ip: &str) -> bool {
         self.ip_bans.contains(ip)
     }
@@ -257,9 +261,10 @@ fn banned(
     }
 }
 
-fn ip_key(address: SocketAddr) -> String {
-    match address.ip().to_canonical() {
-        IpAddr::V4(ip) => ip.to_string(),
-        IpAddr::V6(ip) => format!("[{:x}", ip.segments()[0]),
-    }
+pub(crate) fn normalized_ip(ip:&str)->Option<String>{
+    ip.parse::<std::net::IpAddr>().ok().map(|address|address.to_canonical().to_string())
+}
+
+pub(crate) fn ip_key(address: SocketAddr) -> String {
+    address.ip().to_canonical().to_string()
 }

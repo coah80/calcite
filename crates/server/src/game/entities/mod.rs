@@ -131,7 +131,7 @@ mod hives;
 mod stack_components;
 mod sections;
 mod shooting;
-mod states;
+pub(super) mod states;
 mod storage;
 mod tnt;
 pub mod wetness;

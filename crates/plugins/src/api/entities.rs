@@ -71,7 +71,7 @@ impl Execution<'_> {
         Ok(())
     }
 
-    fn entity_list(&mut self, ids: &[u128], include: impl Fn(&Entity) -> bool, filters: &[String]) -> Result<Value> {
+    fn entity_list(&mut self, ids: &[u128], include: impl Fn(&Entity) -> bool, filters: &[String], predicate:Value) -> Result<Value> {
         let mut list = Vec::new();
         for &id in ids {
             self.charge(8)?;
@@ -82,6 +82,7 @@ impl Execution<'_> {
                     for class in filters { if self.is_instance(value,class)? { matches = true; break; } }
                     if !matches { continue; }
                 }
+                if predicate!=Value::Null && !self.virtual_call(predicate,"test","(Ljava/lang/Object;)Z",&[value])?.truth(){continue;}
                 list.push(value);
             }
         }
@@ -131,7 +132,7 @@ impl Execution<'_> {
         if projectile::method(m.name) && self.vm.classes.entities.assignable(class, "org/bukkit/entity/Projectile") {
             return self.projectile_api(m, this, args).map(Some);
         }
-        if class==WORLD&&matches!(m.name,"spawn"|"spawnEntity"|"dropItem"|"dropItemNaturally"){
+        if class==WORLD&&matches!(m.name,"spawn"|"spawnEntity"|"dropItem"|"dropItemNaturally"|"spawnArrow"|"spawnFallingBlock"){
             return self.spawn_bukkit_entity(this,m,args).map(Some);
         }
         if matches!(m.name,"getTransformation"|"setTransformation")&&self.is_entity_class(class){
@@ -147,6 +148,30 @@ impl Execution<'_> {
             }
             return self.entity_value(id).map(Some);
         }
+        if matches!(class,WORLD|super::location::LOCATION) && matches!(m.name,
+            "getNearbyEntities"|"getNearbyPlayers"|"getNearbyLivingEntities") {
+            let in_world=class==WORLD;
+            let (pos,args)=if in_world {(first()?,&args[1..])}else{(this,args)};
+            let (args,predicate)=if m.descriptor.contains("Ljava/util/function/Predicate;") {
+                (&args[..args.len()-1],args.last().copied().unwrap_or(Null))
+            }else{(args,Null)};
+            let (world,area)=if self.vm.heap.class(pos)?==super::bounds::BOX {
+                (self.level_index(this)?,self.bounds_of(pos)?)
+            }else{
+                let loc=self.location(pos)?;
+                let world=if in_world{self.level_index(this)?}else{loc.world};
+                let x=arg(args,0)?.number()?;
+                let y=args.get(1).map_or(Ok(x),|v|v.number())?;
+                let z=args.get(2).map_or(Ok(x),|v|v.number())?;
+                (world,crate::Aabb::new(loc.position,loc.position).inflate([x,y,z]))
+            };
+            let ids=self.server()?.nearby_entities(world,&area);
+            return self.entity_list(&ids,|e| match m.name {
+                "getNearbyPlayers"=>e.kind=="minecraft:player",
+                "getNearbyLivingEntities"=>e.living,
+                _=>true,
+            },&[],predicate).map(Some);
+        }
         if class == WORLD && matches!(m.name, "getEntities" | "getLivingEntities" | "getEntitiesByClass" | "getEntitiesByClasses") {
             let ids = self.server()?.entities(self.level_index(this)?);
             let mut filters = Vec::new();
@@ -155,7 +180,7 @@ impl Execution<'_> {
                     for &ty in classes.iter(){ filters.push(self.text(ty)?.to_owned()); }
                 } else { filters.push(self.text(param)?.to_owned()); }
             }
-            return self.entity_list(&ids, |e| m.name != "getLivingEntities" || e.living, &filters).map(Some);
+            return self.entity_list(&ids, |e| m.name != "getLivingEntities" || e.living, &filters, Null).map(Some);
         }
         if self.is_entity_class(class)&&matches!(m.name,"isTrading"|"getTrader"|"getProfession"|"getVillagerType"|"getVillagerLevel"|"getVillagerExperience"|"getRecipes"){
             return self.merchant_api(m,this);
@@ -221,8 +246,8 @@ impl Execution<'_> {
             "getNearbyEntities" => {
                 let world = self.entity_location(this)?.world;
                 let area = entity.bounds.inflate(super::bounds::dimensions(args)?);
-                let ids = self.server()?.entities(world);
-                self.entity_list(&ids, |e| e.uuid != id && area.intersects(&e.bounds), &[])?
+                let ids = self.server()?.nearby_entities(world,&area);
+                self.entity_list(&ids, |e| e.uuid != id, &[],Null)?
             }
             "getBoundingBox"=>self.bounding_box(entity.bounds)?,
             "getWidth"=>Value::Double(entity.bounds.size_along(0)),
@@ -235,7 +260,7 @@ impl Execution<'_> {
             "isInsideVehicle" => entity.vehicle.is_some().into(),
             "isEmpty" => entity.passengers.is_empty().into(),
             "getVehicle" => if let Some(id) = entity.vehicle { self.entity_value(id)? } else { Null },
-            "getPassengers" => self.entity_list(&entity.passengers, |_| true, &[])?,
+            "getPassengers" => self.entity_list(&entity.passengers, |_| true, &[],Null)?,
             "getPassenger" => if let Some(&id) = entity.passengers.first() { self.entity_value(id)? } else { Null },
             "leaveVehicle" => self.server_mut()?.ride(id, None).into(),
             "addPassenger" => {

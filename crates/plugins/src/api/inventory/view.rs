@@ -1,9 +1,9 @@
-use super::{PLAYER,INVENTORY,PLAYER_INVENTORY,invalid_slot,native::CRAFT_GRID};
+use super::{PLAYER,INVENTORY,PLAYER_INVENTORY,native::CRAFT_GRID};
 use crate::java::arg;
-use crate::vm::{Data,Execution,Member,Result,Value};
+use crate::vm::{Execution,Member,Result,Value};
 
 pub(super) const VIEW:&str="org/bukkit/inventory/InventoryView";
-const CRAFT_VIEW:&str="org/bukkit/craftbukkit/inventory/CraftInventoryView";
+pub(super) const CRAFT_VIEW:&str="org/bukkit/craftbukkit/inventory/CraftInventoryView";
 pub(super) const TYPE:&str="org/bukkit/event/inventory/InventoryType";
 pub(super) const OPEN:&str="org/bukkit/event/inventory/InventoryOpenEvent";
 pub(super) const CLOSE:&str="org/bukkit/event/inventory/InventoryCloseEvent";
@@ -85,7 +85,8 @@ impl Execution<'_>{
     }
 
     pub(super) fn build_view(&mut self, player:Value,top:Value,title:Value)->Result<Value>{
-        let view=self.new_object(CRAFT_VIEW)?;
+        let kind=self.text(self.field(top,"type")).unwrap_or_default();
+        let view=self.new_object(super::stations::view_class(kind))?;
         let bottom=self.virtual_call(player,"getInventory","()Lorg/bukkit/inventory/PlayerInventory;",&[])?;
         self.put(view,"player",player)?;
         self.put(view,"top",top)?;
@@ -121,6 +122,7 @@ impl Execution<'_>{
     pub(super) fn view_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::{Int,Null};
         let class=self.vm.heap.class(this).unwrap_or(m.class);
+        let class=if super::stations::typed_view(class){CRAFT_VIEW}else{class};
         let first=||arg(args,0);
         let value=match (class,m.name){
             (TYPE,name)=>{
@@ -137,17 +139,7 @@ impl Execution<'_>{
                 }
             }
             (super::super::BUKKIT|super::super::CRAFT_SERVER|super::super::SERVER,"createInventory")=>{
-                let size=match arg(args,1)?{
-                    Int(n)=>n,
-                    kind if self.text(kind)?=="CHEST"=>27,
-                    _=>return Ok(None),
-                };
-                if !(9..=54).contains(&size)||size%9!=0{return Err(invalid_slot());}
-                let inv=self.allocate(CUSTOM,Data::Values(vec![Null;size as usize]))?;
-                let title=if let Some(&v)=args.get(2){v}else{self.string("Chest")?};
-                self.put(inv,"title",title)?;
-                self.put(inv,"holder",first()?)?;
-                inv
+                self.create_typed_inventory(first()?,arg(args,1)?,args.get(2).copied())?
             }
             (PLAYER,"openInventory") if m.descriptor.starts_with("(Lorg/bukkit/inventory/Inventory;")=>self.open_window(this,first()?)?,
             (PLAYER,"closeInventory")=>{self.close_window(self.id(this)?,"PLUGIN",true)?;Null}

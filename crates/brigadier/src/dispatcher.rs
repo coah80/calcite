@@ -11,7 +11,7 @@ pub trait Family {
     type Value: Clone;
     type Message: From<BuiltIn>;
 
-    fn can_use(source: &Self::Source, level: u8) -> bool;
+    fn can_use(source: &Self::Source, node: NodeId, level: u8) -> bool;
 
     fn parse_argument(
         parser: &Self::Parser,
@@ -99,7 +99,7 @@ fn parse_nodes<'a, F: Family>(
     let mut potentials: Vec<ParseResults<'a, F>> = Vec::new();
     for &child in tree.relevant_nodes(node, &original) {
         let child_node = tree.node(child);
-        if !F::can_use(&so_far.source, child_node.flags.level) {
+        if !F::can_use(&so_far.source, child, child_node.flags.level) {
             continue;
         }
         let mut context = so_far.copy();

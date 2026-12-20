@@ -49,7 +49,7 @@ pub const OFFHAND_SLOT: usize = 45;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Storage {
-    Plugin,
+    Plugin { size:usize, menu:i32 },
     Block(Pos),
     Double(Pos, Pos),
     Ender(Pos),
@@ -120,7 +120,7 @@ fn standard(offset: usize) -> Place {
 impl Storage {
     fn place(self, index: usize) -> Place {
         match self {
-            Storage::Plugin => Place::Plugin(index),
+            Storage::Plugin { .. } => Place::Plugin(index),
             Storage::Block(pos) => Place::Block(pos, index),
             Storage::Double(first, _) if index < CHEST_SIZE => Place::Block(first, index),
             Storage::Double(_, second) => Place::Block(second, index - CHEST_SIZE),
@@ -133,7 +133,7 @@ impl Storage {
         match self {
             Storage::Block(pos) | Storage::Ender(pos) => vec![pos],
             Storage::Double(first, second) => vec![first, second],
-            Storage::Entity(_) | Storage::Plugin => Vec::new(),
+            Storage::Entity(_) | Storage::Plugin { .. } => Vec::new(),
         }
     }
 }
@@ -152,6 +152,7 @@ impl Kind {
     pub fn container_size(self) -> usize {
         match self {
             Kind::Inventory | Kind::Crafting(_) => 0,
+            Kind::Chest { storage: Storage::Plugin {size,..}, .. } => size,
             Kind::Chest { rows, .. } => rows * ROW,
             Kind::ShulkerBox(_) => CHEST_SIZE,
             Kind::Dispenser(_) => DISPENSER_SIZE,
@@ -203,6 +204,7 @@ impl Kind {
             Kind::Inventory => return -1,
             Kind::Crafting(_) => "minecraft:crafting",
             Kind::Chest { jukebox: Some(_), .. } => "minecraft:jukebox",
+            Kind::Chest {storage:Storage::Plugin {menu,..},..} => return menu,
             Kind::Chest { rows, .. } => match rows {
                 1 => "minecraft:generic_9x1",
                 2 => "minecraft:generic_9x2",

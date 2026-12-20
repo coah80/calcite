@@ -135,8 +135,9 @@ impl Family for Vanilla {
     type Value = Value;
     type Message = Message;
 
-    fn can_use(source: &Source, level: u8) -> bool {
-        source.permission >= level
+    fn can_use(source: &Source, node: usize, level: u8) -> bool {
+        source.command_access.as_deref().and_then(|access|access.get(node)).copied().flatten()
+            .unwrap_or(source.permission >= level)
     }
 
     fn parse_argument(parser: &Parser, reader: &mut StringReader, source: &Source) -> Result<Value, CommandError> {
@@ -475,7 +476,19 @@ pub fn parse_line(command: &str, compilation: &Source) -> Result<Chain, CommandE
 }
 
 impl Game {
-    fn parse_live_command<'a>(&self, source: Source, command: &'a str) -> Parse<'a> {
+    fn parse_live_command<'a>(&mut self, mut source: Source, command: &'a str) -> Parse<'a> {
+        if self.plugins.is_some() && let Origin::Player(id)=source.origin
+            && let Some(uuid)=self.player(id).map(|p|p.profile.id)
+            && let Some(label)=command.split_ascii_whitespace().next()
+            && let Some(root)=COMMANDS.tree.child(0,label.strip_prefix("minecraft:").unwrap_or(label)) {
+            let node=&COMMAND_NODES[root];
+            let allowed=self.with_plugins(|plugins,game|plugins.vanilla_permission(game,uuid,node.name,source.permission>=node.level));
+            if Vanilla::can_use(&source,root,node.level)!=allowed {
+                let current=Rc::make_mut(&mut source);
+                let access=current.command_access.get_or_insert_with(||vec![None; COMMAND_NODES.len()].into());
+                std::sync::Arc::make_mut(access)[root]=Some(allowed);
+            }
+        }
         parse_command(source, command, self.plugins.is_some())
     }
 
@@ -484,7 +497,8 @@ impl Game {
     }
 
     pub(in crate::game) fn perform_command(&mut self, source: Source, command: &str) {
-        self.perform_parsed(self.parse_live_command(source, command), command);
+        let parse=self.parse_live_command(source,command);
+        self.perform_parsed(parse,command);
     }
 
     pub(in crate::game) fn perform_parsed(&mut self, parse: Parse, command: &str) {

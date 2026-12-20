@@ -106,7 +106,7 @@ impl Game {
         self.apply_entity_effects(level, id, position, effects);
     }
 
-    fn start_trading(&mut self, level: usize, id: i32, origin: ConnectionId) {
+    pub(super) fn start_trading(&mut self, level: usize, id: i32, origin: ConnectionId) {
         let Some(player) = self.player(origin) else {
             return;
         };

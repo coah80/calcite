@@ -54,7 +54,7 @@ impl Game{
         }
     }
 
-    fn show_inventory(&mut self,uuid:u128,screen:Option<(i32,&Tag,Vec<PluginSlot>)>)->bool{
+    fn show_inventory(&mut self,uuid:u128,screen:Option<(i32,&Tag,Vec<PluginSlot>,calcite_plugins::MenuSpec)>)->bool{
         let Some(id)=self.player_by_uuid(uuid)else{return false;};
         let mut others=Vec::new();
         let mut followups=Vec::new();
@@ -105,9 +105,23 @@ impl Inventory for Game {
         self.player_by_uuid(uuid).and_then(|id|self.player_mut(id)).map_or(-1,|player|player.reserve_inventory())
     }
 
-    fn open_inventory(&mut self,uuid:u128,menu:i32,title:&Message,slots:&[MenuSlot])->bool{
+    fn open_inventory(&mut self,uuid:u128,menu:i32,title:&Message,slots:&[MenuSlot],spec:calcite_plugins::MenuSpec)->bool{
         let Some(slots)=decode_slots(slots)else{return false;};
-        self.show_inventory(uuid,Some((menu,&message_tag(title),slots)))
+        self.show_inventory(uuid,Some((menu,&message_tag(title),slots,spec)))
+    }
+
+    fn open_trading(&mut self,player:u128,merchant:u128)->Option<i32>{
+        let origin=self.player_by_uuid(player)?;
+        let super::super::commands::Target::Entity(level,id)=self.target_by_uuid(merchant)? else{return None};
+        if self.player(origin)?.level_index()!=level{return None;}
+        self.ensure_villager_offers(level,id);
+        self.ensure_wanderer_offers(level,id);
+        self.start_trading(level,id,origin);
+        self.player(origin)?.trading_menu(id)
+    }
+
+    fn trade_uses(&self,player:u128,menu:i32)->Option<Vec<i32>>{
+        self.player(self.player_by_uuid(player)?)?.trade_uses(menu)
     }
 
     fn retitle_inventory(&mut self,uuid:u128,menu:i32,title:&Message)->bool{
@@ -117,14 +131,21 @@ impl Inventory for Game {
     }
 
     fn menu_items(&self,uuid:u128,menu:i32)->Option<Vec<Item>>{
-        self.player(self.player_by_uuid(uuid)?)?.plugin_slots(menu)?.iter()
-            .map(|slot|match &slot.item{Some(stack)=>Item::from_stack(stack),None=>Some(Item::empty())}).collect()
+        self.player(self.player_by_uuid(uuid)?)?.plugin_slots(menu)?
+            .map(|slot|match slot{Some(stack)=>Item::from_stack(stack),None=>Some(Item::empty())}).collect()
     }
 
     fn update_inventory(&mut self,uuid:u128,menu:i32,slots:&[MenuSlot],force:bool)->bool{
         let Some(id)=self.player_by_uuid(uuid)else{return false;};
         let Some(slots)=decode_slots(slots)else{return false;};
-        if !self.player_mut(id).is_some_and(|p|p.replace_plugin_slots(menu,slots)){return false;}
+        let mut others=Vec::new();
+        let mut followups=Vec::new();
+        let updated=self.with_scored_player(id,&mut others,|player,commands,shared,scores|
+            player.replace_plugin_slots(menu,slots,commands,shared,scores,&mut followups)
+        );
+        if updated!=Some(true){return false;}
+        self.broadcast_from(id,&others);
+        for followup in followups{self.follow_up(id,followup);}
         if force{
             self.with_player(id,|player,commands,shared|player.resync_menu(commands,shared));
         }else{broadcast_inventory(self,id);}

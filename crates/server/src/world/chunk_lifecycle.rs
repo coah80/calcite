@@ -147,6 +147,16 @@ impl World {
         if let Some(job) = self.levels[index].unload(index, pos, self.data.game_time, save) { self.io.save(job); }
     }
 
+    pub fn unload_requested(&mut self, index: usize, pos: (i32, i32), save: bool, request: bool) -> bool {
+        let Some(level) = self.levels.get_mut(index) else { return false };
+        if level.loaded_chunk(pos.0, pos.1).is_none() || level.chunk_map.is_forced(pos) { return false; }
+        if !level.chunk_map.release_loaded(pos) { return false; }
+        if request { return true; }
+        if !level.chunk_map.take_drop(pos) { return false; }
+        if let Some(job) = level.unload(index, pos, self.data.game_time, save) { self.io.save(job); }
+        true
+    }
+
     pub fn save_protos(&mut self) {
         let game_time = self.data.game_time;
         for index in 0..self.levels.len() {

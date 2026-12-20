@@ -1,4 +1,4 @@
-use std::net::{IpAddr, SocketAddr};
+use crate::players::{ip_key,normalized_ip};
 
 use calcite_brigadier::Suggestions;
 use calcite_java::is_inet_address;
@@ -100,6 +100,8 @@ fn pardon_ip(game: &mut Game, context: &Ctx) -> Result<i32, CommandError> {
     if !is_inet_address(ip) {
         return Err(failure("commands.pardonip.invalid", Vec::new()));
     }
+    let normalized=normalized_ip(ip);
+    let ip=normalized.as_deref().unwrap_or(ip);
     if !game.shared.players.is_ip_banned(ip) {
         return Err(failure("commands.pardonip.failed", Vec::new()));
     }
@@ -152,11 +154,12 @@ fn ban_ip_or_name(
     reason: Option<String>,
 ) -> Result<i32, CommandError> {
     if is_inet_address(target) {
-        return ban_ip(game, source, target, reason);
+        let normalized=normalized_ip(target);
+        return ban_ip(game, source, normalized.as_deref().unwrap_or(target), reason);
     }
     match game.player_by_name(target) {
         Some(id) => {
-            let ip = ip_address(game.peers[&id].address);
+            let ip = ip_key(game.peers[&id].address);
             ban_ip(game, source, &ip, reason)
         }
         None => Err(failure("commands.banip.invalid", Vec::new())),
@@ -170,7 +173,7 @@ fn ban_ip(game: &mut Game, source: &CommandSource, ip: &str, reason: Option<Stri
     let players: Vec<ConnectionId> = game
         .in_game()
         .map(|(id, _)| id)
-        .filter(|id| ip_address(game.peers[id].address) == ip)
+        .filter(|id| ip_key(game.peers[id].address) == ip)
         .collect();
     let details = BanDetails::new(game.source_text_name(source), reason);
     let reason_message = reason_message(&details);
@@ -233,12 +236,5 @@ fn reason_message(details: &BanDetails) -> Tag {
     match &details.reason {
         Some(reason) => Tag::String(reason.clone()),
         None => Text::translatable("multiplayer.disconnect.banned.reason.default", Vec::new()).into_tag(),
-    }
-}
-
-fn ip_address(address: SocketAddr) -> String {
-    match address.ip().to_canonical() {
-        IpAddr::V4(ip) => ip.to_string(),
-        IpAddr::V6(ip) => ip.to_string(),
     }
 }

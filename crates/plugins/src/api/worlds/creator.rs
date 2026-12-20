@@ -58,13 +58,20 @@ impl Execution<'_>{
             _=>WorldType::Normal,
         };
         let seed=self.field(creator,"seed");
+        let generator=self.field(creator,"generator");
+        let void=generator!=Value::Null && !self.override_call(generator,"shouldGenerateNoise","()Z",&[])?
+            .is_some_and(|v|v.truth());
+        let generator_settings=if void {
+            r#"{"layers":[],"biome":"minecraft:the_void","structure_overrides":[]}"#.to_owned()
+        }else{self.text(self.field(creator,"generatorSettings"))?.to_owned()};
         let creation=WorldCreation{
             name:self.text(name)?.to_owned(),
             key:self.text(key)?.to_owned(),
             environment,
-            world_type,
+            world_type:if void{WorldType::Flat}else{world_type},
+            generator_settings,
             seed:if seed==Value::Null{0}else{seed.long()?},
-            generate_structures:self.field(creator,"generateStructures").truth(),
+            generate_structures:!void && self.field(creator,"generateStructures").truth(),
             hardcore:self.field(creator,"hardcore").truth(),
         };
         let existing=self.server()?.world_count();
@@ -78,6 +85,18 @@ impl Execution<'_>{
             }
         }
         Ok(world)
+    }
+
+    fn named_generator(&mut self,world:Value,spec:Value)->Result<Value>{
+        if spec==Value::Null{return Ok(Value::Null);}
+        let spec=self.text(spec)?;
+        let (plugin,argument)=spec.split_once(':').unwrap_or((spec,""));
+        let Some(&owner)=self.vm.names.get(&plugin.to_ascii_lowercase())else{return Ok(Value::Null)};
+        if !self.vm.plugins[owner].enabled{return Ok(Value::Null);}
+        let instance=self.vm.plugins[owner].instance;
+        let argument=if argument.is_empty(){Value::Null}else{self.string(argument.to_owned())?};
+        self.as_plugin(owner,|exec|exec.virtual_call(instance,"getDefaultWorldGenerator",
+            "(Ljava/lang/String;Ljava/lang/String;)Lorg/bukkit/generator/ChunkGenerator;",&[world,argument]))
     }
 
     fn creator_choice(&mut self,creator:Value,field:&str)->Result<String>{
@@ -132,7 +151,8 @@ impl Execution<'_>{
                 this
             }
             "generator" if args.first().is_some_and(|&input|self.vm.heap.class(input).ok()==Some("java/lang/String"))=>{
-                self.put(this,"generatorName",first()?)?;
+                let generator=self.named_generator(self.field(this,"name"),first()?)?;
+                self.put(this,"generator",generator)?;
                 this
             }
             "seed" if args.is_empty()=>{
@@ -152,7 +172,7 @@ impl Execution<'_>{
                 }
             }
             "createWorld"=>self.create_world(this)?,
-            "getGeneratorForName"=>Value::Null,
+            "getGeneratorForName"=>self.named_generator(first()?,arg(args,1)?)?,
             _=>return Ok(None),
         };
         Ok(Some(value))

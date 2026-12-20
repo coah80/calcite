@@ -3,6 +3,16 @@ use crate::java::arg;
 use crate::vm::{Execution,Fault,Member,Result,Value};
 use crate::{ChatCompletions,Message};
 
+impl crate::Plugins {
+    pub fn chat_display_name(&self,id:u128)->Option<&Message>{
+        let player = self.heap.object(*self.bindings.senders.get(&id)?).ok()?;
+        match &self.heap.object(player.get("displayName")?).ok()?.data {
+            crate::vm::Data::Rich(name) => Some(name),
+            _ => None,
+        }
+    }
+}
+
 impl Execution<'_>{
     fn optional_text(&mut self,v:Value)->Result<Option<Message>>{
         if v==Value::Null {Ok(None)}else{self.message(v).map(Some)}
@@ -50,7 +60,14 @@ impl Execution<'_>{
             "getPlayerListOrder"=>Value::Int(order),
             "setPlayerListOrder"=>{self.set_list(player,self.field(player,"listName"),first()?.int()?)?;Value::Null}
             "setPlayerListName"|"playerListName" if !args.is_empty()=>{self.set_list(player,first()?,order)?;Value::Null}
-            "setDisplayName"|"displayName" if !args.is_empty()=>{self.put(player,"displayName",first()?)?;Value::Null}
+            "setDisplayName"|"displayName" if !args.is_empty()=>{
+                let value=first()?;
+                let display=if value!=Value::Null && m.name=="setDisplayName" {
+                    self.component(Message::legacy(self.text(value)?,'§'))?
+                }else{value};
+                self.put(player,"displayName",display)?;
+                Value::Null
+            }
             "getPlayerListName"|"getDisplayName"|"displayName"|"playerListName"|"getPlayerListHeader"|"getPlayerListFooter"
             |"playerListHeader"|"playerListFooter"=>{
                 let key=match m.name{

@@ -1,4 +1,5 @@
-use crate::Ban;
+use crate::{AdminList,Ban,Message};
+use super::location::illegal;
 use crate::java::arg;
 use crate::vm::{Execution, Fault, Member, Result, Value};
 
@@ -61,9 +62,25 @@ impl Execution<'_>{
         }))
     }
 
-    fn ban_object(&mut self,id:u128,ban:Ban)->Result<Value>{
+    fn ip_target(&self,target:Value)->Result<String>{
+        let ip=self.field(target,"ip");
+        self.text(if ip==Value::Null{target}else{ip})?.parse::<std::net::IpAddr>()
+            .map(|addr|addr.to_canonical().to_string()).map_err(|_|illegal("invalid IP address"))
+    }
+
+    fn store_ban(&mut self,id:Option<u128>,ban:Ban)->Result<()>{
+        if let Some(id)=id {self.server_mut()?.ban(id,ban);}else{self.server_mut()?.ban_ip(ban);}
+        Ok(())
+    }
+
+    fn pardon_target(&mut self,id:Option<u128>,name:&str)->Result<()>{
+        if let Some(id)=id {self.server_mut()?.pardon(id);}else{self.server_mut()?.pardon_ip(name);}
+        Ok(())
+    }
+
+    fn ban_object(&mut self,id:Option<u128>,ban:Ban)->Result<Value>{
         let entry=self.new_object(ENTRY)?;
-        let uuid=self.uuid(id)?;
+        let uuid=match id{Some(id)=>self.uuid(id)?,None=>Value::Null};
         self.put(entry,"id",uuid)?;
         let name=self.string(ban.name)?;
         self.put(entry,"name",name)?;
@@ -76,8 +93,8 @@ impl Execution<'_>{
         Ok(entry)
     }
 
-    fn entry_ban(&mut self,entry:Value)->Result<(u128,Ban)>{
-        let id=self.id(self.field(entry,"id"))?;
+    fn entry_ban(&mut self,entry:Value)->Result<(Option<u128>,Ban)>{
+        let id=self.id(self.field(entry,"id")).ok();
         Ok((id,Ban{
             name:self.text(self.field(entry,"name"))?.to_owned(),
             created:self.field(entry,"created").long()?,
@@ -94,16 +111,40 @@ impl Execution<'_>{
             let kind=self.text(first()?)?.to_ascii_lowercase();
             return self.named(if kind.contains("ip"){IP_LIST}else{LIST},"bans").map(Some);
         }
-        let class=self.vm.heap.class(this)?;
-        if class==IP_LIST{
-            return Err(Fault::new("java/lang/UnsupportedOperationException","IP ban lists are not available to plugins"));
+        match m.name {
+            "getOperators"|"getWhitelistedPlayers"|"getBannedPlayers"=>{
+                let list=match m.name {
+                    "getOperators"=>AdminList::Operators,"getWhitelistedPlayers"=>AdminList::Whitelist,
+                    _=>AdminList::Banned,
+                };
+                let entries=self.server()?.admin_profiles(list).into_iter()
+                    .map(|(id,name)|self.offline_profile(id,Some(name))).collect::<Result<_>>()?;
+                return self.set(entries).map(Some);
+            }
+            "getIPBans"=>{
+                let entries=self.server()?.ip_bans().into_iter().map(|ban|self.string(ban.name)).collect::<Result<_>>()?;
+                return self.set(entries).map(Some);
+            }
+            "banIP"|"unbanIP"=>{
+                let name=self.ip_target(first()?)?;
+                if m.name=="banIP" {
+                    self.server_mut()?.ban_ip(Ban{name,created:now(),source:None,reason:None,expires:None});
+                }else{self.server_mut()?.pardon_ip(&name);}
+                return Ok(Some(Null));
+            }
+            _=>{}
         }
+        let class=self.vm.heap.class(this)?;
         if class==ENTRY{
             return Ok(Some(match m.name{
                 "getTarget"=>self.field(this,"name"),
                 "getBanTarget"=>{
                     let (uuid,name)=(self.field(this,"id"),self.field(this,"name"));
-                    self.new_profile(uuid,name)?
+                    if uuid==Null {
+                        let ip=self.ip_target(name)?.parse().map_err(|_|illegal("invalid IP address"))?;
+                        let socket=self.socket_address(std::net::SocketAddr::new(ip,0))?;
+                        self.field(socket,"host")
+                    }else{self.new_profile(uuid,name)?}
                 }
                 "getCreated"=>self.date_value(DATE,self.field(this,"created").long()?)?,
                 "getExpiration"=>match self.field(this,"expires"){Value::Long(expires)=>self.date_value(DATE,expires)?,_=>Null},
@@ -121,35 +162,58 @@ impl Execution<'_>{
                 }
                 "save"=>{
                     let (id,ban)=self.entry_ban(this)?;
-                    self.server_mut()?.ban(id,ban);
+                    self.store_ban(id,ban)?;
                     Null
                 }
                 "remove"=>{
-                    let id=self.id(self.field(this,"id"))?;
-                    self.server_mut()?.pardon(id);
+                    let (id,ban)=self.entry_ban(this)?;
+                    self.pardon_target(id,&ban.name)?;
                     Null
                 }
                 _=>return Ok(None),
             }));
         }
-        let Some((id,name))=self.ban_target(first()?)? else{
-            return Ok(Some(if m.name=="isBanned"{false.into()}else{Null}));
-        };
-        Ok(Some(match m.name{
-            "isBanned"=>self.server()?.ban_entry(id).is_some().into(),
-            "getBanEntry"=>match self.server()?.ban_entry(id){Some(ban)=>self.ban_object(id,ban)?,None=>Null},
-            "addBan"=>{
-                let ban=Ban{
-                    name,
-                    created:now(),
-                    source:self.nullable_string(arg(args,3)?)?,
-                    expires:self.ban_expiry(m,arg(args,2)?)?,
-                    reason:self.nullable_string(arg(args,1)?)?,
-                };
-                self.server_mut()?.ban(id,ban.clone());
+        let ip=class==IP_LIST;
+        if matches!(m.name,"getEntries"|"getBanEntries") {
+            let entries=if ip {
+                self.server()?.ip_bans().into_iter().map(|ban|self.ban_object(None,ban)).collect::<Result<_>>()?
+            }else{
+                let mut entries=Vec::new();
+                for (id,_) in self.server()?.admin_profiles(AdminList::Banned) {
+                    if let Some(ban)=self.server()?.ban_entry(id){entries.push(self.ban_object(Some(id),ban)?);}
+                }
+                entries
+            };
+            return self.set(entries).map(Some);
+        }
+        let player=matches!(m.name,"ban"|"banIp");
+        let (id,name)=if m.name=="banIp" {
+            let addr=self.server()?.client_address(self.id(this)?).ok_or_else(||illegal("player is offline"))?;
+            (None,addr.ip().to_canonical().to_string())
+        }else if ip { (None,self.ip_target(first()?)?) }
+        else if let Some((id,name))=self.ban_target(if player{this}else{first()?})? { (Some(id),name) }
+        else {return Ok(Some(if m.name=="isBanned"{false.into()}else{Null}));};
+        Ok(Some(match m.name {
+            "isBanned"|"getBanEntry"=>{
+                let entry=if let Some(id)=id {self.server()?.ban_entry(id)}
+                    else{self.server()?.ip_ban(&name)};
+                if m.name=="isBanned" {entry.is_some().into()}
+                else if let Some(ban)=entry{self.ban_object(id,ban)?}else{Null}
+            }
+            "addBan"|"ban"|"banIp"=>{
+                let start=usize::from(!player);
+                let reason=self.nullable_string(arg(args,start)?)?;
+                let ban=Ban{name,created:now(),source:self.nullable_string(arg(args,start+2)?)?,
+                    expires:self.ban_expiry(m,arg(args,start+1)?)?,reason};
+                self.store_ban(id,ban.clone())?;
+                if player && args.get(3).is_some_and(|v|v.truth()) {
+                    let reason=Message::legacy(ban.reason.as_deref().unwrap_or("Banned by an operator."),'§');
+                    let player=self.id(this)?;
+                    self.server_mut()?.kick_player(player,&reason);
+                }
                 self.ban_object(id,ban)?
             }
-            "pardon"=>{self.server_mut()?.pardon(id);Null}
+            "pardon"=>{self.pardon_target(id,&name)?;Null}
             _=>return Ok(None),
         }))
     }

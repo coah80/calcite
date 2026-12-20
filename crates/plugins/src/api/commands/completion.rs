@@ -2,7 +2,7 @@ use std::collections::{HashMap,HashSet};
 
 use calcite_brigadier::{Suggestions, SuggestionsBuilder};
 
-use super::{Command, PLUGINS};
+use super::{Command, PERFORMANCE, PLUGINS};
 use crate::vm::{Execution,Result,Value};
 use crate::{Message,Plugins,Sender,Server};
 
@@ -52,6 +52,9 @@ impl Plugins {
         let mut labels = Vec::new();
         if self.permission(server,sender,"bukkit.command.plugins") {
             labels.extend(PLUGINS.map(String::from));
+        }
+        for (name,alias,node) in PERFORMANCE {
+            if self.permission(server,sender,node) { labels.extend([name.to_owned(),alias.to_owned()]); }
         }
         for (name,command) in commands {
             let Value::Ref(id) = command.object else { continue };

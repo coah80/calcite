@@ -163,7 +163,10 @@ impl IpBan {
     pub fn parse(object: &Object, now: JavaDate) -> Result<Option<(String, IpBan)>, String> {
         let ip = text(object, "ip")?;
         let details = BanDetails::parse(object, now)?;
-        Ok(ip.map(|ip| (ip, IpBan { details })))
+        Ok(ip.map(|ip| {
+            let ip=super::normalized_ip(&ip).unwrap_or(ip);
+            (ip, IpBan { details })
+        }))
     }
 }
 

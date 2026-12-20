@@ -360,6 +360,7 @@ impl Worlds for Game {
             name: &creation.name,
             dimension,
             preset,
+            generator_settings:&creation.generator_settings,
             seed: creation.seed,
             generate_structures: creation.generate_structures,
             hardcore: creation.hardcore,
@@ -600,6 +601,14 @@ impl Worlds for Game {
             tags: view.tags().into_iter().map(str::to_string).collect(), passengers, vehicle, velocity })
     }
 
+    fn nearby_entities(&self,world:usize,area:&calcite_plugins::Aabb)->Vec<u128>{
+        let Some(store)=self.entities.get(world)else{return Vec::new()};
+        store.members_near(area).into_iter().filter_map(|member|{
+            let view=self.view(Target::of(world,member))?;
+            area.intersects(&view.bounding_box(&self.shared)).then(||view.uuid())
+        }).collect()
+    }
+
     fn entities(&self, world: usize) -> Vec<u128> {
         let Some(store) = self.entities.get(world) else { return Vec::new() };
         store.members_with_entities().filter_map(|(member, _)| self.view(Target::of(world, member)).map(|v| v.uuid())).collect()
@@ -667,6 +676,44 @@ impl Worlds for Game {
             FullStatus::BlockTicking => "TICKING",
             FullStatus::EntityTicking => "ENTITY_TICKING",
         }
+    }
+
+    fn forced_chunks(&self,index:usize)->Vec<(i32,i32)>{
+        self.shared.world.levels[index].chunk_map.forced()
+    }
+
+    fn is_forced(&self,index:usize,pos:(i32,i32))->bool{
+        self.shared.world.levels[index].chunk_map.is_forced(pos)
+    }
+
+    fn force_chunk(&mut self,index:usize,pos:(i32,i32),forced:bool){
+        if valid_chunk(pos.0,pos.1) && self.shared.world.levels[index].chunk_map.set_forced(pos,forced) && forced {
+            self.shared.world.load_full_now(index,&[pos]);
+            self.add_worldgen_entities(index);
+        }
+    }
+
+    fn unload_chunk(&mut self,index:usize,pos:(i32,i32),save:bool,request:bool)->bool{
+        if !valid_chunk(pos.0,pos.1){return false;}
+        let unloaded=self.shared.world.unload_requested(index,pos,save,request);
+        self.run_chunk_reports();
+        unloaded
+    }
+
+    fn generate_tree(&mut self,index:usize,pos:[i32;3],tree:&str)->bool{
+        self.plugin_level_at(index,pos).is_some_and(|level|level.generate_tree(tree,pos))
+    }
+
+    fn falling_block_state(&self,id:u16)->Option<calcite_nbt::Tag>{
+        let state=calcite_data::BlockState::from_id(id)?;
+        (!state.is_air()).then(||super::super::entities::states::encode_state(state))
+    }
+
+    fn shoot_arrow(&mut self,uuid:u128,direction:[f64;3],speed:f32,spread:f32)->bool{
+        let Some(Target::Entity(world,id))=self.target_by_uuid(uuid)else{return false};
+        let Some(entity)=self.entities[world].get_mut(id)else{return false};
+        super::super::entities::projectile::shoot(entity,direction,speed,spread);
+        true
     }
 
     fn loaded_chunks(&self, index: usize) -> Vec<(i32, i32)> {

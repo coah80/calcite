@@ -16,10 +16,17 @@ pub struct WorldData {
 }
 
 impl WorldData {
-    pub(super) fn read(folder:&Path)->Self {
+    pub(super) fn read(folder:&Path,world:&Path)->Self {
         match read_saved_file(folder,NAMESPACE,NAME) {
             SavedFile::Read(Some(Tag::Compound(values)))=>Self{values,..Self::default()},
-            SavedFile::Missing=>Self::default(),
+            SavedFile::Missing=>{
+                let path=world.join("level.dat");
+                let Ok(Some(root))=calcite_world::read_nbt_file(&path,calcite_nbt::Accounter::uncompressed_quota())
+                    else{return Self::default()};
+                let values=root.compound("Data").and_then(|data|data.compound("BukkitValues"))
+                    .or_else(||root.compound("BukkitValues"));
+                values.map_or_else(Self::default,|values|Self{values:values.clone(),dirty:true,unreadable:false})
+            }
             _=>{
                 crate::log::warn("Could not read persistent plugin data for this dimension. Writes are disabled to preserve the file.");
                 Self{unreadable:true,..Self::default()}

@@ -36,6 +36,7 @@ const TRADED: &str = "minecraft:traded_with_villager";
 
 #[derive(Default)]
 pub(super) struct MerchantState {
+    pub(super) offers: Option<Vec<MerchantOffer>>,
     active: Option<usize>,
     hint: i32,
 }
@@ -106,6 +107,7 @@ impl PlayListener {
     }
 
     pub fn open_merchant_id(&self) -> Option<i32> {
+        if self.menus.active().contents.merchant.offers.is_some(){return None;}
         match self.menus.open_kind() {
             Some(Kind::Merchant(id)) => Some(id),
             _ => None,
@@ -117,6 +119,11 @@ impl PlayListener {
             Kind::Merchant(id) => Some(id),
             _ => None,
         }
+    }
+
+    fn trade_offers<'a>(&'a self,acting:&'a Acting,id:i32)->Option<&'a [MerchantOffer]>{
+        self.menus.active().contents.merchant.offers.as_deref()
+            .or_else(||acting.world_level().trader(id).map(|trader|trader.offers.as_slice()))
     }
 
     fn merchant_state(&mut self) -> &mut MerchantState {
@@ -144,11 +151,8 @@ impl PlayListener {
             return;
         }
         let hint = self.merchant_state().hint;
-        let Some(trader) = acting.world_level().trader(id) else {
-            return;
-        };
-        if !trader.offers.is_empty() {
-            let offers = &trader.offers;
+        let Some(offers)=self.trade_offers(acting,id) else{return};
+        if !offers.is_empty() {
             let mut found = recipe_for(offers, buy_a.as_ref(), buy_b.as_ref(), hint);
             let mut active = None;
             if found.is_none_or(|index| offers[index].out_of_stock()) {
@@ -206,7 +210,7 @@ impl PlayListener {
         };
         let contents = &self.menus.active().contents;
         let (buy_a, buy_b) = (contents.craft[PAYMENT_A].as_ref(), contents.craft[PAYMENT_B].as_ref());
-        let offer = acting.world_level().trader(id).and_then(|trader| trader.offers.get(index));
+        let offer = self.trade_offers(acting,id).and_then(|offers|offers.get(index));
         offer.is_some_and(|offer| offer.satisfied_by(buy_a, buy_b) || offer.satisfied_by(buy_b, buy_a))
     }
 
@@ -218,7 +222,7 @@ impl PlayListener {
         let Some(index) = self.merchant_state().active else {
             return;
         };
-        let Some(offer) = acting.world_level().trader(id).and_then(|trader| trader.offers.get(index)).cloned() else {
+        let Some(offer) = self.trade_offers(acting,id).and_then(|offers|offers.get(index)).cloned() else {
             return;
         };
         let contents = &mut self.menus.active_mut().contents;
@@ -239,6 +243,10 @@ impl PlayListener {
     }
 
     fn notify_trade(&mut self, id: i32, index: usize, acting: &mut Acting) {
+        if let Some(offers)=self.merchant_state().offers.as_mut(){
+            offers[index].uses+=1;
+            return;
+        }
         let Some(mut trader) = acting.world_level_mut().take_trader(id) else {
             return;
         };
@@ -342,7 +350,7 @@ impl PlayListener {
         let Some(id) = self.merchant() else {
             return;
         };
-        let Some(offer) = usize::try_from(index).ok().and_then(|index| acting.world_level().trader(id)?.offers.get(index).cloned()) else {
+        let Some(offer) = usize::try_from(index).ok().and_then(|index| self.trade_offers(acting,id)?.get(index).cloned()) else {
             return;
         };
         for payment in [PAYMENT_A, PAYMENT_B] {

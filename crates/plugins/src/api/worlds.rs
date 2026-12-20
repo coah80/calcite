@@ -315,6 +315,27 @@ impl Execution<'_> {
                 let y = self.server_mut()?.highest_block(index,x,z).ok_or_else(|| illegal("invalid coordinates"))?;
                 if m.name == "getHighestBlockAt" { self.block_object(this,[x,y,z])? } else { Int(y) }
             }
+            "generateTree"=>{
+                let pos=self.position_from(&args[..1])?;
+                let tree=self.text(arg(args,1)?)?.to_owned();
+                self.charge(32768)?;
+                self.server_mut()?.generate_tree(index,pos,&tree).into()
+            }
+            "getForceLoadedChunks"=>{
+                let chunks=self.server()?.forced_chunks(index).into_iter()
+                    .map(|(x,z)|self.chunk_object(this,x,z)).collect::<Result<_>>()?;
+                self.list(chunks)?
+            }
+            "isChunkForceLoaded"|"setChunkForceLoaded"|"unloadChunk"|"unloadChunkRequest"=>{
+                let (pos,options)=if let Int(x)=first()? {((x,arg(args,1)?.int()?),&args[2..])}else{
+                    ((self.field(first()?,"x").int()?,self.field(first()?,"z").int()?),&args[1..])
+                };
+                match m.name {
+                    "isChunkForceLoaded"=>self.server()?.is_forced(index,pos).into(),
+                    "setChunkForceLoaded"=>{self.server_mut()?.force_chunk(index,pos,arg(options,0)?.truth());Null}
+                    _=>self.server_mut()?.unload_chunk(index,pos,options.first().is_none_or(|v|v.truth()),m.name=="unloadChunkRequest").into(),
+                }
+            }
             "getLoadedChunks" | "getChunkCount" => {
                 let list = self.server()?.loaded_chunks(index);
                 if m.name == "getChunkCount" { Int(list.len() as i32) } else {
@@ -555,6 +576,9 @@ impl Execution<'_> {
                 let level = self.server()?.chunk_load_level(index, x, z);
                 self.enum_value("org/bukkit/Chunk$LoadLevel", level)?
             }
+            "isForceLoaded"=>self.server()?.is_forced(index,(x,z)).into(),
+            "setForceLoaded"=>{self.server_mut()?.force_chunk(index,(x,z),arg(args,0)?.truth());Value::Null}
+            "unload"=>self.server_mut()?.unload_chunk(index,(x,z),args.first().is_none_or(|v|v.truth()),false).into(),
             "isLoaded" | "isEntitiesLoaded" => self.server()?.has_chunk(index, x, z).into(),
             "load" => {
                 self.charge(32_768)?;

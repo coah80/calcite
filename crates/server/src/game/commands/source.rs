@@ -57,6 +57,7 @@ pub struct CommandSource {
     pub eye_height: f64,
     pub names: Names,
     pub permission: u8,
+    pub command_access: Option<std::sync::Arc<[Option<bool>]>>,
     pub silent: bool,
     pub position: [f64; 3],
     pub rotation: [f32; 2],
@@ -81,6 +82,7 @@ impl CommandSource {
         let spawn = &world.respawn_data;
         CommandSource {
             origin: Origin::Console,
+            command_access: None,
             entity: None,
             eye_height: 0.0,
             names: Names::fixed(CONSOLE_NAME.to_owned(), Tag::String(CONSOLE_NAME.to_owned())),
@@ -107,6 +109,7 @@ impl CommandSource {
     pub fn compilation(permission: u8, namespaced: bool) -> CommandSource {
         CommandSource {
             origin: Origin::Console,
+            command_access: None,
             entity: None,
             eye_height: 0.0,
             names: Names::fixed(String::new(), Tag::String(String::new())),
@@ -125,6 +128,7 @@ impl CommandSource {
     pub fn player(id: ConnectionId, player: &PlayListener, shared: &Shared, permission: u8) -> CommandSource {
         CommandSource {
             origin: Origin::Player(id),
+            command_access: player.command_access.clone(),
             entity: Some(Target::Player(id)),
             eye_height: player.eye_height(shared),
             names: Names::Entity,
@@ -151,6 +155,7 @@ impl CommandSource {
             eye_height,
             names,
             permission: SELECTOR_LEVEL,
+            command_access: None,
             silent: false,
             position,
             rotation: [0.0, 0.0],
@@ -169,6 +174,7 @@ impl CommandSource {
             eye_height: 0.0,
             names: Names::fixed(name.0, name.1),
             permission: SELECTOR_LEVEL,
+            command_access: None,
             silent: false,
             position,
             rotation: [y_rot, 0.0],
@@ -187,6 +193,7 @@ impl CommandSource {
             eye_height: view.eye_height(shared),
             names: Names::Entity,
             permission: self.permission,
+            command_access: self.command_access.clone(),
             silent: self.silent,
             position: self.position,
             rotation: self.rotation,

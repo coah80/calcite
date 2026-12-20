@@ -1,6 +1,5 @@
 use calcite_protocol::play::{self, Serverbound};
 
-use super::login::unexpected_query;
 use super::{Connection, Flow};
 use crate::messages::Event;
 
@@ -12,7 +11,6 @@ impl Connection<'_> {
                 self.send(&play::pong_response(time));
                 Flow::Continue
             }
-            Ok(Serverbound::CookieResponse) => self.disconnect(&unexpected_query()),
             Ok(packet) => self.notify(Event::Play {
                 id: self.id,
                 packet,

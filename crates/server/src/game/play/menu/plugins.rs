@@ -18,29 +18,91 @@ impl PlayListener{
         self.menus.next_counter()
     }
 
-    pub fn plugin_slots(&self, id:i32)->Option<&[PluginSlot]>{
-        let menu=self.menus.open.as_ref()?;
-        (menu.id==id&&!menu.contents.plugin.is_empty()).then_some(&menu.contents.plugin)
+    pub fn trading_menu(&self,trader:i32)->Option<i32>{
+        (self.open_merchant_id()==Some(trader)).then(||self.menus.active().id)
     }
 
-    pub fn show_inventory(&mut self,screen:Option<(i32,&Tag,Vec<PluginSlot>)>,commands:&Outbox,shared:&mut Shared,scores:&mut Scores,followups:&mut Vec<Followup>)->bool{
-        if let Some((id,_,slots))=&screen && (*id!=self.menus.counter||slots.is_empty()||slots.len()>54||!slots.len().is_multiple_of(9)){return false;}
+    pub fn trade_uses(&self,id:i32)->Option<Vec<i32>>{
+        let menu=self.menus.open.as_ref().filter(|m|m.id==id)?;
+        Some(menu.contents.merchant.offers.as_ref()?.iter().map(|o|o.uses).collect())
+    }
+
+    pub fn plugin_slots(&self,id:i32)->Option<impl Iterator<Item=Option<&ItemStack>>>{
+        use super::layout::Place;
+        let menu=self.menus.open.as_ref().filter(|m|m.id==id)?;
+        let count=match menu.kind {
+            Kind::Merchant(_)=>3,
+            _ if !menu.contents.plugin.is_empty()=>menu.contents.plugin.len(),
+            _=>return None,
+        };
+        Some((0..count).map(|index|match menu.kind.slot(index).0 {
+            Place::Craft(i)=>menu.contents.craft[i].as_ref(),
+            Place::Result=>menu.contents.result.as_ref(),
+            Place::Plugin(i)=>menu.contents.plugin[i].item.as_ref(),
+            _=>None,
+        }))
+    }
+
+    pub fn show_inventory(&mut self,screen:Option<(i32,&Tag,Vec<PluginSlot>,calcite_plugins::MenuSpec)>,
+        commands:&Outbox,shared:&mut Shared,scores:&mut Scores,followups:&mut Vec<Followup>)->bool {
+        use calcite_plugins::MenuSpec;
+        use super::Station;
+        if let Some((id,_,slots,_))=&screen && (*id!=self.menus.counter||slots.is_empty()||slots.len()>54){return false;}
         let mut acting=Acting::new(commands,false,shared,scores,self.level);
         if self.menus.open.is_some(){self.close_menu(&mut acting);}
-        if let Some((id,title,slots))=screen{
-            let kind=Kind::Chest{rows:slots.len()/9,storage:Storage::Plugin,jukebox:None};
+        if let Some((id,title,slots,spec))=screen{
+            let kind=match &spec {
+                MenuSpec::Storage(name)=>{
+                    let Some(menu)=calcite_data::entry_id("minecraft:menu",&format!("minecraft:{name}"))else{return false};
+                    let storage=Storage::Plugin{size:slots.len(),menu:menu as i32};
+                    Kind::Chest{rows:slots.len()/9,storage,jukebox:None}
+                }
+                MenuSpec::Station("crafting",pos)=>Kind::Crafting(*pos),
+                MenuSpec::Station(name,pos)=>{
+                    let Some(station)=[Station::Stonecutter,Station::Loom,Station::Cartography,Station::Smithing,
+                        Station::Grindstone,Station::Anvil,Station::Enchanting,Station::Beacon]
+                        .into_iter().find(|s|s.menu_type().strip_prefix("minecraft:")==Some(*name))else{return false};
+                    Kind::Station{pos:*pos,station}
+                }
+                MenuSpec::Merchant(_)=>Kind::Merchant(self.entity_id()),
+            };
             let mut menu=Menu::new(id,kind);
+            if let MenuSpec::Merchant(offers)=spec {menu.contents.merchant.offers=Some(offers);}
             menu.contents.plugin=slots;
             self.open_prepared_menu(menu,title,&mut acting);
+            if let Some(offers)=&self.menus.active().contents.merchant.offers {
+                let mut bytes=Vec::new();
+                calcite_items::write_offers(offers,&mut bytes);
+                let progress=play::MerchantProgress{level:0,xp:0,show_progress:false,can_restock:false};
+                send(commands,play::merchant_offers(id,&bytes,&progress));
+            }
         }
         acting.finish(followups);
         true
     }
 
-    pub fn replace_plugin_slots(&mut self,id:i32,slots:Vec<PluginSlot>)->bool{
+    pub fn replace_plugin_slots(&mut self,id:i32,slots:Vec<PluginSlot>,commands:&Outbox,shared:&mut Shared,
+        scores:&mut Scores,followups:&mut Vec<Followup>)->bool{
         let Some(menu)=&mut self.menus.open else{return false;};
-        if menu.id!=id||slots.is_empty()||menu.contents.plugin.len()!=slots.len(){return false;}
-        menu.contents.plugin=slots;
+        if menu.id!=id{return false;}
+        let expected=if matches!(menu.kind,Kind::Merchant(_)){3}else{menu.contents.plugin.len()};
+        if slots.is_empty()||expected!=slots.len(){return false;}
+        if matches!(menu.kind,Kind::Merchant(_)|Kind::Crafting(_)|Kind::Station{..}){
+            let mut acting=Acting::new(commands,false,shared,scores,self.level);
+            let mut changed=0u32;
+            for (index,(current,slot)) in self.plugin_slots(id).unwrap().zip(&slots).enumerate(){
+                let same=match (current,&slot.item) {
+                    (None,None)=>true,
+                    (Some(a),Some(b))=>a.count==b.count&&a.same_item_same_components(b),
+                    _=>false,
+                };
+                if !same{changed|=1<<index;}
+            }
+            for (index,slot) in slots.into_iter().enumerate(){
+                if changed & (1<<index)!=0{self.set_slot_contents(index,slot.item,&mut acting);}
+            }
+            acting.finish(followups);
+        }else{menu.contents.plugin=slots;}
         true
     }
 

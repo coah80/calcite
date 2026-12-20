@@ -313,6 +313,7 @@ pub struct PlayListener {
     pub(super) hidden_entities: super::plugins::HiddenEntities,
     pub(super) resource_packs: super::plugins::ResourcePacks,
     pub(super) plugin_commands: calcite_protocol::play::CommandChanges,
+    pub(super) command_access: Option<std::sync::Arc<[Option<bool>]>>,
     debug_subscriptions: Vec<i32>,
     swinging: Swinging,
     attacking: Attacking,
@@ -694,7 +695,7 @@ impl PlayListener {
                 Ok(Moved::Stayed)
             }
             Serverbound::PingRequest(_)
-            | Serverbound::CookieResponse
+            | Serverbound::CookieResponse { .. }
             | Serverbound::CustomClickAction { .. }
             | Serverbound::Ignored => Ok(Moved::Stayed),
         };

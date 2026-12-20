@@ -10,6 +10,7 @@ pub struct LevelRequest<'a> {
     pub name: &'a str,
     pub dimension: &'a str,
     pub preset: &'a str,
+    pub generator_settings:&'a str,
     pub seed: i64,
     pub generate_structures: bool,
     pub hardcore: bool,
@@ -59,7 +60,7 @@ impl World {
         if let Some(index) = self.levels.iter().position(|level| !level.plugin_events.unloaded && level.runtime.as_ref().is_some_and(|runtime| runtime.name == name)) {
             return Ok(index);
         }
-        let mut dimension = creation::preset_dimension(request.preset, request.dimension)?;
+        let mut dimension = creation::preset_dimension(request.preset, request.dimension, request.generator_settings)?;
         dimension.name.clone_from(&key);
         let distances = self.levels.first().map(|level| level.chunk_map.distances()).ok_or("the world has no levels")?;
         let parts = LevelParts {

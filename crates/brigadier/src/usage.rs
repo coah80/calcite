@@ -36,7 +36,7 @@ fn collect_usage<F: Family>(
     restricted: bool,
 ) {
     let node = tree.node(id);
-    if restricted && !F::can_use(source, node.flags.level) {
+    if restricted && !F::can_use(source, id, node.flags.level) {
         return;
     }
     if node.flags.executable {
@@ -85,7 +85,7 @@ fn smart_child_usage<F: Family>(
     deep: bool,
 ) -> Option<String> {
     let node = tree.node(id);
-    if !F::can_use(source, node.flags.level) {
+    if !F::can_use(source, id, node.flags.level) {
         return None;
     }
     let own = node.usage_text();
@@ -105,7 +105,7 @@ fn smart_child_usage<F: Family>(
         .children()
         .iter()
         .copied()
-        .filter(|&child| F::can_use(source, tree.node(child).flags.level))
+        .filter(|&child| F::can_use(source, child, tree.node(child).flags.level))
         .collect();
     match children.as_slice() {
         [] => {}

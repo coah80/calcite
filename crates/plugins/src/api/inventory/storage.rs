@@ -51,6 +51,10 @@ impl Storage{
             Self::Local(object,_)=>{
                 let copy=if value==Value::Null{value}else{exec.item_value(exec.item_data(value)?.clone())?};
                 exec.vm.heap.values_mut(object)?[slot as usize]=copy;
+                if exec.field(object,"station")!=Value::Null || exec.field(object,"merchant")!=Value::Null {
+                    let changed=exec.field(object,"changedSlots").int().unwrap_or_default();
+                    exec.put(object,"changedSlots",Value::Int(changed | 1<<slot))?;
+                }
                 Ok(())
             }
         }

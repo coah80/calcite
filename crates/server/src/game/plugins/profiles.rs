@@ -16,6 +16,13 @@ impl Game{
     }
 }
 
+fn record(name:&str,details:&BanDetails)->Ban {
+    Ban {
+        name:name.to_owned(), created:details.created().0, source:Some(details.source.clone()),
+        expires:details.expires.map(|date|date.0), reason:details.reason.clone(),
+    }
+}
+
 impl Profiles for Game {
     fn can_see(&self, viewer: u128, subject: u128) -> bool {
         let Some(viewer) = self.player_by_uuid(viewer).and_then(|id| self.player(id)) else { return true };
@@ -121,7 +128,7 @@ impl Profiles for Game {
     }
 
     fn is_banned(&self, id: u128) -> bool {
-        self.shared.players.is_banned(id)
+        self.shared.players.user_ban(id).is_some_and(|(_,details)|!details.expired(JavaDate::now()))
     }
 
     fn ban(&mut self, id: u128, ban: Ban) -> bool {
@@ -136,14 +143,38 @@ impl Profiles for Game {
 
     fn ban_entry(&self, id: u128) -> Option<Ban> {
         let (name, details) = self.shared.players.user_ban(id).filter(|(_, details)| !details.expired(JavaDate::now()))?;
-        Some(Ban {
-            name: name.to_owned(),
-            created: details.created().0,
-            source: Some(details.source.clone()),
-            expires: details.expires.map(|date| date.0),
-            reason: details.reason.clone(),
-        })
+        Some(record(name,details))
     }
+
+    fn admin_profiles(&self,list:calcite_plugins::AdminList)->Vec<(u128,String)> {
+        use calcite_plugins::AdminList;
+        let players=&self.shared.players;
+        let now=JavaDate::now();
+        match list {
+            AdminList::Operators=>players.op_entries().into_iter().map(|e|(e.user.id,e.user.name)).collect(),
+            AdminList::Whitelist=>players.whitelist_entries().into_iter().map(|e|(e.id,e.name)).collect(),
+            AdminList::Banned=>players.user_ban_entries().into_iter().filter(|e|!e.details.expired(now))
+                .map(|e|(e.user.id,e.user.name.clone())).collect(),
+        }
+    }
+
+    fn ip_ban(&self,ip:&str)->Option<Ban>{
+        let details=self.shared.players.ip_ban(ip).filter(|details|!details.expired(JavaDate::now()))?;
+        Some(record(ip,details))
+    }
+
+    fn ip_bans(&self)->Vec<Ban>{
+        let now=JavaDate::now();
+        self.shared.players.ip_bans().into_iter().filter(|(_,d)|!d.expired(now))
+            .map(|(ip,d)|record(ip,d)).collect()
+    }
+
+    fn ban_ip(&mut self,ban:Ban){
+        let details=BanDetails::converted(Some(JavaDate(ban.created)),ban.source,ban.expires.map(JavaDate),ban.reason);
+        self.shared.players.ban_ip(&ban.name,details);
+    }
+
+    fn pardon_ip(&mut self,ip:&str){ self.shared.players.pardon_ip(ip); }
 
     fn is_whitelisted(&self, id: u128) -> bool {
         self.shared.players.is_whitelisted(id)

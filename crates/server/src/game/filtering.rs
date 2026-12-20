@@ -175,7 +175,10 @@ impl Game {
         };
         match task {
             Chained::Chat(message) => {
-                if let Some(name) = self.player(id).map(|player| player.display_name(&self.scoreboard)) {
+                let display = self.plugins.as_ref().and_then(|vm| vm.chat_display_name(message.sender))
+                    .map(super::plugins::component)
+                    .or_else(|| self.player(id).map(|player| player.display_name(&self.scoreboard)));
+                if let Some(name) = display {
                     let change = self.with_plugins(|plugins, game| plugins.chat(game, calcite_plugins::ChatInput {
                         sender: message.sender,
                         display: &name,

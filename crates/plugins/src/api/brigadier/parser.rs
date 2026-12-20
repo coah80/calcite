@@ -36,7 +36,7 @@ impl Family for Commands<'_, '_> {
     type Message = BuiltIn;
     type Value = Parsed;
 
-    fn can_use(state: &Self::Source, _: u8) -> bool {
+    fn can_use(state: &Self::Source, _: usize, _: u8) -> bool {
         let mut state = state.borrow_mut();
         if state.error.is_some() { return false; }
         if let Err(e) = state.vm.charge(5) { state.error = Some(e); return false; }

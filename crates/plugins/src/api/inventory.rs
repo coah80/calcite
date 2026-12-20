@@ -19,6 +19,7 @@ pub(super) mod containers;
 mod click;
 pub use click::{InventoryClick,InventoryInput,MenuAction};
 mod windows;
+pub(super) mod stations;
 pub(super) use windows::Window;
 mod menu;
 pub(super) use menu::{MENU_TYPE,SLOT,ABSTRACT};
@@ -26,6 +27,7 @@ pub(crate) use native::CRAFT_STACK;
 pub(super) use native::CRAFT as CRAFT_INVENTORY;
 pub(super) use native::{COMPONENT as NATIVE_COMPONENT,NMS_STACK,NMS_PLAYER,HUMAN,MAIN};
 mod meta;
+mod meta_extra;
 pub(crate) const CRAFT_META:&str="org/bukkit/craftbukkit/inventory/CraftMetaItem";
 pub(crate) const CRAFT_PDC:&str="org/bukkit/craftbukkit/persistence/CraftPersistentDataContainer";
 mod persistent;
@@ -69,12 +71,14 @@ fn invalid_slot() -> Fault {
 }
 
 pub fn assignable(name: &str, target: &str) -> bool {
+    if stations::assignable(name,target){return true;}
     components::assignable(name,target)||view::assignable(name,target)||menu::assignable(name,target)||native::assignable(name, target) || matches!(target, INVENTORY | "org/bukkit/inventory/EntityEquipment") && name == PLAYER_INVENTORY
         || meta::assignable(name,target)||persistent::assignable(name,target)
         || name==banner::BANNER&&matches!(target,"org/bukkit/block/BlockState"|"org/bukkit/block/TileState")
 }
 
 pub(super) fn native(name:&str)->bool {
+    if stations::native(name){return true;}
     matches!(name,flags::DISPLAY|flags::BUILDER)||model::native(name)||components::native(name)||containers::is_container(name)||view::recognized(name)||menu::recognized(name)||native::recognized(name) || matches!(name,magic::MAGIC|STACK|INVENTORY|PLAYER_INVENTORY|MATERIAL|banner::BANNER|banner::PATTERN|firework::BUILDER|firework::EFFECT|meta::FACTORY|potion::DATA|equippable::COMPONENT)
         || meta::is_meta(name)||persistent::native(name)
 }
@@ -282,6 +286,7 @@ impl Execution<'_> {
 
     pub(super) fn inventory_api(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
         use Value::Int;
+        if let Some(value)=self.station_api(m,this,args)?{return Ok(Some(value));}
         if let Some(value)=self.click_api(m,this,args)?{return Ok(Some(value));}
         if let Some(value)=self.view_api(m,this,args)?{return Ok(Some(value));}
         if let Some(value)=self.menu_api(m,this,args)?{return Ok(Some(value));}
