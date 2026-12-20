@@ -21,17 +21,21 @@ const V_INITIAL:&str="com/velocitypowered/proxy/connection/client/InitialInbound
 pub(in crate::api) const LOGIN_INBOUND:&str="com/velocitypowered/proxy/connection/client/LoginInboundConnection";
 const LOGIN_DELEGATE:&str="com/velocitypowered/proxy/connection/client/LoginInboundConnection.delegate";
 const LOGIN_PHASE:&str="com/velocitypowered/api/proxy/LoginPhaseConnection";
+pub(super) const V_HANDSHAKE_SESSION:&str="com/velocitypowered/proxy/connection/client/HandshakeSessionHandler";
 pub(super) const V_LOGIN:&str="com/velocitypowered/proxy/connection/client/InitialLoginSessionHandler";
+pub(super) const V_AUTH:&str="com/velocitypowered/proxy/connection/client/AuthSessionHandler";
+pub(super) const V_PLAY:&str="com/velocitypowered/proxy/connection/client/ClientPlaySessionHandler";
 pub(super) const V_HANDSHAKE:&str="com/velocitypowered/proxy/protocol/packet/HandshakePacket";
 pub(super) const V_HELLO:&str="com/velocitypowered/proxy/protocol/packet/ServerLoginPacket";
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
-    matches!((name,target),(V_INITIAL|LOGIN_INBOUND|LOGIN_PHASE,super::players::INBOUND)|(LOGIN_INBOUND,LOGIN_PHASE))
+    matches!((name,target),(V_INITIAL|LOGIN_INBOUND|LOGIN_PHASE,super::players::INBOUND)|(LOGIN_INBOUND,LOGIN_PHASE)
+        |(FRONT|BACK,"java/util/function/Supplier"))
         ||matches!(name,SERVER_INIT|BACKEND_INIT)&&matches!(target,INIT|"io/netty/channel/ChannelInboundHandlerAdapter"|"io/netty/channel/ChannelInboundHandler"|"io/netty/channel/ChannelHandler")
 }
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,SERVER_INIT|BACKEND_INIT|TRANSPORT|PIPELINE_UTILS|CM|FRONT|BACK|B_ACCESS|B_INIT|B_ACCEPT|B_BOSS|B_PENDING|B_WRAPPER|B_PACKET|B_HANDSHAKE|B_HELLO|V_CONNECTION|V_INITIAL|LOGIN_INBOUND|LOGIN_PHASE|V_LOGIN|V_HANDSHAKE|V_HELLO)
+    matches!(class,SERVER_INIT|BACKEND_INIT|TRANSPORT|PIPELINE_UTILS|CM|FRONT|BACK|B_ACCESS|B_INIT|B_ACCEPT|B_BOSS|B_PENDING|B_WRAPPER|B_PACKET|B_HANDSHAKE|B_HELLO|V_CONNECTION|V_INITIAL|LOGIN_INBOUND|LOGIN_PHASE|V_HANDSHAKE_SESSION|V_LOGIN|V_AUTH|V_PLAY|V_HANDSHAKE|V_HELLO)
 }
 
 impl Execution<'_>{
@@ -60,10 +64,11 @@ impl Execution<'_>{
         self.put(transport,"datagramChannelFactory",factory)?;
         let boss=self.proxy_workers(transport)?;
         self.put(manager,"bossGroup",boss)?;
-        for (name,ty) in [("serverChannelInitializer",FRONT),("backendChannelInitializer",BACK)]{
+        let server=self.named(super::V_SERVER,super::network::LOCAL)?;
+        for (name,ty,initializer) in [("serverChannelInitializer",FRONT,SERVER_INIT),("backendChannelInitializer",BACK,BACKEND_INIT)]{
             let holder=self.new_object(ty)?;
-            let initial=self.new_object(INIT)?;
-            self.put(initial,"proxy",true.into())?;
+            let initial=self.new_object(initializer)?;
+            self.virtual_call(initial,"<init>","(Lcom/velocitypowered/proxy/VelocityServer;)V",&[server])?;
             self.put(holder,"initializer",initial)?;
             self.put(manager,&format!("{CM}.{name}"),holder)?;
         }
@@ -92,6 +97,9 @@ impl Execution<'_>{
             self.put(connection,&format!("{V_CONNECTION}.channel"),socket)?;
             self.put(connection,"network",network)?;
             self.put(network,"velocity",connection)?;
+            let session=self.new_object(V_HANDSHAKE_SESSION)?;
+            self.put(session,"connection",connection)?;
+            self.put(connection,"session",session)?;
             Ok(("handler",connection))
         }else{
             let boss=self.new_object(B_BOSS)?;
@@ -180,14 +188,21 @@ impl Execution<'_>{
             (B_HANDSHAKE,"getHost")=>self.field(this,"host"),
             (B_HANDSHAKE,"setHost")=>{self.put(this,"host",first()?)?;Null}
             (B_WRAPPER,"getHandle")=>self.field(this,"channel"),
-            (LOGIN_INBOUND|LOGIN_PHASE|super::players::INBOUND,"getVirtualHost"|"getRemoteAddress"|"isActive"|"getProtocolVersion")
+            (LOGIN_INBOUND|LOGIN_PHASE|super::players::INBOUND,"getVirtualHost"|"getRawVirtualHost"|"getHandshakeIntent"|"getRemoteAddress"|"isActive"|"getProtocolVersion")
                 if self.vm.heap.class(this)?==LOGIN_INBOUND=>{
                 self.virtual_call(self.field(this,LOGIN_DELEGATE),m.name,m.descriptor,args)?
             }
             (LOGIN_INBOUND,"delegatedConnection")=>{
                 self.virtual_call(self.field(this,LOGIN_DELEGATE),"getConnection","()Lcom/velocitypowered/proxy/connection/MinecraftConnection;",&[])?
             }
+            (LOGIN_INBOUND|LOGIN_PHASE,"getIdentifiedKey")=>self.field(this,"identifiedKey"),
             (V_INITIAL,"getConnection")=>self.field(this,&format!("{V_INITIAL}.connection")),
+            (V_INITIAL,"getRawVirtualHost"|"getHandshakeIntent")=>{
+                let handshake=self.field(this,&format!("{V_INITIAL}.handshake"));
+                if m.name=="getRawVirtualHost"{
+                    self.boxed("java/util/Optional",self.field(handshake,&format!("{V_HANDSHAKE}.serverAddress")))?
+                }else{self.virtual_call(handshake,"getIntent","()Lcom/velocitypowered/api/network/HandshakeIntent;",&[])?}
+            }
             (V_INITIAL,"getVirtualHost")=>self.boxed("java/util/Optional",self.field(this,"host"))?,
             (V_INITIAL,"getProtocolVersion")=>self.field(this,"protocolVersion"),
             (V_INITIAL|super::players::INBOUND,"getRemoteAddress"|"isActive") if self.vm.heap.class(this)?==V_INITIAL=>{
@@ -211,6 +226,17 @@ impl Execution<'_>{
                     }
                 }
                 self.virtual_call(first()?,"fireChannelRead","(Ljava/lang/Object;)Lio/netty/channel/ChannelHandlerContext;",&[packet])?;
+                Null
+            }
+            (V_HANDSHAKE_SESSION,"getStateForProtocol")=>match first()?.int()?{
+                1=>self.velocity_constant(super::protocol::STATE,"STATUS")?,
+                2|3=>self.velocity_constant(super::protocol::STATE,"LOGIN")?,
+                _=>Null,
+            },
+            (V_PLAY,"<init>")=>{
+                self.put(this,"server",first()?)?;
+                self.put(this,"player",arg(args,1)?)?;
+                self.put(this,"spawned",false.into())?;
                 Null
             }
             (V_HANDSHAKE|V_HELLO,"<init>")=>Null,
@@ -311,15 +337,13 @@ impl Execution<'_>{
             }
         }else{
             self.put(value,"username",self.field(packet,"name"))?;
-            if velocity&&self.field(network,"velocity")!=Value::Null{
+            let connection=self.field(network,"velocity");
+            if velocity&&connection!=Value::Null&&matches!(self.vm.heap.class(self.field(connection,"session")).ok(),None|Some(V_HANDSHAKE_SESSION)){
                 let session=self.new_object(V_LOGIN)?;
                 self.put(session,&format!("{V_LOGIN}.forceKeyAuthentication"),self.server()?.settings().enforce_secure_profile.into())?;
-                let connection=self.field(network,"velocity");
                 let state=self.velocity_constant(super::protocol::STATE,"LOGIN")?;
-                if self.field(connection,"session")==Value::Null{
-                    self.put(connection,"state",state)?;
-                    self.put(connection,"session",session)?;
-                }
+                self.put(connection,"state",state)?;
+                self.put(connection,"session",session)?;
             }
         }
         let wrapper=if velocity{value}else{

@@ -29,13 +29,16 @@ const HEADERS:&str="java/net/http/HttpHeaders";
 const IO:&str="java/io/IOException";
 const ILLEGAL:&str="java/lang/IllegalArgumentException";
 const OPTIONAL:&str="java/util/Optional";
+const RUNNING:usize=4;
+const QUEUED:usize=64;
 
 struct Pending {
     owner:usize,
     future:Value,
     request:Value,
     handler:Value,
-    receive: Receiver<Reply>,
+    outbound:Option<Outbound>,
+    receive:Option<Receiver<Reply>>,
 }
 
 pub(crate) struct Network {
@@ -66,8 +69,23 @@ impl Network{
         for task in &self.pending {roots.extend([task.future,task.request,task.handler]);}
     }
 
+    fn launch(&mut self){
+        let mut running=self.pending.iter().filter(|task|task.receive.is_some()).count();
+        for task in &mut self.pending{
+            if running>=RUNNING{break;}
+            let Some(outbound)=task.outbound.take() else{continue};
+            let (tx,receive)=mpsc::sync_channel(1);
+            let _=std::thread::Builder::new().name("Plugin HTTP".to_owned()).spawn(move||{
+                let _=tx.send(outbound.send());
+            });
+            task.receive=Some(receive);
+            running+=1;
+        }
+    }
+
     pub(crate) fn remove(&mut self,owner:usize){
         self.pending.retain(|task|task.owner!=owner);
+        self.launch();
         self.channels.remove(owner);
         self.http.remove(owner);
         self.rtc.remove(owner);
@@ -83,13 +101,16 @@ impl Plugins{
         let mut complete=Vec::new();
         let mut index=0;
         while let Some(task)=self.network.pending.get(index){
-            let reply=match task.receive.try_recv(){
-                Ok(reply)=>reply,
-                Err(TryRecvError::Disconnected)=>Err("HTTP worker stopped".into()),
-                Err(TryRecvError::Empty)=>{index+=1;continue;}
+            let reply=match task.receive.as_ref().map(Receiver::try_recv){
+                Some(Ok(reply))=>reply,
+                Some(Err(TryRecvError::Disconnected))=>Err("HTTP worker stopped".into()),
+                Some(Err(TryRecvError::Empty))|None=>{index+=1;continue;}
             };
-            complete.push((self.network.pending.swap_remove(index),reply));
+            complete.push((self.network.pending.remove(index),reply));
         }
+        self.network.launch();
+        let scope=self.heap.scope();
+        for (task,_) in &complete{self.heap.retain(&[task.future,task.request,task.handler]);}
         for (task,reply) in complete{
             if !self.plugins[task.owner].enabled {continue;}
             self.attempt(Some(server),task.owner,"HTTP response",|exec|{
@@ -99,6 +120,7 @@ impl Plugins{
                 Ok(())
             });
         }
+        self.heap.leave(scope);
     }
 }
 
@@ -194,16 +216,14 @@ impl Execution<'_>{
 
     fn send_async(&mut self,request:Value,handler:Value,outbound:Result<Outbound>)->Result<Value>{
         let future=self.future()?;
-        if self.vm.network.pending.len()>=4 {
-            self.complete_http(future,request,handler,Err("too many simultaneous plugin requests".into()))?;
-        }else if let Ok(outbound)=outbound{
-            let (tx,receive)=mpsc::sync_channel(1);
-            std::thread::Builder::new().name("Plugin HTTP".to_owned()).spawn(move||{
-                let _=tx.send(outbound.send());
-            })?;
-            self.vm.network.pending.push(Pending{owner:self.principal,request,future,handler,receive});
-        }else if let Err(fault)=outbound {
-            self.complete_http(future,request,handler,Err(fault.message))?;
+        match outbound{
+            Err(fault)=>self.complete_http(future,request,handler,Err(fault.message))?,
+            Ok(_) if self.vm.network.pending.len()>=RUNNING+QUEUED=>
+                self.complete_http(future,request,handler,Err("too many queued plugin requests".into()))?,
+            Ok(outbound)=>{
+                self.vm.network.pending.push(Pending{owner:self.principal,request,future,handler,outbound:Some(outbound),receive:None});
+                self.vm.network.launch();
+            }
         }
         Ok(future)
     }

@@ -92,6 +92,9 @@ pub(crate) fn superclass(class:&str)->Option<&'static str>{
         HUMAN=>LIVING,
         LIVING=>ENTITY,
         ENTITY=>"java/lang/Object",
+        crate::java::loaders::PLUGIN_LOADER|crate::java::loaders::PAPER=>crate::java::loaders::URL_LOADER,
+        crate::java::loaders::URL_LOADER=>"java/security/SecureClassLoader",
+        "java/security/SecureClassLoader"=>"java/lang/ClassLoader",
         _=>return None,
     })
 }
@@ -314,7 +317,7 @@ impl Execution<'_>{
         Ok(Some(match (m.class,m.name){
             (brigadier::COMMANDS,"buildContext")=>{
                 if write.is_some(){return Err(readonly());}
-                self.named("net/minecraft/commands/CommandBuildContext","server")?
+                self.named(brigadier::BUILD_CONTEXT,"server")?
             }
             ("org/yaml/snakeyaml/constructor/BaseConstructor","yamlConstructors")=>{
                 if self.vm.classes.find(self.owner,m.class)?.is_some(){return Ok(None);}

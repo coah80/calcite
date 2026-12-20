@@ -7,11 +7,11 @@ pub(super) const V_SCHEDULER:&str="com/velocitypowered/api/scheduler/Scheduler";
 const V_TASK:&str="com/velocitypowered/api/scheduler/ScheduledTask";
 const BUILDER:&str="com/velocitypowered/api/scheduler/Scheduler$TaskBuilder";
 pub(in crate::api) const STATUS:&str="com/velocitypowered/api/scheduler/TaskStatus";
-const B_SCHEDULER:&str="net/md_5/bungee/api/scheduler/TaskScheduler";
+pub(super) const B_SCHEDULER:&str="net/md_5/bungee/api/scheduler/TaskScheduler";
 const B_TASK:&str="net/md_5/bungee/api/scheduler/ScheduledTask";
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,V_SCHEDULER|V_TASK|BUILDER|B_SCHEDULER|B_TASK)
+    matches!(class,V_SCHEDULER|V_TASK|BUILDER|B_SCHEDULER|super::bungee::SCHEDULER|B_TASK)
 }
 
 impl Execution<'_>{
@@ -31,7 +31,7 @@ impl Execution<'_>{
         let first=||arg(args,0);
         let value=match (m.class,m.name){
             (V_SERVER,"getScheduler")=>self.named(V_SCHEDULER,"Calcite")?,
-            (B_SERVER,"getScheduler")=>self.named(B_SCHEDULER,"Calcite")?,
+            (B_SERVER,"getScheduler")=>self.named(super::bungee::SCHEDULER,super::network::LOCAL)?,
             (B_SCHEDULER,"runAsync"|"schedule")=>{
                 self.check_task_owner(first()?)?;
                 let action=arg(args,1)?;

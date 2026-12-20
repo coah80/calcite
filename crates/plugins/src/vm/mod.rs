@@ -20,7 +20,7 @@ use class::State;
 pub(crate) use dynamic::{lambda_interface, reference_type};
 pub(crate) use frame::{array_type,Continuation};
 pub(crate) use class::{Class, Classes, Loader};
-pub(crate) use heap::Heap;
+pub(crate) use heap::{EXACT_UNITS, Heap};
 pub(crate) use value::{Data, Fault, Handle, Member, Object, Result, Value, type_sequence};
 
 const MAX_DEPTH: u16 = 768;
@@ -192,7 +192,13 @@ impl<'a> Execution<'a> {
             Constant::Long(i) => Ok(Value::Long(*i)),
             Constant::Float(f) => Ok(Value::Float(*f)),
             Constant::Double(f) => Ok(Value::Double(*f)),
-            Constant::String(i) => self.vm.heap.intern(&pool.try_get_utf8(*i)?.to_str_lossy()),
+            Constant::String(i) => {
+                let literal=pool.try_get_utf8(*i)?;
+                match literal.as_str(){
+                    Some(text)=>self.vm.heap.intern(text),
+                    None=>self.vm.heap.intern_units(literal.to_utf16()?),
+                }
+            }
             Constant::Class(_) => {
                 let name=class.class_name(index)?;
                 let owner=if let Some(owner)=self.vm.classes.literal_owner(class.owner,name){owner}

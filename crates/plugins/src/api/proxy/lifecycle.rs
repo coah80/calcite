@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use ristretto_classfile::attributes::{Annotation,Attribute};
 use crate::vm::{Class,Data,Execution,Fault,Member,Result,Value,reference_type};
 use super::{V_SERVER,V_MANAGER,V_PLUGIN,V_INFO,EVENTS,CHANNELS,commands,scheduler};
@@ -156,7 +157,8 @@ impl Execution<'_>{
                 Ok(server)
             }
             V_PLUGIN|V_INFO=>self.proxy_metadata(self.owner,ty),
-            V_MANAGER|EVENTS|CHANNELS|commands::MANAGER|scheduler::V_SCHEDULER=>self.named(ty,"Calcite"),
+            EVENTS|super::VELOCITY_EVENTS=>self.named(super::VELOCITY_EVENTS,"Calcite"),
+            V_MANAGER|CHANNELS|commands::MANAGER|scheduler::V_SCHEDULER=>self.named(ty,"Calcite"),
             _=>{
                 for plugin in &self.vm.plugins{
                     if plugin.instance!=Value::Null&&plugin.info.platform==crate::Platform::Velocity
@@ -164,12 +166,30 @@ impl Execution<'_>{
                         return Ok(plugin.instance);
                     }
                 }
-                if self.vm.classes.find(self.owner,ty)?.is_some(){
-                    return self.inject_instance(ty,injector,chain);
+                if let Some(class)=self.vm.classes.find(self.owner,ty)?{
+                    return self.inject_class(class,injector,chain);
+                }
+                if ty.ends_with("/bstats/velocity/Metrics$Factory")&&let Some(class)=self.velocity_metrics_factory(ty)?{
+                    return self.inject_class(class,injector,chain);
                 }
                 Err(Fault::new("com/google/inject/ConfigurationException",format!("no binding for {}",ty.replace('/',"."))))
             }
         }
+    }
+
+    fn velocity_metrics_factory(&mut self,name:&str)->Result<Option<Arc<Class>>>{
+        let mut pending=self.vm.classes.loaders[self.owner].imports.clone();
+        let mut seen=std::collections::HashSet::from([self.owner]);
+        while let Some(id)=pending.pop(){
+            if !seen.insert(id)||!self.vm.plugins[id].loaded{continue;}
+            if let Some(class)=self.vm.classes.find(id,name)?{
+                if self.vm.plugins[class.owner].loaded&&class.file.methods.iter().any(|method|{
+                    class.utf8(method.name_index).ok()==Some("<init>")&&injected(&class,&method.attributes)
+                }){return Ok(Some(class));}
+            }
+            pending.extend_from_slice(&self.vm.classes.loaders[id].imports);
+        }
+        Ok(None)
     }
 
     fn injected_value(&mut self,ty:&Class,annotations:&[Annotation],desc:&str,injector:Value,chain:&mut Vec<String>)->Result<Value>{
@@ -210,11 +230,16 @@ impl Execution<'_>{
     }
 
     fn inject_instance(&mut self,main:&str,injector:Value,chain:&mut Vec<String>)->Result<Value>{
+        let class=self.vm.classes.required(self.owner,main)?;
+        self.inject_class(class,injector,chain)
+    }
+
+    fn inject_class(&mut self,ty:Arc<Class>,injector:Value,chain:&mut Vec<String>)->Result<Value>{
+        let main=ty.name.as_str();
         if chain.len()>=32||chain.iter().any(|name|name==main){
             return Err(Fault::new("com/google/inject/ProvisionException",format!("recursive dependency for {main}")));
         }
         chain.push(main.to_owned());
-        let ty=self.vm.classes.required(self.owner,main)?;
         let mut ctor=None;
         for (index,method) in ty.file.methods.iter().enumerate(){
             if ty.utf8(method.name_index)?=="<init>"&&injected(&ty,&method.attributes)&&ctor.replace(index).is_some(){
@@ -223,7 +248,7 @@ impl Execution<'_>{
         }
         let index=ctor.or_else(||ty.method("<init>","()V")).ok_or_else(||Fault::invalid("no injected or default constructor"))?;
         let args=self.inject_args(&ty,index,injector,chain)?;
-        let plugin=self.new_object(main)?;
+        let plugin=self.in_loader(ty.owner,|exec|exec.new_object(main))?;
         let entry=chain.len()==1&&self.vm.plugins[self.owner].info.main==main;
         let sponge_entry=entry&&self.field(injector,"sponge")!=Value::Null;
         if entry{self.put(injector,"plugin",plugin)?;}
@@ -234,8 +259,8 @@ impl Execution<'_>{
         self.execute(&ty,index,plugin,&args)?;
         if entry&&!sponge_entry{self.vm.plugins[self.owner].instance=plugin;}
         let mut lineage=vec![ty];
-        while let Some(parent)=lineage.last().and_then(|class|class.parent.as_deref()){
-            let Some(base)=self.vm.classes.find(self.owner,parent)?else{break;};
+        while let Some(class)=lineage.last()&&let Some(parent)=&class.parent{
+            let Some(base)=self.vm.classes.find(class.owner,parent)?else{break;};
             if lineage.iter().any(|class|class.slot==base.slot){return Err(Fault::invalid("cyclic superclass"));}
             lineage.push(base);
         }

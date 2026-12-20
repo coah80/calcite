@@ -171,7 +171,70 @@ fn verify_cert_signature(cert_der: &[u8], pub_der: &[u8]) -> Result<()> {
     Ok(())
 }
 
+fn jks_invalid() -> Fault {
+    Fault::new("java/io/IOException", "invalid JKS truststore")
+}
+
+fn jks_u32(input: &mut &[u8]) -> Result<u32> {
+    let (bytes, rest) = input.split_first_chunk::<4>().ok_or_else(jks_invalid)?;
+    *input = rest;
+    Ok(u32::from_be_bytes(*bytes))
+}
+
+fn jks_utf(input: &mut &[u8]) -> Result<String> {
+    calcite_java_core::mutf8::read_prefixed(input).map_err(|_| jks_invalid())
+}
+
 impl Execution<'_> {
+    fn jks_entries(&mut self, stream: Value, password: Value) -> Result<Vec<(Value, Value)>> {
+        use sha1::{Digest, Sha1};
+        use subtle::ConstantTimeEq;
+        let data = self.remaining_bytes(stream)?;
+        self.charge(data.len() / 8)?;
+        let (body, checksum) = data.split_last_chunk::<20>().ok_or_else(jks_invalid)?;
+        let mut input = body;
+        if jks_u32(&mut input)? != 0xfeedfeed { return Err(jks_invalid()); }
+        let version = jks_u32(&mut input)?;
+        if !matches!(version, 1 | 2) { return Err(jks_invalid()); }
+        if password != Value::Null {
+            let mut digest = Sha1::new();
+            for unit in self.vm.heap.values(password)?.iter() {
+                digest.update((unit.int()? as u16).to_be_bytes());
+            }
+            digest.update(b"Mighty Aphrodite");
+            digest.update(body);
+            if !bool::from(digest.finalize().as_slice().ct_eq(checksum)) {
+                return Err(Fault::new("java/io/IOException", "JKS integrity check failed"));
+            }
+        }
+        let count = jks_u32(&mut input)?;
+        let mut entries = std::collections::BTreeMap::new();
+        for _ in 0..count {
+            match jks_u32(&mut input)? {
+                2 => {}
+                1 => return Err(Fault::new("java/io/IOException", "private keys are not trust anchors")),
+                _ => return Err(jks_invalid()),
+            }
+            let alias = jks_utf(&mut input)?.to_lowercase();
+            input = input.get(8..).ok_or_else(jks_invalid)?;
+            if version == 2 {
+                let kind = jks_utf(&mut input)?;
+                if !kind.eq_ignore_ascii_case("X.509") && !kind.eq_ignore_ascii_case("X509") {
+                    return Err(Fault::new("java/security/cert/CertificateException", kind));
+                }
+            }
+            let size = jks_u32(&mut input)? as usize;
+            let der = input.split_off(..size).ok_or_else(jks_invalid)?;
+            x509_cert::Certificate::from_der(der).map_err(|_| {
+                Fault::new("java/security/cert/CertificateException", "invalid X.509 certificate")
+            })?;
+            entries.insert(alias, der);
+        }
+        if !input.is_empty() { return Err(jks_invalid()); }
+        entries.into_iter().map(|(alias, der)| {
+            Ok((self.string(alias)?, self.allocate(X509_CERT, Data::Bytes(der.to_vec()))?))
+        }).collect()
+    }
     fn string_array(&mut self, items: impl IntoIterator<Item = String>) -> Result<Value> {
         let mut values = Vec::new();
         for item in items {
@@ -354,8 +417,10 @@ impl Execution<'_> {
             }
             (KEY_STORE,"getType")=>self.field(this,"type"),
             (KEY_STORE,"load")=>{
-                if first()?!=Null{return Err(Fault::new("java/io/IOException","encoded key stores are unsupported"));}
-                self.pairs_mut(this)?.clear();
+                let entries = if first()? == Null { Vec::new() } else {
+                    self.jks_entries(first()?, arg(args, 1)?)?
+                };
+                self.object_mut(this)?.data = Data::Map(entries);
                 self.put(this,"ready",true.into())?;
                 Null
             }
@@ -500,12 +565,20 @@ impl Execution<'_> {
                 self.string(self.text(this)?.to_owned())?
             }
             (FACTORY, "init") => {
-                if first()? != Null {
-                    return Err(Fault::new(
-                        "java/security/KeyStoreException",
-                        "custom trust stores are unsupported",
-                    ));
-                }
+                let store = first()?;
+                let manager = if store == Null {
+                    self.named(X509, PLATFORM)?
+                } else {
+                    if !self.field(store, "ready").truth() {
+                        return Err(Fault::new("java/security/KeyStoreException", "uninitialized keystore"));
+                    }
+                    let certs = self.pairs(store)?.iter().map(|entry| entry.1).collect();
+                    let issuers = self.allocate("[Ljava/security/cert/X509Certificate;", Data::Values(certs))?;
+                    let manager = self.new_object(X509)?;
+                    self.put(manager, "issuers", issuers)?;
+                    manager
+                };
+                self.put(this, "manager", manager)?;
                 self.put(this, "ready", true.into())?;
                 Null
             }
@@ -516,10 +589,13 @@ impl Execution<'_> {
                         "trust manager factory is uninitialized",
                     ));
                 }
-                let manager = self.named(X509, PLATFORM)?;
-                self.allocate(m.result(), Data::Values(vec![manager]))?
+                self.allocate(m.result(), Data::Values(vec![self.field(this, "manager")]))?
             }
-            (X509, "getAcceptedIssuers") => self.allocate(m.result(), Data::Values(Vec::new()))?,
+            (X509, "getAcceptedIssuers") => {
+                let issuers = self.field(this, "issuers");
+                let certs = if issuers == Null { Vec::new() } else { self.vm.heap.values(issuers)?.into_owned() };
+                self.allocate(m.result(), Data::Values(certs))?
+            }
             (X509, "checkClientTrusted" | "checkServerTrusted") => {
                 return Err(Fault::new(
                     "java/security/cert/CertificateException",

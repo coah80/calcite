@@ -33,6 +33,9 @@ const B_MANAGER:&str="net/md_5/bungee/api/plugin/PluginManager";
 const B_INFO:&str="net/md_5/bungee/api/plugin/PluginDescription";
 pub(super) const EVENT_TASK:&str="com/velocitypowered/api/event/EventTask";
 const EVENTS:&str="com/velocitypowered/api/event/EventManager";
+const VELOCITY_EVENTS:&str="com/velocitypowered/proxy/event/VelocityEventManager";
+pub(super) const HANDLER_REGISTRATION:&str="com/velocitypowered/proxy/event/VelocityEventManager$HandlerRegistration";
+pub(super) const CONTINUATION_TASK:&str="com/velocitypowered/proxy/event/VelocityEventManager$ContinuationTask";
 const CHANNELS:&str="com/velocitypowered/api/proxy/messages/ChannelRegistrar";
 
 pub(super) fn applies(class:&str)->bool{
@@ -41,7 +44,8 @@ pub(super) fn applies(class:&str)->bool{
 
 pub(super) fn native(class:&str)->bool{
     matches!(class,CAFFEINE|CACHE|V_SERVER|V_MANAGER|V_INFO|V_VERSION|V_PLUGIN|B_SERVER|B_MANAGER|B_INFO|PROXY_PLUGIN|
-        EVENT_TASK|EVENTS|CHANNELS|config::B_CONFIG|config::B_YAML|config::B_PROVIDER|config::B_JSON|lifecycle::INITIALIZE|lifecycle::SHUTDOWN|"com/velocitypowered/api/plugin/Plugin"|
+        HANDLER_REGISTRATION|CONTINUATION_TASK|
+        "com/velocitypowered/api/proxy/crypto/IdentifiedKey"|EVENT_TASK|EVENTS|VELOCITY_EVENTS|CHANNELS|config::B_CONFIG|config::B_YAML|config::B_PROVIDER|config::B_JSON|lifecycle::INITIALIZE|lifecycle::SHUTDOWN|"com/velocitypowered/api/plugin/Plugin"|
         "com/velocitypowered/api/event/Subscribe"|"net/md_5/bungee/event/EventHandler"|"net/md_5/bungee/api/plugin/Listener")
         ||registry::native(class)||encryption::native(class)||codecs::native(class)||protocol::native(class)||requests::native(class)||tab::native(class)||class==bungee::BOSS_BAR||login::native(class)||channels::native(class)||lifecycle::native(class)||scheduler::native(class)||network::native(class)||messages::native(class)||commands::native(class)||players::native(class)
 }
@@ -60,7 +64,7 @@ fn spigot_chat(class:&str)->bool{
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
     crate::sponge::assignable(name,target)||matches!((name,target),
-        ("com/velocitypowered/proxy/network/ServerChannelInitializerHolder"|"com/velocitypowered/proxy/network/BackendChannelInitializerHolder","java/util/function/Supplier")
+        (VELOCITY_EVENTS,EVENTS)|(CONTINUATION_TASK,login::CONTINUATION)|(bungee::SCHEDULER,scheduler::B_SCHEDULER)
         |("net/md_5/bungee/connection/InitialHandler",players::PENDING|players::CONNECTION))
         ||(name=="net/md_5/bungee/api/chat/TextComponent"&&target=="net/md_5/bungee/api/chat/BaseComponent")||players::assignable(name,target)||commands::assignable(name,target)||network::assignable(name,target)||messages::assignable(name,target)
         ||channels::assignable(name,target)||protocol::assignable(name,target)||requests::assignable(name,target)||tab::assignable(name,target)
@@ -94,6 +98,15 @@ impl Execution<'_>{
 
     fn proxy_metadata(&mut self,owner:usize,class:&str)->Result<Value>{
         self.vm.heap.allocate(owner,class,Data::Empty)
+    }
+
+    pub(crate) fn velocity_event_field(&mut self,m:Member<'_>,this:Value)->Result<Option<Value>>{
+        Ok(Some(match (m.class,m.name){
+            (VELOCITY_EVENTS,"handlersByType")=>self.velocity_handlers()?,
+            (HANDLER_REGISTRATION,"plugin")=>self.proxy_metadata(self.module(self.field(this,"plugin")),V_PLUGIN)?,
+            (CONTINUATION_TASK,"future")=>self.field(this,"future"),
+            _=>return Ok(None),
+        }))
     }
 
     fn proxy_module(&mut self,owner:usize,velocity:bool)->Result<Value>{
@@ -189,7 +202,7 @@ impl Execution<'_>{
         if let Some(value)=self.proxy_encryption(m,this,args)?{return Ok(Some(value));}
         if let Some(value)=self.velocity_registry(m,this,args)?{return Ok(Some(value));}
         if let Some(value)=self.velocity_protocol(m,this,args)?{return Ok(Some(value));}
-        let m=Member::new(protocol::interface(m.class),m.name,m.descriptor);
+        let m=Member::new(bungee::interface(protocol::interface(m.class)),m.name,m.descriptor);
         if let Some(value)=self.velocity_request(m,this,args)?{return Ok(Some(value));}
         if let Some(value)=self.velocity_tab(m,this,args)?{return Ok(Some(value));}
         if m.class==bungee::BOSS_BAR{return self.bungee_boss_bar(m,this,args);}
@@ -211,7 +224,7 @@ impl Execution<'_>{
             }
             (EVENT_TASK,"requiresAsync")=>(self.field(this,"async")!=Null).into(),
             (EVENT_TASK,"run"|"execute")=>{
-                let continuation=if m.name=="run"{self.new_object(login::CONTINUATION)?}else{first()?};
+                let continuation=if m.name=="run"{self.velocity_continuation()?}else{first()?};
                 let consumer=self.field(this,"withContinuation");
                 if consumer!=Null{
                     self.virtual_call(consumer,"accept","(Ljava/lang/Object;)V",&[continuation])?;
@@ -241,7 +254,7 @@ impl Execution<'_>{
             }
             (V_SERVER,"getPluginManager")=>self.named(V_MANAGER,"Calcite")?,
             (V_SERVER,"getCommandManager")=>self.named(commands::MANAGER,"Calcite")?,
-            (V_SERVER,"getEventManager")=>self.named(EVENTS,"Calcite")?,
+            (V_SERVER,"getEventManager")=>self.named(VELOCITY_EVENTS,"Calcite")?,
             (V_SERVER,"getChannelRegistrar")=>self.named(CHANNELS,"Calcite")?,
             (V_SERVER,"getVersion")=>self.named(V_VERSION,"Calcite")?,
             (V_VERSION|B_SERVER,"getName")=>self.string("Calcite")?,
@@ -253,7 +266,7 @@ impl Execution<'_>{
             (B_SERVER,"getLogger")=>self.named("java/util/logging/Logger","Calcite")?,
             ("net/md_5/bungee/api/chat/ComponentBuilder","append"|"color"|"bold"|"italic"|"underlined"|"strikethrough"|"obfuscated")=>self.bungee_component(m,this,first()?)?,
             (B_SERVER,"getPluginManager")=>self.named(B_MANAGER,"Calcite")?,
-            (EVENTS,"register") if args.len()>=3=>{
+            (EVENTS|VELOCITY_EVENTS,"register") if args.len()>=3=>{
                 if self.module(first()?)!=self.owner{return Err(Fault::invalid("cannot register for another plugin"));}
                 let priority=if args.len()==3{0}else{match arg(args,2)?{
                     Value::Int(priority)=> -priority,
@@ -262,19 +275,23 @@ impl Execution<'_>{
                 self.register_velocity_handler(arg(args,1)?,arg(args,args.len()-1)?,priority)?;
                 Null
             }
-            (EVENTS,"register")|(B_MANAGER,"registerListener") if args.len()==2=>{
+            (EVENTS|VELOCITY_EVENTS,"register")|(B_MANAGER,"registerListener") if args.len()==2=>{
                 let owner=self.module(first()?);
                 if owner!=self.owner{return Err(Fault::invalid("cannot register for another plugin"));}
                 self.register_listener(arg(args,1)?,owner)?;
                 Null
             }
             (B_MANAGER,"unregisterListener")=>{self.unregister_listeners(self.owner,Some(first()?));Null}
-            (EVENTS|B_MANAGER,"unregisterListeners"|"unregisterListener")=>{
+            (EVENTS|VELOCITY_EVENTS|B_MANAGER,"unregisterListeners"|"unregisterListener")=>{
                 let owner=self.module(first()?);
                 if owner==self.owner{self.unregister_listeners(owner,args.get(1).copied());}
                 Null
             }
-            (EVENTS,"fire"|"fireAndForget")|(B_MANAGER,"callEvent")=>{
+            (EVENTS|VELOCITY_EVENTS,"fire") if args.len()==5=>{
+                self.fire_registrations(first()?,arg(args,1)?,usize::try_from(arg(args,2)?.int()?).unwrap_or(0),arg(args,4)?)?;
+                Null
+            }
+            (EVENTS|VELOCITY_EVENTS,"fire"|"fireAndForget")|(B_MANAGER,"callEvent") if args.len()==1=>{
                 self.fire(first()?)?;
                 if m.name=="callEvent"{
                     self.put(first()?,"fired",true.into())?;

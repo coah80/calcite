@@ -140,8 +140,8 @@ impl Execution<'_>{
                 let list=field(key);
                 if list!=Value::Null&&!self.vm.heap.values(list)?.is_empty(){return Ok(false);}
             }
-            let path=self.text(field("pathPattern"))?.to_owned();
-            let destination=self.text(field("relocatedPathPattern"))?.to_owned();
+            let path=self.text(field("pathPattern"))?.trim_end_matches(['/','.']).to_owned();
+            let destination=self.text(field("relocatedPathPattern"))?.trim_end_matches(['/','.']).to_owned();
             if path.is_empty()||destination.len()>512||destination.len()>path.len()*32{return Err(zip_error("invalid package relocation"));}
             mapped.push(Rule{package:path.replace('/',"."),replacement:destination.replace('/',"."),path,destination});
         }

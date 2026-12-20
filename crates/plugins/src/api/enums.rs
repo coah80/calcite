@@ -94,6 +94,9 @@ fn listed_variants(ty: &str) -> Option<&'static [&'static str]> {
         "org/bukkit/event/entity/EntityRemoveEvent$Cause"=>&["DEATH","DESPAWN","DROP","ENTER_BLOCK","EXPLODE","HIT","MERGE","OUT_OF_WORLD","PICKUP","PLAYER_QUIT","PLUGIN","TRANSFORMATION","UNLOAD","DISCARD"],
         "org/bukkit/HeightMap"=>&["MOTION_BLOCKING","MOTION_BLOCKING_NO_LEAVES","OCEAN_FLOOR","OCEAN_FLOOR_WG","WORLD_SURFACE","WORLD_SURFACE_WG"],
         "org/bukkit/entity/FishHook$HookState"=>&["UNHOOKED","HOOKED_ENTITY","BOBBING"],
+        "org/bukkit/entity/Armadillo$State"=>&["IDLE","ROLLING","SCARED","UNROLLING"],
+        "org/bukkit/entity/EnderDragon$Phase"=>&["CIRCLING","STRAFING","FLY_TO_PORTAL","LAND_ON_PORTAL","LEAVE_PORTAL","BREATH_ATTACK","SEARCH_FOR_BREATH_ATTACK_TARGET","ROAR_BEFORE_ATTACK","CHARGE_PLAYER","DYING","HOVER"],
+        "com/destroystokyo/paper/event/entity/EndermanEscapeEvent$Reason"=>&["RUNAWAY","INDIRECT","CRITICAL_HIT","STARE","DROWN"],
         "org/bukkit/block/structure/Mirror"=>&["NONE","LEFT_RIGHT","FRONT_BACK"],
         "io/papermc/paper/entity/LookAnchor"=>&["FEET","EYES"],
         CHAT_FORMATTING=>&["BLACK","DARK_BLUE","DARK_GREEN","DARK_AQUA","DARK_RED","DARK_PURPLE","GOLD","GRAY","DARK_GRAY","BLUE","GREEN","AQUA","RED","LIGHT_PURPLE","YELLOW","WHITE","OBFUSCATED","BOLD","STRIKETHROUGH","UNDERLINE","ITALIC","RESET"],
@@ -254,7 +257,7 @@ fn listed_variants(ty: &str) -> Option<&'static [&'static str]> {
 
 fn renamed<'a>(class:&str,name:&'a str)->&'a str{
     match (class,name){
-        ("org/bukkit/inventory/ItemFlag","HIDE_POTION_EFFECTS")=>"HIDE_ADDITIONAL_TOOLTIP",
+        ("org/bukkit/inventory/ItemFlag","HIDE_POTION_EFFECTS"|"HIDE_ITEM_SPECIFICS")=>"HIDE_ADDITIONAL_TOOLTIP",
         (super::effects::EFFECT,_)=>super::effects::canonical(name),
         _=>name,
     }
@@ -383,6 +386,7 @@ impl Execution<'_> {
             "isLeftClick" if m.class==super::interact::ACTION=>self.text(this)?.starts_with("LEFT_CLICK_").into(),
             "intermediate" if m.class=="net/kyori/adventure/resource/ResourcePackStatus"=>matches!(self.text(this)?,"ACCEPTED"|"DOWNLOADED").into(),
             "translationKey"|"getTranslationKey" if m.class=="org/bukkit/GameMode"=>self.string(format!("gameMode.{}",self.text(this)?.to_ascii_lowercase()))?,
+            "translationKey"|"getTranslationKey" if m.class=="org/bukkit/Difficulty"=>self.string(format!("options.difficulty.{}",self.text(this)?.to_ascii_lowercase()))?,
             "isHand" if m.class == SLOT => matches!(self.text(this)?, "HAND" | "OFF_HAND").into(),
             "isArmor" if m.class == SLOT => matches!(self.text(this)?, "FEET" | "LEGS" | "CHEST" | "HEAD" | "BODY").into(),
             _ => return Ok(None),

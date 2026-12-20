@@ -1,12 +1,15 @@
 use super::arg;
 use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 
-pub(super) const PAPER:&str="io/papermc/paper/plugin/entrypoint/classloader/PaperPluginClassLoader";
+pub(crate) const PAPER:&str="io/papermc/paper/plugin/entrypoint/classloader/PaperPluginClassLoader";
 pub(crate) const PLUGIN_LOADER:&str="org/bukkit/plugin/java/PluginClassLoader";
 pub(super) const SERVER_MAIN:&str="net/minecraft/server/Main";
 const SPIGOT_CONNECTION:&str="net/minecraft/server/network/ServerConnection";
 pub(crate) const URL_PATH:&str="jdk/internal/loader/URLClassPath";
 pub(crate) const URL_LOADER: &str = "java/net/URLClassLoader";
+const BOOT_TYPES:&[&str]=&["java/lang/Comparable","java/lang/Cloneable","java/lang/Iterable","java/lang/Runnable","java/lang/AutoCloseable",
+    "java/lang/constant/Constable","java/lang/constant/ConstantDesc","java/io/Serializable","java/io/Closeable",
+    "java/util/Iterator","java/util/ListIterator","java/util/Map$Entry","java/util/Comparator"];
 
 pub(crate) fn classgraph(name:&str)->bool{
     name.rsplit_once('/').is_some_and(|(package,class)|{
@@ -173,7 +176,7 @@ impl Execution<'_> {
         let owner=if let Some(class)=self.vm.classes.find(owner,name)?{
             if initialize{self.initialize(&class)?;}
             class.owner
-        }else if parents&&self.native_class(name){owner}
+        }else if parents&&(self.native_class(name)||BOOT_TYPES.contains(&name)){owner}
         else{return Err(Fault::new("java/lang/ClassNotFoundException",name));};
         self.vm.heap.class_object(owner,name)
     }

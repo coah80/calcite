@@ -136,7 +136,7 @@ fn legacy_symbol(registry:&str,name:&str)->Option<&'static str>{
         ("minecraft:particle_type","TOWN_AURA")=>"MYCELIUM",
         ("minecraft:particle_type","ENCHANTMENT_TABLE")=>"ENCHANT",
         ("minecraft:particle_type","REDSTONE")=>"DUST",
-        ("minecraft:particle_type","SNOWBALL"|"SNOW_SHOVEL")=>"ITEM_SNOWBALL",
+        ("minecraft:particle_type","SNOWBALL"|"SNOW_SHOVEL"|"ITEM_SNOWBALL")=>"SNOWFLAKE",
         ("minecraft:particle_type","SLIME")=>"ITEM_SLIME",
         ("minecraft:particle_type","ITEM_CRACK")=>"ITEM",
         ("minecraft:particle_type","BLOCK_CRACK"|"BLOCK_DUST")=>"BLOCK",

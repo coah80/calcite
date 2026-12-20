@@ -53,6 +53,8 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
         DELAYED | POOL => name == SCHEDULED,
         "java/lang/Runnable" if name==TIMER_TASK=>true,
         "java/lang/Runnable"|"java/util/concurrent/RunnableFuture" if matches!(name,super::futures::TASK|super::futures::SCHEDULED)=>true,
+        "java/util/concurrent/RunnableFuture"|"java/util/concurrent/RunnableScheduledFuture"|"java/util/concurrent/Delayed"
+            if name=="java/util/concurrent/ScheduledFuture"=>true,
         COMPLETION=>name==EXECUTOR_COMPLETION,
         "java/util/concurrent/Callable"=>name==ADAPTER,
         "java/util/concurrent/Future" => matches!(name, FORK_TASK|super::futures::TASK|super::futures::SCHEDULED|"java/util/concurrent/ScheduledFuture" | "java/util/concurrent/CompletableFuture"),
@@ -1025,6 +1027,7 @@ impl Execution<'_> {
                     task
                 };
                 self.put(task, "pool", this)?;
+                self.put(task, "command", action)?;
                 if m.name=="schedule"{
                     let delay=time_nanos(self.text(arg(args,2)?)?,arg(args,1)?.long()?)?.clamp(0,i128::from(i64::MAX));
                     let due=self.executor_time()?.saturating_add(delay as i64);
@@ -1074,12 +1077,23 @@ impl Execution<'_> {
                 }
                 if m.name == "shutdownNow" { self.list(cancelled)? } else { Null }
             }
-            ("java/util/concurrent/Future" | "java/util/concurrent/ScheduledFuture", "cancel") =>
-                self.cancel_task(self.field(this, "id").int()?)?.into(),
-            ("java/util/concurrent/Future" | "java/util/concurrent/ScheduledFuture", "isCancelled") =>
-                self.field(this, "cancelled").truth().into(),
-            ("java/util/concurrent/Future" | "java/util/concurrent/ScheduledFuture", "isDone") =>
-                (!self.task_pending(this)).into(),
+            ("java/util/concurrent/Future" | "java/util/concurrent/ScheduledFuture" | "java/util/concurrent/RunnableFuture"
+              | "java/util/concurrent/RunnableScheduledFuture", "cancel" | "isCancelled" | "isDone") => match m.name {
+                "cancel" => self.cancel_task(self.field(this, "id").int()?)?.into(),
+                "isCancelled" => self.field(this, "cancelled").truth().into(),
+                _ => (!self.task_pending(this)).into(),
+            },
+            ("java/util/concurrent/RunnableFuture" | "java/util/concurrent/RunnableScheduledFuture", "run") => {
+                let command=self.field(this,"command");
+                if command!=Null&&self.task_pending(this){
+                    if !self.field(this,"repeating").truth(){
+                        self.cancel_task(self.field(this,"id").int()?)?;
+                        self.put(this,"cancelled",false.into())?;
+                    }
+                    self.virtual_call(command,"run","()V",&[])?;
+                }
+                Null
+            }
             _ => return Ok(None),
         };
         Ok(Some(result))

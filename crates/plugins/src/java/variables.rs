@@ -202,6 +202,11 @@ impl Execution<'_>{
         let field=self.field(this,"field");
         let array=self.field(this,"arrayType");
         if field==Value::Null&&array==Value::Null{return self.buffer_view_handle(m,this,args);}
+        let spread;
+        let args=if m.descriptor.starts_with("([Ljava/lang/Object;)")&&args.len()==1{
+            spread=self.vm.heap.values(args[0])?.into_owned();
+            spread.as_slice()
+        }else{args};
         let result=if array!=Value::Null{
             let target=arg(args,0)?;
             let index=arg(args,1)?.int()? as usize;

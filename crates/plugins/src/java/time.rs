@@ -213,6 +213,12 @@ fn sql_timestamp(text:&str)->Option<i128>{
 }
 
 impl Execution<'_> {
+    fn default_year_start(&mut self,formatter:Value)->Result<()>{
+        let now=Timestamp::now().to_zoned(TimeZone::system());
+        let start=adjust(now,1,-80)?.timestamp().as_millisecond();
+        self.put(formatter,"yearStart",Value::Long(start))
+    }
+
     pub(crate) fn date_value(&mut self, ty: &str, millis: i64) -> Result<Value> {
         let value = self.new_object(ty)?;
         self.put(value, "millis", Value::Long(millis))?;
@@ -631,6 +637,7 @@ impl Execution<'_> {
                 let formatter=self.allocate(SIMPLE,Data::Text(pattern(&spec)?))?;
                 let original=self.string(spec)?;
                 self.put(formatter,"pattern",original)?;
+                self.default_year_start(formatter)?;
                 formatter
             }
             (FORMAT, "ofPattern") | (SIMPLE, "<init>" | "applyPattern"|"applyLocalizedPattern") => {
@@ -639,10 +646,18 @@ impl Execution<'_> {
                 if this == Null { self.allocate(FORMAT, Data::Text(spec))? } else {
                     self.object_mut(this)?.data = Data::Text(spec);
                     self.put(this,"pattern",original)?;
+                    if m.name=="<init>"{self.default_year_start(this)?;}
                     Null
                 }
             }
             (SIMPLE, "toPattern" | "toLocalizedPattern")=>self.field(this,"pattern"),
+            (SIMPLE,"set2DigitYearStart")=>{
+                let date=first()?;
+                self.object(date)?;
+                self.put(this,"yearStart",self.field(date,"millis"))?;
+                Null
+            }
+            (SIMPLE,"get2DigitYearStart")=>self.date_value(DATE,self.field(this,"yearStart").long()?)?,
             (SIMPLE|"java/text/DateFormat","isLenient")=>self.object(this)?.get("lenient").unwrap_or(true.into()),
             (SIMPLE|"java/text/DateFormat","setLenient")=>{self.put(this,"lenient",first()?)?;Null}
             (SIMPLE|"java/text/DateFormat"|CALENDAR|GREGORIAN,"getTimeZone")=>{

@@ -178,6 +178,14 @@ impl Execution<'_> {
             }
             (TYPE_MAP,"<init>")=>{self.object_mut(this)?.data=Data::Map(Vec::new());Null}
             (TYPE_MAP,_)=>return self.collections(Member::new("java/util/Map",m.name,m.descriptor),this,args),
+            (REFLECTOR,"getArrayComponentType")=>{
+                let ty=first()?;
+                if self.vm.heap.class(ty)?=="java/lang/Class"{
+                    self.virtual_call(ty,"getComponentType","()Ljava/lang/Class;",&[])?
+                }else if self.is_instance(ty,super::types::ARRAY)?{
+                    self.virtual_call(ty,"getGenericComponentType","()Ljava/lang/reflect/Type;",&[])?
+                }else{Null}
+            }
             (REFLECTOR,"getFieldType")=>{
                 if m.result()=="Ljava/lang/reflect/AnnotatedType;"{
                     self.virtual_call(first()?,"getAnnotatedType","()Ljava/lang/reflect/AnnotatedType;",&[])?

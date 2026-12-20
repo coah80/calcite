@@ -52,6 +52,12 @@ impl Execution<'_>{
             let result=self.field(event,"result");
             reason=self.field(result,"reason");
             if reason==Value::Null&&(!self.server()?.online_mode()||self.text(result).ok()==Some("forceOfflineMode")){
+                let connection=self.field(network,"velocity");
+                if self.vm.heap.class(self.field(connection,"session")).ok()==Some(super::channels::V_LOGIN){
+                    let session=self.new_object(super::channels::V_AUTH)?;
+                    self.put(session,"mcConnection",connection)?;
+                    self.put(connection,"session",session)?;
+                }
                 let request=self.new_object(V_REQUEST)?;
                 let original=self.new_object(PROFILE)?;
                 self.put(original,"name",name)?;
@@ -119,7 +125,7 @@ impl Execution<'_>{
                 (if m.name=="isForceOfflineMode"{offline}else{!offline&&self.field(this,"reason")==Null}).into()
             }
             (V_RESULT|COMPONENT_RESULT,"isAllowed")=>(self.field(this,"reason")==Null).into(),
-            (CONTINUATION,"resume")=>{
+            (CONTINUATION|super::CONTINUATION_TASK,"resume"|"resumeWithException")=>{
                 if self.field(this,"resumed").truth(){return Err(Fault::invalid("continuation already resumed"));}
                 self.put(this,"resumed",true.into())?;
                 Null

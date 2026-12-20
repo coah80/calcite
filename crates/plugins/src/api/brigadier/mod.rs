@@ -34,9 +34,17 @@ const NAMESPACED_KEY:&str="io/calcite/brigadier/NamespacedKeyArgument";
 const HEX_COLOR:&str="net/minecraft/commands/arguments/HexColorArgument";
 const COLOR_ARGUMENT:&str="net/minecraft/commands/arguments/ColorArgument";
 const IDENTIFIER_ARGUMENT:&str="net/minecraft/commands/arguments/IdentifierArgument";
+pub(super) const BUILD_CONTEXT:&str="net/minecraft/commands/CommandBuildContext";
 const RESOURCE_ARGUMENT:&str="io/calcite/brigadier/ResourceArgument";
 const TIME_ARGUMENT:&str="io/calcite/brigadier/TimeArgument";
 const NMS_COMMANDS:&str="net/minecraft/commands/Commands";
+const PARSE_BOX:&str="net/minecraft/commands/ParseBox";
+const PARSE_RESULT:&str="net/minecraft/commands/ParseBox$Result";
+const PARSE_CONTEXT:&str="net/minecraft/commands/ParseContext";
+const CONTEXT_CHAIN:&str="com/mojang/brigadier/context/ContextChain";
+const EXECUTION:&str="net/minecraft/commands/execution/ExecutionContext";
+const QUEUED:&str="net/minecraft/commands/execution/tasks/ExecuteCommand";
+pub(super) const RESULT_CALLBACK:&str="net/minecraft/commands/CommandResultCallback";
 const SINGLETON_ARGUMENTS:&[(&str,&str)]=&[
     ("net/minecraft/commands/arguments/ComponentArgument","textComponent"),
     ("net/minecraft/commands/arguments/item/ItemArgument","item"),
@@ -127,7 +135,7 @@ fn block_state_length(input:&str)->(usize,usize){
 pub(super) fn native(class: &str) -> bool {
     class==registry::INFOS||exceptions::native(class)||coordinates::native(class)||selectors::native(class)||matches!(class, MESSAGE_SERIALIZER | CUSTOM_ARGUMENT | CONVERTED_ARGUMENT | NAMESPACED_KEY | RESOURCE_ARGUMENT | TIME_ARGUMENT | ITEM_STACK | BLOCK_STATE | COLOR_ARGUMENT
         | WORLD_ARGUMENT | COMPONENT_ARGUMENT | KEYWORD_ARGUMENT | SIGNED_ARGUMENT | RANGE_ARGUMENT | TYPED_KEY_ARGUMENT | SIGNED_RESOLVER | DOUBLE_RANGE | INTEGER_RANGE | VANILLA_WRAPPER|NATIVE_SOURCE| COMMANDS | BASIC | SOURCE | LITERAL | REQUIRED | BUILDER | COMMAND | LITERAL_NODE
-        | ARGUMENT_NODE | CONTEXT | RANGE | PARSED | SYNTAX | EXCEPTIONS | SIMPLE_EXCEPTION
+        | ARGUMENT_NODE | CONTEXT | RANGE | PARSED | SYNTAX | EXCEPTIONS | SIMPLE_EXCEPTION | PARSE_BOX | PARSE_RESULT | PARSE_CONTEXT | CONTEXT_CHAIN
         | dispatcher::DISPATCHER | dispatcher::ROOT_NODE | dispatcher::MIRROR_ROOT | dispatcher::RESULTS | reader::READER
         | suggestions::BUILDER | suggestions::RESULT | suggestions::ENTRY
         | "com/mojang/brigadier/Command" | "com/mojang/brigadier/Message"
@@ -257,6 +265,24 @@ impl Execution<'_> {
         Ok(true)
     }
 
+    fn run_queued_command(&mut self,entry:Value)->Result<()>{
+        let callback=self.field(entry,"callback");
+        let outcome=match self.execute_parsed(self.field(self.field(entry,"chain"),"parsed")){
+            Ok(result)=>(true,result.int().unwrap_or(1)),
+            Err(e) if e.class==SYNTAX=>{
+                let sender=self.field(self.field(entry,"source"),"sender");
+                let actor=self.as_sender(sender).ok_or_else(Fault::null)?;
+                self.server_mut()?.send(actor,&e.message);
+                (false,0)
+            }
+            Err(e)=>return Err(e),
+        };
+        if callback!=Value::Null&&callback!=self.named(RESULT_CALLBACK,"EMPTY")?{
+            self.virtual_call(callback,"onResult","(ZI)V",&[outcome.0.into(),Value::Int(outcome.1)])?;
+        }
+        Ok(())
+    }
+
     pub(super) fn basic_permission(&mut self, basic: Value, sender: Value) -> Result<bool> {
         if let Some(allowed) = self.override_call(basic,"canUse","(Lorg/bukkit/command/CommandSender;)Z",&[sender])? {
             return Ok(allowed.truth());
@@ -330,9 +356,11 @@ impl Execution<'_> {
         let result = match (m.class,m.name) {
             (class,_) if exceptions::native(class)||matches!(class,SYNTAX|SIMPLE_EXCEPTION)=>return self.brigadier_exception(m,this,args),
             ("net/minecraft/commands/arguments/SerializableArgument","toBrigadier") if self.is_instance(this,"com/mojang/brigadier/arguments/ArgumentType")?=>this,
-            (super::MINECRAFT_SERVER,"getCommands")=>self.named(NMS_COMMANDS,"server")?,
-            (class,name) if m.descriptor.starts_with("()")&&SINGLETON_ARGUMENTS.contains(&(class,name))=>self.named(class,"INSTANCE")?,
-            (class,"<init>") if m.descriptor=="()V"&&SINGLETON_ARGUMENTS.iter().any(|&(singleton,_)|singleton==class)=>Null,
+            (super::MINECRAFT_SERVER|super::DEDICATED_SERVER,"getCommands")=>self.named(NMS_COMMANDS,"server")?,
+            (class,name) if matches!(m.descriptor.split_once(')').map(|(params,_)|params),Some("("|"(Lnet/minecraft/commands/CommandBuildContext;"))
+                &&SINGLETON_ARGUMENTS.contains(&(class,name))=>self.named(class,"INSTANCE")?,
+            (class,"<init>") if m.descriptor=="()V"&&(class==IDENTIFIER_ARGUMENT||SINGLETON_ARGUMENTS.iter().any(|&(singleton,_)|singleton==class))=>Null,
+            (BUILD_CONTEXT,"simple")=>self.named(BUILD_CONTEXT,"server")?,
             ("net/minecraft/commands/Commands","hasPermission")=>self.boxed(PERMISSION_PREDICATE,self.field(first()?,"value"))?,
             (PERMISSION_PREDICATE,"<init>")=>{
                 let level=self.field(first()?,"value");
@@ -577,6 +605,43 @@ impl Execution<'_> {
                 return Err(Fault::new("java/lang/IllegalStateException","command registration event has finished")),
             (COMMANDS,"restricted")=>first()?,
             (COMMANDS|NMS_COMMANDS,"getDispatcher")=>self.paper_dispatcher(this)?,
+            (PARSE_CONTEXT,"of")=>{
+                let context=self.new_object(PARSE_CONTEXT)?;
+                self.put(context,"source",first()?)?;
+                context
+            }
+            (PARSE_BOX,"parse")=>{
+                let commands=match self.field(this,"commands"){Null=>self.named(NMS_COMMANDS,"server")?,commands=>commands};
+                let dispatcher=self.paper_dispatcher(commands)?;
+                let text=self.text(first()?)?.to_owned();
+                let input=self.string(text.strip_prefix('/').unwrap_or(&text).to_owned())?;
+                let source=self.field(arg(args,1)?,"source");
+                let parsed=self.virtual_call(dispatcher,"parse","(Ljava/lang/String;Ljava/lang/Object;)Lcom/mojang/brigadier/ParseResults;",&[input,source])?;
+                let result=self.new_object(PARSE_RESULT)?;
+                self.put(result,"parseResults",parsed)?;
+                result
+            }
+            (PARSE_RESULT,"parseResults")=>self.field(this,"parseResults"),
+            (PARSE_RESULT,"unpack")=>{
+                let chain=self.new_object(CONTEXT_CHAIN)?;
+                self.put(chain,"parsed",self.field(this,"parseResults"))?;
+                chain
+            }
+            (CONTEXT_CHAIN,"executeAll")=>self.execute_parsed(self.field(this,"parsed"))?,
+            (NMS_COMMANDS,"executeCommandInContext")=>{
+                let context=self.allocate(EXECUTION,Data::Values(Vec::new()))?;
+                self.virtual_call(arg(args,1)?,"accept","(Ljava/lang/Object;)V",&[context])?;
+                let queued=std::mem::take(self.vm.heap.values_mut(context)?);
+                for entry in queued{self.run_queued_command(entry)?;}
+                Null
+            }
+            (EXECUTION,"queueInitialCommandExecution")=>{
+                let entry=self.new_object(QUEUED)?;
+                for (key,index) in [("chain",2),("source",3),("callback",4)]{self.put(entry,key,arg(args,index)?)?;}
+                self.vm.heap.values_mut(first()?)?.push(entry);
+                Null
+            }
+            (CONTEXT_CHAIN,"getTopContext")=>self.field(self.field(this,"parsed"),"context"),
             (COMMANDS, "register"|"registerWithFlags") => self.register_paper_command(m,args)?,
             (_, "registerCommand") if plugin => self.register_paper_command(m,args)?,
             (COMMANDS | LITERAL | BUILDER | REQUIRED | COMMAND | ARGUMENT_NODE | LITERAL_NODE | dispatcher::ROOT_NODE | dispatcher::MIRROR_ROOT, _) =>

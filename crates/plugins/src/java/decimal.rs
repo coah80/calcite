@@ -223,6 +223,19 @@ impl Execution<'_>{
                         if count>LIMIT*4{return Err(arithmetic("invalid shift distance"));}
                         BigDecimal::from(if count>=0{a<<count as usize}else{a>>(-count).min(LIMIT*4) as usize})
                     }
+                    "modPow" if class==INTEGER=>{
+                        let mut base=n.into_bigint_and_scale().0;
+                        let mut exponent=read()?.into_bigint_and_scale().0;
+                        let modulus=parse(self.text(arg(args,1)?)?)?.into_bigint_and_scale().0;
+                        if modulus.sign()!=Sign::Plus{return Err(arithmetic("non-positive modulus"));}
+                        let words=modulus.bits().div_ceil(64) as usize;
+                        self.charge(words.saturating_mul(words).saturating_mul(exponent.bits().max(1) as usize))?;
+                        if exponent.sign()==Sign::Minus{
+                            base=base.modinv(&modulus).ok_or_else(||arithmetic("integer not invertible"))?;
+                            exponent=-exponent;
+                        }
+                        BigDecimal::from(base.modpow(&exponent,&modulus))
+                    }
                     "not" if class==INTEGER=>BigDecimal::from(!n.into_bigint_and_scale().0),
                     "and"|"or"|"xor"|"andNot"|"mod" if class==INTEGER=>{
                         let a=n.into_bigint_and_scale().0;

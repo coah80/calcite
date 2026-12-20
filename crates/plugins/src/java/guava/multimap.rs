@@ -66,10 +66,17 @@ impl Execution<'_> {
     pub(crate) fn freeze_multi(&mut self,table:Value) -> Result<()> {
         let set=unique(self.vm.heap.class(table)?.rsplit('/').next().unwrap_or_default());
         let ty=if set { "com/google/common/collect/ImmutableSet" } else { "com/google/common/collect/ImmutableList" };
-        for (key,items) in self.pairs(table)?.to_vec() {
-            let immutable=self.guava_copy(ty,items,true)?;
-            self.map_put(table,key,immutable)?;
+        let key_order=self.field(table,"keyComparator");
+        let value_order=self.field(table,"valueComparator");
+        let mut entries=std::mem::take(self.pairs_mut(table)?);
+        if key_order!=Value::Null{self.sort_by_value(&mut entries,key_order,|entry|entry.0)?;}
+        for (_,items) in &mut entries {
+            let mut values=self.vm.heap.values(*items)?.into_owned();
+            if value_order!=Value::Null{self.sort_values(&mut values,value_order)?;}
+            *items=self.allocate(ty,Data::Values(values))?;
+            self.put(*items,"immutable",true.into())?;
         }
+        *self.pairs_mut(table)?=entries;
         self.put(table,"immutable",true.into())
     }
 
@@ -166,9 +173,18 @@ impl Execution<'_> {
             "valueComparator"=>self.field(this,"valueComparator"),
             "builder" => self.allocate(&format!("{}$Builder",m.class),Data::Map(Vec::new()))?,
             "<init>" if builder=> { self.object_mut(this)?.data=Data::Map(Vec::new()); Null }
+            "orderKeysBy"|"orderValuesBy" if builder=>{
+                let comparator=first()?;
+                if comparator==Null{return Err(Fault::null());}
+                self.put(this,if m.name=="orderKeysBy"{"keyComparator"}else{"valueComparator"},comparator)?;
+                this
+            }
             "build"|"buildOrThrow" if builder=>{
                 let ty=self.vm.heap.class(this)?.trim_end_matches("$Builder").to_owned();
                 let table=self.guava_copy(&ty,this,false)?;
+                for key in ["keyComparator","valueComparator"]{
+                    if let Some(value)=self.object(this)?.get(key){self.put(table,key,value)?;}
+                }
                 self.freeze_multi(table)?;
                 table
             }

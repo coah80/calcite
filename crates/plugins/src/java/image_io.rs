@@ -25,6 +25,18 @@ pub(super) fn assignable(name:&str,target:&str)->bool{
     matches!((name,target),(GRAPHICS,"java/awt/Graphics")|(SPI,"javax/imageio/spi/ImageReaderWriterSpi"|"javax/imageio/spi/IIOServiceProvider")|(IMAGE,"java/awt/Image"|"java/awt/image/RenderedImage")|(OUT_STREAM,"java/io/Closeable"|"java/lang/AutoCloseable"))
 }
 
+pub(super) fn rgb_hsb(r:i32,g:i32,b:i32)->[f32;3]{
+    let high=r.max(g).max(b);
+    let low=r.min(g).min(b);
+    let brightness=high as f32/255.0;
+    if high==0||high==low{return [0.0,0.0,brightness];}
+    let delta=(i64::from(high)-i64::from(low)) as f32;
+    let distance=|channel| (i64::from(high)-i64::from(channel)) as f32/delta;
+    let hue=if high==r{distance(b)-distance(g)}else if high==g{2.0+distance(r)-distance(b)}else{4.0+distance(g)-distance(r)};
+    let hue=hue/6.0;
+    [if hue<0.0{hue+1.0}else{hue},delta/high as f32,brightness]
+}
+
 pub(super) fn hsb_rgb(hue:f32,saturation:f32,brightness:f32)->i32{
     let h=(hue-hue.floor())*6.0;
     let f=h-h.floor();

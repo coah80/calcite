@@ -321,6 +321,10 @@ impl Execution<'_> {
             }
         }
         let wake = self.field(selector, "wake").truth();
+        let interrupted = self.active_worker().is_some() && {
+            let thread = self.current_thread()?;
+            self.field(thread, "interrupted").truth()
+        };
         let (_, deadline) = self
             .vm
             .network
@@ -330,16 +334,22 @@ impl Execution<'_> {
             .ok_or_else(closed)?;
         if count == 0
             && !wake
+            && !interrupted
             && let Some(millis) = timeout
         {
             let now = Instant::now();
             if millis == 0
                 || now < *deadline.get_or_insert(now + Duration::from_millis(millis as u64))
             {
+                let remaining = deadline.filter(|_| millis != 0).map(|at| at.saturating_duration_since(now));
                 if let Some(task) = self.active_worker() {
                     let thread = self.current_thread()?;
                     self.put(selector, "selecting", thread)?;
                     self.put(task, "parked", true.into())?;
+                    if let Some(left) = remaining {
+                        let wake = crate::java::monotonic_nanos().saturating_add(i64::try_from(left.as_nanos()).unwrap_or(i64::MAX));
+                        self.put(task, "wakeAt", Value::Long(wake))?;
+                    }
                 }
                 return Err(self.pause_worker(1, true));
             }

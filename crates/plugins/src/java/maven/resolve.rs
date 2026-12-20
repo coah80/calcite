@@ -1,4 +1,4 @@
-use std::collections::{HashSet,VecDeque};
+use std::collections::{HashMap,HashSet,VecDeque};
 use std::path::Path;
 use std::io::Read;
 
@@ -28,19 +28,28 @@ fn pinned_dependencies(url:&str)->Result<Option<Vec<Artifact>>>{
 
 struct Repositories(Vec<String>);
 
+struct Models{
+    remaining:usize,
+    resolved:HashMap<String,Model>,
+}
+
 impl Repositories{
-    fn model(&self,exec:&mut Execution<'_>,spec:&Artifact,depth:usize,remaining:&mut usize)->Result<Model>{
-        if depth>16||*remaining==0{return Err(error("Maven project inheritance limit exceeded"));}
-        *remaining-=1;
+    fn model(&self,exec:&mut Execution<'_>,spec:&Artifact,depth:usize,models:&mut Models)->Result<Model>{
+        let key=spec.to_string();
+        if let Some(model)=models.resolved.get(&key){return Ok(model.clone());}
+        if depth>16||models.remaining==0{return Err(error("Maven project inheritance limit exceeded"));}
+        models.remaining-=1;
         let Some((path,_))=self.fetch(exec,&spec.pom())? else{
             if depth==0{return Ok(Model::default());}
             return Err(error(format!("cannot find parent POM for {spec}")));
         };
         let project=Project::parse(&exec.read_file(&path)?)?;
         let parent=if let Some(parent)=project.parent()?{
-            self.model(exec,&parent,depth+1,remaining)?
+            self.model(exec,&parent,depth+1,models)?
         }else{Model::default()};
-        project.effective(spec,parent,|bom|self.model(exec,bom,depth+1,remaining))
+        let model=project.effective(spec,parent,|bom|self.model(exec,bom,depth+1,models))?;
+        models.resolved.insert(key,model.clone());
+        Ok(model)
     }
 
     fn download_mirrored(exec:&mut Execution<'_>,url:&str)->Result<Option<Vec<u8>>>{
@@ -113,7 +122,7 @@ impl Execution<'_>{
 
     fn walk_artifacts(&mut self,dependencies:Vec<Artifact>,repositories:Repositories,install:bool)->Result<Vec<(Artifact,String)>>{
         let mut queue=dependencies.into_iter().map(Library::new).collect::<VecDeque<_>>();
-        let mut models=256;
+        let mut models=Models{remaining:256,resolved:HashMap::new()};
         let mut seen=HashSet::new();
         let mut found=Vec::new();
         'libraries: while let Some(mut lib)=queue.pop_front(){

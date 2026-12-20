@@ -150,6 +150,16 @@ impl Execution<'_>{
     }
 }
 
+pub(super) const SCHEDULER:&str="net/md_5/bungee/scheduler/BungeeScheduler";
+
+pub(super) fn interface(class:&str)->&str{
+    match class{
+        super::network::B_PROXY=>super::B_SERVER,
+        SCHEDULER=>super::scheduler::B_SCHEDULER,
+        _=>class,
+    }
+}
+
 pub(super) const BOSS_BAR:&str="net/md_5/bungee/protocol/packet/BossBar";
 
 impl Execution<'_>{

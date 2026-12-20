@@ -8,14 +8,23 @@ pub(super) const KEY: &str = "org/bukkit/NamespacedKey";
 pub(super) const ADVENTURE_KEY: &str = "net/kyori/adventure/key/Key";
 pub(super) const BUILD_INFO: &str = "io/papermc/paper/ServerBuildInfo";
 
+fn allowed(unit: u32, slash: bool) -> bool {
+    char::from_u32(unit).is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit() ||
+        matches!(c, '_' | '-' | '.') || slash && c == '/')
+}
+
 pub(super) fn valid(name: &str, slash: bool) -> bool {
-    !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() ||
-        matches!(b, b'_' | b'-' | b'.') || slash && b == b'/')
+    !name.is_empty() && name.chars().all(|c| allowed(u32::from(c), slash))
 }
 
 impl Execution<'_> {
     pub(super) fn key(&mut self, name: &str) -> Result<Value> {
         self.key_class(name,KEY)
+    }
+
+    pub(super) fn random_key(&mut self)->Result<Value>{
+        let uuid=calcite_java_core::uuid::random_uuid().map_err(|e|Fault::invalid(e.to_string()))?;
+        self.key(&format!("bukkit:{}",calcite_java_core::uuid::uuid_to_string(uuid)))
     }
 
     pub(super) fn key_class(&mut self,name:&str,class:&str)->Result<Value>{
@@ -30,6 +39,21 @@ impl Execution<'_> {
         let first = || arg(args, 0);
         let value = match (m.class, m.name) {
             (ADVENTURE_KEY, "parseableNamespace" | "parseableValue") => valid(self.text(first()?)?, m.name=="parseableValue").into(),
+            (ADVENTURE_KEY, "allowedInNamespace" | "allowedInValue") => allowed(first()?.int()? as u32, m.name=="allowedInValue").into(),
+            (ADVENTURE_KEY, "checkNamespace" | "checkValue") => {
+                let slash = m.name=="checkValue";
+                let invalid = self.text(first()?)?.encode_utf16().position(|unit| !allowed(u32::from(unit), slash));
+                self.boxed("java/util/OptionalInt", invalid.map_or(Value::Null, |index| Value::Int(index as i32)))?
+            }
+            (CRAFT_KEY, "toResourceKey") => {
+                let registry = self.text(self.field(first()?, "id"))?.to_owned();
+                let key = self.text(arg(args, 1)?)?.to_owned();
+                self.resource_key(&registry, &key)?
+            }
+            (CRAFT_KEY, "fromResourceKey") => {
+                let id = self.text(self.field(first()?, "id"))?.to_owned();
+                self.key(&id)?
+            }
             (CRAFT_KEY, "toMinecraft" | "fromMinecraft" | "fromString") => {
                 let class = if m.name=="toMinecraft"{IDENTIFIER}else{KEY};
                 self.key_class(&self.text(first()?)?.to_owned(),class)?
@@ -55,6 +79,7 @@ impl Execution<'_> {
                 self.string(output.to_owned())?
             }
             (KEY|ADVENTURE_KEY, "key") if args.is_empty() && this != Value::Null => this,
+            (KEY, "randomKey") => self.random_key()?,
             (_, "<init>" | "minecraft" | "key" | "fromString"|"parse"|"tryParse"|"fromNamespaceAndPath"|"withDefaultNamespace"|"tryBuild") => {
                 let source = first()?;
                 let name = if self.is_plugin(source) {

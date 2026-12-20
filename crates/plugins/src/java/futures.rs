@@ -50,8 +50,11 @@ impl Execution<'_> {
             self.virtual_call(queue,"add","(Ljava/lang/Object;)Z",&[future])?;
         }
         let pending = std::mem::take(self.vm.heap.values_mut(future)?);
-        for action in pending { self.resume_future(action)?; }
-        Ok(true)
+        let scope = self.vm.heap.scope();
+        self.vm.heap.retain(&pending);
+        let resumed = pending.into_iter().try_for_each(|action| self.resume_future(action));
+        self.vm.heap.leave(scope);
+        resumed.map(|()| true)
     }
 
     fn resume_future(&mut self, action: Value) -> Result<()> {

@@ -21,6 +21,30 @@ pub(super) fn zip_error(error:impl ToString)->Fault{
     Fault::new("java/util/zip/ZipException",error.to_string())
 }
 
+pub(super) fn attribute_name(name:&str)->Option<&'static str>{
+    Some(match name{
+        "MANIFEST_VERSION"=>"Manifest-Version",
+        "SIGNATURE_VERSION"=>"Signature-Version",
+        "CONTENT_TYPE"=>"Content-Type",
+        "CLASS_PATH"=>"Class-Path",
+        "MAIN_CLASS"=>"Main-Class",
+        "SEALED"=>"Sealed",
+        "EXTENSION_LIST"=>"Extension-List",
+        "EXTENSION_NAME"=>"Extension-Name",
+        "EXTENSION_INSTALLATION"=>"Extension-Installation",
+        "IMPLEMENTATION_TITLE"=>"Implementation-Title",
+        "IMPLEMENTATION_VERSION"=>"Implementation-Version",
+        "IMPLEMENTATION_VENDOR"=>"Implementation-Vendor",
+        "IMPLEMENTATION_VENDOR_ID"=>"Implementation-Vendor-Id",
+        "IMPLEMENTATION_URL"=>"Implementation-URL",
+        "SPECIFICATION_TITLE"=>"Specification-Title",
+        "SPECIFICATION_VERSION"=>"Specification-Version",
+        "SPECIFICATION_VENDOR"=>"Specification-Vendor",
+        "MULTI_RELEASE"=>"Multi-Release",
+        _=>return None,
+    })
+}
+
 fn manifest_line(out:&mut Vec<u8>,line:&str){
     if let Some((&head,rest))=line.as_bytes().split_first(){
         out.push(head);
@@ -269,7 +293,7 @@ impl Execution<'_> {
                 self.object_mut(this)?.data=Data::Map(pairs);
                 Null
             }
-            (ATTRS,"putValue")=>{
+            (ATTRS,"putValue"|"put")=>{
                 let key=self.text(first()?)?.to_ascii_lowercase();
                 let key=self.string(key)?;
                 return self.library(Member::new("java/util/HashMap","put","(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),this,&[key,arg(args,1)?]);
@@ -282,7 +306,7 @@ impl Execution<'_> {
                 self.object_mut(this)?.data=Data::Text(name.to_owned());
                 Null
             }
-            (ATTRS, "getValue") => {
+            (ATTRS, "getValue") | (ATTRS,"get") if self.text(first()?).is_ok() => {
                 let name = self.text(first()?)?;
                 self.pairs(this)?.iter().find(|(key,_)|self.text(*key).is_ok_and(|key|key.eq_ignore_ascii_case(name))).map_or(Null,|(_,v)|*v)
             }

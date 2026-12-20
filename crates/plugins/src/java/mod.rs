@@ -97,6 +97,7 @@ fn enum_constants(class:&str)->&'static [&'static str]{
         time::CHRONO_FIELD=>time::FIELDS,
         logging::STANDARD=>logging::LEVELS,
         logging::SLF_LEVEL=>logging::SLF_LEVELS,
+        "java/lang/System$Logger$Level"=>&["ALL","TRACE","DEBUG","INFO","WARNING","ERROR","OFF"],
         "java/util/stream/Collector$Characteristics"=>&["CONCURRENT","UNORDERED","IDENTITY_FINISH"],
         time::RESOLVER=>time::STYLES,
         time::SIGN=>&["NORMAL","ALWAYS","NEVER","NOT_NEGATIVE","EXCEEDS_PAD"],
@@ -131,7 +132,8 @@ pub(crate) fn native_class(class: &str) -> bool {
     if matches!(class,"java/lang/Module"|members::RECORD_COMPONENT|"java/net/ProxySelector"|"java/util/Vector"|"java/util/EventObject"|"java/util/LongSummaryStatistics"|"java/util/Spliterators$AbstractSpliterator"|"kotlin/concurrent/ThreadsKt"|"java/time/temporal/ChronoField"|"java/time/temporal/TemporalAdjusters"|"java/util/DoubleSummaryStatistics"|"java/util/logging/LogManager"|"java/util/logging/FileHandler"|"java/nio/file/Path"|"java/nio/file/DirectoryStream"|"org/apache/commons/io/FileUtils"|"kotlin/jvm/internal/FunctionReferenceImpl"|"kotlin/Unit"){return true;}
     if matches!(class,data::OBJECT|data::ARRAY|data::PARSER|data::JSON_VALUE|"java/lang/RuntimePermission"|"java/security/BasicPermission"|"java/security/Permission"){return true;}
     if matches!(class,handles::SITE|handles::MUTABLE|handles::VOLATILE|handles::CONSTANT|handles::HANDLE|handles::TYPE|random_access::FILE|random_access::MAP_MODE|logging::CORE_LOGGER|logging::LOGGER_API|gson::UUID_ADAPTER|gson::ADAPTER|loaders::PAPER|loaders::PLUGIN_LOADER|loaders::SERVER_MAIN|jars::ATTRIBUTE_NAME|collections::KEY_VIEW|"java/lang/Package"|"java/util/concurrent/atomic/AtomicMarkableReference"|"java/util/concurrent/atomic/LongAccumulator"|"kotlin/jvm/internal/Intrinsics"|"org/apache/commons/io/FilenameUtils"|"org/apache/commons/lang/ArrayUtils"){return true;}
-    if matches!(class,gson::LINKED_TREE_MAP|lang3::ENUM_UTILS|time::PERIOD|"java/security/Permissions"|"java/security/PermissionCollection"){return true;}
+    if matches!(class,gson::LINKED_TREE_MAP|lang3::ENUM_UTILS|lang3::EXCEPTION_UTILS|time::PERIOD|"java/security/Permissions"|"java/security/PermissionCollection"
+        |"java/security/ProtectionDomain"|"java/security/CodeSource"|"org/bukkit/craftbukkit/scoreboard/CraftCriteria"){return true;}
     if matches!(class,logging::SLF_LEVEL|"java/util/stream/Collector$Characteristics"|"java/util/Collections$UnmodifiableCollection"
         |"java/security/KeyFactorySpi"){return true;}
     if loaders::classgraph(class){return true;}
@@ -452,6 +454,11 @@ impl Execution<'_> {
         if let Some(value)=self.sqlite_enum(field)?{return Ok(Some(value));}
         let value = match (field.class, field.name) {
             ("org/bukkit/Material","BY_NAME") if field.descriptor=="Ljava/util/Map;"=>self.material_by_name()?,
+            ("org/bukkit/craftbukkit/scoreboard/CraftCriteria","DEFAULTS")=>self.default_criteria()?,
+            (jars::ATTRIBUTE_NAME,name)=>{
+                let Some(header)=jars::attribute_name(name) else{return Ok(None)};
+                self.named(field.class,header)?
+            }
             ("java/util/ResourceBundle$Control","FORMAT_PROPERTIES"|"FORMAT_CLASS"|"FORMAT_DEFAULT")=>{
                 let mut formats=Vec::new();
                 if field.name!="FORMAT_PROPERTIES"{formats.push(self.string("java.class")?);}
@@ -525,7 +532,7 @@ impl Execution<'_> {
             ("java/security/spec/RSAKeyGenParameterSpec","F4")=>self.named(decimal::INTEGER,"65537")?,
             ("java/security/spec/RSAKeyGenParameterSpec","F0")=>self.named(decimal::INTEGER,"3")?,
             ("java/net/Proxy$Type"|time::SIGN|configurate::HEADER|time::RESOLVER|yaml::COMMENT|logging::SLF_LEVEL
-                |"java/util/stream/Collector$Characteristics",name)=>self.library_enum(field.class,name,enum_constants(field.class))?,
+                |"java/lang/System$Logger$Level"|"java/util/stream/Collector$Characteristics",name)=>self.library_enum(field.class,name,enum_constants(field.class))?,
             (time::FORMAT,"RFC_1123_DATE_TIME"|"BASIC_ISO_DATE"|"ISO_LOCAL_DATE"|"ISO_DATE"|"ISO_OFFSET_DATE"|"ISO_LOCAL_TIME"|"ISO_OFFSET_TIME"|"ISO_TIME"|"ISO_LOCAL_DATE_TIME"|"ISO_OFFSET_DATE_TIME"|"ISO_DATE_TIME"|"ISO_ZONED_DATE_TIME"|"ISO_ORDINAL_DATE"|"ISO_WEEK_DATE"|"ISO_INSTANT")=>self.named(field.class,field.name)?,
             (time::CHRONO_FIELD,name) if time::FIELDS.contains(&name)=>self.library_enum(field.class,name,time::FIELDS)?,
             (logging::STANDARD,name) if logging::LEVELS.contains(&name)=>self.library_enum(field.class,name,logging::LEVELS)?,
@@ -549,7 +556,7 @@ impl Execution<'_> {
             }
             ("java/nio/charset/StandardCharsets" | "com/google/common/base/Charsets", name) => self.charset(name)?,
             ("com/google/common/collect/BoundType"|"java/text/Normalizer$Form"|"java/nio/charset/CodingErrorAction" | "java/nio/ByteOrder" | random_access::MAP_MODE | "java/nio/file/StandardOpenOption" | "java/nio/file/StandardCopyOption" | "java/nio/file/LinkOption"
-                | "java/util/logging/Level" | "java/lang/System$Logger$Level"
+                | "java/util/logging/Level"
                 | "java/net/http/HttpClient$Version" | "java/net/http/HttpClient$Redirect"
                 | "java/lang/StackWalker$Option", name) => self.named(field.class, name)?,
             (class,"TYPE") if let Some((name,_,_))=members::PRIMITIVES.iter().find(|(_,_,ty)|class==*ty)=>{
@@ -651,7 +658,7 @@ impl Execution<'_> {
         if maven::native(m.class)&&let Some(value)=self.classpath_api(m,this,args)?{return Ok(Some(value));}
         if matches!(m.class,variables::MEMORY|"jdk/internal/misc/Unsafe"){return self.memory_access(m,this,args);}
         if m.class.starts_with("io/netty/util/")&&let Some(value)=self.netty_util(m,this,args)?{return Ok(Some(value));}
-        if netty::is_stream(m.class)||m.class.starts_with("java/io/")&&self.vm.heap.class(this).is_ok_and(netty::is_stream){
+        if netty::is_stream(m.class)||m.class.starts_with("java/io/")&&m.name!="<init>"&&self.vm.heap.class(this).is_ok_and(netty::is_stream){
             return self.netty_stream(m,this,args);
         }
         if (netty::native(m.class)||name=="alloc"&&m.class.starts_with("io/netty/channel/"))&&let Some(value)=self.netty_buffer(m,this,args)?{return Ok(Some(value));}
@@ -778,6 +785,14 @@ impl Execution<'_> {
             (gson::UUID_ADAPTER,_)=>return self.gson(m,this,args),
             (crate::api::MINECRAFT_SERVER,"getServerConnection")=>self.virtual_call(this,"getConnection",m.descriptor,&[])?,
             ("java/lang/module/ModuleDescriptor$Version","compareTo")=>Int(maven::version::compare_versions(self.text(this)?,self.text(first()?)?) as i32),
+            ("java/awt/Color","RGBtoHSB")=>{
+                let hsb=image_io::rgb_hsb(first()?.int()?,arg(args,1)?.int()?,arg(args,2)?.int()?);
+                let mut output=arg(args,3)?;
+                if output==Null{output=self.array("[F",&[Int(3)])?;}
+                let array=&mut self.object_mut(output)?.data;
+                for (i,component) in hsb.into_iter().enumerate(){array.array_set(i,Value::Float(component))?;}
+                output
+            }
             ("java/awt/Color","HSBtoRGB")=>Int(image_io::hsb_rgb(first()?.float()?,arg(args,1)?.float()?,arg(args,2)?.float()?)),
             ("java/lang/ProcessBuilder","<init>"|"command")=>{
                 if args.is_empty(){return Ok(Some(self.field(this,"command")));}
@@ -793,6 +808,7 @@ impl Execution<'_> {
                 if args.is_empty(){self.object(this)?.get(name).unwrap_or_else(||Value::zero(m.result()))}
                 else{self.put(this,name,first()?)?;this}
             }
+            ("java/lang/System$Logger$Level","getName")=>self.field(this,"name"),
             ("java/lang/System$Logger$Level","getSeverity")=>Int(logging::severity(self.text(this)?)),
             ("java/lang/ModuleLayer","findModule")=>{
                 let name=self.text(first()?)?;
@@ -993,6 +1009,7 @@ impl Execution<'_> {
                 return Err(Fault::new("java/lang/UnsatisfiedLinkError",format!("native library loading is unavailable: {name}")));
             }
             ("java/lang/System"|"java/lang/Runtime","gc")=>{self.vm.heap.request_gc();Null}
+            ("java/lang/System","exit")|("java/lang/Runtime","exit"|"halt")=>return Err(Fault::new("java/lang/SecurityException","plugin cannot stop the server")),
             ("java/lang/Runtime", "getRuntime") => self.named(m.class, "Calcite")?,
             ("java/lang/Runtime","addShutdownHook"|"removeShutdownHook")=>{
                 let hook=first()?;
@@ -1262,7 +1279,21 @@ impl Execution<'_> {
             ("java/lang/Package", "getName") => self.string(self.text(this)?.to_owned())?,
             (loaders::PAPER | loaders::PLUGIN_LOADER | "java/lang/ClassLoader" | "java/net/URLClassLoader" | "java/security/SecureClassLoader"
                 | "java/lang/Package", _) => return self.loaders(m, this, args),
+            ("java/security/ProtectionDomain", "<init>") => {
+                self.put(this,"code",first()?)?;
+                self.put(this,"permissions",arg(args,1)?)?;
+                self.put(this,"loader",args.get(2).copied().unwrap_or(Null))?;
+                self.put(this,"principals",args.get(3).copied().unwrap_or(Null))?;
+                Null
+            }
             ("java/security/ProtectionDomain", "getCodeSource") => self.field(this,"code"),
+            ("java/security/ProtectionDomain", "getPermissions") => self.field(this,"permissions"),
+            ("java/security/ProtectionDomain", "getClassLoader") => self.field(this,"loader"),
+            ("java/security/ProtectionDomain", "getPrincipals") => {
+                let principals=self.field(this,"principals");
+                let entries=if principals==Null{Vec::new()}else{self.vm.heap.values(principals)?.into_owned()};
+                self.allocate(m.result(),Data::Values(entries))?
+            }
             ("java/security/CodeSource", "getLocation") => self.field(this,"location"),
             (datagram::SOCKET|datagram::PACKET,_)=>return self.java_datagram(m,this,args),
             (network::socket::SOCKET|network::socket::FACTORY|network::socket::CONTEXT,_)=>return self.socket_api(m,this,args),
@@ -1379,6 +1410,7 @@ impl Execution<'_> {
             ("org/apache/logging/log4j/util/Strings","isEmpty"|"isNotEmpty"|"isBlank"|"isNotBlank") |
             (lang3::STRING_UTILS|"org/apache/commons/lang/StringUtils",_)=>return self.string_utils(m,args),
             (lang3::ENUM_UTILS,_)=>return self.enum_utils(m,args),
+            (lang3::EXCEPTION_UTILS,_)=>return self.exception_utils(m,args),
             (lang3::OBJECT_UTILS,_)=>return self.object_utils(m,args),
             ("io/netty/util/internal/logging/InternalLoggerFactory","getInstance") |
             ("org/slf4j/LoggerFactory" | "org/slf4j/ILoggerFactory" | "com/mojang/logging/LogUtils", "getLogger") => {

@@ -69,12 +69,19 @@ pub(super) fn native(class:&str)->bool{
 }
 
 pub(super) fn interface(class:&str)->&str{
-    match class{SERVER=>V_SERVER,REGISTERED=>super::network::V_REGISTERED,PLAYER=>V_PLAYER,BACKEND=>V_LINK,_=>class}
+    match class{
+        SERVER=>V_SERVER,
+        super::VELOCITY_EVENTS=>super::EVENTS,
+        REGISTERED=>super::network::V_REGISTERED,
+        PLAYER=>V_PLAYER,
+        BACKEND=>V_LINK,
+        _=>class,
+    }
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
-    matches!((name,target),(V_SERVER,SERVER)|(V_PLAYER,PLAYER)|(V_LINK,BACKEND)|(super::network::V_REGISTERED,REGISTERED)|
-        (BACKEND_PLAY|BACKEND_CONFIG|channels::V_LOGIN,SESSION)|
+    matches!((name,target),(V_SERVER,SERVER)|(V_PLAYER,PLAYER)|(PLAYER,V_PLAYER|INBOUND)|(V_LINK,BACKEND)|(super::network::V_REGISTERED,REGISTERED)|
+        (BACKEND_PLAY|BACKEND_CONFIG|channels::V_HANDSHAKE_SESSION|channels::V_LOGIN|channels::V_AUTH|channels::V_PLAY,SESSION)|
         (super::codecs::MESSAGE|super::codecs::LOGIN_MESSAGE,"io/netty/buffer/ByteBufHolder"|"io/netty/util/ReferenceCounted")|
         (DISCONNECT|STATUS_REQUEST|STATUS_RESPONSE|STATUS_PING|channels::V_HANDSHAKE|channels::V_HELLO|super::encryption::RESPONSE|super::registry::RESPAWN|super::registry::PLAYER_LIST|super::registry::UPSERT_INFO|super::registry::REMOVE_INFO|super::codecs::MESSAGE|super::codecs::LOGIN_MESSAGE,"com/velocitypowered/proxy/protocol/MinecraftPacket")|
         (DECODER|channels::V_CONNECTION,"io/netty/channel/ChannelInboundHandler"|"io/netty/channel/ChannelHandler"|"io/netty/channel/SimpleChannelInboundHandler")|
@@ -113,6 +120,8 @@ impl Execution<'_>{
     }
 
     pub(super) fn player_protocol(&mut self,player:Value)->Result<Value>{
+        let connection=self.field(player,"connection");
+        if connection!=Value::Null{return self.virtual_call(connection,"getProtocolVersion","()Lcom/velocitypowered/api/network/ProtocolVersion;",&[]);}
         let network=self.network_connection(self.id(player)?)?;
         let version=self.field(self.field(network,"inbound"),"protocolVersion");
         if version==Value::Null{self.velocity_version(self.vm.environment.protocol)}else{Ok(version)}
@@ -197,6 +206,38 @@ impl Execution<'_>{
     pub(super) fn velocity_protocol(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::{Int,Null};
         let first=||arg(args,0);
+        if m.class==PLAYER&&m.name=="<init>"&&args.len()==8{
+            for (field,&value) in ["server","profile","connection","host","rawHost","online","intent","identifiedKey"].iter().zip(args){
+                self.put(this,field,value)?;
+            }
+            return Ok(Some(Null));
+        }
+        if matches!(m.class,PLAYER|V_PLAYER|INBOUND)&&self.vm.heap.class(this).ok()==Some(PLAYER){
+            let profile=self.field(this,"profile");
+            let connection=self.field(this,"connection");
+            let value=match m.name{
+                "getConnection"=>connection,
+                "getGameProfile"=>profile,
+                "getUniqueId"=>self.field(profile,"id"),
+                "getUsername"=>self.field(profile,"name"),
+                "getGameProfileProperties"=>self.field(profile,"properties"),
+                "getVirtualHost"=>self.boxed("java/util/Optional",self.field(this,"host"))?,
+                "getRawVirtualHost"=>self.boxed("java/util/Optional",self.field(this,"rawHost"))?,
+                "getHandshakeIntent"=>self.field(this,"intent"),
+                "getIdentifiedKey"=>self.field(this,"identifiedKey"),
+                "isOnlineMode"=>self.field(this,"online"),
+                "isActive"=>(!self.virtual_call(connection,"isClosed","()Z",&[])?.truth()).into(),
+                "getRemoteAddress"|"getProtocolVersion"=>self.virtual_call(connection,m.name,m.descriptor,args)?,
+                "disconnect"|"disconnect0"=>{
+                    let version=self.player_protocol(this)?;
+                    let state=self.virtual_call(connection,"getState","()Lcom/velocitypowered/proxy/protocol/StateRegistry;",&[])?;
+                    let packet=self.invoke(Member::new(DISCONNECT,"create","(Lnet/kyori/adventure/text/Component;Lcom/velocitypowered/api/network/ProtocolVersion;Lcom/velocitypowered/proxy/protocol/StateRegistry;)Lcom/velocitypowered/proxy/protocol/packet/DisconnectPacket;"),None,&[first()?,version,state],true)?;
+                    self.virtual_call(connection,"closeWith","(Ljava/lang/Object;)V",&[packet])?
+                }
+                _=>return Ok(None),
+            };
+            return Ok(Some(value));
+        }
         if let Some(names)=constants(m.class){
             match m.name{
                 "values"=>{
@@ -218,6 +259,13 @@ impl Execution<'_>{
         }
         let value=match (m.class,m.name){
             (TRISTATE,"asBoolean")=>(self.text(this)?=="TRUE").into(),
+            (channels::V_HANDSHAKE,"getIntent")=>{
+                let intent=match self.field(this,"next").int()?{
+                    1=>"STATUS",2=>"LOGIN",3=>"TRANSFER",
+                    _=>return Err(Fault::new("java/lang/IllegalArgumentException","invalid handshake intent")),
+                };
+                self.velocity_constant(INTENT,intent)?
+            }
             (V_PROTOCOL,"getProtocolVersion")=>self.velocity_version(first()?.int()?)?,
             (V_PROTOCOL,"getProtocol")=>Int(*IDS.get(self.field(this,"ordinal").int()? as usize).ok_or_else(||Fault::invalid("bad protocol"))?),
             (V_PROTOCOL,"isUnknown"|"isLegacy")=>(self.text(this)?==if m.name=="isUnknown"{"UNKNOWN"}else{"LEGACY"}).into(),
@@ -236,7 +284,13 @@ impl Execution<'_>{
                 let network=self.network_connection(self.id(this)?)?;
                 let mut connection=self.field(network,"velocity");
                 if connection==Null{connection=self.proxy_pipeline_handler(self.field(network,"channel"),network,true)?.1;}
-                if self.field(connection,"state")==Null||self.vm.heap.class(self.field(connection,"session")).ok()==Some(channels::V_LOGIN){
+                if self.field(connection,"state")==Null||matches!(self.vm.heap.class(self.field(connection,"session")).ok(),Some(channels::V_LOGIN|channels::V_AUTH)){
+                    if m.class!=BACKEND{
+                        let session=self.new_object(channels::V_PLAY)?;
+                        let server=self.named(V_SERVER,super::network::LOCAL)?;
+                        self.virtual_call(session,"<init>","(Lcom/velocitypowered/proxy/VelocityServer;Lcom/velocitypowered/proxy/connection/client/ConnectedPlayer;)V",&[server,this])?;
+                        self.put(connection,"session",session)?;
+                    }
                     let play=self.velocity_constant(STATE,"PLAY")?;
                     self.put(connection,"state",play)?;
                 }
@@ -256,7 +310,10 @@ impl Execution<'_>{
             }
             (CLIENT_PHASE|PHASE,"consideredComplete")=>(self.text(this)?=="VANILLA").into(),
             (DISCONNECT|STATUS_REQUEST|STATUS_RESPONSE|STATUS_PING,"<init>")=>{
-                if let Some(&value)=args.first(){self.put(this,if m.class==STATUS_PING{"time"}else{"status"},value)?;}
+                if let Some(&value)=args.first(){
+                    let key=match m.class{STATUS_PING=>"time",DISCONNECT=>"state",_=>"status"};
+                    self.put(this,key,value)?;
+                }
                 Null
             }
             (STATUS_PING,"getTime")=>self.field(this,"time"),
@@ -273,8 +330,16 @@ impl Execution<'_>{
                     STATUS_PING=>bytes.extend(self.field(this,"time").long()?.to_be_bytes()),
                     STATUS_RESPONSE=>calcite_protocol::write_utf(&mut bytes,self.text(self.field(this,"status"))?,32767).map_err(|_|Fault::invalid("oversized status response"))?,
                     DISCONNECT=>{
-                        let json=self.message(self.field(this,"reason"))?.json();
-                        calcite_protocol::write_utf(&mut bytes,&json,262144).map_err(|_|Fault::invalid("oversized disconnect reason"))?;
+                        let reason=self.message(self.field(this,"reason"))?;
+                        let version=self.field(this,"version");
+                        let login=self.text(self.field(this,"state"))?=="LOGIN";
+                        if !login&&self.virtual_call(version,"getProtocol","()I",&[])?.int()? >= 765{
+                            if !calcite_nbt::write_any_reporting(Some(&crate::message_tag(&reason)),&mut bytes).is_empty(){
+                                return Err(Fault::invalid("oversized disconnect reason"));
+                            }
+                        }else{
+                            calcite_protocol::write_utf(&mut bytes,&reason.json(),262144).map_err(|_|Fault::invalid("oversized disconnect reason"))?;
+                        }
                     }
                     _=>return Ok(None)
                 }

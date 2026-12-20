@@ -10,6 +10,7 @@ pub(super) const PLAYER_DEATH:&str="org/bukkit/event/entity/PlayerDeathEvent";
 mod respawn;
 pub use respawn::Respawn;
 mod departure;
+mod velocity;
 use departure::{Departure,KICK,QUIT_REASON};
 pub use movement::Motion;
 use movement::{SPRINT,FLIGHT,HELD,MOVE,TELEPORT,CHANGED};
@@ -96,6 +97,10 @@ pub(super) struct Events {
     kicking:HashSet<u128>,
     saving:HashSet<usize>,
     last_damage: HashMap<u128,Value>,
+    velocity_view:Value,
+    velocity_keys:Vec<(String,Value)>,
+    velocity_seen:Vec<Value>,
+    firing:Vec<Value>,
 }
 
 impl Events {
@@ -118,6 +123,9 @@ impl Events {
 
     pub fn roots(&self, roots: &mut Vec<Value>) {
         roots.extend(self.last_damage.values().copied());
+        roots.push(self.velocity_view);
+        roots.extend(self.velocity_keys.iter().map(|entry|entry.1));
+        roots.extend(self.velocity_seen.iter().chain(&self.firing).copied());
         for entry in self.handlers.values().flatten() {
             roots.extend([entry.listener,entry.registration]);
             if let Handler::Executor(executor) = entry.handler { roots.push(executor); }
@@ -405,7 +413,7 @@ impl Execution<'_> {
                             _ => {}
                         }
                     }
-                    let registration=self.new_object(REGISTERED)?;
+                    let registration=self.registration_object(owner)?;
                     self.register_event_handler(event,Listener{owner, priority:order, ignore_cancelled,listener,
                         handler:Handler::Method(Arc::clone(&class),index),registration})?;
                 }
@@ -446,7 +454,7 @@ impl Execution<'_> {
 
     pub(super) fn register_velocity_handler(&mut self,ty:Value,listener:Value,priority:i32)->Result<()>{
         let event=self.text(ty)?.to_owned();
-        let registration=self.new_object(REGISTERED)?;
+        let registration=self.registration_object(self.owner)?;
         self.register_event_handler(&event,Listener{owner:self.owner,priority,ignore_cancelled:false,listener,handler:Handler::Velocity,registration})
     }
 
@@ -479,9 +487,11 @@ impl Execution<'_> {
             Handler::Velocity=>exec.virtual_call(entry.listener,"execute","(Ljava/lang/Object;)V",&[event]),
             Handler::Method(ty,index)=>{
                 if ty.signature(&ty.file.methods[*index])?.arguments().count()==2{
-                    let continuation=exec.new_object(super::proxy::login::CONTINUATION)?;
+                    let continuation=exec.velocity_continuation()?;
                     exec.execute(ty,*index,entry.listener,&[event,continuation])?;
-                    if !exec.field(continuation,"resumed").truth(){return Err(Fault::invalid("event continuation did not resume"));}
+                    if !exec.field(continuation,"resumed").truth()&&!exec.field(exec.field(continuation,"future"),"done").truth(){
+                        return Err(Fault::invalid("event continuation did not resume"));
+                    }
                     return Ok(Value::Null);
                 }
                 let task=exec.execute(ty,*index,entry.listener,&[event])?;
@@ -543,19 +553,31 @@ impl Execution<'_> {
         }else{
             std::borrow::Cow::Owned(self.handler_type(self.object(event)?.owner,&class)?)
         };
-        let Some(handlers) = self.vm.bindings.events.handlers.get(group.as_ref()).cloned() else {
+        let Some(mut handlers) = self.vm.bindings.events.handlers.get(group.as_ref()).cloned() else {
             return Ok(true);
         };
+        self.velocity_filter(group.as_ref(),&mut handlers)?;
+        self.vm.bindings.events.firing.push(Value::Null);
+        let result=self.run_handlers(&handlers,event,completion);
+        self.vm.bindings.events.firing.pop();
+        result?;
+        Ok(self.event_failures==start)
+    }
+
+    fn run_handlers(&mut self,handlers:&[Listener],event:Value,completion:bool)->Result<()>{
+        let class=Arc::clone(&self.object(event)?.class);
         for entry in handlers {
             if !self.vm.plugins[entry.owner].enabled{continue;}
-            let run = |exec: &mut Self| exec.run_listener(&entry, event);
+            let run = |exec: &mut Self| exec.run_listener(entry, event);
             let result = if completion { self.completion_handler(run) } else { run(self) };
             if let Err(error)=result{
                 self.event_failures+=1;
                 self.as_plugin(entry.owner,|exec|exec.log(Log::Error,&format!("{class} handler failed: {error}")));
             }
+            let future=self.vm.bindings.events.firing.last().copied().unwrap_or(Value::Null);
+            if future!=Value::Null&&self.field(future,"done").truth(){break;}
         }
-        Ok(self.event_failures==start)
+        Ok(())
     }
 
     pub(super) fn event_api(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {

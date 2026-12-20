@@ -1,4 +1,4 @@
-use sha2::Digest;
+use sha2::{Digest, digest::common::hazmat::SerializableState};
 
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 use super::arg;
@@ -9,21 +9,68 @@ const HASHER:&str="com/google/common/hash/Hasher";
 const DIGEST:&str="java/security/MessageDigest";
 const HEX:&str="java/util/HexFormat";
 
-pub(crate) fn bytes(algorithm:&str,input:&[u8])->Result<Vec<u8>>{
-    Ok(match algorithm.to_ascii_lowercase().replace('-',"").as_str(){
-        "crc32c"=>calcite_java_core::crc32c::hash(input).to_le_bytes().to_vec(),
-        "crc32"=>crc32fast::hash(input).to_le_bytes().to_vec(),
-        "sha"|"sha1"=>sha1::Sha1::digest(input).to_vec(),
-        "sha224"=>sha2::Sha224::digest(input).to_vec(),
-        "sha256"=>sha2::Sha256::digest(input).to_vec(),
-        "sha384"=>sha2::Sha384::digest(input).to_vec(),
-        "sha512"=>sha2::Sha512::digest(input).to_vec(),
-        "md5"=>{
-            use md5::Digest as _;
-            md5::Md5::digest(input).to_vec()
+#[derive(Clone,Copy)]
+enum Algorithm { Sha1, Sha224, Sha256, Sha384, Sha512, Crc32, Crc32c, Md5 }
+
+fn algorithm(name:&str)->Result<Algorithm>{
+    Ok(if name.eq_ignore_ascii_case("SHA")||name.eq_ignore_ascii_case("SHA-1")||name.eq_ignore_ascii_case("SHA1"){Algorithm::Sha1}
+    else if name.eq_ignore_ascii_case("SHA-224")||name.eq_ignore_ascii_case("SHA224"){Algorithm::Sha224}
+    else if name.eq_ignore_ascii_case("SHA-256")||name.eq_ignore_ascii_case("SHA256"){Algorithm::Sha256}
+    else if name.eq_ignore_ascii_case("SHA-384")||name.eq_ignore_ascii_case("SHA384"){Algorithm::Sha384}
+    else if name.eq_ignore_ascii_case("SHA-512")||name.eq_ignore_ascii_case("SHA512"){Algorithm::Sha512}
+    else if name.eq_ignore_ascii_case("CRC32"){Algorithm::Crc32}
+    else if name.eq_ignore_ascii_case("CRC32C"){Algorithm::Crc32c}
+    else if name.eq_ignore_ascii_case("MD5")||name.eq_ignore_ascii_case("MD-5"){Algorithm::Md5}
+    else{return Err(Fault::new("java/security/NoSuchAlgorithmException",name))})
+}
+
+fn sha_chunk<D:Digest+SerializableState>(state:&mut Vec<u8>,input:&[u8],finish:bool)->Result<()>{
+    let invalid=||Fault::invalid("invalid message digest state");
+    let mut digest=if state.is_empty(){D::new()}else{
+        D::deserialize(state.as_slice().try_into().map_err(|_|invalid())?).map_err(|_|invalid())?
+    };
+    digest.update(input);
+    state.clear();
+    if finish{state.extend_from_slice(&digest.finalize());}
+    else{state.extend_from_slice(&digest.serialize());}
+    Ok(())
+}
+
+impl Algorithm {
+    fn chunk(self,state:&mut Vec<u8>,input:&[u8],finish:bool)->Result<()>{
+        match self{
+            Self::Sha1=>sha_chunk::<sha1::Sha1>(state,input,finish),
+            Self::Sha224=>sha_chunk::<sha2::Sha224>(state,input,finish),
+            Self::Sha256=>sha_chunk::<sha2::Sha256>(state,input,finish),
+            Self::Sha384=>sha_chunk::<sha2::Sha384>(state,input,finish),
+            Self::Sha512=>sha_chunk::<sha2::Sha512>(state,input,finish),
+            Self::Crc32|Self::Crc32c=>{
+                let previous=if state.is_empty(){0}else{u32::from_le_bytes(state.as_slice().try_into().map_err(|_|Fault::invalid("invalid CRC state"))?)};
+                let next=if matches!(self,Self::Crc32c){calcite_java_core::crc32c::update(previous,input)}else{
+                    let mut hasher=crc32fast::Hasher::new_with_initial(previous);
+                    hasher.update(input);
+                    hasher.finalize()
+                };
+                state.clear();
+                state.extend_from_slice(&next.to_le_bytes());
+                Ok(())
+            }
+            Self::Md5=>{
+                use md5::Digest as _;
+                if finish{
+                    let digest=md5::Md5::new().chain_update(&*state).chain_update(input).finalize();
+                    *state=digest.to_vec();
+                }else{state.extend_from_slice(input);}
+                Ok(())
+            }
         }
-        _=>return Err(Fault::new("java/security/NoSuchAlgorithmException",algorithm)),
-    })
+    }
+}
+
+pub(crate) fn bytes(name:&str,input:&[u8])->Result<Vec<u8>>{
+    let mut state=Vec::new();
+    algorithm(name)?.chunk(&mut state,input,true)?;
+    Ok(state)
 }
 
 pub(super) fn hex(input:&[u8])->String{
@@ -38,16 +85,26 @@ pub(super) fn hex(input:&[u8])->String{
 
 impl Execution<'_>{
     pub(super) fn update_digest(&mut self,digest:Value,bytes:&[u8])->Result<()>{
-        self.vm.heap.reserve(bytes.len())?;
-        let Data::Bytes(buffer)=&mut self.object_mut(digest)?.data else{return Err(Fault::null());};
-        if buffer.len().saturating_add(bytes.len())>super::io::MAX_TRANSFER{return Err(Fault::new("java/lang/OutOfMemoryError","digest buffer limit exceeded"));}
-        buffer.extend_from_slice(bytes);
-        Ok(())
+        let mac=self.vm.heap.class(digest)?=="javax/crypto/Mac";
+        let kind=if mac{None}else{Some(algorithm(self.text(self.field(digest,"algorithm"))?)?)};
+        if matches!(kind,None|Some(Algorithm::Md5)){
+            if self.bytes(digest)?.len().saturating_add(bytes.len())>super::io::MAX_TRANSFER{
+                return Err(Fault::new("java/lang/OutOfMemoryError","buffered authentication input exceeds limit"));
+            }
+            self.vm.heap.reserve(bytes.len())?;
+        }else if self.bytes(digest)?.is_empty(){self.vm.heap.reserve(256)?;}
+        if !mac{self.charge(bytes.len()/16)?;}
+        let Data::Bytes(state)=&mut self.object_mut(digest)?.data else{return Err(Fault::null());};
+        if let Some(kind)=kind{kind.chunk(state,bytes,false)}else{state.extend_from_slice(bytes);Ok(())}
     }
 
     pub(super) fn hash_code(&mut self,func:Value,input:&[u8])->Result<Value>{
         self.charge(input.len()/16)?;
         let digest=bytes(self.text(func)?,input)?;
+        self.hash_value(digest)
+    }
+
+    fn hash_value(&mut self,digest:Vec<u8>)->Result<Value>{
         let code=self.allocate(HASH,Data::Text(hex(&digest)))?;
         let array=self.allocate("[B",Data::Bytes(digest))?;
         self.put(code,"bytes",array)?;
@@ -61,7 +118,7 @@ impl Execution<'_>{
             ("com/google/common/hash/Hashing","crc32c"|"crc32"|"md5"|"sha1"|"sha256"|"sha384"|"sha512")=>self.named(FUNCTION,m.name)?,
             (FUNCTION,"newHasher")|(DIGEST,"getInstance")=>{
                 let name=if this==Null{first()?}else{this};
-                bytes(self.text(name)?,&[])?;
+                algorithm(self.text(name)?)?;
                 let digest=self.allocate(if this==Null{DIGEST}else{HASHER},Data::Bytes(Vec::new()))?;
                 self.put(digest,"algorithm",name)?;
                 digest
@@ -120,14 +177,11 @@ impl Execution<'_>{
                     self.update_digest(this,&data)?;
                 }
                 if matches!(m.name,"hash"|"digest"){
-                    let algorithm=self.field(this,"algorithm");
-                    let Data::Bytes(buffer)=&mut self.object_mut(this)?.data else{return Err(Fault::null())};
-                    let input=std::mem::take(buffer);
-                    if m.name=="hash"{self.hash_code(algorithm,&input)?}
-                    else{
-                        self.charge(input.len()/16)?;
-                        self.allocate("[B",Data::Bytes(bytes(self.text(algorithm)?,&input)?))?
-                    }
+                    let kind=algorithm(self.text(self.field(this,"algorithm"))?)?;
+                    let Data::Bytes(state)=&mut self.object_mut(this)?.data else{return Err(Fault::null())};
+                    kind.chunk(state,&[],true)?;
+                    let digest=std::mem::take(state);
+                    if m.name=="hash"{self.hash_value(digest)?}else{self.allocate("[B",Data::Bytes(digest))?}
                 }else if m.result()=="V"{Null}else{this}
             }
             (HEX,"fromHexDigitsToLong"|"fromHexDigits")=>{

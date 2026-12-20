@@ -10,6 +10,7 @@ const MAX_STORAGE: usize = (512 << 20) + crate::java::io::MAX_TRANSFER;
 const MAX_STRING: usize = 32 << 20;
 const OBJECT_INTERVAL: usize = 196_608;
 const STORAGE_INTERVAL: usize = 48 << 20;
+pub(crate) const EXACT_UNITS: &str = "exactUnits";
 
 #[derive(Default)]
 pub(crate) struct Heap {
@@ -19,6 +20,7 @@ pub(crate) struct Heap {
     types: HashMap<String, Arc<str>>,
     field_names: HashMap<String,Arc<String>>,
     pub interned: HashMap<String, Value>,
+    exact_literals: HashMap<Vec<u16>, Value>,
     types_by_name: HashMap<usize, HashMap<String, Value>>,
     pub entities: HashMap<u128, Value>,
     pub boxed:HashMap<(u8,i8),Value>,
@@ -31,6 +33,7 @@ pub(crate) struct Heap {
     requested: bool,
     handles:Vec<Value>,
     since_gc:usize,
+    pub collected:bool,
 }
 
 fn size(data: &Data) -> usize {
@@ -173,6 +176,41 @@ impl Heap {
         Ok(value)
     }
 
+    pub fn intern_units(&mut self, units: Vec<u16>) -> Result<Value> {
+        if char::decode_utf16(units.iter().copied()).all(|c|c.is_ok()) {
+            return self.intern(&String::from_utf16_lossy(&units));
+        }
+        if let Some(&existing) = self.exact_literals.get(&units) {
+            return Ok(existing);
+        }
+        let value = self.utf16_string(&units)?;
+        self.exact_literals.insert(units, value);
+        Ok(value)
+    }
+
+    pub fn utf16_string(&mut self, units: &[u16]) -> Result<Value> {
+        let value = self.string(String::from_utf16_lossy(units))?;
+        if char::decode_utf16(units.iter().copied()).any(|c|c.is_err()) {
+            let array = self.allocate(0, "[C", Data::Values(units.iter().map(|&unit|Value::Int(i32::from(unit))).collect()))?;
+            self.put(value, EXACT_UNITS, array)?;
+        }
+        Ok(value)
+    }
+
+    pub fn units(&self, value: Value) -> Result<Vec<u16>> {
+        match self.field(value, EXACT_UNITS) {
+            Value::Null => Ok(self.text(value)?.encode_utf16().collect()),
+            array => self.values(array)?.iter().map(|unit|unit.int().map(|n|n as u16)).collect(),
+        }
+    }
+
+    pub fn unit_at(&self, value: Value, index: usize) -> Result<Option<u16>> {
+        match self.field(value, EXACT_UNITS) {
+            Value::Null => Ok(self.text(value)?.encode_utf16().nth(index)),
+            array => self.values(array)?.get(index).map(|unit|unit.int().map(|n|n as u16)).transpose(),
+        }
+    }
+
     pub fn class_object(&mut self, owner: usize, name: &str) -> Result<Value> {
         let leaf=name.trim_start_matches('[');
         let base=if leaf!=name{leaf.strip_prefix('L').and_then(|x|x.strip_suffix(';')).unwrap_or(leaf)}else{leaf};
@@ -256,6 +294,7 @@ impl Heap {
         roots.extend(self.cleanables.keys().copied().map(Value::Ref));
         roots.extend(self.handles.iter().copied());
         roots.extend(self.interned.values().copied());
+        roots.extend(self.exact_literals.values().copied());
         roots.extend(self.boxed.values().copied());
         roots.extend(self.archive_systems.values().copied());
         roots.extend(self.constants.values().copied());
@@ -276,6 +315,7 @@ impl Heap {
         self.requested=false;
         self.allocations = 0;
         self.since_gc=0;
+        self.collected=true;
         self.free.clear();
         for (index, slot) in self.objects.iter_mut().enumerate() {
             if live[index] {

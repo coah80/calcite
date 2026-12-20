@@ -485,7 +485,7 @@ impl Execution<'_> {
         if self.vm.heap.class(stream)? == "java/io/PrintStream" && matches!(self.object(stream)?.data, Data::Text(_)) {
             return self.console_output(stream, bytes, false);
         }
-        if self.vm.heap.class(stream)?==super::jars::OUTPUT{return self.zip_write(stream,bytes);}
+        if matches!(self.vm.heap.class(stream)?,super::jars::OUTPUT|super::jars::JAR_OUTPUT){return self.zip_write(stream,bytes);}
         let socket=self.field(stream,"tcpSocket");
         if socket!=Value::Null{return self.socket_write(socket,bytes);}
         let string_buffer=self.field(stream,"stringBuffer");
@@ -864,6 +864,12 @@ impl Execution<'_> {
                     if guava{Null}else{to}
                 }
                 else {
+                    if !guava && path.is_dir() && !path.is_symlink() {
+                        fs::remove_dir(&path).map_err(|e|match e.kind(){
+                            ErrorKind::DirectoryNotEmpty=>Fault::new("java/nio/file/DirectoryNotEmptyException",path_string(&path)),
+                            _=>path_fault(e,&path),
+                        })?;
+                    }
                     let source_path = guava||self.vm.heap.class(from)? == PATH;
                     let bytes = if source_path { self.read_path(from)? } else { self.remaining_bytes(from)? };
                     self.write_file(&path,&bytes)?;

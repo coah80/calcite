@@ -2,8 +2,8 @@ use crate::vm::{Execution,Fault,Member,Result,Value};
 
 pub(crate) const VECTOR:&str="org/joml/Vector3f";
 pub(crate) const QUATERNION:&str="org/joml/Quaternionf";
-pub(super) const DOUBLE_VECTOR:&str="org/joml/Vector3d";
-pub(super) const COMPONENTS:[&str;4]=["x","y","z","w"];
+pub(crate) const DOUBLE_VECTOR:&str="org/joml/Vector3d";
+pub(crate) const COMPONENTS:[&str;4]=["x","y","z","w"];
 
 pub(super) fn native(name:&str)->bool{
     matches!(name.strip_suffix('c').unwrap_or(name),VECTOR|QUATERNION|DOUBLE_VECTOR)
@@ -95,6 +95,12 @@ impl Execution<'_>{
                     };
                 }
                 component(if matches!(m.name,"length"|"distance"){result.sqrt()}else{result})
+            }
+            "conjugate" if base==QUATERNION=>{
+                let dest=args.first().copied().unwrap_or(this);
+                let [x,y,z,w]=self.vector_values(this,4,false)?;
+                for (key,num) in COMPONENTS.into_iter().zip([-x,-y,-z,w]){self.put(dest,key,component(num))?;}
+                dest
             }
             "rotationZYX"|"rotateZYX"|"setAngleAxis" if n==4=>{
                 let (rotation,dest)=if m.name=="setAngleAxis"{

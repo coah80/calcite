@@ -82,6 +82,14 @@ pub struct Sound {
 }
 
 #[derive(Clone,Copy)]
+pub struct DisplayTransformation{
+    pub translation:[f32;3],
+    pub left_rotation:[f32;4],
+    pub scale:[f32;3],
+    pub right_rotation:[f32;4],
+}
+
+#[derive(Clone,Copy)]
 pub enum EntityFlag{
     Glowing,
     Invisible,
@@ -271,6 +279,8 @@ pub trait Worlds {
     fn dropped_item(&mut self,uuid:u128,item:Option<&crate::Item>)->Option<crate::Item>;
     fn remove_entity(&mut self,uuid:u128)->bool;
     fn set_entity_flag(&mut self,uuid:u128,flag:EntityFlag,on:bool)->bool;
+    fn display_transformation(&self,uuid:u128)->Option<DisplayTransformation>;
+    fn set_display_transformation(&mut self,uuid:u128,transformation:DisplayTransformation)->bool;
     fn change_tag(&mut self,uuid:u128,name:&str,adding:bool)->bool;
     fn projectile(&self, uuid: u128) -> Option<Projectile>;
     fn change_projectile(&mut self, uuid: u128, change: ProjectileChange) -> bool;

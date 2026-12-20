@@ -25,7 +25,7 @@ pub(super) const REGISTRY:&str="net/minecraft/network/RegistryFriendlyByteBuf";
 const LIMIT:usize=64<<20;
 
 pub(super) fn native(class:&str)->bool{
-    class==matcher::MATCHER||pool::native(class)||is_stream(class)||matches!(class,FIXED_RECV|RECV_HANDLE|"io/netty/channel/RecvByteBufAllocator"|"io/netty/channel/RecvByteBufAllocator$Handle"|"io/netty/channel/RecvByteBufAllocator$ExtendedHandle"|COMPOSITE|BUF|ALLOC|PREFERRED|POOL|UNPOOLED_ALLOC|UNPOOLED|UTIL|ABSTRACT|COUNTED|COUNTS|FRIENDLY|REGISTRY)
+    class==matcher::MATCHER||pool::native(class)||is_stream(class)||matches!(class,FIXED_RECV|RECV_HANDLE|"io/netty/channel/MaxMessagesRecvByteBufAllocator"|"io/netty/channel/DefaultMaxMessagesRecvByteBufAllocator"|"io/netty/channel/RecvByteBufAllocator"|"io/netty/channel/RecvByteBufAllocator$Handle"|"io/netty/channel/RecvByteBufAllocator$ExtendedHandle"|COMPOSITE|BUF|ALLOC|PREFERRED|POOL|UNPOOLED_ALLOC|UNPOOLED|UTIL|ABSTRACT|COUNTED|COUNTS|FRIENDLY|REGISTRY)
 }
 
 pub(super) fn assignable(class:&str,target:&str)->bool{

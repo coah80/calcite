@@ -37,9 +37,34 @@ fn play_id(class:&str,protocol:i32)->Option<i32>{
     })
 }
 
+fn disconnect_id(state:&str,protocol:i32)->Option<i32>{
+    use calcite_data::packets::{configuration,login,play};
+    Some(match state{
+        "LOGIN"=>login::clientbound::LOGIN_DISCONNECT,
+        "CONFIG"=>match protocol{..764=>return None,764|765=>1,_=>configuration::clientbound::DISCONNECT},
+        "PLAY"=>match protocol{
+            ..107=>0x40,107..393=>0x1a,393..477=>0x1b,477..573=>0x1a,573..735=>0x1b,
+            735..751=>0x1a,751..755=>0x19,755..759=>0x1a,759=>0x17,760=>0x19,761=>0x17,
+            762..764=>0x1a,764..766=>0x1b,766..770=>0x1d,770..773=>0x1c,773..778=>0x20,
+            _=>play::clientbound::DISCONNECT,
+        },
+        _=>return None,
+    })
+}
+
 fn invalid(message:&str)->Fault{Fault::new("java/lang/IllegalArgumentException",message)}
 
 impl Execution<'_>{
+    fn velocity_packet_supplier(&mut self,class:&str,state:Option<Value>)->Result<Value>{
+        let descriptor=if state.is_some(){"(Lcom/velocitypowered/proxy/protocol/StateRegistry;)V"}else{"()V"};
+        let target=Handle{
+            method:Some(("get".into(),"()Ljava/lang/Object;".into())),
+            kind:ReferenceKind::NewInvokeSpecial,
+            class:class.into(),name:"<init>".into(),descriptor:descriptor.into(),
+        };
+        self.allocate("java/util/function/Supplier",Data::Lambda(target.into(),state.into_iter().collect()))
+    }
+
     pub(super) fn packet_registry(&mut self,state:Value,direction:Value)->Result<Value>{
         let packets=self.new_object(PACKETS)?;
         self.put(packets,"direction",direction)?;
@@ -50,9 +75,13 @@ impl Execution<'_>{
             ("STATUS","SERVERBOUND")=>&[protocol::STATUS_REQUEST,protocol::STATUS_PING],
             ("STATUS","CLIENTBOUND")=>&[protocol::STATUS_RESPONSE,protocol::STATUS_PING],
             ("LOGIN","SERVERBOUND")=>&[channels::V_HELLO,super::encryption::RESPONSE],
-            ("LOGIN","CLIENTBOUND")=>&[protocol::DISCONNECT],
             _=>&[]
         };
+        let disconnect=if self.text(direction)?=="CLIENTBOUND"&&matches!(self.text(state)?,"PLAY"|"CONFIG"|"LOGIN"){
+            let class=self.vm.heap.class_object(self.owner,protocol::DISCONNECT)?;
+            let supplier=self.velocity_packet_supplier(protocol::DISCONNECT,Some(state))?;
+            Some((class,supplier))
+        }else{None};
         let mut play=Vec::new();
         if self.text(state)?=="PLAY"&&self.text(direction)?=="CLIENTBOUND"{
             for &name in PLAY_CLIENTBOUND{play.push((name,self.vm.heap.class_object(self.owner,name)?));}
@@ -62,13 +91,8 @@ impl Execution<'_>{
         for (id,&class) in types.iter().enumerate(){
             let id=Value::Int(id as i32);
             ids.push((self.vm.heap.class_object(self.owner,class)?,id));
-            let target=Handle{
-                method:Some(("get".into(),"()Ljava/lang/Object;".into())),
-                kind:ReferenceKind::NewInvokeSpecial,
-                class:class.into(),name:"<init>".into(),descriptor:"()V".into()
-            };
             let key=self.boxed("java/lang/Integer",id)?;
-            suppliers.push((key,self.allocate("java/util/function/Supplier",Data::Lambda(target.into(),Vec::new()))?));
+            suppliers.push((key,self.velocity_packet_supplier(class,None)?));
         }
         let mut versions=Vec::with_capacity(IDS.len()-2);
         for &id in &IDS[2..]{
@@ -85,8 +109,14 @@ impl Execution<'_>{
                 let Some(packet)=play_id(name,id)else{continue};
                 self.virtual_call(by_type,"put","(Ljava/lang/Object;I)I",&[class,Value::Int(packet)])?;
             }
+            let mut by_id=suppliers.clone();
+            if let Some((class,supplier))=disconnect&&let Some(packet)=disconnect_id(self.text(state)?,id){
+                let packet=Value::Int(packet);
+                self.virtual_call(by_type,"put","(Ljava/lang/Object;I)I",&[class,packet])?;
+                by_id.push((self.boxed("java/lang/Integer",packet)?,supplier));
+            }
             self.put(registry,"packetClassToId",by_type)?;
-            let by_id=self.allocate("io/netty/util/collection/IntObjectHashMap",Data::Map(suppliers.clone()))?;
+            let by_id=self.allocate("io/netty/util/collection/IntObjectHashMap",Data::Map(by_id))?;
             self.put(registry,"packetIdToSupplier",by_id)?;
             versions.push((version,registry));
         }

@@ -1,5 +1,5 @@
 use super::{arg, STRING};
-use crate::vm::{Data, Execution, Fault, Member, Result, Value};
+use crate::vm::{Data, EXACT_UNITS, Execution, Fault, Member, Result, Value};
 
 pub(super) const WORDS_LANG:&str="org/apache/commons/lang3/text/WordUtils";
 pub(super) const WORDS_LEGACY:&str="org/apache/commons/lang/WordUtils";
@@ -375,36 +375,42 @@ impl Execution<'_> {
                 let ascii=self.ascii(this)?;
                 let text=self.text(this)?;
                 Int(i32::from(if ascii{u16::from(*text.as_bytes().get(index).ok_or_else(index_error)?)}
-                    else{text.encode_utf16().nth(index).ok_or_else(index_error)?}))
+                    else{self.vm.heap.unit_at(this,index)?.ok_or_else(index_error)?}))
             }
             "substring" | "subSequence" => {
                 let start=first()?.int()? as usize;
                 let end=args.get(1).map(|v|v.int().map(|n|n as usize)).transpose()?;
-                let ascii=self.ascii(this)?;
-                self.string(substring(self.text(this)?,ascii,start,end)?)?
+                if self.field(this,EXACT_UNITS)==Null{
+                    let ascii=self.ascii(this)?;
+                    self.string(substring(self.text(this)?,ascii,start,end)?)?
+                }else{
+                    let units=self.vm.heap.units(this)?;
+                    self.vm.heap.utf16_string(units.get(start..end.unwrap_or(units.len())).ok_or_else(index_error)?)?
+                }
             }
             "getChars" | "getBytes" if args.len()==4=>{
                 let start=arg(args,0)?.int()? as usize;
                 let end=arg(args,1)?.int()? as usize;
                 let offset=arg(args,3)?.int()? as usize;
                 let length=end.checked_sub(start).ok_or_else(index_error)?;
-                let units=self.text(this)?.encode_utf16().skip(start).take(length).collect::<Vec<_>>();
-                if units.len()!=length || length==0&&start>self.text(this)?.encode_utf16().count(){
-                    return Err(index_error());
-                }
+                let all=self.vm.heap.units(this)?;
+                let units=all.get(start..start.saturating_add(length)).ok_or_else(index_error)?;
                 let destination=arg(args,2)?;
                 if m.name=="getBytes"{
-                    let bytes=units.into_iter().map(|unit|unit as u8).collect::<Vec<_>>();
+                    let bytes=units.iter().map(|&unit|unit as u8).collect::<Vec<_>>();
                     self.write_slice(destination,offset,&bytes)?;
                 }else{
                     let target=self.vm.heap.values_mut(destination)?.get_mut(offset..offset.saturating_add(length))
                         .ok_or_else(index_error)?;
-                    for (slot,c) in target.iter_mut().zip(units){*slot=Int(i32::from(c));}
+                    for (slot,&c) in target.iter_mut().zip(units){*slot=Int(i32::from(c));}
                 }
                 Null
             }
             "toCharArray" => {
-                let chars = self.text(this)?.encode_utf16().map(|c| Int(i32::from(c))).collect();
+                let chars = match self.field(this,EXACT_UNITS){
+                    Null=>self.text(this)?.encode_utf16().map(|c| Int(i32::from(c))).collect(),
+                    array=>self.vm.heap.values(array)?.into_owned(),
+                };
                 self.allocate("[C", Data::Values(chars))?
             }
             "getBytes" => {

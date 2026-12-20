@@ -19,7 +19,7 @@ use calcite_nbt::{Compound, Tag};
 use calcite_protocol::play::EntityValue;
 
 use self::text::TextState;
-use self::transformation::Transformation;
+pub use self::transformation::Transformation;
 use super::data::SynchedData;
 use super::save::Fields as SavedFields;
 use super::entity::{Behavior, Entity};
@@ -219,6 +219,18 @@ fn set_transformation(data: &mut SynchedData, transformation: &Transformation) {
     data.set(DISPLAY_DATA_LEFT_ROTATION_ID, EntityValue::Floats4(quaternion, transformation.left_rotation));
     data.set(DISPLAY_DATA_SCALE_ID, EntityValue::Floats3(vector, transformation.scale));
     data.set(DISPLAY_DATA_RIGHT_ROTATION_ID, EntityValue::Floats4(quaternion, transformation.right_rotation));
+}
+
+pub fn transformation(entity: &Entity) -> Option<Transformation> {
+    matches!(entity.behavior, Behavior::Display(_)).then(|| transformation_of(&entity.data))
+}
+
+pub fn transform(entity: &mut Entity, transformation: &Transformation) -> bool {
+    if !matches!(entity.behavior, Behavior::Display(_)) {
+        return false;
+    }
+    set_transformation(&mut entity.data, transformation);
+    true
 }
 
 fn transformation_of(data: &SynchedData) -> Transformation {

@@ -183,6 +183,13 @@ impl Execution<'_>{
                     self.put(this,"bufferSize",size)?;
                     Null
                 }
+                "maxMessagesPerRead" if args.is_empty()=>self.object(this)?.get("maxMessagesPerRead").unwrap_or(Int(1)),
+                "maxMessagesPerRead"=>{
+                    let max=arg(args,0)?;
+                    if max.int()?<=0{return Err(Fault::new("java/lang/IllegalArgumentException","maxMessagesPerRead must be positive"));}
+                    self.put(this,"maxMessagesPerRead",max)?;
+                    this
+                }
                 "newHandle"=>{
                     let handle=self.new_object(super::RECV_HANDLE)?;
                     self.put(handle,"bufferSize",size)?;

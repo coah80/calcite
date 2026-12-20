@@ -12,7 +12,7 @@ const V_CONFIG:&str="com/velocitypowered/api/proxy/config/ProxyConfig";
 const B_CONFIG:&str="net/md_5/bungee/api/ProxyConfig";
 const B_ADAPTER:&str="net/md_5/bungee/api/config/ConfigurationAdapter";
 const B_LISTENER:&str="net/md_5/bungee/api/config/ListenerInfo";
-const B_PROXY:&str="net/md_5/bungee/BungeeCord";
+pub(super) const B_PROXY:&str="net/md_5/bungee/BungeeCord";
 pub(crate) const V_PROTOCOL:&str="com/velocitypowered/api/network/ProtocolVersion";
 pub(super) const V_REGISTERED:&str="com/velocitypowered/api/proxy/server/RegisteredServer";
 pub(super) const V_LINK:&str="com/velocitypowered/api/proxy/ServerConnection";
@@ -201,7 +201,7 @@ impl Execution<'_>{
             (B_LINK,"getInfo")=>self.named(B_BACKEND,LOCAL)?,
             (B_BACKEND,"getName")=>self.string(LOCAL)?,
             (BOUND|CLOSED,"getListenerType")=>self.enum_value("com/velocitypowered/api/network/ListenerType","MINECRAFT")?,
-            (super::PROXY_PLUGIN,"getProxy")|(B_SERVER|B_PROXY,"getInstance")=>{
+            (super::PROXY_PLUGIN,"getProxy")|(B_SERVER,"getInstance")=>{
                 let proxy=self.named(B_PROXY,LOCAL)?;
                 if self.field(proxy,&format!("{B_PROXY}.listeners"))!=Null{return Ok(Some(proxy));}
                 let listener=self.server_listener()?;
@@ -213,11 +213,11 @@ impl Execution<'_>{
                 self.put(proxy,&format!("{B_PROXY}.listeners"),channels)?;
                 proxy
             }
-            (B_SERVER|B_PROXY,"getConfig")=>self.named(B_CONFIG,LOCAL)?,
+            (B_SERVER,"getConfig")=>self.named(B_CONFIG,LOCAL)?,
             (B_CONFIG,"getFaviconObject")=>if let Some(icon)=self.server()?.favicon(){
                 self.allocate("net/md_5/bungee/api/Favicon",Data::Text(icon))?
             }else{Null},
-            (B_SERVER|B_PROXY,"getConfigurationAdapter")=>self.named(B_ADAPTER,LOCAL)?,
+            (B_SERVER,"getConfigurationAdapter")=>self.named(B_ADAPTER,LOCAL)?,
             (B_ADAPTER,"getList") if self.text(first()?)?=="listeners"=>{
                 let settings=self.server()?.settings();
                 let host=if settings.host.is_empty(){"0.0.0.0"}else{settings.host};

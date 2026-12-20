@@ -295,7 +295,15 @@ impl Execution<'_>{
                 self.put(this,"transactionIsolation",Int(level))?;
                 Null
             }
-            "isReadOnly"=>false.into(),
+            "isReadOnly"=>self.field(this,"readOnly").truth().into(),
+            "setReadOnly"=>{
+                let value=first()?.truth();
+                if self.field(this,"readOnly").truth()!=value{
+                    db.execute(if value{"PRAGMA query_only = 1"}else{"PRAGMA query_only = 0"},Vec::new(),0).map_err(sql_error)?;
+                    self.put(this,"readOnly",value.into())?;
+                }
+                Null
+            }
             _=>return Ok(None)
         }))
     }

@@ -26,6 +26,8 @@ const OBJECT_INSTANCE: &str = "javax/management/ObjectInstance";
 const JMX: &str = "javax/management/JMX";
 const PROXY_HANDLER: &str = "javax/management/JMX$ProxyHandler";
 const EMITTER: &str = "javax/management/NotificationEmitter";
+const BROADCASTER: &str = "javax/management/NotificationBroadcaster";
+const FILTER: &str = "javax/management/NotificationFilter";
 const LISTENER: &str = "javax/management/NotificationListener";
 const NOTIFICATION: &str = "javax/management/Notification";
 const LISTENER_NOT_FOUND: &str = "javax/management/ListenerNotFoundException";
@@ -53,7 +55,7 @@ pub(super) fn native(class: &str) -> bool {
             | OBJECT_INSTANCE
             | JMX
             | PROXY_HANDLER
-            | EMITTER
+            | EMITTER | BROADCASTER | FILTER
             | LISTENER
             | NOTIFICATION
             | LISTENER_NOT_FOUND
@@ -64,7 +66,7 @@ pub(super) fn native(class: &str) -> bool {
 pub(super) fn assignable(name: &str, target: &str) -> bool {
     matches!(
         (name, target),
-        (GC, EMITTER)
+        (GC | MEMORY, EMITTER | BROADCASTER) | (EMITTER, BROADCASTER)
             | (GC | RUNTIME | MEMORY | THREAD | SUN_THREAD | OS | SUN_OS | POOL, "java/lang/management/PlatformManagedObject")
             | (THREAD | SUN_THREAD, THREAD | SUN_THREAD)
             | (OS | SUN_OS, OS | SUN_OS)
@@ -165,6 +167,17 @@ fn boxed_primitive_name(value: Value) -> Option<&'static str> {
     }
 }
 
+impl crate::Plugins {
+    pub(crate) fn notify_memory_pools(&mut self, server: &mut dyn crate::Server) {
+        let pools = self.heap.constants.iter().filter(|((class, _), _)| class == POOL)
+            .filter_map(|((_, owner), &pool)| Some((owner.parse::<usize>().ok().filter(|&id| self.plugins.get(id).is_some_and(|p| p.enabled))?, pool)))
+            .collect::<Vec<_>>();
+        for (owner, pool) in pools {
+            self.attempt_once(Some(server), owner, "memory pool notification", |exec| exec.sample_memory_pool(pool));
+        }
+    }
+}
+
 impl Execution<'_> {
     fn new_usage(&mut self, init: i64, used: i64, committed: i64, max: i64) -> Result<Value> {
         let usage = self.new_object(USAGE)?;
@@ -182,6 +195,75 @@ impl Execution<'_> {
         } else {
             self.new_usage(0, 0, 0, -1)
         }
+    }
+
+    fn memory_bean(&mut self, class: &str) -> Result<Value> {
+        self.named(class, &self.principal.to_string())
+    }
+
+    fn change_listener(&mut self, bean: Value, add: bool, args: &[Value]) -> Result<()> {
+        let listener = arg(args, 0)?;
+        let mut entries = self.vm.heap.values(self.field(bean, "listeners")).unwrap_or_default().into_owned();
+        if add {
+            if listener == Value::Null { return Err(Fault::new("java/lang/IllegalArgumentException", "null listener")); }
+            entries.extend_from_slice(&[listener, arg(args, 1)?, arg(args, 2)?]);
+        } else {
+            let before = entries.len();
+            if args.len() == 1 {
+                let mut keep = 0;
+                for i in (0..before).step_by(3) {
+                    if entries[i] != listener {
+                        entries.copy_within(i..i+3, keep);
+                        keep += 3;
+                    }
+                }
+                entries.truncate(keep);
+            } else if let Some(index) = entries.chunks_exact(3).position(|entry| entry == args) {
+                entries.drain(index*3..index*3+3);
+            }
+            if entries.len() == before { return Err(Fault::new(LISTENER_NOT_FOUND, "listener not registered")); }
+        }
+        let list = self.list(entries)?;
+        self.put(bean, "listeners", list)
+    }
+
+    fn sample_memory_pool(&mut self, pool: Value) -> Result<()> {
+        let (_, committed, free) = self.vm.heap.memory();
+        let used = committed.saturating_sub(free);
+        if used > self.field(pool, "peak").long().unwrap_or_default() {
+            self.put(pool, "peak", Value::Long(used))?;
+        }
+        for (threshold, exceeded, count, kind) in [
+            ("UsageThreshold", "usageExceeded", "UsageThresholdCount", "java.management.memory.threshold.exceeded"),
+            ("CollectionUsageThreshold", "collectionExceeded", "CollectionUsageThresholdCount", "java.management.memory.collection.threshold.exceeded"),
+        ] {
+            let limit = self.field(pool, threshold).long().unwrap_or_default();
+            let high = limit > 0 && used >= limit;
+            if high == self.field(pool, exceeded).truth() { continue; }
+            self.put(pool, exceeded, high.into())?;
+            if !high { continue; }
+            let sequence = self.field(pool, count).long().unwrap_or_default() + 1;
+            self.put(pool, count, Value::Long(sequence))?;
+            let bean = self.memory_bean(MEMORY)?;
+            let listeners = self.field(bean, "listeners");
+            if listeners == Value::Null || self.field(bean, "dispatching").truth() { continue; }
+            let event = self.new_object(NOTIFICATION)?;
+            let ty = self.string(kind)?;
+            self.put(event, "type", ty)?;
+            self.put(event, "source", bean)?;
+            self.put(event, "sequence", Value::Long(sequence))?;
+            let listeners = self.vm.heap.values(listeners)?.into_owned();
+            self.put(bean, "dispatching", true.into())?;
+            let result = listeners.chunks_exact(3).try_for_each(|entry| -> Result<()> {
+                if entry[1] == Value::Null || self.virtual_call(entry[1], "isNotificationEnabled", "(Ljavax/management/Notification;)Z", &[event])?.truth() {
+                    self.virtual_call(entry[0], "handleNotification", "(Ljavax/management/Notification;Ljava/lang/Object;)V", &[event, entry[2]])?;
+                }
+                Ok(())
+            });
+            self.put(bean, "dispatching", false.into())?;
+            result?;
+        }
+        Ok(())
     }
 
     fn thread_info_value(&mut self, id: i64) -> Result<Value> {
@@ -204,13 +286,13 @@ impl Execution<'_> {
                     OS|SUN_OS=>SUN_OS,
                     _=>return Err(Fault::new("java/lang/IllegalArgumentException","not a singleton platform MXBean")),
                 };
-                self.named(bean,"Calcite")?
+                if bean == MEMORY { self.memory_bean(bean)? } else { self.named(bean,"Calcite")? }
             }
             (FACTORY, "getPlatformMBeanServer") => self.named(MBEAN_SERVER, "platform")?,
             (FACTORY, "getRuntimeMXBean") => self.named(RUNTIME, "Calcite")?,
-            (FACTORY, "getMemoryMXBean") => self.named(MEMORY, "Calcite")?,
+            (FACTORY, "getMemoryMXBean") => self.memory_bean(MEMORY)?,
             (FACTORY, "getMemoryPoolMXBeans") => {
-                let pool = self.named(POOL, "Calcite Heap")?;
+                let pool = self.memory_bean(POOL)?;
                 self.list(vec![pool])?
             }
             (FACTORY, "getGarbageCollectorMXBeans") => {
@@ -232,7 +314,11 @@ impl Execution<'_> {
             (RUNTIME, "getUptime") => Long(super::monotonic_nanos() / 1_000_000),
             (RUNTIME, "getStartTime") => Long(start_epoch_ms()),
             (RUNTIME, "getName") => self.string("1@calcite")?,
-            (MEMORY, "getHeapMemoryUsage") => self.memory_usage(true)?,
+            (MEMORY, "getHeapMemoryUsage") => {
+                let pool = self.memory_bean(POOL)?;
+                self.sample_memory_pool(pool)?;
+                self.memory_usage(true)?
+            }
             (MEMORY, "getNonHeapMemoryUsage") => self.memory_usage(false)?,
             (USAGE, "<init>") => {
                 self.put(this, "init", first()?)?;
@@ -250,14 +336,49 @@ impl Execution<'_> {
                 };
                 self.field(this, key)
             }
-            (POOL, "getName") => self.string(self.text(this)?.to_owned())?,
+            (POOL, "getName") => self.string("Calcite Heap")?,
             (POOL, "getType") => self.enum_value(MEMORY_TYPE, "HEAP")?,
-            (POOL, "getUsage" | "getCollectionUsage" | "getPeakUsage") => self.memory_usage(true)?,
-            (POOL, "isValid") => true.into(),
-            (POOL, "isUsageThresholdSupported" | "isCollectionUsageThresholdSupported") => false.into(),
+            (POOL, "getUsage" | "getCollectionUsage" | "getPeakUsage" | "resetPeakUsage") => {
+                if m.name == "resetPeakUsage" { self.put(this, "peak", Long(0))?; }
+                self.sample_memory_pool(this)?;
+                match m.name {
+                    "resetPeakUsage" => Null,
+                    "getPeakUsage" => {
+                        let (max, committed, _) = self.vm.heap.memory();
+                        let peak = self.field(this, "peak").long().unwrap_or_default();
+                        self.new_usage(committed, peak, committed.max(peak), max)?
+                    }
+                    _ => self.memory_usage(true)?,
+                }
+            }
+            (POOL, "isValid" | "isUsageThresholdSupported" | "isCollectionUsageThresholdSupported") => true.into(),
+            (POOL, "setUsageThreshold" | "setCollectionUsageThreshold") => {
+                let limit = first()?.long()?;
+                let max = self.vm.heap.memory().0;
+                if limit < 0 || max >= 0 && limit > max {
+                    return Err(Fault::new("java/lang/IllegalArgumentException", "threshold outside memory pool range"));
+                }
+                self.put(this, &m.name[3..], Long(limit))?;
+                self.sample_memory_pool(this)?;
+                Null
+            }
+            (POOL, "getUsageThreshold" | "getCollectionUsageThreshold" | "getUsageThresholdCount" | "getCollectionUsageThresholdCount") => {
+                self.sample_memory_pool(this)?;
+                self.object(this)?.get(&m.name[3..]).unwrap_or(Long(0))
+            }
+            (POOL, "isUsageThresholdExceeded" | "isCollectionUsageThresholdExceeded") => {
+                self.sample_memory_pool(this)?;
+                self.field(this, if m.name.starts_with("isCollection") { "collectionExceeded" } else { "usageExceeded" }).truth().into()
+            }
             (GC | EMITTER, "getName") => self.string(self.text(this)?.to_owned())?,
             (GC | EMITTER, "getCollectionCount" | "getCollectionTime") => Long(0),
-            (GC | EMITTER, "addNotificationListener" | "removeNotificationListener") => Null,
+            (GC | MEMORY | EMITTER | BROADCASTER, "addNotificationListener" | "removeNotificationListener") => {
+                self.change_listener(this, m.name == "addNotificationListener", args)?;
+                Null
+            }
+            (NOTIFICATION, "getType") => self.field(this, "type"),
+            (NOTIFICATION, "getSource") => self.field(this, "source"),
+            (NOTIFICATION, "getSequenceNumber") => self.field(this, "sequence"),
             (THREAD | SUN_THREAD, "getAllThreadIds") => self.allocate("[J", Data::Values(vec![Long(1)]))?,
             (THREAD | SUN_THREAD, "getThreadInfo") => {
                 let id_arg = first()?;

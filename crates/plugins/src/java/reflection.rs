@@ -57,6 +57,21 @@ impl Execution<'_> {
             }
             "getClassLoader"=>self.field(this,"loader"),
             "addOpens"=>this,
+            "addReads"|"canRead"=>{
+                let target=arg(args,0)?;
+                if target==Value::Null{return Err(Fault::null());}
+                let reads=self.field(this,"reads");
+                let known=target==this||name==Value::Null||self.text(self.field(target,"name")).ok()==Some("java.base")
+                    ||reads!=Value::Null&&self.vm.heap.values(reads)?.contains(&target);
+                if m.name=="canRead"{return Ok(Some(known.into()));}
+                if !known{
+                    if reads==Value::Null{
+                        let list=self.list(vec![target])?;
+                        self.put(this,"reads",list)?;
+                    }else{self.add_element(reads,target,false)?;}
+                }
+                this
+            }
             "getResourceAsStream"=>{
                 if name!=Value::Null{return Ok(Some(Value::Null));}
                 let path=self.text(arg(args,0)?)?.trim_start_matches('/').to_owned();

@@ -18,7 +18,7 @@ pub(super) const MESSAGE:&str="com/velocitypowered/proxy/protocol/packet/PluginM
 const MESSAGE_UTIL:&str="com/velocitypowered/proxy/protocol/util/PluginMessageUtil";
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,UTILS|DEFINED|NATIVES|LOADER|COMPRESSOR|FACTORY|JAVA_CIPHER|CIPHER_FACTORY|ARGUMENTS|ARGUMENT|VERSION_SET|SERIALIZER|LOGIN_MESSAGE|MESSAGE|MESSAGE_UTIL)
+    matches!(class,super::super::adventure::LEGACY|UTILS|DEFINED|NATIVES|LOADER|COMPRESSOR|FACTORY|JAVA_CIPHER|CIPHER_FACTORY|ARGUMENTS|ARGUMENT|VERSION_SET|SERIALIZER|LOGIN_MESSAGE|MESSAGE|MESSAGE_UTIL)
 }
 
 impl Execution<'_>{

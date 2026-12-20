@@ -313,6 +313,10 @@ impl Execution<'_>{
             return self.io(Member::new("java/io/Reader",m.name,m.descriptor),this,args);
         }
         let value=match m.name{
+            "constructObject" if m.class.contains("/constructor/")=>{
+                let data=self.yaml_value(first()?,0)?;
+                self.decode_data(data,"java/util/LinkedHashMap")?
+            }
             "flattenMapping" if m.class.ends_with("/SafeConstructor")||m.class.ends_with("/Constructor")=>{
                 let node=first()?;
                 let options=self.field(this,"LoaderOptions");

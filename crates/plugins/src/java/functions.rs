@@ -78,6 +78,10 @@ impl Execution<'_> {
     }
 
     pub(super) fn sort_values(&mut self, items: &mut [Value], cmp: Value) -> Result<()> {
+        self.sort_by_value(items,cmp,|item|item)
+    }
+
+    pub(super) fn sort_by_value<T:Copy>(&mut self,items:&mut [T],cmp:Value,key:impl Fn(T)->Value)->Result<()>{
         if items.len()<2{return Ok(());}
         self.charge(items.len())?;
         let mut temp=items.to_vec();
@@ -85,14 +89,14 @@ impl Execution<'_> {
         while width<items.len(){
             for (input,output) in items.chunks(width*2).zip(temp.chunks_mut(width*2)){
                 let split=width.min(input.len());
-                if split==input.len()||self.order(cmp,input[split-1],input[split])?!=Ordering::Greater{
+                if split==input.len()||self.order(cmp,key(input[split-1]),key(input[split]))?!=Ordering::Greater{
                     output.copy_from_slice(input);
                     continue;
                 }
                 let (mut left,mut right)=(0,split);
                 for value in output{
                     self.charge(1)?;
-                    if right==input.len()||left<split&&self.order(cmp,input[left],input[right])?!=Ordering::Greater{
+                    if right==input.len()||left<split&&self.order(cmp,key(input[left]),key(input[right]))?!=Ordering::Greater{
                         *value=input[left];
                         left+=1;
                     }else{

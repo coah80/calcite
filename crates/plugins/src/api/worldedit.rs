@@ -2,12 +2,15 @@ use super::block_data::BLOCK_DATA;
 use super::location::illegal;
 use crate::java::arg;
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
+use calcite_datafix::schema::Ty;
+use calcite_nbt::{Compound,Tag};
 
 pub(crate) const ADAPTER:&str="io/calcite/worldedit/CalciteAdapter";
 pub(crate) const PUBLIC_NAME:&str="io.calcite.worldedit.CalciteAdapter";
 const ACCESS:&str="io/calcite/worldedit/WorldAccess";
 const MATERIAL:&str="io/calcite/worldedit/BlockMaterial";
 const ADAPTER_API:&str="com/sk89q/worldedit/bukkit/adapter/BukkitImplAdapter";
+const FAWE_ADAPTER_API:&str="com/fastasyncworldedit/bukkit/adapter/IBukkitAdapter";
 const ACCESS_API:&str="com/sk89q/worldedit/internal/wna/WorldNativeAccess";
 const MATERIAL_API:&str="com/sk89q/worldedit/world/registry/BlockMaterial";
 const BASE_ITEM:&str="com/sk89q/worldedit/blocks/BaseItemStack";
@@ -19,9 +22,35 @@ const REFERENCE:&str="com/sk89q/worldedit/util/concurrency/LazyReference";
 const DIRECTION:&str="com/sk89q/worldedit/util/Direction";
 const FAWE_COMPOUND:&str="com/fastasyncworldedit/core/nbt/FaweCompoundTag";
 const LEGACY_COMPOUND:&str="com/sk89q/jnbt/CompoundTag";
+const FIXER:&str="io/calcite/worldedit/DataFixer";
+const FIXER_API:&str="com/sk89q/worldedit/world/DataFixer";
+const FIX_TYPES:&str="com/sk89q/worldedit/world/DataFixer$FixTypes";
+const LIN_COMPOUND:&str="org/enginehub/linbus/tree/LinCompoundTag";
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
-    matches!((name,target),(ADAPTER,ADAPTER_API)|(ACCESS,ACCESS_API)|(MATERIAL,MATERIAL_API))
+    matches!((name,target),(ADAPTER,ADAPTER_API|FAWE_ADAPTER_API)|(ACCESS,ACCESS_API)|(MATERIAL,MATERIAL_API)|(FIXER,FIXER_API))
+}
+
+fn state_tag(text:&str)->Compound{
+    let (name,properties)=text.split_once('[').map_or((text,""),|(name,rest)|(name,rest.trim_end_matches(']')));
+    let mut state=Compound::new();
+    state.insert("Name".into(),Tag::String(name.into()));
+    let properties:Compound=properties.split(',').filter_map(|pair|pair.split_once('=')).map(|(key,value)|(key.into(),Tag::String(value.into()))).collect();
+    if !properties.is_empty(){state.insert("Properties".into(),Tag::Compound(properties));}
+    state
+}
+
+fn state_text(state:&Compound)->Option<String>{
+    let Some(Tag::String(name))=state.get("Name").or_else(||state.get("id")) else{return None};
+    let pairs:Vec<String>=match state.get("Properties").or_else(||state.get("properties")){
+        Some(Tag::Compound(properties))=>properties.iter().filter_map(|(key,value)|match value{Tag::String(value)=>Some(format!("{key}={value}")),_=>None}).collect(),
+        _=>Vec::new(),
+    };
+    Some(if pairs.is_empty(){name.clone()}else{format!("{name}[{}]",pairs.join(","))})
+}
+
+fn edit_decode(bytes:&[u8])->Result<Compound>{
+    Ok(calcite_nbt::read_named(bytes,&mut calcite_nbt::Accounter::with_max_depth(2<<20,64))?)
 }
 
 impl Execution<'_>{
@@ -188,8 +217,7 @@ impl Execution<'_>{
         let amount=self.virtual_call(base,"getAmount","()I",&[])?.int()?;
         let mut item=crate::Item{kind,amount,encoded:Vec::new()};
         if let Some(bytes)=self.edit_nbt(base)?{
-            let data=calcite_nbt::read_named(&bytes,&mut calcite_nbt::Accounter::with_max_depth(2<<20,64))?;
-            item.set_components(&data)?;
+            item.set_components(&edit_decode(&bytes)?)?;
         }
         self.item_value(item)
     }
@@ -199,12 +227,50 @@ impl Execution<'_>{
         if reference==Value::Null{return Ok(None);}
         let tag=self.virtual_call(reference,"getValue","()Ljava/lang/Object;",&[])?;
         if tag==Value::Null{return Ok(None);}
+        self.edit_bytes(tag).map(Some)
+    }
+
+    fn edit_bytes(&mut self,tag:Value)->Result<Vec<u8>>{
         let root=self.new_object(ROOT)?;
         let name=self.string("")?;
         self.invoke(Member::new(ROOT,"<init>","(Ljava/lang/String;Lorg/enginehub/linbus/tree/LinCompoundTag;)V"),Some(root),&[name,tag],true)?;
         let output=self.allocate("java/io/DataOutputStream",Data::Bytes(Vec::new()))?;
         self.invoke(Member::new(BINARY_IO,"write","(Ljava/io/DataOutput;Lorg/enginehub/linbus/stream/LinStreamable;)V"),None,&[output,root],true)?;
-        Ok(Some(self.bytes(output)?.to_vec()))
+        Ok(self.bytes(output)?.to_vec())
+    }
+
+    fn edit_fix(&mut self,args:&[Value])->Result<Value>{
+        let (kind,original)=(arg(args,0)?,arg(args,1)?);
+        let from=if args.len()>2{arg(args,2)?.int()?}else{-1};
+        let to=self.vm.environment.data_version;
+        let mut ty=None;
+        for (name,candidate) in [("BLOCK_STATE",Ty::BlockState),("ITEM_TYPE",Ty::ItemStack),("BLOCK_ENTITY",Ty::BlockEntity),("ENTITY",Ty::Entity),("CHUNK",Ty::Chunk)]{
+            if self.static_field(Member::new(FIX_TYPES,name,"Lcom/sk89q/worldedit/world/DataFixer$FixType;"),None)?==kind{ty=Some(candidate);break;}
+        }
+        let Some(ty)=ty.filter(|_|original!=Value::Null) else{return Ok(original)};
+        match ty{
+            Ty::BlockState=>{
+                let state=state_tag(self.text(original)?);
+                match state_text(&calcite_datafix::upgrade_typed(ty,state,from,to)){Some(text)=>self.string(text),None=>Ok(original)}
+            }
+            Ty::ItemStack=>{
+                let mut stack=Compound::new();
+                stack.insert("id".into(),Tag::String(self.text(original)?.to_owned()));
+                stack.insert("Count".into(),Tag::Byte(1));
+                match calcite_datafix::upgrade_typed(ty,stack,from,to).remove("id"){Some(Tag::String(id))=>self.string(id),_=>Ok(original)}
+            }
+            _=>{
+                if self.vm.heap.class(original)?!=LIN_COMPOUND{return Ok(original);}
+                let mut data=edit_decode(&self.edit_bytes(original)?)?;
+                let fixed=if let Ty::Chunk=ty{
+                    data.insert("DataVersion".into(),Tag::Int(from));
+                    calcite_datafix::upgrade_chunk_to(data,"minecraft:overworld",None,to)
+                }else{calcite_datafix::upgrade_typed(ty,data,from,to)};
+                let mut bytes=Vec::new();
+                if !calcite_nbt::write_named(&fixed,&mut bytes).is_empty(){return Err(illegal("invalid fixed data"));}
+                self.edit_compound(bytes)
+            }
+        }
     }
 
     fn edit_effect(&mut self,effects:Value,name:&str)->Result<bool>{
@@ -242,9 +308,12 @@ impl Execution<'_>{
     }
 
     fn edit_default(&mut self,this:Value,m:Member<'_>,args:&[Value])->Result<Option<Value>>{
-        let member=Member::new(ADAPTER_API,m.name,m.descriptor);
-        let Some((class,index))=self.vm.classes.resolve(self.module(this),ADAPTER_API,member)? else{return Ok(None)};
-        self.execute(&class,index,this,args).map(Some)
+        for api in [ADAPTER_API,FAWE_ADAPTER_API]{
+            let Some((class,index))=self.vm.classes.resolve(self.module(this),api,Member::new(api,m.name,m.descriptor))? else{continue};
+            if class.file.methods[index].access_flags.contains(ristretto_classfile::MethodAccessFlags::ABSTRACT){continue;}
+            return self.execute(&class,index,this,args).map(Some);
+        }
+        Ok(None)
     }
 
     pub(super) fn worldedit_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
@@ -255,7 +324,8 @@ impl Execution<'_>{
             (ADAPTER,"adapt") if m.descriptor.starts_with("(Lorg/bukkit/inventory/ItemStack;")=>self.edit_item(first()?)?,
             (ADAPTER,"adapt") if m.descriptor.starts_with("(Lcom/sk89q/worldedit/blocks/BaseItemStack;")=>self.native_edit_item(first()?)?,
             (ADAPTER,"supportsWatchdog")=>false.into(),
-            (ADAPTER,"getDataFixer")=>Null,
+            (ADAPTER,"getDataFixer")=>self.named(FIXER,"server")?,
+            (FIXER,"fixUp")=>self.edit_fix(args)?,
             (ADAPTER,"initializeRegistries")=>{
                 let registries=self.vm.environment.registry;
                 if registries("minecraft:block").is_empty() || registries("minecraft:item").is_empty(){

@@ -5,6 +5,7 @@ use crate::vm::{Data,Execution,Member,Result,Value};
 pub(super) const STRING_UTILS:&str="org/apache/commons/lang3/StringUtils";
 pub(super) const ENUM_UTILS:&str="org/apache/commons/lang3/EnumUtils";
 pub(super) const OBJECT_UTILS:&str="org/apache/commons/lang3/ObjectUtils";
+pub(super) const EXCEPTION_UTILS:&str="org/apache/commons/lang3/exception/ExceptionUtils";
 
 fn utf16_len(text:&str)->usize{text.encode_utf16().count()}
 
@@ -36,6 +37,113 @@ fn replace(text:&str,search:&str,with:&str,limit:Option<usize>,ignore_case:bool)
 }
 
 impl Execution<'_>{
+    fn exception_message(&mut self, error: Value) -> Result<Value> {
+        if error == Value::Null { return self.string(""); }
+        let message = self.virtual_call(error, "getMessage", "()Ljava/lang/String;", &[])?;
+        let class = self.vm.heap.class(error)?.rsplit('/').next().unwrap_or_default().replace('$', ".");
+        let message = if message == Value::Null { "" } else { self.text(message)? };
+        self.string(format!("{class}: {message}"))
+    }
+
+    pub(super) fn exception_utils(&mut self, m: Member<'_>, args: &[Value]) -> Result<Option<Value>> {
+        use Value::{Int, Null};
+        let error = arg(args, 0)?;
+        match m.name {
+            "getMessage" => return self.exception_message(error).map(Some),
+            "getCause" => return Ok(Some(if error == Null { Null } else {
+                self.virtual_call(error, "getCause", "()Ljava/lang/Throwable;", &[])?
+            })),
+            "hasCause" => {
+                let target = arg(args, 1)?;
+                if target == Null || error == Null { return Ok(Some(false.into())); }
+                let error = if self.is_instance(error, "java/lang/reflect/UndeclaredThrowableException")? {
+                    self.field(error, "cause")
+                } else { error };
+                return Ok(Some(self.is_instance(error, &self.text(target)?.to_owned())?.into()));
+            }
+            _ => {}
+        }
+        let mut chain = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut current = error;
+        while current != Null && seen.insert(current.index()?) {
+            self.charge(1)?;
+            chain.push(current);
+            current = self.virtual_call(current, "getCause", "()Ljava/lang/Throwable;", &[])?;
+        }
+        let root = chain.last().copied().unwrap_or(Null);
+        Ok(Some(match m.name {
+            "getRootCause" => root,
+            "getRootCauseMessage" => self.exception_message(root)?,
+            "getThrowableCount" => Int(chain.len() as i32),
+            "getThrowableList" => self.list(chain)?,
+            "getThrowables" => self.allocate("[Ljava/lang/Throwable;", Data::Values(chain))?,
+            "indexOfThrowable" | "indexOfType" | "throwableOfThrowable" | "throwableOfType" => {
+                let target = arg(args, 1)?;
+                let start = args.get(2).map_or(Ok(0), |v| v.int())?.max(0) as usize;
+                let mut index = None;
+                if target != Null {
+                    let ty = self.text(target)?.to_owned();
+                    for (i, &cause) in chain.iter().enumerate().skip(start) {
+                        let matches = if m.name.ends_with("Throwable") {
+                            let object = self.object(cause)?;
+                            let (owner, class) = (object.owner, object.class.clone());
+                            self.vm.heap.class_object(owner, &class)? == target
+                        } else { self.is_instance(cause, &ty)? };
+                        if matches { index = Some(i); break; }
+                    }
+                }
+                if m.name.starts_with("index") { Int(index.map_or(-1, |i| i as i32)) }
+                else { index.map_or(Null, |i| chain[i]) }
+            }
+            "getStackTrace" | "getStackFrames" | "getRootCauseStackTrace" => {
+                let reverse = m.name == "getRootCauseStackTrace";
+                let mut parts = Vec::with_capacity(chain.len());
+                let mut parent = Vec::new();
+                for (i, &cause) in chain.iter().enumerate() {
+                    let object = self.object(cause)?;
+                    let mut title = object.class.replace('/', ".");
+                    if let Some(message) = object.string() {
+                        title.push_str(": ");
+                        title.push_str(message);
+                    }
+                    let mut frames = Vec::new();
+                    let explicit = self.field(cause, "stackTrace");
+                    if explicit != Null {
+                        for frame in self.vm.heap.values(explicit)?.into_owned() {
+                            let text = self.virtual_call(frame, "toString", "()Ljava/lang/String;", &[])?;
+                            frames.push(format!("\tat {}", self.text(text)?));
+                        }
+                    } else if let Ok(trace) = self.text(self.field(cause, "stack")) {
+                        for line in trace.lines().skip(1) {
+                            if let Some(frame) = line.trim_start().strip_prefix("at ") {
+                                frames.push(format!("\tat {frame}"));
+                            }
+                        }
+                    }
+                    let common = frames.iter().rev().zip(parent.iter().rev()).take_while(|(a,b)| a == b).count();
+                    let prefix = if reverse && i+1 < chain.len() { " [wrapped] " }
+                        else if !reverse && i > 0 { "Caused by: " } else { "" };
+                    let mut part = format!("{prefix}{title}\n");
+                    for frame in &frames[..frames.len()-common] {
+                        part.push_str(frame);
+                        part.push('\n');
+                    }
+                    if common > 0 && !reverse { part.push_str(&format!("\t... {common} more\n")); }
+                    self.charge(part.len()/16)?;
+                    parts.push(part);
+                    parent = frames;
+                }
+                if reverse { parts.reverse(); }
+                if m.name == "getStackTrace" { self.string(parts.concat())? } else {
+                    let lines = parts.iter().flat_map(|s| s.lines()).map(|s| self.string(s)).collect::<Result<_>>()?;
+                    self.allocate("[Ljava/lang/String;", Data::Values(lines))?
+                }
+            }
+            _ => return Ok(None),
+        }))
+    }
+
     pub(super) fn enum_utils(&mut self,m:Member<'_>,args:&[Value])->Result<Option<Value>>{
         let class=arg(args,0)?;
         let constants=self.virtual_call(class,"getEnumConstants","()[Ljava/lang/Object;",&[])?;

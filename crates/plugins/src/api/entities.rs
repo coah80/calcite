@@ -134,6 +134,9 @@ impl Execution<'_> {
         if class==WORLD&&matches!(m.name,"spawn"|"spawnEntity"|"dropItem"|"dropItemNaturally"){
             return self.spawn_bukkit_entity(this,m,args).map(Some);
         }
+        if matches!(m.name,"getTransformation"|"setTransformation")&&self.is_entity_class(class){
+            return self.display_transformation_api(m,this,args).map(Some);
+        }
         if matches!(m.name,"getExperience"|"setExperience"|"getItemStack"|"setItemStack")&&self.is_entity_class(class){
             return self.dropped_entity(m,this,args);
         }

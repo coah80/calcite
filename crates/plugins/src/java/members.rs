@@ -125,6 +125,7 @@ impl Execution<'_> {
             if kind==FIELD{
                 for &(name,desc,flags) in catalog::fields(&ty){
                     if !crate::api::internals::fields(&ty).iter().any(|entry|entry.0==name)
+                        &&!info.as_ref().is_some_and(|info|info.file.fields.iter().any(|field|info.utf8(field.name_index).ok()==Some(name)))
                         &&include(self,name,desc,flags)?{return Ok(members);}
                 }
             }else if info.is_none()||search.is_some(){
@@ -172,9 +173,6 @@ impl Execution<'_> {
                     }
                 }
             }else if kind==FIELD{
-                if ty==super::vectors::DOUBLE_VECTOR{
-                    for axis in &super::vectors::COMPONENTS[..3]{if include(self,axis,"D",1)?{return Ok(members);}}
-                }
                 if ty==super::loaders::PAPER&&include(self,"libraryLoader","Ljava/net/URLClassLoader;",18)?{return Ok(members);}
                 if crate::api::enum_class(&ty){
                     let desc=format!("L{ty};");

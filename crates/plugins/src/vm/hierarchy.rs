@@ -27,7 +27,7 @@ pub(super) fn supertypes(name: &str) -> &'static [&'static str] {
         "java/lang/Byte" | "java/lang/Short" | "java/lang/Integer" | "java/lang/Long" | "java/lang/Float"
         | "java/lang/Double" => &["java/lang/Number", COMPARABLE],
         "java/lang/Number" => &[SERIALIZABLE],
-        "java/nio/file/FileSystem" => &[CLOSEABLE],
+        "java/nio/file/FileSystem" | "java/nio/channels/Selector" => &[CLOSEABLE],
         "java/util/ArrayList" | "java/util/Vector" | "java/util/AbstractSequentialList" => &[ABSTRACT_LIST],
         "java/util/Stack" => &["java/util/Vector"],
         "java/util/LinkedList" => &["java/util/AbstractSequentialList"],

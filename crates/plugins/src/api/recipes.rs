@@ -158,11 +158,12 @@ impl Execution<'_> {
                 choice
             }
             "<init>" if matches!(m.class, SHAPED | SHAPELESS) => {
-                let result = self.item_value(self.item_data(arg(args, 1)?)?.clone())?;
+                let (key,result)=if args.len()==1{(self.random_key()?,first()?)}else{(first()?,arg(args,1)?)};
+                let result = self.item_value(self.item_data(result)?.clone())?;
                 let ingredients = if m.class == SHAPED {
                     self.allocate("java/util/LinkedHashMap", Data::Map(Vec::new()))?
                 } else { self.list(Vec::new())? };
-                self.put(this, "key", first()?)?;
+                self.put(this, "key", key)?;
                 self.put(this, "result", result)?;
                 self.put(this, "ingredients", ingredients)?;
                 Value::Null

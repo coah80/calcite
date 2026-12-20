@@ -79,6 +79,7 @@ impl Plugins {
         for (value,owner) in cleanup{
             self.attempt_once(Some(server),owner,"reference cleanup",|exec|exec.virtual_call(value,"clean","()V",&[]));
         }
+        if std::mem::take(&mut self.heap.collected){self.notify_memory_pools(server);}
     }
 
     pub(crate) fn tick_budget_exhausted(&self) -> bool {
@@ -155,6 +156,7 @@ impl Plugins {
         self.poll_webrtc(server);
         self.refresh_inventories(server);
         if self.heap.pressure() || !self.tick_budget_exhausted() && self.heap.needs_gc() { self.collect(); }
+        if self.heap.collected{self.clean_references(server);}
     }
 }
 

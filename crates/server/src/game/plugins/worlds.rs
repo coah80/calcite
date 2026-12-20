@@ -463,6 +463,19 @@ impl Worlds for Game {
         self.target_by_uuid(spawn.uuid).is_some()
     }
 
+    fn display_transformation(&self,uuid:u128)->Option<calcite_plugins::DisplayTransformation>{
+        let Target::Entity(level,id)=self.target_by_uuid(uuid)? else{return None};
+        let found=super::super::entities::display::transformation(self.entities[level].get(id)?)?;
+        Some(calcite_plugins::DisplayTransformation{translation:found.translation,left_rotation:found.left_rotation,scale:found.scale,right_rotation:found.right_rotation})
+    }
+
+    fn set_display_transformation(&mut self,uuid:u128,change:calcite_plugins::DisplayTransformation)->bool{
+        let Some(Target::Entity(level,id))=self.target_by_uuid(uuid) else{return false};
+        let Some(entity)=self.entities[level].get_mut(id) else{return false};
+        let transformation=super::super::entities::display::Transformation{translation:change.translation,left_rotation:change.left_rotation,scale:change.scale,right_rotation:change.right_rotation};
+        super::super::entities::display::transform(entity,&transformation)
+    }
+
     fn set_entity_flag(&mut self,uuid:u128,flag:calcite_plugins::EntityFlag,on:bool)->bool{
         use super::super::entities::{Behavior,GLOWING_FLAG,INVISIBLE_FLAG,mob::MobKind};
         match self.target_by_uuid(uuid){
