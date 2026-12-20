@@ -18,6 +18,10 @@ pub(in crate::api) const REGISTRY:&str="net/minecraft/core/Registry";
 pub(in crate::api) const DEFAULTED:&str="net/minecraft/core/DefaultedRegistry";
 pub(in crate::api) const MAPPED:&str="net/minecraft/core/MappedRegistry";
 pub(in crate::api) const DEFAULTED_MAPPED:&str="net/minecraft/core/DefaultedMappedRegistry";
+pub(in crate::api) const WRITABLE:&str="net/minecraft/core/WritableRegistry";
+pub(in crate::api) const GETTER:&str="net/minecraft/core/HolderGetter";
+pub(in crate::api) const TAG_KEY:&str="net/minecraft/tags/TagKey";
+pub(in crate::api) const NAMED_SET:&str="net/minecraft/core/HolderSet$Named";
 pub(in crate::api) const ACCESS:&str="net/minecraft/core/RegistryAccess";
 pub(in crate::api) const FROZEN:&str="net/minecraft/core/RegistryAccess$Frozen";
 pub(in crate::api) const PROVIDER:&str="net/minecraft/core/HolderLookup$Provider";
@@ -47,7 +51,7 @@ const ENTRY_FIELDS:[(&str,&str,&str);4]=[
 ];
 
 pub(in crate::api) fn native(class:&str)->bool{
-    matches!(class,CRAFT_SPAWN_CATEGORY|CRAFT_REGISTRY|BUILTIN|REGISTRY|DEFAULTED|MAPPED|DEFAULTED_MAPPED|ITEM|ITEMS|ENTITY_TYPE|ENTITY_TYPES|BLOCK_ENTITY_TYPE|BLOCK_ENTITY_TYPES|ATTRIBUTES|GAME_EVENT|HOLDER|REFERENCE|IDENTIFIER|REGISTRIES|ACCESS|FROZEN|PROVIDER|LOOKUP|HOLDER_LOOKUP|RESOURCE_KEY)
+    matches!(class,CRAFT_SPAWN_CATEGORY|CRAFT_REGISTRY|BUILTIN|REGISTRY|DEFAULTED|MAPPED|DEFAULTED_MAPPED|WRITABLE|GETTER|TAG_KEY|NAMED_SET|ITEM|ITEMS|ENTITY_TYPE|ENTITY_TYPES|BLOCK_ENTITY_TYPE|BLOCK_ENTITY_TYPES|ATTRIBUTES|GAME_EVENT|HOLDER|REFERENCE|IDENTIFIER|REGISTRIES|ACCESS|FROZEN|PROVIDER|LOOKUP|HOLDER_LOOKUP|RESOURCE_KEY)
 }
 
 fn entry_class(registry:&str)->Option<&'static str>{
@@ -58,6 +62,7 @@ fn entry_class(registry:&str)->Option<&'static str>{
         "minecraft:block"=>super::blocks::BLOCK,
         "minecraft:entity_type"=>ENTITY_TYPE,
         "minecraft:block_entity_type"=>BLOCK_ENTITY_TYPE,
+        "minecraft:dimension_type"=>super::super::moonrise::DIMENSION_TYPE,
         "minecraft:game_event"=>GAME_EVENT,
         "minecraft:mob_effect"=>super::super::potions::MOB_EFFECT,
         "minecraft:sound_event"=>"net/minecraft/sounds/SoundEvent",
@@ -137,6 +142,62 @@ impl Execution<'_>{
             if absent{return Err(Fault::new("java/lang/IllegalStateException",format!("Missing registry {id}")));}
             Ok(Some(value))
         }else{self.boxed("java/util/Optional",value).map(Some)}
+    }
+
+    pub(in crate::api) fn tag_key(&mut self,registry:&str,name:&str)->Result<Value>{
+        let constant=(TAG_KEY.to_owned(),format!("{registry}#{name}"));
+        if let Some(&tag)=self.vm.heap.constants.get(&constant){return Ok(tag);}
+        let tag=self.allocate(TAG_KEY,Data::Text(name.into()))?;
+        let id=self.string(registry)?;
+        self.put(tag,"registry",id)?;
+        self.vm.heap.constants.insert(constant,tag);
+        Ok(tag)
+    }
+
+    fn named_set(&mut self,registry:&str,name:&str)->Result<Value>{
+        let key=self.tag_key(registry,name)?;
+        let set=self.allocate(NAMED_SET,Data::Text(name.into()))?;
+        self.put(set,"key",key)?;
+        Ok(set)
+    }
+
+    pub(in crate::api) fn holder_tag_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+        let tag=if m.class==TAG_KEY{this}else{self.field(this,"key")};
+        let registry=self.text(self.field(tag,"registry"))?.to_owned();
+        let name=self.text(tag)?.to_owned();
+        let value=match (m.class,m.name){
+            (TAG_KEY,"location")=>self.named(IDENTIFIER,&name)?,
+            (TAG_KEY,"registry")=>self.resource_key("minecraft:root",&registry)?,
+            (TAG_KEY,"isFor")=>(self.field(arg(args,0)?,"id")!=Value::Null&&self.text(self.field(arg(args,0)?,"id"))?==registry).into(),
+            (NAMED_SET,"key")=>tag,
+            (NAMED_SET,"unwrapKey")=>self.boxed("java/util/Optional",tag)?,
+            (NAMED_SET,"size"|"stream"|"iterator"|"contains"|"get")=>{
+                let Some(class)=entry_class(&registry)else{return Ok(None)};
+                let ids=self.server()?.tag_entries(&registry,&name).unwrap_or_default();
+                let keys=(self.vm.environment.registry)(&registry);
+                let entries=ids.into_iter().filter_map(|id|keys.get(id as usize).copied()).collect::<Vec<_>>();
+                match m.name{
+                    "size"=>Value::Int(entries.len() as i32),
+                    "contains"=>{
+                        let key=self.field(arg(args,0)?,"key");
+                        let id=if key==Value::Null{None}else{Some(self.text(self.field(key,"id"))?.to_owned())};
+                        id.is_some_and(|id|entries.contains(&id.as_str())).into()
+                    }
+                    "get"=>{
+                        let key=entries.get(usize::try_from(arg(args,0)?.int()?).unwrap_or(usize::MAX)).copied()
+                            .ok_or_else(||Fault::new("java/lang/IndexOutOfBoundsException","holder set index"))?;
+                        let value=self.named(class,key)?;
+                        self.named_holder(&registry,key,value)?
+                    }
+                    _=>{
+                        let holders=entries.into_iter().map(|key|{let value=self.named(class,key)?;self.named_holder(&registry,key,value)}).collect::<Result<_>>()?;
+                        self.registry_elements(m.name,holders)?
+                    }
+                }
+            }
+            _=>return Ok(None),
+        };
+        Ok(Some(value))
     }
 
     pub(in crate::api) fn named_holder(&mut self,registry:&str,key:&str,value:Value)->Result<Value>{
@@ -222,6 +283,26 @@ impl Execution<'_>{
             "getDefaultKey"=>{
                 let key=default_key(&registry).ok_or_else(||Fault::missing(&m))?;
                 self.named(IDENTIFIER,key)?
+            }
+            "createRegistrationLookup"=>this,
+            "getTags"|"listTags"=>{
+                let names=self.server()?.tag_names(&registry);
+                let sets=names.iter().map(|name|self.named_set(&registry,name)).collect::<Result<_>>()?;
+                self.registry_elements("stream",sets)?
+            }
+            "getTagNames"|"listTagIds"=>{
+                let names=self.server()?.tag_names(&registry);
+                let tags=names.iter().map(|name|self.tag_key(&registry,name)).collect::<Result<_>>()?;
+                self.registry_elements("stream",tags)?
+            }
+            "get"|"getOrThrow"|"getTag" if args.len()==1&&self.vm.heap.class(first()?).ok()==Some(TAG_KEY)=>{
+                let name=self.text(first()?)?.to_owned();
+                let known=self.server()?.tag_entries(&registry,&name).is_some();
+                let set=if known{self.named_set(&registry,&name)?}else{Value::Null};
+                if m.name=="getOrThrow"{
+                    if !known{return Err(Fault::new("java/lang/IllegalStateException",format!("Missing tag {name}")));}
+                    set
+                }else{self.boxed("java/util/Optional",set)?}
             }
             "size"=>Value::Int(keys.len() as i32),
             "key"=>self.resource_key("minecraft:root",&registry)?,

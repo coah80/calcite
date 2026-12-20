@@ -1,4 +1,4 @@
-use super::{PLAYER, location::{LOCATION, VECTOR, CHUNK, BLOCK, CRAFT_BLOCK, illegal}};
+use super::{PLAYER, location::{LOCATION, VECTOR, BLOCK_VECTOR, CHUNK, BLOCK, CRAFT_BLOCK, illegal}};
 mod chunks;
 mod creator;
 pub(super) use chunks::ChunkQueue;
@@ -444,6 +444,7 @@ impl Execution<'_> {
                 self.string(crate::items::translation_key(state.kind,true))?
             }
             "getType" => self.block_type(index, pos)?,
+            "getNMS" if m.class==CRAFT_BLOCK => self.native_state_at(index, pos)?,
             "getLevel"=>self.native_level(index)?,
             "getCraftWorld"=>world,
             "getBlockSoundGroup"=>{
@@ -602,7 +603,7 @@ impl Execution<'_> {
     pub(super) fn worlds(&mut self, m: Member<'_>, this: Value, args: &[Value], server: bool) -> Result<Option<Value>> {
         let first = || arg(args, 0);
         let class = self.vm.heap.class(this).unwrap_or(m.class);
-        let class = if matches!(m.class,LOCATION|VECTOR){m.class}else if self.is_entity_class(class) { PLAYER } else { class };
+        let class = if matches!(m.class,LOCATION|VECTOR|BLOCK_VECTOR){m.class}else if self.is_entity_class(class) { PLAYER } else { class };
         let result = match (class,m.name) {
             (super::MINECRAFT_SERVER,"getServerDirectory")=>{
                 self.allocate("java/nio/file/Path",Data::Text(std::env::current_dir()?.to_string_lossy().into_owned()))?
@@ -696,7 +697,7 @@ impl Execution<'_> {
             }
             (WORLD,"getPersistentDataContainer")=>self.holder_data_view(this)?,
             (WORLD,_) => return self.world_api(m,this,args),
-            (LOCATION | VECTOR,_) => return self.location_api(m,this,args),
+            (LOCATION | VECTOR | BLOCK_VECTOR,_) => return self.location_api(m,this,args),
             (signs::SIGN_SIDE,_)=>return self.sign_api(m,this,args),
             (class,_) if signs::is_sign(class)=>{
                 if let Some(value)=self.sign_api(m,this,args)?{return Ok(Some(value));}

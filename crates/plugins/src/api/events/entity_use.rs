@@ -4,8 +4,8 @@ use crate::vm::{Execution,Member,Result,Value};
 use crate::{Plugins,Sender,Server};
 
 pub(super) const ATTACK:&str="io/papermc/paper/event/player/PrePlayerAttackEntityEvent";
-pub(super) const INTERACT:&str="org/bukkit/event/player/PlayerInteractEntityEvent";
-pub(super) const AT:&str="org/bukkit/event/player/PlayerInteractAtEntityEvent";
+pub(in crate::api) const INTERACT:&str="org/bukkit/event/player/PlayerInteractEntityEvent";
+pub(in crate::api) const AT:&str="org/bukkit/event/player/PlayerInteractAtEntityEvent";
 pub(super) const MANIPULATE:&str="org/bukkit/event/player/PlayerArmorStandManipulateEvent";
 
 impl Plugins{

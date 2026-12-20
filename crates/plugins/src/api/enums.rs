@@ -45,6 +45,7 @@ fn listed_variants(ty: &str) -> Option<&'static [&'static str]> {
     Some(match ty {
         "org/bukkit/Chunk$LoadLevel"=>&["INACCESSIBLE","BORDER","TICKING","ENTITY_TICKING","UNLOADED"],
         super::block_data::THICKNESS=>&["TIP_MERGE","TIP","FRUSTUM","MIDDLE","BASE"],
+        super::block_data::HALF=>&["TOP","BOTTOM"],
         "java/lang/invoke/MethodHandles$Lookup$ClassOption"=>&["NESTMATE","STRONG"],
         "java/lang/management/MemoryType"=>&["HEAP","NON_HEAP"],
         "java/lang/Thread$State"=>&["NEW","RUNNABLE","BLOCKED","WAITING","TIMED_WAITING","TERMINATED"],

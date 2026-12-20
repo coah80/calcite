@@ -13,6 +13,7 @@ const COLORS:&str="net/minecraft/world/level/block/ColorCollection";
 pub(in crate::api) const STATE:&str="net/minecraft/world/level/block/state/BlockState";
 const BASE:&str="net/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase";
 const HOLDER:&str="net/minecraft/world/level/block/state/StateHolder";
+const DEFINITION:&str="net/minecraft/world/level/block/state/StateDefinition";
 const PROPERTY:&str="net/minecraft/world/level/block/state/properties/Property";
 const INTEGER:&str="net/minecraft/world/level/block/state/properties/IntegerProperty";
 const BOOLEAN:&str="net/minecraft/world/level/block/state/properties/BooleanProperty";
@@ -23,7 +24,7 @@ const DIRECTION:&str="net/minecraft/core/Direction";
 const BED_PART:&str="net/minecraft/world/level/block/state/properties/BedPart";
 
 pub(in crate::api) fn native(name:&str)->bool{
-    matches!(name,MAP_COLOR|CHUNK|SECTION|MAPPER|BLOCKS|BLOCK|COLORS|STATE|BASE|HOLDER|PROPERTY)
+    matches!(name,MAP_COLOR|CHUNK|SECTION|MAPPER|BLOCKS|BLOCK|COLORS|STATE|BASE|HOLDER|PROPERTY|DEFINITION)
         ||name.starts_with(PROPERTIES)&&name.ends_with("Property")
 }
 
@@ -70,7 +71,7 @@ impl Execution<'_>{
         Ok(None)
     }
 
-    fn native_state_at(&mut self,world:usize,pos:[i32;3])->Result<Value>{
+    pub(in crate::api) fn native_state_at(&mut self,world:usize,pos:[i32;3])->Result<Value>{
         let state=self.visible_block(world,pos)?.and_then(|block|BlockState::from_id(block.id))
             .ok_or_else(||Fault::new("java/lang/IllegalArgumentException","invalid block state"))?;
         self.native_state(state)
@@ -201,6 +202,31 @@ impl Execution<'_>{
                 let tool=self.item_data(arg(args,3)?)?.clone();
                 Value::Int(self.server_mut()?.mining_experience(index,state,&tool).ok_or_else(invalid)?)
             }
+            (BLOCK,"getStateDefinition")=>{
+                let block=Block::from_name(self.text(this)?).ok_or_else(invalid)?;
+                self.named(DEFINITION,block.name())?
+            }
+            (DEFINITION,method)=>{
+                let block=Block::from_name(self.text(this)?).ok_or_else(invalid)?;
+                match method{
+                    "getOwner"=>self.named(BLOCK,block.name())?,
+                    "any"=>self.native_state(block.default_state())?,
+                    "getPossibleStates"=>{
+                        let first=block.first_state().id();
+                        let states=(first..first+block.state_count()).map(|id|self.native_state(BlockState::from_id(id).ok_or_else(invalid)?)).collect::<Result<Vec<_>>>()?;
+                        self.allocate("com/google/common/collect/ImmutableList",crate::vm::Data::Values(states))?
+                    }
+                    "getProperties"=>{
+                        let properties=block.properties().map(|p|self.state_property(p)).collect::<Result<Vec<_>>>()?;
+                        self.allocate("com/google/common/collect/ImmutableList",crate::vm::Data::Values(properties))?
+                    }
+                    "getProperty"=>match block.property(self.text(first()?)?){
+                        Some(property)=>self.state_property(property)?,
+                        None=>Value::Null,
+                    },
+                    _=>return Ok(None),
+                }
+            }
             (BLOCK,"getId")=>Value::Int(i32::from(self.state_id(first()?)?)),
             (BLOCK,"stateById")=>{
                 let state=u16::try_from(first()?.int()?).ok().and_then(BlockState::from_id)
@@ -219,6 +245,8 @@ impl Execution<'_>{
                     "asBlockData"|"createCraftBlockData"=>self.vanilla_block_data(state)?,
                     "getMapColor"=>self.map_color(state.map_color() as usize)?,
                     "getFluidState"=>self.fluid_state_value(state)?,
+                    "isSolidRender"=>state.is_solid_render().into(),
+                    "hasBlockEntity"=>state.has_block_entity().into(),
                     "isAir"=>matches!(state.block().name(),"minecraft:air"|"minecraft:cave_air"|"minecraft:void_air").into(),
                     "is" if self.vm.heap.class(first()?).ok()==Some(BLOCK)=>(self.text(first()?)?==state.block().name()).into(),
                     "getProperties"=>{

@@ -23,7 +23,7 @@ const HEALTH:&str="net/minecraft/network/protocol/game/ClientboundSetHealthPacke
 const REMOVE:&str="net/minecraft/network/protocol/game/ClientboundRemoveEntitiesPacket";
 const CUSTOM_PAYLOAD:&str="net/minecraft/network/protocol/common/ServerboundCustomPayloadPacket";
 const MAPPED_CODEC:&str="net/minecraft/network/codec/StreamCodec$4";
-const PAYLOAD_CODEC:&str="net/minecraft/network/protocol/common/custom/CustomPacketPayload$1";
+pub(in crate::api) const PAYLOAD_CODEC:&str="net/minecraft/network/protocol/common/custom/CustomPacketPayload$1";
 
 pub(super) fn native(name:&str)->bool{
     matches!(name,PROTOCOLS|CONFIGURATION|LOGIN|STATUS|HANDSHAKE|TEMPLATE|MODIFIER|INFO|TYPE|ENTRY|CODEC|HEALTH)
@@ -123,11 +123,12 @@ impl Execution<'_>{
         }
         if m.class==CUSTOM_PAYLOAD&&m.name=="STREAM_CODEC"{
             let codec=self.named(MAPPED_CODEC,m.class)?;
-            if self.field(codec,"this$0")==Value::Null{
+            let outer=format!("{MAPPED_CODEC}.this$0");
+            if self.field(codec,&outer)==Value::Null{
                 let payloads=self.named(PAYLOAD_CODEC,m.class)?;
                 let types=self.allocate("java/util/HashMap",Data::Map(Vec::new()))?;
-                self.put(payloads,"val$idToType",types)?;
-                self.put(codec,"this$0",payloads)?;
+                self.put(payloads,&format!("{PAYLOAD_CODEC}.val$idToType"),types)?;
+                self.put(codec,&outer,payloads)?;
             }
             return Ok(Some(codec));
         }

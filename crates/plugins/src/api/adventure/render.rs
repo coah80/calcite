@@ -4,6 +4,11 @@ use crate::message::{COLORS,DECORATIONS,color_code,rgb};
 pub(in crate::api) const FORMAT:&str="net/kyori/adventure/text/serializer/legacy/CharacterAndFormat";
 pub(super) const BUILDER:&str="net/kyori/adventure/text/flattener/ComponentFlattener$Builder";
 pub(super) const RENDERER:&str="net/kyori/adventure/text/renderer/TranslatableComponentRenderer";
+pub(in crate::api) const PAPER_FLATTENER:&str="paper";
+
+pub(super) fn vanilla_translation(part:&Message)->Option<String>{
+    matches!(part.root_content(),Some(Content::Language{..})).then(||calcite_protocol::plain_text(&crate::message_tag(part)))
+}
 
 pub(super) fn hsv([r,g,b]:[i32;3])->[f32;3]{
     let [r,g,b]=[r,g,b].map(|x|x as f32/255.0);
@@ -104,6 +109,7 @@ impl Execution<'_>{
         for (text,style) in message.parts(){
             let mut part=Message::default();
             part.push(text,style);
+            let vanilla=(self.text(flattener).ok()==Some(PAPER_FLATTENER)).then(||vanilla_translation(&part)).flatten();
             let component=self.component(part)?;
             let class=self.vm.heap.class(component)?;
             let mapper=self.field(flattener,class);
@@ -115,7 +121,8 @@ impl Execution<'_>{
                     let child=self.message(child)?;
                     output.append(&self.flatten_message(flattener,&child,depth+1)?,style);
                 }
-            }else if class==super::TEXT||self.text(flattener).ok()!=Some("textOnly"){output.push(text,style);}
+            }else if let Some(vanilla)=vanilla{output.push(&vanilla,style);}
+            else if class==super::TEXT||self.text(flattener).ok()!=Some("textOnly"){output.push(text,style);}
         }
         Ok(output)
     }

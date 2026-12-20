@@ -9,6 +9,7 @@ const CRAFT: &str = "org/bukkit/craftbukkit/block/data/CraftBlockData";
 pub(super) const BLOCK_DATA:&str="org/bukkit/block/data/BlockData";
 const DRIPSTONE:&str="org/bukkit/block/data/type/PointedDripstone";
 pub(super) const THICKNESS:&str="org/bukkit/block/data/type/PointedDripstone$Thickness";
+pub(super) const HALF:&str="org/bukkit/block/data/Bisected$Half";
 const LIGHTABLE:&str="org/bukkit/block/data/Lightable";
 
 const WALL_SIGN:&str="org/bukkit/block/data/type/WallSign";
@@ -179,6 +180,18 @@ impl Execution<'_>{
                     };
                     let name=self.text(first()?)?.to_ascii_lowercase();
                     self.block_property(this,key,Some(&name))?
+                }
+                "getHalf"=>{
+                    let state=self.resolve_block(self.text(this)?)?;
+                    let (_,name)=state.properties.iter().find(|(k,_)|*k=="half").ok_or_else(||illegal("missing block property"))?;
+                    self.enum_value(HALF,if matches!(*name,"top"|"upper"){"TOP"}else{"BOTTOM"})?
+                }
+                "setHalf"=>{
+                    let top=self.text(first()?)?=="TOP";
+                    let state=self.resolve_block(self.text(this)?)?;
+                    let upper=calcite_data::Block::from_name(state.kind).and_then(|b|b.property("half")).is_some_and(|p|p.values().iter().any(|v|*v=="upper"));
+                    let value=match (upper,top){(true,true)=>"upper",(true,false)=>"lower",(false,true)=>"top",(false,false)=>"bottom"};
+                    self.block_property(this,"half",Some(value))?
                 }
                 "getRotation"=>{
                     let n=rotation(&self.resolve_block(self.text(this)?)?)?;

@@ -55,6 +55,7 @@ const CLICK: &str = "net/kyori/adventure/text/event/ClickEvent";
 const HOVER: &str = "net/kyori/adventure/text/event/HoverEvent";
 pub(super) const NAMED_COLOR:&str="net/kyori/adventure/text/format/NamedTextColor";
 pub(super) const INDEX:&str="net/kyori/adventure/util/Index";
+const CODEC:&str="net/kyori/adventure/util/Codec";
 const COLOR: &str = "net/kyori/adventure/text/format/TextColor";
 pub(super) const OBJECT_CONTENTS:&str="net/kyori/adventure/text/object/ObjectContents";
 pub(super) const SPRITE:&str="net/kyori/adventure/text/object/SpriteObjectContents";
@@ -477,10 +478,10 @@ impl Execution<'_> {
                 for (text,style) in message.parts(){
                     let mut part=Message::default();
                     part.push(text,style);
-                    if matches!(part.root_content(),Some(Content::Language{..})){
-                        let text=calcite_protocol::plain_text(&crate::message_tag(&part));
-                        rendered.push(&text,&part.appearance());
-                    }else{rendered.push(text,style);}
+                    match render::vanilla_translation(&part){
+                        Some(text)=>rendered.push(&text,&part.appearance()),
+                        None=>rendered.push(text,style),
+                    }
                 }
                 self.component(rendered)?
             }
@@ -776,6 +777,17 @@ impl Execution<'_> {
                 resolver
             }
             ("net/kyori/adventure/util/Ticks","duration")=>self.duration(i128::from(first()?.long()?)*50_000_000)?,
+            (CODEC,"codec"|"of") if this==Null=>{
+                let codec=self.new_object(CODEC)?;
+                self.put(codec,"decoder",first()?)?;
+                self.put(codec,"encoder",arg(args,1)?)?;
+                codec
+            }
+            (CODEC,"decode"|"encode") if this!=Null=>{
+                let delegate=self.field(this,if m.name=="decode"{"decoder"}else{"encoder"});
+                if delegate==Null{return Ok(None);}
+                self.virtual_call(delegate,m.name,"(Ljava/lang/Object;)Ljava/lang/Object;",&[first()?])?
+            }
             (COLOR|NAMED_COLOR|"net/kyori/adventure/util/RGBLike","asHexString"|"value"|"red"|"green"|"blue") if this!=Null=>{
                 let rgb=self.text_rgb(this)?;
                 match m.name{

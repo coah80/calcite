@@ -5,13 +5,19 @@ const GLOBAL:&str="net/kyori/adventure/translation/GlobalTranslator";
 const TRANSLATOR:&str="net/kyori/adventure/translation/Translator";
 const STORE:&str="net/kyori/adventure/translation/TranslationStore";
 const STRING_STORE:&str="net/kyori/adventure/translation/TranslationStore$StringBased";
+const ABSTRACT_STORE:&str="net/kyori/adventure/translation/AbstractTranslationStore";
+const ABSTRACT_STRING:&str="net/kyori/adventure/translation/AbstractTranslationStore$StringBased";
 const MINI_TRANSLATOR:&str="net/kyori/adventure/text/minimessage/translation/MiniMessageTranslator";
 const MINI_STORE:&str="net/kyori/adventure/text/minimessage/translation/MiniMessageTranslationStore";
 const MAP:&str="java/util/LinkedHashMap";
 const GET:&str="(Ljava/lang/Object;)Ljava/lang/Object;";
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,GLOBAL|TRANSLATOR|STORE|STRING_STORE|MINI_TRANSLATOR|MINI_STORE)
+    matches!(class,GLOBAL|TRANSLATOR|STORE|STRING_STORE|MINI_TRANSLATOR|MINI_STORE|ABSTRACT_STORE|ABSTRACT_STRING)
+}
+
+fn abstract_store(class:&str)->bool{
+    matches!(class,ABSTRACT_STORE|ABSTRACT_STRING)
 }
 
 fn string_store(class:&str)->bool{
@@ -47,8 +53,10 @@ fn argument_tags(text:&str)->String{
 
 pub(in crate::api) fn assignable(name:&str,target:&str)->bool{
     match target{
-        TRANSLATOR=>matches!(name,GLOBAL|STORE|STRING_STORE|MINI_TRANSLATOR|MINI_STORE),
-        STORE|STRING_STORE=>string_store(name)&&name!=target,
+        TRANSLATOR=>matches!(name,GLOBAL|STORE|STRING_STORE|MINI_TRANSLATOR|MINI_STORE)||abstract_store(name),
+        STORE=>(string_store(name)||abstract_store(name))&&name!=target,
+        STRING_STORE=>string_store(name)&&name!=target||name==ABSTRACT_STRING,
+        ABSTRACT_STORE=>name==ABSTRACT_STRING,
         _=>false,
     }
 }
@@ -112,7 +120,15 @@ impl Execution<'_>{
         use Value::Null;
         let first=||arg(args,0);
         let class=self.vm.heap.class(this).unwrap_or(m.class).to_owned();
+        let store=string_store(&class)||abstract_store(m.class);
         let value=match (m.class,m.name){
+            (ABSTRACT_STORE|ABSTRACT_STRING,"<init>")=>{
+                self.put(this,"name",first()?)?;
+                let locale=self.parse_locale("en-US")?;
+                self.put(this,"defaultLocale",locale)?;
+                Null
+            }
+            (ABSTRACT_STORE|ABSTRACT_STRING,"translationValue")=>self.stored_pattern(this,first()?,arg(args,1)?)?,
             (GLOBAL,"translator"|"get")=>self.named(GLOBAL,"adventure:global")?,
             (TRANSLATOR,"parseLocale")=>{
                 let text=self.text(first()?)?.to_owned();
@@ -138,7 +154,7 @@ impl Execution<'_>{
                 Null
             }
             (_,"name") if class==GLOBAL=>self.key("adventure:global")?,
-            (_,"name") if matches!(class.as_str(),STRING_STORE|MINI_TRANSLATOR|MINI_STORE)||m.class==MINI_TRANSLATOR=>{
+            (_,"name") if matches!(class.as_str(),STRING_STORE|MINI_TRANSLATOR|MINI_STORE)||m.class==MINI_TRANSLATOR||abstract_store(m.class)=>{
                 let name=self.field(this,"name");
                 if name==Null{self.key("adventure:minimessage")?}else{name}
             }
@@ -161,16 +177,16 @@ impl Execution<'_>{
                     self.set(items)?
                 }
             }
-            (_,"defaultLocale") if string_store(&class)=>{
+            (_,"defaultLocale") if store=>{
                 if first()?==Null{return Err(Fault::null());}
                 self.put(this,"defaultLocale",first()?)?;
                 Null
             }
-            (_,"register") if string_store(&class)=>{
+            (_,"register") if store=>{
                 self.register_translation(this,first()?,arg(args,1)?,arg(args,2)?)?;
                 Null
             }
-            (_,"registerAll") if string_store(&class)=>{
+            (_,"registerAll") if store=>{
                 let locale=first()?;
                 let source=arg(args,1)?;
                 if self.is_instance(source,"java/util/Map")?{
@@ -181,7 +197,10 @@ impl Execution<'_>{
                     for key in self.iterable_items(keys)?{
                         let text=self.virtual_call(source,"getString","(Ljava/lang/String;)Ljava/lang/String;",&[key])?;
                         let text=if escape{let raw=self.text(text)?.replace('\'',"''");self.string(raw)?}else{text};
-                        self.register_translation(this,key,locale,text)?;
+                        let value=if abstract_store(m.class){
+                            self.virtual_call(this,"parse","(Ljava/lang/String;Ljava/util/Locale;)Ljava/lang/Object;",&[text,locale])?
+                        }else{text};
+                        self.register_translation(this,key,locale,value)?;
                     }
                 }else{
                     for key in self.iterable_items(source)?{
@@ -191,12 +210,12 @@ impl Execution<'_>{
                 }
                 Null
             }
-            (_,"unregister") if string_store(&class)=>{
+            (_,"unregister") if store=>{
                 let table=self.field(this,"translations");
                 if table!=Null{self.virtual_call(table,"remove",GET,&[first()?])?;}
                 Null
             }
-            (_,"contains") if string_store(&class)=>{
+            (_,"contains") if store=>{
                 let entry=self.translation_table(this,first()?,false)?;
                 if entry==Null{false.into()}else if let Some(&locale)=args.get(1){
                     let tag=self.locale_tag(locale)?;
@@ -204,7 +223,7 @@ impl Execution<'_>{
                     self.virtual_call(entry,"containsKey","(Ljava/lang/Object;)Z",&[tag])?
                 }else{true.into()}
             }
-            (_,"canTranslate") if string_store(&class)=>(self.translation_table(this,first()?,false)?!=Null).into(),
+            (_,"canTranslate") if store=>(self.translation_table(this,first()?,false)?!=Null).into(),
             (_,"translate") if class==MINI_STORE=>Null,
             (_,"translate") if class==STRING_STORE&&m.descriptor.starts_with("(Ljava/lang/String;")=>{
                 let pattern=self.stored_pattern(this,first()?,arg(args,1)?)?;

@@ -2,7 +2,8 @@ pub(super) mod chat;
 mod movement;
 pub mod world;
 mod entity_use;
-use entity_use::{ATTACK,INTERACT,AT,MANIPULATE};
+use entity_use::{ATTACK,MANIPULATE};
+pub(super) use entity_use::{INTERACT,AT};
 mod damage;
 mod death;
 use damage::{DAMAGE,BY_BLOCK,BY_ENTITY};
@@ -43,6 +44,7 @@ pub(crate) fn has_event_handlers(class:&str)->bool{
 }
 
 pub(super) const INITIAL_SPAWN:&str="io/papermc/paper/event/player/AsyncPlayerSpawnLocationEvent";
+pub(super) const LEGACY_SPAWN:&str="org/spigotmc/event/player/PlayerSpawnLocationEvent";
 pub(super) const CONFIGURATION:&str="io/papermc/paper/connection/PlayerConfigurationConnection";
 pub(super) const CUSTOM_CLICK_EVENT:&str="io/papermc/paper/event/player/PlayerCustomClickEvent";
 pub(super) const OPEN_SIGN:&str="io/papermc/paper/event/player/PlayerOpenSignEvent";
@@ -175,8 +177,8 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
         INTERACT=>matches!(name,AT|MANIPULATE),
         chat::BASE=>matches!(name,PAPER_CHAT|chat::SYNC),
         super::ping::BUKKIT=>name==super::ping::PAPER,
-        "org/bukkit/event/Event"=>name==respawn::AFTER||name==super::ping::PAPER||name.ends_with("Event") && (name.starts_with("org/bukkit/event/")||name.starts_with("io/papermc/paper/event/")||matches!(name,ADVANCEMENT_GRANT|PRE_CREATURE_SPAWN|PLAYER_SET_SPAWN)),
-        "org/bukkit/event/player/PlayerEvent" => (name.starts_with("org/bukkit/event/player/") && name!=super::login::PRE) || matches!(name,OPEN_SIGN|ATTACK|PAPER_CHAT|chat::SYNC|chat::BASE|respawn::BASE|respawn::AFTER|ADVANCEMENT_GRANT|PLAYER_SET_SPAWN),
+        "org/bukkit/event/Event"=>name==respawn::AFTER||name==super::ping::PAPER||name.ends_with("Event") && (name.starts_with("org/bukkit/event/")||name.starts_with("io/papermc/paper/event/")||matches!(name,ADVANCEMENT_GRANT|PRE_CREATURE_SPAWN|PLAYER_SET_SPAWN|LEGACY_SPAWN)),
+        "org/bukkit/event/player/PlayerEvent" => (name.starts_with("org/bukkit/event/player/") && name!=super::login::PRE) || matches!(name,OPEN_SIGN|ATTACK|PAPER_CHAT|chat::SYNC|chat::BASE|respawn::BASE|respawn::AFTER|ADVANCEMENT_GRANT|PLAYER_SET_SPAWN|LEGACY_SPAWN),
         "org/bukkit/event/entity/EntityEvent" => name.starts_with("org/bukkit/event/entity/") || name==ENTITY_PORTAL_READY,
         DAMAGE=>matches!(name,BY_ENTITY|BY_BLOCK),
         DEATH=>name==PLAYER_DEATH,
@@ -220,7 +222,7 @@ impl Plugins {
     }
 
     pub fn initial_spawn(&mut self,server:&mut dyn Server,login:&crate::Login<'_>,new_player:bool)->Option<crate::Location>{
-        self.event(server,INITIAL_SPAWN,|exec,event|{
+        let spawn=self.event(server,INITIAL_SPAWN,|exec,event|{
             let destination=exec.location_object(login.spawn.ok_or_else(crate::vm::Fault::null)?,None)?;
             let connection=exec.new_object(CONFIGURATION)?;
             let id=exec.uuid(login.id)?;
@@ -236,7 +238,22 @@ impl Plugins {
             exec.background=true;
             exec.fire(event)?;
             exec.event_location(exec.field(event,"spawn")).map(Some)
-        })
+        });
+        let start=spawn.or(login.spawn)?;
+        self.event(server,LEGACY_SPAWN,|exec,event|{
+            let player=exec.sender(Sender::Player(login.id))?;
+            let name=exec.string(login.name)?;
+            let session=exec.location_object(start,None)?;
+            let destination=exec.location_object(start,None)?;
+            exec.put(player,"sessionName",name)?;
+            exec.put(player,"sessionLocation",session)?;
+            exec.put(event,"player",player)?;
+            exec.put(event,"spawn",destination)?;
+            exec.background=false;
+            exec.fire(event)?;
+            exec.put(player,"sessionName",Value::Null)?;
+            exec.event_location(exec.field(event,"spawn")).map(Some)
+        }).or(spawn)
     }
 
     pub fn cancel_sign_editor(&mut self,server:&mut dyn Server,id:u128,level:usize,pos:[i32;3],front:bool,placed:bool)->bool{
@@ -800,11 +817,11 @@ impl Execution<'_> {
                     self.virtual_call(self.field(this,"entity"),"getType","()Lorg/bukkit/entity/EntityType;",&[])?,
                 "getConnection" if m.class==INITIAL_SPAWN=>self.field(this,"connection"),
                 "isNewPlayer" if m.class==INITIAL_SPAWN=>self.field(this,"new"),
-                "getSpawnLocation" if m.class==INITIAL_SPAWN=>{
+                "getSpawnLocation" if matches!(m.class,INITIAL_SPAWN|LEGACY_SPAWN)=>{
                     let location=self.event_location(self.field(this,"spawn"))?;
                     self.location_object(location,None)?
                 }
-                "setSpawnLocation" if m.class==INITIAL_SPAWN=>{
+                "setSpawnLocation" if matches!(m.class,INITIAL_SPAWN|LEGACY_SPAWN)=>{
                     let location=self.event_location(first()?)?;
                     let value=self.location_object(location,None)?;
                     self.put(this,"spawn",value)?;

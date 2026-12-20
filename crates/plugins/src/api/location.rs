@@ -4,6 +4,7 @@ use crate::Location;
 
 pub(super) const LOCATION: &str = "org/bukkit/Location";
 pub(super) const VECTOR: &str = "org/bukkit/util/Vector";
+pub(super) const BLOCK_VECTOR: &str = "org/bukkit/util/BlockVector";
 pub(super) const CRAFT_BLOCK:&str="org/bukkit/craftbukkit/block/CraftBlock";
 pub(super) const BLOCK: &str = "org/bukkit/block/Block";
 pub(super) const CHUNK: &str = "org/bukkit/Chunk";
@@ -16,7 +17,7 @@ pub(super) fn illegal(what: impl Into<String>) -> Fault {
 impl Execution<'_> {
     pub(crate) fn position_key(&self,value:Value)->Option<[u64;6]>{
         let class=self.vm.heap.class(value).ok()?;
-        if !matches!(class,LOCATION|VECTOR|CRAFT_BLOCK|CHUNK){return None;}
+        if !matches!(class,LOCATION|VECTOR|BLOCK_VECTOR|CRAFT_BLOCK|CHUNK){return None;}
         let mut data=[0u64;6];
         data[0]=self.field(self.field(value,"world"),"index").int().unwrap_or(-1) as u64;
         for (i,key) in AXES.iter().enumerate(){
@@ -109,13 +110,14 @@ impl Execution<'_> {
         let result = match m.name {
             "<init>" => {
                 let mut input = args;
+                let block = class == BLOCK_VECTOR && args.len() == 1;
                 if class == LOCATION {
                     self.put(this, "world", first()?)?;
                     input = &args[1..];
                     self.put(this, "yaw", input.get(3).copied().unwrap_or(Float(0.)))?;
                     self.put(this, "pitch", input.get(4).copied().unwrap_or(Float(0.)))?;
                 }
-                let pos = if input.is_empty() { [0.; 3] } else {
+                let pos = if input.is_empty() { [0.; 3] } else if block { self.coordinates(first()?)? } else {
                     [arg(input,0)?.number()?, arg(input,1)?.number()?, arg(input,2)?.number()?]
                 };
                 self.set_coordinates(this, pos)?;

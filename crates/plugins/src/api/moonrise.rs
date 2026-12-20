@@ -645,6 +645,18 @@ impl Execution<'_> {
             (SIMPLE_BIT_STORAGE | BIT_STORAGE, "getRaw") => self.field(this, "data"),
             (QUART_POS, "fromBlock" | "toSection") => Int(first()?.int()? >> 2),
             (QUART_POS, "toBlock") => Int(first()?.int()? << 2),
+            (DIMENSION_TYPE, "minY" | "height" | "logicalHeight" | "hasSkyLight" | "hasCeiling" | "coordinateScale" | "ambientLight" | "hasFixedTime" | "hasEnderDragonFight")
+                if let Some((_, kind)) = calcite_data::DimensionType::named(self.text(this)?) => match m.name {
+                    "minY" => Int(kind.min_y),
+                    "height" => Int(kind.height),
+                    "logicalHeight" => Int(kind.logical_height),
+                    "hasSkyLight" => kind.has_skylight.into(),
+                    "hasCeiling" => kind.has_ceiling.into(),
+                    "coordinateScale" => Value::Double(kind.coordinate_scale),
+                    "ambientLight" => Value::Float(kind.ambient_light),
+                    "hasFixedTime" => kind.has_fixed_time.into(),
+                    _ => kind.has_ender_dragon_fight.into(),
+                },
             (DIMENSION_TYPE, "hasCeiling") => (self.text(this)? == "minecraft:the_nether").into(),
             (DIMENSION_TYPE, "getStorageFolder") => {
                 let key = first()?;

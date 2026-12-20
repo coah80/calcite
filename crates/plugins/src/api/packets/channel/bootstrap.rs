@@ -341,6 +341,13 @@ impl Execution<'_>{
             }
             (DEFAULT_CONFIG|CONFIG|UDP_CONFIG|tcp::CONFIG,"isAutoRead")=>(self.field(this,"AUTO_READ")!=Value::Int(0)).into(),
             (DEFAULT_CONFIG|CONFIG|UDP_CONFIG|tcp::CONFIG,"setAutoRead")=>{self.auto_read(this,first()?)?;this}
+            (DEFAULT_CONFIG|CONFIG|UDP_CONFIG|tcp::CONFIG,"setRecvByteBufAllocator")=>{
+                let allocator=first()?;
+                if allocator==Null{return Err(Fault::null());}
+                self.put(this,"RCVBUF_ALLOCATOR",allocator)?;
+                this
+            }
+            (DEFAULT_CONFIG|CONFIG|UDP_CONFIG|tcp::CONFIG,"getRecvByteBufAllocator")=>self.field(this,"RCVBUF_ALLOCATOR"),
             (tcp::CONFIG|CONFIG|DEFAULT_CONFIG,"setTcpNoDelay"|"setKeepAlive"|"setSendBufferSize"|"setReceiveBufferSize"|"setReuseAddress"|"setConnectTimeoutMillis"|"setAllowHalfClosure"|
                 "isTcpNoDelay"|"isKeepAlive"|"getSendBufferSize"|"getReceiveBufferSize"|"isReuseAddress"|"getConnectTimeoutMillis"|"isAllowHalfClosure")=>{
                 let option=match m.name.trim_start_matches("set").trim_start_matches("get").trim_start_matches("is"){
@@ -350,19 +357,30 @@ impl Execution<'_>{
                 if m.name.starts_with("set"){self.tcp_option(this,option,first()?)?;this}
                 else{self.tcp_setting(this,option)?}
             }
-            (UDP_CONFIG,"isBroadcast")=>self.field(this,"SO_BROADCAST").truth().into(),
+            (UDP_CONFIG,"isBroadcast"|"isReuseAddress")=>self.field(this,if m.name=="isBroadcast"{"SO_BROADCAST"}else{"SO_REUSEADDR"}).truth().into(),
+            (UDP_CONFIG,"getReceiveBufferSize"|"getSendBufferSize")=>{
+                let size=self.field(this,if m.name=="getSendBufferSize"{"SO_SNDBUF"}else{"SO_RCVBUF"});
+                if size==Null{Value::Int(0)}else{size}
+            }
+            (UDP_CONFIG,"setBroadcast"|"setReuseAddress"|"setReceiveBufferSize"|"setSendBufferSize")=>{
+                let name=match m.name{"setBroadcast"=>"SO_BROADCAST","setReuseAddress"=>"SO_REUSEADDR","setSendBufferSize"=>"SO_SNDBUF",_=>"SO_RCVBUF"};
+                let setting=first()?;
+                self.update_datagram_option(this,name,setting)?;
+                self.put(this,name,setting)?;
+                this
+            }
             (DEFAULT_CONFIG|CONFIG|UDP_CONFIG|tcp::CONFIG,"getOptions")=>self.channel_options(this,"options")?,
             (DEFAULT_CONFIG|CONFIG|UDP_CONFIG|tcp::CONFIG,"setOption"|"getOption")=>{
                 let option=first()?;
                 let name=self.text(option)?.to_owned();
                 let tcp=self.vm.heap.class(this)?==tcp::CONFIG&&tcp::OPTIONS.contains(&name.as_str());
-                let supported=tcp||matches!(name.as_str(),"AUTO_READ"|"ALLOCATOR"|"WRITE_BUFFER_WATER_MARK")||
+                let supported=tcp||matches!(name.as_str(),"AUTO_READ"|"ALLOCATOR"|"RCVBUF_ALLOCATOR"|"WRITE_BUFFER_WATER_MARK")||
                     datagram::OPTIONS.contains(&name.as_str())&&self.vm.heap.class(this)?==UDP_CONFIG;
                 if m.name=="setOption"{
                     if supported{
                         let value=arg(args,1)?;
                         if value==Null{return Err(Fault::null());}
-                        let setting=if matches!(name.as_str(),"ALLOCATOR"|"WRITE_BUFFER_WATER_MARK"){value}else{self.field(value,"value")};
+                        let setting=if matches!(name.as_str(),"ALLOCATOR"|"RCVBUF_ALLOCATOR"|"WRITE_BUFFER_WATER_MARK"){value}else{self.field(value,"value")};
                         if tcp{self.tcp_option(this,&name,setting)?;}
                         else if name=="AUTO_READ"{self.auto_read(this,setting)?;}
                         else{
@@ -382,6 +400,8 @@ impl Execution<'_>{
                     self.boxed(class,setting)?
                 }else if name=="AUTO_READ"{
                     self.boxed("java/lang/Boolean",(self.field(this,"AUTO_READ")!=Value::Int(0)).into())?
+                }else if name=="RCVBUF_ALLOCATOR"{
+                    self.field(this,"RCVBUF_ALLOCATOR")
                 }else if name=="ALLOCATOR"{
                     self.virtual_call(this,"getAllocator","()Lio/netty/buffer/ByteBufAllocator;",&[])?
                 }else{

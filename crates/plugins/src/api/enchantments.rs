@@ -1,4 +1,6 @@
+use crate::Message;
 use crate::java::arg;
+use crate::message::Content;
 use crate::vm::{Execution,Fault,Member,Result,Value};
 
 pub(super) const ENCHANTMENT:&str="org/bukkit/enchantments/Enchantment";
@@ -29,6 +31,22 @@ impl Execution<'_>{
             "<init>" if args.is_empty()=>Value::Null,
             "getName"=>self.string(self.text(this)?.to_owned())?,
             "getMaxLevel"=>Value::Int(calcite_data::enchantment_rules(self.enchantment_id(this)?).max_level),
+            "description"|"displayName"=>{
+                let id=self.enchantment_id(this)?;
+                let key=self.text(self.field(this,"registryKey"))?.replace(':',".");
+                let mut message=Message::content(Content::Language{key:format!("enchantment.{key}"),fallback:None,arguments:Vec::new()});
+                if m.name=="displayName"{
+                    let level=arg(args,0)?.int()?;
+                    let color=if calcite_data::tagged(REGISTRY,"minecraft:curse",id){"red"}else{"gray"};
+                    message.style(|style|style.color=Some(color.into()));
+                    if level!=1||calcite_data::enchantment_rules(id).max_level!=1{
+                        let parent=message.appearance();
+                        message.append(&Message::literal(" "),&parent);
+                        message.append(&Message::content(Content::Language{key:format!("enchantment.level.{level}"),fallback:None,arguments:Vec::new()}),&parent);
+                    }
+                }
+                self.component(message)?
+            }
             "getStartLevel"=>Value::Int(1),
             "getAnvilCost"=>Value::Int(calcite_data::enchantment_rules(self.enchantment_id(this)?).anvil_cost),
             "getWeight"=>Value::Int(calcite_data::enchantment_rules(self.enchantment_id(this)?).weight),

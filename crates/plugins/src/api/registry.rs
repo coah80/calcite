@@ -271,10 +271,15 @@ impl Execution<'_> {
             _ => name,
         };
         let keys = (self.vm.environment.registry)(id);
-        let key = keys.iter().find(|key| symbol(key) == name)
-            .or_else(|| legacy_symbol(id, name).and_then(|renamed| keys.iter().find(|key| symbol(key) == renamed)))
-            .ok_or_else(|| Fault::new("java/lang/IllegalArgumentException", name))?;
-        self.registry_entry(class, key)
+        if let Some(key) = keys.iter().find(|key| symbol(key) == name)
+            .or_else(|| legacy_symbol(id, name).and_then(|renamed| keys.iter().find(|key| symbol(key) == renamed))) {
+            return self.registry_entry(class, key);
+        }
+        let key = format!("minecraft:{}", name.to_ascii_lowercase());
+        if keys.is_empty() && (self.vm.environment.entry_id)(id, &key).is_some() {
+            return self.registry_entry(class, &key);
+        }
+        Err(Fault::new("java/lang/IllegalArgumentException", name))
     }
 
     fn enum_registry(&mut self, m: Member<'_>, class: &str, args: &[Value]) -> Result<Option<Value>> {

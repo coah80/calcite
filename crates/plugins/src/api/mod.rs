@@ -219,6 +219,7 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
         registry::game::LOOKUP|registry::game::HOLDER_LOOKUP=>matches!(name,registry::game::REGISTRY|registry::game::DEFAULTED)||(target==registry::game::HOLDER_LOOKUP&&name==registry::game::LOOKUP),
         registry::game::REGISTRY=>matches!(name,registry::game::DEFAULTED|registry::game::MAPPED|registry::game::DEFAULTED_MAPPED),
         registry::game::MAPPED=>matches!(name,registry::game::REGISTRY|registry::game::DEFAULTED|registry::game::DEFAULTED_MAPPED),
+        registry::game::WRITABLE|registry::game::GETTER=>matches!(name,registry::game::REGISTRY|registry::game::DEFAULTED|registry::game::MAPPED|registry::game::DEFAULTED_MAPPED),
         registry::game::DEFAULTED|registry::game::DEFAULTED_MAPPED=>matches!(name,registry::game::DEFAULTED|registry::game::DEFAULTED_MAPPED),
         bossbars::BUKKIT=>name==bossbars::KEYED,
         audience::SENDER_SPIGOT=>name==audience::PLAYER_SPIGOT,
@@ -274,7 +275,7 @@ impl Execution<'_> {
         if proxy::hidden(self,class){return false;}
         if world_events::cancellable(class) || class == "com/destroystokyo/paper/brigadier/BukkitBrigadierCommand" { return true; }
         crate::sponge::visible(self,class)||bans::native(class)||advancements::native(class)||class.starts_with("net/minecraft/")&&calcite_data::vanilla_class(class).is_some()||fonts::native(class)||maps::native(class)||spark::native(class)||conversations::native(class)||moonrise::native(class)||dialogs::native(class)||config::configuration_class(class)||effects::particles::native(class)||lifecycle::native(class)||block_data::native(class)||signs::native(class)||rays::native(class)||damage::native(class)||matches!(class,adventure::DECORATION_STATE|adventure::CLICK_PAYLOAD|adventure::CLICK_TEXT)||adventure::pointers::native(class)||events::chat::native(class)||codecs::native(class)||inventory::vanilla::native(class)||adventure::json::native(class)||ping::native(class)||proxy::native(class)||attributes::native(class)||(class==angle::ANGLE||transformation::native(class))||matches!(class,bounds::BOX|bounds::SHAPE|features::FLAG|features::HOLDER|features::DEPENDENT)||matches!(class,scheduler::TASK|scheduler::PAPER_TASK|scheduler::WORKER|scheduler::RUNNABLE|scheduler::SCHEDULER|scheduler::GLOBAL_REGION)||bossbars::native(class)||scoreboards::native(class)||profiles::auth::native(class)||registry::blocks::native(class)||packets::native(class)||!self.data_accessors(class).is_empty()||nbt::native(class)||registry::game::native(class)||self.is_entity_class(class) || internals::superclass(class).is_some() || crate::java::native_class(class) || brigadier::native(class) || registry::entry_type(class) || registry::tags::native(class) || recipes::native(class) || inventory::native(class) || enums::variants(class).is_some() || matches!(class, worldedit::ADAPTER | CRAFT_SERVER | MINECRAFT_SERVER | SERVER | BUKKIT | PLAYER | PLAYER_API | permissions::BASE | "org/bukkit/permissions/Permissible" | "org/bukkit/permissions/ServerOperator" | profiles::storage::LIST | profiles::storage::STORAGE | rules::RULE | rules::RULES | profiles::TEXTURES | profiles::PROFILE | profiles::API_PROFILE | profiles::PROPERTY | profiles::OFFLINE | profiles::OFFLINE_API | JAVA_PLUGIN | PLUGIN | COMPONENT | audience::AUDIENCE | audience::FORWARDING | audience::FORWARDING_SINGLE | MANAGER | SIMPLE_MANAGER
-            | enums::BUNGEE_COLOR | commands::tab::STRING_UTIL | commands::tab::ASYNC | commands::tab::COMPLETE | commands::tab::ENTRY | events::PAPER_CHAT | events::INITIAL_SPAWN | events::CONFIGURATION | events::OPEN_SIGN | events::ADVANCEMENT_GRANT | events::PRE_CREATURE_SPAWN | events::PLAYER_SET_SPAWN | events::PLAYER_SPAWN_CHANGE | events::ENTITY_PORTAL_READY | audience::PLAYER_SPIGOT | audience::SENDER_SPIGOT | settings::GLOBAL | settings::PROXIES | settings::BUNGEE_CONFIG | settings::VELOCITY_CONFIG | settings::EXTENSIONS | settings::PAPER | settings::SPIGOT | events::MOUNT | events::DISMOUNT | events::SNEAK | events::SWIM | events::HANDLERS | events::REGISTERED | interact::EVENT | events::FOOD | events::REGAIN | potions::EFFECT | potions::MOB_EFFECT | potions::EFFECTS | potions::INSTANCE | tags::TAG | tags::SET_TAG | tags::MATERIAL_TAGS | "org/bukkit/UnsafeValues" | color::AWT | color::COLOR | effects::SOUND_GROUP | location::BLOCK | location::CRAFT_BLOCK | worlds::ACCESSOR | worlds::WORLD_API | worlds::WORLD | worlds::LEVEL | worlds::LEVEL_DATA | worlds::RESPAWN_DATA | worlds::PALETTES | worlds::STRATEGY | "org/bukkit/Material" | "org/bukkit/Location" | "org/bukkit/ChatColor"
+            | enums::BUNGEE_COLOR | commands::tab::STRING_UTIL | commands::tab::ASYNC | commands::tab::COMPLETE | commands::tab::ENTRY | events::PAPER_CHAT | events::INITIAL_SPAWN | events::LEGACY_SPAWN | events::INTERACT | events::AT | events::CONFIGURATION | events::OPEN_SIGN | events::ADVANCEMENT_GRANT | events::PRE_CREATURE_SPAWN | events::PLAYER_SET_SPAWN | events::PLAYER_SPAWN_CHANGE | events::ENTITY_PORTAL_READY | audience::PLAYER_SPIGOT | audience::SENDER_SPIGOT | settings::GLOBAL | settings::PROXIES | settings::BUNGEE_CONFIG | settings::VELOCITY_CONFIG | settings::EXTENSIONS | settings::PAPER | settings::SPIGOT | events::MOUNT | events::DISMOUNT | events::SNEAK | events::SWIM | events::HANDLERS | events::REGISTERED | interact::EVENT | events::FOOD | events::REGAIN | potions::EFFECT | potions::MOB_EFFECT | potions::EFFECTS | potions::INSTANCE | tags::TAG | tags::SET_TAG | tags::MATERIAL_TAGS | "org/bukkit/UnsafeValues" | color::AWT | color::COLOR | effects::SOUND_GROUP | location::BLOCK | location::CRAFT_BLOCK | worlds::ACCESSOR | worlds::WORLD_API | worlds::WORLD | worlds::LEVEL | worlds::LEVEL_DATA | worlds::RESPAWN_DATA | worlds::PALETTES | worlds::STRATEGY | "org/bukkit/Material" | "org/bukkit/Location" | "org/bukkit/ChatColor"
             | "org/bukkit/command/Command" | commands::FORMATTED | commands::PLUGIN_COMMAND | "org/bukkit/command/SimpleCommandMap"
             | help::MAP | help::SIMPLE | "org/bukkit/help/HelpTopic" | "org/bukkit/help/HelpTopicFactory" | "org/bukkit/Keyed" | "org/bukkit/event/Listener" | "org/bukkit/event/server/ServerLoadEvent"
             | registry::KEY | registry::TAG | registry::TYPED | registry::ACCESS | registry::REGISTRY | registry::SOUND | keys::CRAFT_KEY | keys::KEY | keys::ADVENTURE_KEY
@@ -342,16 +343,18 @@ impl Execution<'_> {
             potions::TYPE=>self.registry_constant(field.class,potions::legacy(field.name))?,
             "net/minecraft/tags/ItemTags" if field.descriptor=="Lnet/minecraft/tags/TagKey;"=>{
                 let name=format!("minecraft:{}",field.name.to_ascii_lowercase());
-                let tag=self.named("net/minecraft/tags/TagKey",&name)?;
-                let registry=self.string("minecraft:item")?;
-                self.put(tag,"registry",registry)?;
-                tag
+                self.tag_key("minecraft:item",&name)?
             }
             "net/minecraft/world/level/Level"|"net/minecraft/world/level/dimension/LevelStem"|"net/minecraft/world/level/dimension/BuiltinDimensionTypes"
                 if matches!(field.name,"OVERWORLD"|"NETHER"|"END")||field.name=="OVERWORLD_CAVES"&&field.class.ends_with("Types")=>{
                 let registry=if field.class.ends_with("Types"){"minecraft:dimension_type"}else{"minecraft:dimension"};
                 let key=match field.name{"NETHER"=>"minecraft:the_nether","END"=>"minecraft:the_end","OVERWORLD_CAVES"=>"minecraft:overworld_caves",_=>"minecraft:overworld"};
                 self.resource_key(registry,key)?
+            }
+            "net/minecraft/world/level/biome/Biomes" if field.descriptor=="Lnet/minecraft/resources/ResourceKey;"=>{
+                let key=format!("minecraft:{}",field.name.to_ascii_lowercase());
+                if (self.vm.environment.entry_id)("minecraft:worldgen/biome",&key).is_none(){return Err(Fault::new("java/lang/NoSuchFieldError",field.name));}
+                self.resource_key("minecraft:worldgen/biome",&key)?
             }
             worlds::LEVEL|"net/minecraft/world/level/Level" if field.name=="RESOURCE_KEY_CODEC"=>{
                 let registry=self.string("minecraft:dimension")?;
@@ -649,7 +652,8 @@ impl Execution<'_> {
             (registry::game::FROZEN|registry::game::ACCESS|registry::game::PROVIDER,_)=>return self.registry_lookup(m,args),
             (registry::game::RESOURCE_KEY,_)=>return self.resource_key_api(m,this,args),
             (registry::game::HOLDER|registry::game::REFERENCE,_)=>return self.holder_api(m,this,args),
-            (registry::game::REGISTRY|registry::game::DEFAULTED|registry::game::MAPPED|registry::game::DEFAULTED_MAPPED|registry::game::LOOKUP|registry::game::HOLDER_LOOKUP,_)=>return self.game_registry_api(m,this,args),
+            (registry::game::TAG_KEY|registry::game::NAMED_SET,_)=>return self.holder_tag_api(m,this,args),
+            (registry::game::REGISTRY|registry::game::DEFAULTED|registry::game::MAPPED|registry::game::DEFAULTED_MAPPED|registry::game::WRITABLE|registry::game::GETTER|registry::game::LOOKUP|registry::game::HOLDER_LOOKUP,_)=>return self.game_registry_api(m,this,args),
             (keys::KEY | keys::CRAFT_KEY | keys::ADVENTURE_KEY | keys::BUILD_INFO | keys::IDENTIFIER | keys::RESOURCE_LOCATION, _) => return self.keys(m, this, args),
             (services::MANAGER | services::REGISTRATION, _) => return self.services(m, this, args),
             (METADATA | PAPER_META, _) => return self.plugin_metadata(m, this),
@@ -828,7 +832,7 @@ impl Execution<'_> {
                 self.string(colors)?
             }
             (enums::BUNGEE_COLOR,_)=>return self.bungee_color_api(m,this,args),
-            ("io/papermc/paper/text/PaperComponents","flattener") => self.named(adventure::FLATTENER,"basic")?,
+            ("io/papermc/paper/text/PaperComponents","flattener") => self.named(adventure::FLATTENER,adventure::render::PAPER_FLATTENER)?,
             (class, _) if class.starts_with("net/kyori/adventure/") && self.as_sender(this).is_none() =>
                 return self.adventure(m, this, args),
             (_, "getKey" | "key") if registry::entry_type(&ty) => return self.registry_api(m, this, args),
