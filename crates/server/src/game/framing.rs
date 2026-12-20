@@ -62,8 +62,9 @@ impl Game {
             return Some(false);
         };
         let position = entity.body.position;
-        self.apply_entity_effects(level, id, position, effects);
-        Some(true)
+        let breaking = matches!(effects.first(), Some(Effect::BreakHanging(..)));
+        let discarded = self.apply_entity_effects(level, id, position, effects);
+        Some(!breaking || discarded)
     }
 }
 
@@ -91,13 +92,42 @@ impl Game {
         EntityPlan { on_walls_only: hanging::walls_only(kind), candidate, placed: None, hatched_at: None, blocked: false }
     }
 
-    pub(in crate::game) fn hang(&mut self, level: usize, placer: ConnectionId, entity: Entity) {
-        if let Some(Effect::Sound(sound, source)) = hanging::placement_sound(&entity) {
+    pub(in crate::game) fn hang(&mut self, level: usize, placer: ConnectionId, request: &UseItemOnRequest, entity: Entity) {
+        let uuid = entity.uuid;
+        let Some(id) = self.admit_entity(level, entity, Some("DEFAULT")) else { return };
+        if self.listens_for(calcite_plugins::world_events::HANGING_PLACE) && let Some(player) = self.player(placer) {
+            let player_id = player.uuid();
+            let stack = player.held_in(request.hand);
+            let hit = calcite_plugins::BlockHit {
+                world: level, block: request.hit.pos, face: request.hit.direction.offset(), cursor: Some(request.hit.cursor.map(f64::from)),
+            };
+            let cancelled = self.with_plugins(|vm, game| vm.hanging_place(game, uuid, player_id, hit, request.hand == 1, &stack));
+            if cancelled || self.player(placer).is_none_or(|p| p.level_index() != level || p.held_in(request.hand) != stack) {
+                calcite_plugins::Worlds::finish_spawn(self, level, id, uuid, false);
+                calcite_plugins::Inventory::sync_inventory(self, player_id);
+                return;
+            }
+        }
+        let Some(entity) = self.entities[level].get(id).filter(|e| !e.removed) else { return };
+        let position = entity.body.position;
+        if let Some(Effect::Sound(sound, source)) = hanging::placement_sound(entity) {
             self.play_footstep(level, &sound, source, None);
         }
-        let source = self.player(placer).map(|player| player.vibration_source());
-        self.shared.world.levels[level].game_event(GameEvent::named(ENTITY_PLACE), entity.body.position, Context::of(source, None));
-        self.spawn_entity(level, entity);
+        let source = self.player_mut(placer).map(|player| {
+            if !player.has_infinite_materials() { player.consume_held(request.hand); }
+            player.vibration_source()
+        });
+        self.shared.world.levels[level].game_event(GameEvent::named(ENTITY_PLACE), position, Context::of(source, None));
+        self.start_admitted(level, id, None);
+    }
+
+    pub(in crate::game) fn cancel_hanging_break(&mut self, level: usize, id: i32, cause: &str, remover: Option<u128>) -> bool {
+        if !self.listens_for(calcite_plugins::world_events::HANGING_BREAK) { return false; }
+        let Some(entity) = self.entities[level].get(id) else { return true };
+        if hanging::hanging(entity).is_none() { return false; }
+        let uuid = entity.uuid;
+        self.with_plugins(|vm, game| vm.hanging_break(game, uuid, cause, remover))
+            || self.entities[level].get(id).is_none_or(|entity| entity.removed || entity.uuid != uuid)
     }
 }
 

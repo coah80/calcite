@@ -55,6 +55,10 @@ impl Execution<'_> {
             let handle=self.field(this,"handle");
             if handle!=Value::Null{return Ok(handle);}
             let handle=self.allocate(super::packets::entity::ENTITY,Data::Id(id))?;
+            if let Some(entity)=self.server()?.entity(id){
+                let kind=self.named(super::registry::game::ENTITY_TYPE,entity.kind)?;
+                self.put(handle,"entityType",kind)?;
+            }
             self.put(handle,"bukkitEntity",this)?;
             self.put(this,"handle",handle)?;
             Ok(handle)
@@ -204,6 +208,64 @@ impl Execution<'_> {
         }
         if self.is_entity_class(class)&&matches!(m.name,"isTrading"|"getTrader"|"getProfession"|"getVillagerType"|"getVillagerLevel"|"getVillagerExperience"|"getRecipes"){
             return self.merchant_api(m,this);
+        }
+        if self.is_entity_class(class) {
+            match m.name {
+                "getTrackedBy" | "getTrackedPlayers" => {
+                    let ids = self.server()?.entity_trackers(self.id(this)?);
+                    let players = ids.into_iter().map(|id| self.sender(Sender::Player(id))).collect::<Result<_>>()?;
+                    return self.set(players).map(Some);
+                }
+                "isPersistent" | "setPersistent" => {
+                    let id = self.id(this)?;
+                    let persistent = self.server_mut()?.entity_persistent(id, args.first().map(|v| v.truth()));
+                    return Ok(Some(if args.is_empty() { persistent.into() } else { Null }));
+                }
+                "getFacing" | "getAttachedFace" | "setFacingDirection" => {
+                    let id = self.id(this)?;
+                    let Some(face) = self.server()?.hanging_face(id) else { return Ok(None) };
+                    if m.name == "setFacingDirection" {
+                        let Some(direction) = super::worlds::offset(self.text(first()?)?) else { return Ok(Some(false.into())) };
+                        let force = args.get(1).is_some_and(|v| v.truth());
+                        return Ok(Some(self.server_mut()?.set_hanging_face(id, direction, force).into()));
+                    }
+                    return self.face(if m.name == "getAttachedFace" { face.map(|v| -v) } else { face }).map(Some);
+                }
+                "getItem" | "setItem" | "getRotation" | "setRotation" | "setVisible" | "isVisible" | "isFixed" | "setFixed"
+                    if self.vm.classes.entities.assignable(class, "org/bukkit/entity/ItemFrame") || class == "org/bukkit/entity/ItemFrame" => {
+                    let id = self.id(this)?;
+                    return Ok(Some(match m.name {
+                        "getItem" => {
+                            let item = self.server_mut()?.frame_item(id, None, false).unwrap_or_else(crate::Item::empty);
+                            self.item_value(item)?
+                        }
+                        "setItem" => {
+                            let item = if first()? == Null { crate::Item::empty() } else { self.item_data(first()?)?.clone() };
+                            self.server_mut()?.frame_item(id, Some(&item), args.get(1).is_none_or(|v| v.truth()));
+                            Null
+                        }
+                        "getRotation" => {
+                            let rotation = self.server_mut()?.frame_rotation(id, None).unwrap_or_default();
+                            self.enum_at("org/bukkit/Rotation", rotation)?
+                        }
+                        "setRotation" => {
+                            let rotation = self.field(first()?, "ordinal").int()?;
+                            self.server_mut()?.frame_rotation(id, Some(rotation));
+                            Null
+                        }
+                        "isFixed" | "setFixed" => {
+                            let fixed = self.server_mut()?.frame_fixed(id, args.first().map(|v| v.truth()));
+                            if args.is_empty() { fixed.unwrap_or_default().into() } else { Null }
+                        }
+                        "isVisible" => self.server()?.entity(id).is_some_and(|entity| !entity.invisible).into(),
+                        _ => {
+                            self.server_mut()?.set_entity_flag(id, crate::EntityFlag::Invisible, !first()?.truth());
+                            Null
+                        }
+                    }));
+                }
+                _ => ()
+            }
         }
         if !self.is_entity_class(class) || !matches!(m.name, "getEntityId" | "getType" | "isDead" | "isValid" | "getUniqueId"
             | "getCustomName" | "isLeashed" | "isSilent" | "getAge"

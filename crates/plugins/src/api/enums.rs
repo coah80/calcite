@@ -103,6 +103,8 @@ fn listed_variants(ty: &str) -> Option<&'static [&'static str]> {
         CHAT_FORMATTING=>&["BLACK","DARK_BLUE","DARK_GREEN","DARK_AQUA","DARK_RED","DARK_PURPLE","GOLD","GRAY","DARK_GRAY","BLUE","GREEN","AQUA","RED","LIGHT_PURPLE","YELLOW","WHITE","OBFUSCATED","BOLD","STRIKETHROUGH","UNDERLINE","ITALIC","RESET"],
         "io/papermc/paper/threadedregions/scheduler/ScheduledTask$ExecutionState"=>&["IDLE","RUNNING","CANCELLED_RUNNING","CANCELLED","FINISHED"],
         "io/papermc/paper/threadedregions/scheduler/ScheduledTask$CancelledState"=>&["CANCELLED_BY_CALLER","CANCELLED_ALREADY","RUNNING","ALREADY_EXECUTED","NEXT_RUNS_CANCELLED","NEXT_RUNS_CANCELLED_ALREADY"],
+        "org/bukkit/Rotation"=>&["NONE","CLOCKWISE_45","CLOCKWISE","CLOCKWISE_135","FLIPPED","FLIPPED_45","COUNTER_CLOCKWISE","COUNTER_CLOCKWISE_45"],
+        "org/bukkit/event/hanging/HangingBreakEvent$RemoveCause"=>&["ENTITY","EXPLOSION","OBSTRUCTION","PHYSICS","DEFAULT"],
         "org/bukkit/block/structure/StructureRotation"=>&["NONE","CLOCKWISE_90","CLOCKWISE_180","COUNTERCLOCKWISE_90"],
         "io/papermc/paper/world/MoonPhase"=>&["FULL_MOON","WANING_GIBBOUS","LAST_QUARTER","WANING_CRESCENT","NEW_MOON","WAXING_CRESCENT","FIRST_QUARTER","WAXING_GIBBOUS"],
         "org/bukkit/event/player/PlayerQuitEvent$QuitReason"=>&["DISCONNECTED","KICKED","TIMED_OUT","ERRONEOUS_STATE"],
@@ -365,6 +367,10 @@ impl Execution<'_> {
                 names.get(scale as usize).map_or(Ok(Value::Null),|name|self.enum_value(m.class,name))?
             }
             "getValue" if m.class==super::maps::SCALE => self.field(this,"ordinal"),
+            "rotateClockwise" | "rotateCounterClockwise" if m.class=="org/bukkit/Rotation" => {
+                let step=if m.name=="rotateClockwise" {1} else {-1};
+                self.enum_at(m.class,(self.field(this,"ordinal").int()?+step).rem_euclid(names.len() as i32))?
+            }
             "valueOf" => self.enum_value(m.class,&self.text(arg(args,0)?)?.to_owned())?,
             "ordinal" if self.field(this,"ordinal")!=Value::Null=>self.field(this,"ordinal"),
             "ordinal" => Value::Int(names.iter().position(|&v| self.text(this).ok() == Some(v)).unwrap_or_default() as i32),

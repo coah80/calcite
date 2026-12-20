@@ -83,7 +83,7 @@ impl Execution<'_>{
         Ok(sprite)
     }
 
-    fn font_char(&mut self,font:Value,ch:char)->Result<Value>{
+    pub(super) fn font_char(&mut self,font:Value,ch:char)->Result<Value>{
         let key=Value::Int(ch as i32);
         if let Data::Map(entries)=&self.object(font)?.data&&let Some((_,sprite))=entries.iter().find(|(k,_)|*k==key){return Ok(*sprite);}
         if !self.field(font,"builtIn").truth(){return Ok(Value::Null);}

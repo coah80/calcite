@@ -2,7 +2,7 @@ use crate::DataHolder;
 use crate::java::arg;
 use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 
-const TYPE: &str = "net/minecraft/world/level/saveddata/SavedDataType";
+pub(super) const TYPE: &str = "net/minecraft/world/level/saveddata/SavedDataType";
 const SAVED: &str = "net/minecraft/world/level/saveddata/SavedData";
 const STORAGE: &str = "net/minecraft/world/level/storage/SavedDataStorage";
 pub(in crate::api) const ACCESS: &str =
@@ -122,6 +122,9 @@ impl Execution<'_> {
             (SAVED, "isDirty") => self.field(this, "dirty"),
             (STORAGE, "get" | "computeIfAbsent" | "set") => {
                 let ty = first()?;
+                if self.text(ty).ok()==Some("minecraft:maps/last_id") {
+                    return self.named(super::super::maps::INDEX,"server").map(Some);
+                }
                 let plugin = self.vm.plugins[self.principal].instance;
                 let mut cache = self.field(plugin, "savedData");
                 if cache == Value::Null {

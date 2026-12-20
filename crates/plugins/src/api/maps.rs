@@ -5,7 +5,19 @@ use super::registry::blocks::map_base_color;
 use crate::java::arg;
 use crate::vm::{Execution, Fault, Member, Result, Value};
 
-const RENDERER:&str="org/bukkit/map/MapRenderer";
+mod canvas;
+mod storage;
+pub(super) use storage::{INDEX,SAVED_MAP};
+mod render;
+pub(super) const RENDERER:&str="org/bukkit/map/MapRenderer";
+pub(super) const DEFAULT:&str="org/bukkit/craftbukkit/map/CraftMapRenderer";
+pub(super) const CANVAS:&str="org/bukkit/craftbukkit/map/CraftMapCanvas";
+pub(super) const RENDER_DATA:&str="org/bukkit/craftbukkit/map/RenderData";
+const CURSOR:&str="org/bukkit/map/MapCursor";
+const CURSORS:&str="org/bukkit/map/MapCursorCollection";
+const TYPE:&str="org/bukkit/map/MapCursor$Type";
+pub(super) const DECORATIONS:&str="minecraft:map_decoration_type";
+const PIXELS:usize=128*128;
 pub(super) const VIEW:&str="org/bukkit/map/MapView";
 pub(super) const CRAFT_VIEW:&str="org/bukkit/craftbukkit/map/CraftMapView";
 pub(super) const SCALE:&str="org/bukkit/map/MapView$Scale";
@@ -13,7 +25,7 @@ pub(super) const SCALES:[&str;5]=["CLOSEST","CLOSE","NORMAL","FAR","FARTHEST"];
 const PALETTE:&str="org/bukkit/map/MapPalette";
 const SHADES:[i32;4]=[180,220,255,135];
 
-pub(super) fn native(class:&str)->bool{matches!(class,RENDERER|VIEW|CRAFT_VIEW|PALETTE)}
+pub(super) fn native(class:&str)->bool{matches!(class,RENDERER|DEFAULT|VIEW|CRAFT_VIEW|PALETTE|RENDER_DATA|SAVED_MAP|INDEX|CANVAS|"org/bukkit/map/MapCanvas"|CURSOR|CURSORS)}
 
 fn palette_color(index:usize)->Option<[i32;3]>{
     let base=map_base_color(index/4)?;
@@ -62,15 +74,24 @@ impl Execution<'_>{
     fn view_renderers(&mut self,view:Value)->Result<Value>{
         let list=self.field(view,"renderers");
         if list!=Value::Null{return Ok(list);}
-        let list=self.list(Vec::new())?;
+        let default=self.new_object(DEFAULT)?;
+        let list=self.list(vec![default])?;
         self.put(view,"renderers",list)?;
         Ok(list)
     }
 
     pub(super) fn map_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         let first=||arg(args,0);
-        if m.class==RENDERER{return self.map_renderer(m,this,args);}
+        if matches!(m.class,INDEX|SAVED_MAP){return self.saved_map_api(m,this,args);}
+        if matches!(m.class,RENDERER|DEFAULT){return self.map_renderer(m,this,args);}
+        if matches!(m.class,CANVAS|"org/bukkit/map/MapCanvas"|CURSOR|CURSORS){return self.canvas_api(m,this,args);}
         let value=match (m.class,m.name){
+            (PALETTE,"resizeImage")=>self.resize_map_image(first()?)?,
+            (PALETTE,"imageToBytes")=>{
+                let (_,colors)=self.map_image_colors(first()?)?;
+                self.allocate("[B",crate::vm::Data::Bytes(colors))?
+            }
+            (CRAFT_VIEW,"render")=>self.render_data(this,first()?)?,
             (PALETTE,"matchColor")=>{
                 let rgb=match args{
                     [r,g,b]=>[r.int()?,g.int()?,b.int()?],
@@ -99,7 +120,12 @@ impl Execution<'_>{
             }
             (_,"getMap")=>self.map_view_value(first()?.int()?)?,
             (_,"getId")=>self.field(this,"id"),
-            (_,"isVirtual")=>false.into(),
+            (_,"isVirtual"|"isContextual")=>{
+                let list=self.view_renderers(this)?;
+                let items=self.iterable_items(list)?;
+                if m.name=="isVirtual"{items.first().is_some_and(|r|self.vm.heap.class(*r).ok()!=Some(DEFAULT)).into()}
+                else{items.iter().any(|r|self.field(*r,"contextual").truth()).into()}
+            }
             (_,"getScale")=>{
                 let scale=self.view_data(this)?.1.byte("scale").unwrap_or(0);
                 self.enum_value(SCALE,SCALES.get(scale as usize).copied().unwrap_or("NORMAL"))?
@@ -144,6 +170,7 @@ impl Execution<'_>{
                 let mut items=self.iterable_items(list)?;
                 if !items.contains(&renderer){
                     items.push(renderer);
+                    self.vm.bindings.rendered_maps.insert(self.field(this,"id").int()?,(self.owner,this));
                     let list=self.list(items)?;
                     self.put(this,"renderers",list)?;
                     self.virtual_call(renderer,"initialize","(Lorg/bukkit/map/MapView;)V",&[this])?;
@@ -156,6 +183,11 @@ impl Execution<'_>{
                 let before=items.len();
                 items.retain(|&item|item!=first().unwrap_or_default());
                 let removed=items.len()!=before;
+                if removed{
+                    let id=self.field(this,"id").int()?;
+                    self.vm.bindings.rendered_maps.insert(id,(self.owner,this));
+                    self.put(first()?,&format!("map:{id}"),Value::Null)?;
+                }
                 let list=self.list(items)?;
                 self.put(this,"renderers",list)?;
                 removed.into()
@@ -174,6 +206,10 @@ impl Execution<'_>{
             }
             "isContextual"=>self.field(this,"contextual").truth().into(),
             "initialize"=>Value::Null,
+            "render" if self.vm.heap.class(this)?==DEFAULT=>{
+                self.default_canvas(arg(args,0)?,arg(args,1)?)?;
+                Value::Null
+            }
             _=>return Ok(None),
         };
         Ok(Some(value))

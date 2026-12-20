@@ -53,7 +53,7 @@ impl Execution<'_> {
         let mut location=self.server()?.location(id).ok_or_else(||Fault::invalid("missing entity position"))?;
         location.position=pos;
         location.rotation=rotation;
-        if self.teleport_player(id,location,&[])?{Ok(())}else{Err(Fault::invalid("move failed"))}
+        if self.teleport_bukkit_entity(id,location,&[])?{Ok(())}else{Err(Fault::invalid("move failed"))}
     }
 
     pub(super) fn entity_method(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{

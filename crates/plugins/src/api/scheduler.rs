@@ -121,6 +121,8 @@ impl Plugins {
     }
 
     pub fn tick(&mut self, server: &mut dyn Server) {
+        self.bindings.rendered_viewers.clear();
+        self.sync_map_buffers(server);
         self.bindings.rates.tick(Instant::now());
         self.bindings.scheduler.tick_deadline = Some(Instant::now() + TICK_BUDGET);
         self.clean_references(server);

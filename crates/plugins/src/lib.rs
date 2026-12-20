@@ -37,6 +37,7 @@ pub use api::{Respawn,Motion,ChatInput,ChatOutput,PingQuery,PingReply,SampleEntr
 pub use players::{ClientOptions,PotionEffect,PlayerState,PlayerTime,PlayerUpdate,Players};
 pub use calcite_physics::{Aabb,BlockHitResult,ClipBlock,ClipFluid};
 pub use world::{Biome,DataHolder,TileFormat,Weather,GameRule,ChunkSnapshot,BlockEntity,BlockInventory,BlockSpec,BlockState,EntitySpawn, EntityFlag, DisplayTransformation, Entity, Projectile, ProjectileChange, World, WorldCreation, WorldEnvironment, WorldType, Worlds, Border, Location, Sound};
+pub use world::{MapCursor,MapPacket,MapPatch,Maps};
 pub use items::{CraftingEdit, Inventory, Item, MenuSlot, MenuSpec};
 pub use manifest::{has_plugins,Platform};
 pub use calcite_java_core::ProfileProperty;

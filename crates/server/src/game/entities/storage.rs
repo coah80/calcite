@@ -118,17 +118,28 @@ impl Game {
             if !stored {
                 residence.empty.insert(chunk);
             }
-            self.add_loaded_trees(level, entities);
+            if self.listens_for(calcite_plugins::world_events::ENTITIES_LOAD) {
+                let mut ids = Vec::with_capacity(entities.len());
+                for entity in entities {
+                    let uuid = entity.uuid;
+                    if self.add_loaded_entity(level, entity) { ids.push(uuid); }
+                }
+                self.with_plugins(|vm, game| vm.entities_loaded(game, level, chunk, &ids));
+            } else {
+                self.add_loaded_trees(level, entities);
+            }
         }
     }
 
     pub(in crate::game) fn add_loaded_trees(&mut self, level: usize, entities: Vec<Entity>) {
-        for entity in entities {
-            if entity.removed || self.entities[level].has_uuid(entity.uuid) {
-                continue;
-            }
-            if let Some(id) = self.admit_entity(level, entity, None) { self.start_admitted(level, id, None); }
-        }
+        for entity in entities { self.add_loaded_entity(level, entity); }
+    }
+
+    fn add_loaded_entity(&mut self, level: usize, entity: Entity) -> bool {
+        if entity.removed || self.entities[level].has_uuid(entity.uuid) { return false; }
+        let Some(id) = self.admit_entity(level, entity, None) else { return false };
+        self.start_admitted(level, id, None);
+        true
     }
 
     pub(in crate::game) fn add_all_worldgen_entities(&mut self) {

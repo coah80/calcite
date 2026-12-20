@@ -21,6 +21,7 @@ pub enum EntityPacket {
     Block([i32;3],u16),
     Remove(Vec<i32>),
     Data(i32, Vec<(u8, MetadataValue)>),
+    Map(crate::MapPacket),
     MoveRotate(i32, [i16;3], [i8;2], bool),
     Rotate(i32, i8, i8, bool),
     Head(i32, i8),

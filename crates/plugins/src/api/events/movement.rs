@@ -2,6 +2,7 @@ use crate::{Location,Plugins,Sender,Server};
 use crate::java::arg;
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 
+pub(super) const ENTITY_TELEPORT:&str="org/bukkit/event/entity/EntityTeleportEvent";
 pub(super) const MOVE:&str="org/bukkit/event/player/PlayerMoveEvent";
 pub(super) const TELEPORT:&str="org/bukkit/event/player/PlayerTeleportEvent";
 pub(super) const CHANGED:&str="org/bukkit/event/player/PlayerChangedWorldEvent";
@@ -57,6 +58,10 @@ impl Plugins{
         action
     }
 
+    pub fn entity_teleport(&mut self,server:&mut dyn Server,id:u128,from:Location,to:Location)->Motion{
+        self.event(server,ENTITY_TELEPORT,|exec,event|exec.motion(event,id,from,to,None))
+    }
+
     pub fn player_teleport(&mut self,server:&mut dyn Server,id:u128,from:Location,to:Location,cause:&str,flags:i32)->Motion{
         self.bindings.events.positions.remove(&id);
         self.event(server,TELEPORT,|exec,event|exec.motion(event,id,from,to,Some((cause,flags))))
@@ -86,10 +91,15 @@ impl Execution<'_>{
 
     fn motion(&mut self,event:Value,id:u128,from:Location,to:Location,reason:Option<(&str,i32)>)->Result<Motion>{
         let original=self.server()?.location(id);
-        let player=self.sender(Sender::Player(id))?;
+        if self.vm.heap.class(event)?==ENTITY_TELEPORT{
+            let entity=self.entity_value(id)?;
+            self.put(event,"entity",entity)?;
+        }else{
+            let player=self.sender(Sender::Player(id))?;
+            self.put(event,"player",player)?;
+        }
         let start=self.location_object(from,None)?;
         let end=self.location_object(to,None)?;
-        self.put(event,"player",player)?;
         self.put(event,"from",start)?;
         self.put(event,"to",end)?;
         if let Some((cause,bits))=reason{
@@ -111,7 +121,7 @@ impl Execution<'_>{
         })
     }
 
-    pub(in crate::api) fn teleport_player(&mut self,id:u128,destination:Location,args:&[Value])->Result<bool>{
+    pub(in crate::api) fn teleport_bukkit_entity(&mut self,id:u128,destination:Location,args:&[Value])->Result<bool>{
         let Some(from)=self.server()?.location(id)else{return Ok(false)};
         let mut flags=0;
         let mut cause="PLUGIN".to_owned();
@@ -127,9 +137,11 @@ impl Execution<'_>{
             }
         }
         self.vm.bindings.events.positions.remove(&id);
-        let action=if self.vm.listens(TELEPORT){
-            let event=self.allocate(TELEPORT,Data::Empty)?;
-            self.motion(event,id,from,destination,Some((&cause,flags)))?
+        let player=self.server()?.entity(id).is_some_and(|entity|entity.kind=="minecraft:player");
+        let class=if player{TELEPORT}else{ENTITY_TELEPORT};
+        let action=if self.vm.listens(class){
+            let event=self.allocate(class,Data::Empty)?;
+            self.motion(event,id,from,destination,player.then_some((&cause,flags)))?
         }else{Motion::Allow};
         let (to,success)=match action{
             Motion::Allow=>(destination,true),
@@ -141,7 +153,7 @@ impl Execution<'_>{
             self.close_window(id, "TELEPORT", true)?;
         }
         let moved=self.server_mut()?.teleport(id,to,flags);
-        if moved&&from.world!=to.world&&self.vm.listens(CHANGED){
+        if player&&moved&&from.world!=to.world&&self.vm.listens(CHANGED){
             let event=self.allocate(CHANGED,Data::Empty)?;
             self.world_change(event,id,from.world)?;
         }
@@ -164,8 +176,8 @@ impl Execution<'_>{
                 self.event_location(arg(args,0)?)?;
                 Null
             }
-            (MOVE|TELEPORT,"<init>")=>{
-                self.put(this,"player",arg(args,0)?)?;
+            (MOVE|TELEPORT|ENTITY_TELEPORT,"<init>")=>{
+                self.put(this,if m.class==ENTITY_TELEPORT{"entity"}else{"player"},arg(args,0)?)?;
                 self.put(this,"from",arg(args,1)?)?;
                 self.put(this,"to",arg(args,2)?)?;
                 if m.class==TELEPORT{
@@ -190,9 +202,9 @@ impl Execution<'_>{
             }
             (HELD,"getPreviousSlot")=>self.field(this,"old"),
             (HELD,"getNewSlot")=>self.field(this,"new"),
-            (MOVE|TELEPORT|CHANGED,"getFrom")=>self.field(this,"from"),
-            (MOVE|TELEPORT,"getTo")=>self.field(this,"to"),
-            (MOVE|TELEPORT,"setFrom"|"setTo")=>{
+            (MOVE|TELEPORT|ENTITY_TELEPORT|CHANGED,"getFrom")=>self.field(this,"from"),
+            (MOVE|TELEPORT|ENTITY_TELEPORT,"getTo")=>self.field(this,"to"),
+            (MOVE|TELEPORT|ENTITY_TELEPORT,"setFrom"|"setTo")=>{
                 let value=arg(args,0)?;
                 let location = self.event_location(value)?;
                 let copy = self.location_object(location, None)?;

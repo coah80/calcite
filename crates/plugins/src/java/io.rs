@@ -1254,7 +1254,8 @@ impl Execution<'_> {
                 if m.class == FILES { stream } else { Null }
             }
             ("java/io/InputStream"|"java/io/OutputStream","close") if matches!(self.object(this)?.data,Data::Empty)=>Null,
-            (_, "close") if matches!(self.vm.heap.class(this).ok(),Some("java/io/ByteArrayOutputStream"|"java/io/ByteArrayInputStream"|"java/io/StringWriter"|"java/io/CharArrayWriter"))=>Null,
+            (_, "close") if matches!(self.vm.heap.class(this).ok(),Some("java/io/ByteArrayInputStream"|"java/io/StringWriter"|"java/io/CharArrayWriter"))
+                || self.is_instance(this,"java/io/ByteArrayOutputStream")? => Null,
             (_, "flush") => {
                 let target=self.field(this,"destination");
                 if target==Null||matches!(self.object(target)?.data,Data::File(_)){self.stream_flush(this)?;}else{self.virtual_call(target,"flush","()V",&[])?;}

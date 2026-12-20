@@ -52,6 +52,7 @@ pub(super) fn encode(packet: EntityPacket) -> Option<Vec<u8>> {
         }
         EntityPacket::Block(pos,state)=>play::block_update(play::pack_position(pos),i32::from(state)),
         EntityPacket::Remove(ids) => play::remove_entities(&ids),
+        EntityPacket::Map(packet) => super::maps::encode(packet)?,
         EntityPacket::Data(id, entries) => {
             let data = entries.into_iter().map(|(index, value)| Some((index, metadata(value)?))).collect::<Option<Vec<_>>>()?;
             let values = data.iter().map(|(index, value)| (*index, value)).collect::<Vec<_>>();

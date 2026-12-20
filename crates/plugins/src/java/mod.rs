@@ -137,7 +137,7 @@ pub(crate) fn native_class(class: &str) -> bool {
         |"com/velocitypowered/proxy/protocol/packet/RemovePlayerInfoPacket"){return true;}
     if logging::native(class)||matches!(class,jars::JAR_OUTPUT|"java/lang/ProcessBuilder"|"java/lang/System$Logger$Level"|"java/net/http/HttpResponse$BodySubscribers"|"java/net/http/HttpResponse$BodySubscriber"|"javax/sound/sampled/AudioFormat"|"javax/sound/sampled/AudioFormat$Encoding"|"java/awt/Color"){return true;}
     if matches!(class,time::SIGN|configurate::HEADER|time::RESOLVER|time::TIME|time::MONTH_DAY|logging::LOG_LEVEL|logging::LOG_CONTEXT|"org/apache/logging/log4j/spi/LoggerContext"|"java/lang/ModuleLayer"|"java/lang/module/ModuleDescriptor$Version"|"java/lang/Runtime$Version"|handles::ELEMENT|"java/net/Authenticator"|"java/security/Provider"|"java/net/Proxy$Type"|"java/util/concurrent/atomic/DoubleAdder"|"kotlin/jdk7/AutoCloseableKt"){return true;}
-    if matches!(class,"java/lang/Module"|members::RECORD_COMPONENT|"java/net/ProxySelector"|"java/util/Vector"|"java/util/EventObject"|"java/util/LongSummaryStatistics"|"java/util/Spliterators$AbstractSpliterator"|"kotlin/concurrent/ThreadsKt"|"java/time/temporal/ChronoField"|"java/time/temporal/TemporalAdjusters"|"java/util/DoubleSummaryStatistics"|"java/util/logging/LogManager"|"java/util/logging/FileHandler"|"java/nio/file/Path"|"java/nio/file/DirectoryStream"|"org/apache/commons/io/FileUtils"|"kotlin/jvm/internal/FunctionReferenceImpl"|"kotlin/Unit"){return true;}
+    if matches!(class,"java/lang/Module"|members::RECORD_COMPONENT|"java/net/ProxySelector"|"java/util/Vector"|"java/util/EventObject"|"java/util/IntSummaryStatistics"|"java/util/LongSummaryStatistics"|"java/util/Spliterators$AbstractSpliterator"|"kotlin/concurrent/ThreadsKt"|"java/time/temporal/ChronoField"|"java/time/temporal/TemporalAdjusters"|"java/util/DoubleSummaryStatistics"|"java/util/logging/LogManager"|"java/util/logging/FileHandler"|"java/nio/file/Path"|"java/nio/file/DirectoryStream"|"org/apache/commons/io/FileUtils"|"kotlin/jvm/internal/FunctionReferenceImpl"|"kotlin/Unit"){return true;}
     if matches!(class,data::OBJECT|data::ARRAY|data::PARSER|data::JSON_VALUE|"java/lang/RuntimePermission"|"java/security/BasicPermission"|"java/security/Permission"){return true;}
     if matches!(class,handles::SITE|handles::MUTABLE|handles::VOLATILE|handles::CONSTANT|handles::HANDLE|handles::TYPE|random_access::FILE|random_access::MAP_MODE|logging::CORE_LOGGER|logging::LOGGER_API|gson::UUID_ADAPTER|gson::ADAPTER|loaders::PAPER|loaders::PLUGIN_LOADER|loaders::SERVER_MAIN|jars::ATTRIBUTE_NAME|collections::KEY_VIEW|"java/lang/Package"|"java/util/concurrent/atomic/AtomicMarkableReference"|"java/util/concurrent/atomic/LongAccumulator"|"kotlin/jvm/internal/Intrinsics"|"org/apache/commons/io/FilenameUtils"|"org/apache/commons/lang/ArrayUtils"){return true;}
     if matches!(class,gson::LINKED_TREE_MAP|lang3::ENUM_UTILS|lang3::EXCEPTION_UTILS|time::PERIOD|"java/security/Permissions"|"java/security/PermissionCollection"
@@ -208,7 +208,8 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
     match target {
         "java/lang/annotation/Annotation"=>annotations::native(name),
         bundles::BUNDLE=>matches!(name,bundles::PROPERTIES|bundles::LIST),
-        "java/util/function/IntConsumer"|"java/util/function/LongConsumer"=>name=="java/util/LongSummaryStatistics",
+        "java/util/function/IntConsumer"=>matches!(name,"java/util/IntSummaryStatistics"|"java/util/LongSummaryStatistics"),
+        "java/util/function/LongConsumer"=>name=="java/util/LongSummaryStatistics",
         "java/util/Spliterator"=>name=="java/util/Spliterators$AbstractSpliterator",
         "java/util/function/DoubleConsumer"=>name=="java/util/DoubleSummaryStatistics",
         "java/net/CookieHandler"=>name==network::cookies::MANAGER,
@@ -546,6 +547,7 @@ impl Execution<'_> {
             (time::FORMAT,"RFC_1123_DATE_TIME"|"BASIC_ISO_DATE"|"ISO_LOCAL_DATE"|"ISO_DATE"|"ISO_OFFSET_DATE"|"ISO_LOCAL_TIME"|"ISO_OFFSET_TIME"|"ISO_TIME"|"ISO_LOCAL_DATE_TIME"|"ISO_OFFSET_DATE_TIME"|"ISO_DATE_TIME"|"ISO_ZONED_DATE_TIME"|"ISO_ORDINAL_DATE"|"ISO_WEEK_DATE"|"ISO_INSTANT")=>self.named(field.class,field.name)?,
             (time::CHRONO_FIELD,name) if time::FIELDS.contains(&name)=>self.library_enum(field.class,name,time::FIELDS)?,
             (logging::STANDARD,name) if logging::LEVELS.contains(&name)=>self.library_enum(field.class,name,logging::LEVELS)?,
+            ("java/awt/AlphaComposite", "Src" | "SrcOver" | "Clear") => self.named(field.class, field.name)?,
             ("java/awt/RenderingHints",name) if name.starts_with("KEY_")||name.starts_with("VALUE_")=>self.named(if name.starts_with("KEY_"){"java/awt/RenderingHints$Key"}else{"java/lang/Object"},name)?,
             (time::PERIOD,"ZERO")=>self.period(0,0,0)?,
             (logging::NOP,"NOP_LOGGER")=>self.named(logging::NOP,"NOP")?,
@@ -699,7 +701,7 @@ impl Execution<'_> {
             || matches!(m.class, "java/awt/Image" | "java/awt/image/RenderedImage")
             || (matches!(m.class, "java/io/Closeable" | "java/lang/AutoCloseable")
                 && this != Null
-                && self.vm.heap.class(this).ok() == Some(image_io::OUT_STREAM))
+                && matches!(self.vm.heap.class(this).ok(),Some(image_io::OUT_STREAM|image_io::IN_STREAM)))
         {
             return self.image_io(m, this, args);
         }
@@ -762,8 +764,8 @@ impl Execution<'_> {
         if core_language_class(m.class) {
             return self.object_library(m, this, args);
         }
-        if matches!(m.class,"java/util/function/IntConsumer"|"java/util/function/LongConsumer")&&name=="accept"&&self.vm.heap.class(this)?=="java/util/LongSummaryStatistics"{
-            return self.long_statistics(m,this,args);
+        if matches!(m.class,"java/util/function/IntConsumer"|"java/util/function/LongConsumer")&&name=="accept"&&matches!(self.vm.heap.class(this)?,"java/util/IntSummaryStatistics"|"java/util/LongSummaryStatistics"){
+            return self.integral_statistics(m,this,args);
         }
         if m.class=="java/util/function/DoubleConsumer"&&name=="accept"&&self.vm.heap.class(this)?=="java/util/DoubleSummaryStatistics"{
             return self.double_statistics(m,this,args);
@@ -1376,6 +1378,24 @@ impl Execution<'_> {
             ("java/lang/Module",_)=>return self.module_api(m,this,args),
             ("java/lang/ClassValue",_)=>return self.class_value(m,this,args),
             ("java/lang/Class", _) => return self.reflection(m, this, args),
+            ("java/util/Objects", "checkIndex" | "checkFromIndexSize" | "checkFromToIndex") => {
+                let number = |i| match arg(args, i)? {
+                    Int(value) => Ok(i64::from(value)),
+                    other => other.long(),
+                };
+                let start = number(0)?;
+                let second = number(1)?;
+                let valid = start >= 0 && match name {
+                    "checkIndex" => start < second,
+                    "checkFromToIndex" => start <= second && second <= number(2)?,
+                    _ => {
+                        let length = number(2)?;
+                        second >= 0 && start.checked_add(second).is_some_and(|end| end <= length)
+                    }
+                };
+                if !valid { return Err(io::index_error()); }
+                first()?
+            }
             ("java/util/Objects", "requireNonNull" | "requireNonNullElse" | "requireNonNullElseGet") => {
                 let value = first()?;
                 if value!=Null {value} else {
@@ -1413,7 +1433,7 @@ impl Execution<'_> {
                 Null
             }
             ("java/util/EventObject","getSource")=>self.field(this,"source"),
-            ("java/util/LongSummaryStatistics",_)=>return self.long_statistics(m,this,args),
+            ("java/util/IntSummaryStatistics"|"java/util/LongSummaryStatistics",_)=>return self.integral_statistics(m,this,args),
             ("java/util/DoubleSummaryStatistics",_)=>return self.double_statistics(m,this,args),
             ("java/util/Scanner",_)=>return self.scanner(m,this,args),
             ("java/util/BitSet", _) => return self.bit_set(m,this,args),

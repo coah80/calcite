@@ -76,8 +76,24 @@ fn is_invisibility_equipment(stack: &ItemStack) -> bool {
     tags().get(ITEM_REGISTRY, MAP_INVISIBILITY).is_some_and(|members| members.contains(&stack.item))
 }
 
+impl crate::game::Game {
+    pub(in crate::game) fn render_held_maps(&mut self, connection: crate::messages::ConnectionId) {
+        let Some(plugins) = self.plugins.as_ref().filter(|plugins| plugins.has_map_renderers()) else { return };
+        let Some(player) = self.player(connection) else { return };
+        let viewer = player.profile.id;
+        let ids: Vec<_> = (0..player.inventory.size())
+            .filter_map(|slot| player.inventory.get(slot).and_then(map_id))
+            .filter(|id| plugins.renders_map(*id)).collect();
+        if !ids.is_empty() {
+            self.with_plugins(|plugins, game| {
+                for id in ids { plugins.render_map_views(game, id, viewer); }
+            });
+        }
+    }
+}
+
 impl PlayListener {
-    fn carrier_key(&self) -> CarrierKey {
+    pub(in crate::game) fn carrier_key(&self) -> CarrierKey {
         CarrierKey { entity_id: self.entity_id, life: self.life }
     }
 

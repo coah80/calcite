@@ -107,7 +107,7 @@ fn variant_wire(entity: &Entity) -> i32 {
     }
 }
 
-fn set_direction(entity: &mut Entity, direction: Direction) {
+pub(super) fn set_direction(entity: &mut Entity, direction: Direction) {
     painting_mut(entity).hanging.direction = direction;
     set_direction_data(&mut entity.data, direction);
     face_sideways(entity, direction);

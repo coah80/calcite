@@ -214,6 +214,16 @@ impl Execution<'_> {
                     self.location_object(Location { world, position: pos, rotation }, None)?
                 }
             }
+            "rotateAroundX" | "rotateAroundY" | "rotateAroundZ" if class != LOCATION => {
+                let [x,y,z]=self.coordinates(this)?;
+                let (sin,cos)=first()?.number()?.sin_cos();
+                self.set_coordinates(this,match m.name {
+                    "rotateAroundX"=>[x,y*cos-z*sin,y*sin+z*cos],
+                    "rotateAroundY"=>[x*cos+z*sin,y,z*cos-x*sin],
+                    _=>[x*cos-y*sin,x*sin+y*cos,z],
+                })?;
+                this
+            }
             "distance" | "distanceSquared" | "length" | "lengthSquared" | "dot" => {
                 let a = self.coordinates(this)?;
                 let b = if args.is_empty() { [0.;3] } else {

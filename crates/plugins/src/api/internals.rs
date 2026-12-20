@@ -2,7 +2,7 @@ use super::profiles::storage;
 use super::packets::channel::{HELLO,INTENTION,LISTENER,NETWORK};
 use super::inventory::{NMS_PLAYER,HUMAN as PLAYER_HANDLE,MAIN,SLOT,ABSTRACT};
 use super::{CRAFT_SERVER, JAVA_PLUGIN, MINECRAFT_SERVER, SIMPLE_MANAGER,brigadier,permissions};
-use crate::vm::{Execution,Fault,Member,Result,Value};
+use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 
 const HUMAN:&str="org/bukkit/craftbukkit/entity/CraftHumanEntity";
 const LIVING:&str="org/bukkit/craftbukkit/entity/CraftLivingEntity";
@@ -135,6 +135,11 @@ const SYNCHRONIZED_REFERENCES:&str="it/unimi/dsi/fastutil/objects/ReferenceColle
 
 pub(crate) fn fields(class:&str)->&'static [(&'static str,&'static str,u16)]{
     match class{
+        "java/io/ByteArrayOutputStream"=>&[("count","I",4)],
+        super::maps::CRAFT_VIEW=>&[("worldMap","Lnet/minecraft/world/level/saveddata/maps/MapItemSavedData;",16)],
+        super::maps::RENDER_DATA=>&[("buffer","[B",1),("cursors","Ljava/util/List;",17)],
+        super::maps::INDEX=>&[("lastMapId","I",2),("TYPE","Lnet/minecraft/world/level/saveddata/SavedDataType;",25)],
+        super::maps::SAVED_MAP=>&[("colors","[B",1),("carriedByPlayers","Ljava/util/Map;",17)],
         "com/velocitypowered/api/proxy/ProxyServer"=>&[("cm","Lcom/velocitypowered/proxy/network/ConnectionManager;",18)],
         "com/velocitypowered/proxy/network/ConnectionManager"=>&[
             ("SERVER_WRITE_MARK","Lio/netty/channel/WriteBufferWaterMark;",26),
@@ -318,6 +323,17 @@ impl Execution<'_>{
     pub(crate) fn internal_field(&mut self,m:Member<'_>,this:Value,write:Option<Value>)->Result<Option<Value>>{
         let readonly=||Fault::new("java/lang/IllegalAccessException","final field");
         Ok(Some(match (m.class,m.name){
+            ("java/io/ByteArrayOutputStream","count")=>{
+                if let Some(value)=write{
+                    let count=value.int()? as usize;
+                    let Data::Bytes(bytes)=&mut self.object_mut(this)?.data else{return Err(Fault::invalid("invalid output buffer"))};
+                    if count>bytes.len(){return Err(Fault::invalid("invalid output count"));}
+                    bytes.truncate(count);
+                }
+                Value::Int(self.bytes(this)?.len() as i32)
+            }
+            (super::maps::CRAFT_VIEW,"worldMap")|(super::maps::RENDER_DATA,"buffer"|"cursors")
+            |(super::maps::INDEX,"lastMapId")|(super::maps::SAVED_MAP,"colors"|"carriedByPlayers")=>self.saved_map_field(m,this,write)?,
             (brigadier::COMMANDS,"buildContext")=>{
                 if write.is_some(){return Err(readonly());}
                 self.named(brigadier::BUILD_CONTEXT,"server")?

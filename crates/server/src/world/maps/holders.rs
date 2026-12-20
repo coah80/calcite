@@ -22,6 +22,9 @@ pub struct HoldingPlayer {
     dirty_decorations: bool,
     tick: i32,
     pub step: i32,
+    last_frame_tick: Option<i64>,
+    rendered: Option<Box<[u8]>>,
+    cursors: Option<Vec<MapDecoration>>,
 }
 
 #[derive(Clone, Copy)]
@@ -64,10 +67,19 @@ impl HoldingPlayer {
             dirty_decorations: true,
             tick: 0,
             step: 0,
+            last_frame_tick: None,
+            rendered: None,
+            cursors: None,
         }
     }
 
     pub(super) fn mark_colors_dirty(&mut self, x: i32, y: i32) {
+        if self.rendered.is_none() {
+            self.include_pixel(x, y);
+        }
+    }
+
+    fn include_pixel(&mut self, x: i32, y: i32) {
         if self.dirty_data {
             self.min_dirty = [self.min_dirty[0].min(x), self.min_dirty[1].min(y)];
             self.max_dirty = [self.max_dirty[0].max(x), self.max_dirty[1].max(y)];
@@ -97,20 +109,26 @@ impl MapData {
 
     pub fn tick_carried_by(&mut self, carried: CarriedBy) {
         let ticking = carried.ticking;
-        self.holding_player(ticking.key, ticking.name);
+        let framed = carried.frame.is_some();
+        let holder = self.holding_player(ticking.key, ticking.name);
+        if framed {
+            holder.last_frame_tick = Some(carried.game_time);
+        }
         if !ticking.holds_map {
             self.remove_decoration(ticking.name);
         }
-        let framed = carried.frame.is_some();
         let mut index = 0;
         while index < self.carried_by.len() {
-            let key = self.carried_by[index].key;
-            let name = self.carried_by[index].name.clone();
+            let holder = &self.carried_by[index];
+            let key = holder.key;
+            let watching = holder.rendered.is_some() && holder.last_frame_tick.is_some_and(|tick| tick.abs_diff(carried.game_time) <= 1);
             let other = if key == ticking.key { Some(*ticking) } else { (carried.others)(key) };
-            if !other.is_some_and(|other| !other.removed && (framed || other.holds_map)) {
-                self.carried_by.remove(index);
-                self.remove_decoration(&name);
-            } else if let Some(other) = other.filter(|other| !framed && other.dimension == self.dimension && self.tracking_position) {
+            let Some(other) = other.filter(|other| !other.removed && (framed || other.holds_map || watching)) else {
+                let removed = self.carried_by.remove(index);
+                self.remove_decoration(&removed.name);
+                continue;
+            };
+            if !framed && other.holds_map && other.dimension == self.dimension && self.tracking_position {
                 self.add_decoration(Placement {
                     kind: DecorationKinds::get().player,
                     game_time: Some(carried.game_time),
@@ -121,8 +139,8 @@ impl MapData {
                     name: None,
                 });
             }
-            if key != ticking.key && other.is_some_and(|other| other.hidden) {
-                self.remove_decoration(&name);
+            if key != ticking.key && other.hidden {
+                self.remove_decoration(other.name);
             }
             index += 1;
         }
@@ -151,6 +169,31 @@ impl MapData {
         }
     }
 
+    pub fn holders(&self) -> impl Iterator<Item = CarrierKey> + '_ {
+        self.carried_by.iter().map(|holder| holder.key)
+    }
+
+    pub fn render_for(&mut self, key: CarrierKey, colors: &[u8], cursors: Vec<MapDecoration>) -> bool {
+        let Some(holder) = self.carried_by.iter_mut().find(|holder| holder.key == key) else {
+            return false;
+        };
+        if let Some(rendered) = &mut holder.rendered {
+            if let Some([min, max]) = super::data::replace_pixels(rendered, colors) {
+                holder.include_pixel(min[0], min[1]);
+                holder.include_pixel(max[0], max[1]);
+            }
+        } else {
+            holder.rendered = Some(colors.into());
+            holder.include_pixel(0, 0);
+            holder.include_pixel(MAP_SIZE - 1, MAP_SIZE - 1);
+        }
+        if holder.cursors.as_ref() != Some(&cursors) {
+            holder.cursors = Some(cursors);
+            holder.mark_decorations_dirty();
+        }
+        true
+    }
+
     pub fn update_packet(&mut self, map_id: i32, key: CarrierKey) -> Option<Vec<u8>> {
         let index = self.carried_by.iter().position(|holder| holder.key == key)?;
         let holder = &mut self.carried_by[index];
@@ -169,7 +212,9 @@ impl MapData {
         if patch.is_none() && !send_decorations {
             return None;
         }
-        let colors = patch.map(|(min, max)| self.patch_colors(min, max));
+        let holder = &self.carried_by[index];
+        let source = holder.rendered.as_deref().unwrap_or(&self.colors);
+        let colors = patch.map(|(min, max)| patch_colors(source, min, max));
         let patch = patch.zip(colors.as_ref()).map(|((min, max), colors)| ColorPatch {
             start_x: min[0] as u8,
             start_y: min[1] as u8,
@@ -177,19 +222,21 @@ impl MapData {
             height: (max[1] + 1 - min[1]) as u8,
             colors,
         });
-        let decorations: Option<Vec<_>> = send_decorations.then(|| self.decoration_list().map(MapDecoration::wire).collect());
+        let decorations: Option<Vec<_>> = send_decorations.then(|| match &holder.cursors {
+            Some(cursors) => cursors.iter().map(MapDecoration::wire).collect(),
+            None => self.decoration_list().map(MapDecoration::wire).collect(),
+        });
         Some(map_item_data(map_id, self.scale, self.locked, decorations.as_deref(), patch.as_ref()))
     }
+}
 
-    fn patch_colors(&self, min: [i32; 2], max: [i32; 2]) -> Vec<u8> {
-        let width = max[0] + 1 - min[0];
-        let height = max[1] + 1 - min[1];
-        let mut patch = vec![0; (width * height) as usize];
-        for x in 0..width {
-            for y in 0..height {
-                patch[(x + y * width) as usize] = self.colors[(min[0] + x + (min[1] + y) * MAP_SIZE) as usize];
-            }
-        }
-        patch
+fn patch_colors(source: &[u8], min: [i32; 2], max: [i32; 2]) -> Vec<u8> {
+    let width = max[0] + 1 - min[0];
+    let height = max[1] + 1 - min[1];
+    let mut patch = Vec::with_capacity((width * height) as usize);
+    for y in min[1]..=max[1] {
+        let start = (min[0] + y * MAP_SIZE) as usize;
+        patch.extend_from_slice(&source[start..start + width as usize]);
     }
+    patch
 }

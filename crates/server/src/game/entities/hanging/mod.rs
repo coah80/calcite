@@ -215,13 +215,9 @@ pub fn attached_hurt(entity: &mut Entity, source: &DamageSource, invulnerable: b
     if entity.removed {
         return Some(Vec::new());
     }
-    let mut effects = on_killed(entity);
-    entity.removed = true;
-    effects.push(Effect::Discard);
-    effects.push(killed_event(entity, source));
-    let causer = source.causing.as_ref().map(|causing| causing.uuid);
-    effects.extend(drop_item(entity, cause_of(source), entity_drops, causer));
-    Some(effects)
+    let cause = if source.is(calcite_data::damage_tags::IS_EXPLOSION) { "EXPLOSION" }
+        else if source.causing.is_some() || source.direct.is_some() { "ENTITY" } else { "DEFAULT" };
+    Some(vec![Effect::BreakHanging(cause, entity_drops, Some(Box::new(source.clone())))])
 }
 
 pub fn load_block_pos(entity: &mut Entity, input: &mut Input) {
@@ -245,11 +241,16 @@ pub fn push(entity: &mut Entity, impulse: [f64; 3], entity_drops: bool) -> Vec<E
     if !movable(entity) || entity.removed || !moved {
         return Vec::new();
     }
+    vec![Effect::BreakHanging("PHYSICS", entity_drops, None)]
+}
+
+pub fn break_effects(entity: &mut Entity, source: Option<&DamageSource>, entity_drops: bool) -> Vec<Effect> {
     let mut effects = on_killed(entity);
     entity.removed = true;
     effects.push(Effect::Discard);
-    effects.push(game_event(entity, ENTITY_DIE));
-    effects.extend(drop_item(entity, Cause::Nothing, entity_drops, None));
+    effects.push(source.map_or_else(|| game_event(entity, ENTITY_DIE), |source| killed_event(entity, source)));
+    let causer = source.and_then(|s| s.causing.as_ref()).map(|c| c.uuid);
+    effects.extend(drop_item(entity, source.map_or(Cause::Nothing, cause_of), entity_drops, causer));
     effects
 }
 
@@ -293,9 +294,8 @@ pub fn tick(entity: &mut Entity, world: &World, level: usize, store: &Entities, 
     if !check_due(entity) || entity.removed || survives(entity, world, level, store) {
         return Vec::new();
     }
-    let mut effects = vec![Effect::Discard];
-    effects.extend(drop_item(entity, Cause::Nothing, entity_drops, None));
-    effects
+    let cause = if collides_with_blocks(world, level, entity.bounding_box()) { "OBSTRUCTION" } else { "PHYSICS" };
+    vec![Effect::BreakHanging(cause, entity_drops, None)]
 }
 
 fn can_be_placed(entity: &Entity, world: &World, level: usize, store: &Entities) -> bool {
@@ -307,7 +307,16 @@ fn can_be_placed(entity: &Entity, world: &World, level: usize, store: &Entities)
     !hits_border(&world.levels[level].border, entity.body.position, &pop) && survives(entity, world, level, store)
 }
 
-fn survives(entity: &Entity, world: &World, level: usize, store: &Entities) -> bool {
+pub(in crate::game) fn set_direction(entity: &mut Entity, direction: Direction) -> bool {
+    match entity.behavior {
+        Behavior::Frame(_) => frame::set_direction(entity, direction),
+        Behavior::Painting(_) if direction.is_horizontal() => painting::set_direction(entity, direction),
+        _ => return false,
+    }
+    true
+}
+
+pub(in crate::game) fn survives(entity: &Entity, world: &World, level: usize, store: &Entities) -> bool {
     match entity.behavior {
         Behavior::Frame(_) => frame::survives(entity, world, level, store),
         Behavior::Painting(_) => painting::survives(entity, world, level, store),

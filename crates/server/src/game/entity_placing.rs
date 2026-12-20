@@ -50,7 +50,7 @@ impl Game {
         if cushion.candidate.is_some() { cushion } else { hanging }
     }
 
-    pub(in crate::game) fn place_entity(&mut self, level: usize, placer: ConnectionId, (entity, hatched_at): (Entity, Option<([i32; 3], ItemStack)>)) {
+    pub(in crate::game) fn place_entity(&mut self, level: usize, placer: ConnectionId, request: &UseItemOnRequest, (entity, hatched_at): (Entity, Option<([i32; 3], ItemStack)>)) {
         if let Some((spawn_pos, egg)) = hatched_at {
             let Some(source) = self.player(placer).map(|player| player.vibration_source()) else {
                 return;
@@ -58,7 +58,7 @@ impl Game {
             self.place_hatched(level, super::spawn_eggs::Hatching { entity, spawn_pos, source, egg: Some(egg) });
             self.flush_signals(placer);
         } else if hanging::hanging(&entity).is_some() {
-            self.hang(level, placer, entity);
+            self.hang(level, placer, request, entity);
         } else if minecart::state(&entity).is_some() {
             let rail = entity.body.position.map(floor);
             self.place_minecart(level, placer, rail, entity);

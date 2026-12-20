@@ -1,7 +1,7 @@
 use crate::Aabb;
 use crate::java::arg;
 use crate::vm::{Data,Execution,Member,Result,Value};
-use super::location::{BLOCK,illegal};
+use super::location::{BLOCK,CRAFT_BLOCK,illegal};
 
 pub(super) const BOX:&str="org/bukkit/util/BoundingBox";
 pub(super) const SHAPE:&str="org/bukkit/util/VoxelShape";
@@ -42,12 +42,12 @@ impl Execution<'_>{
             [v] if self.vm.heap.class(*v)?==BOX=>self.bounds_of(*v)?,
             [v]=>{
                 let pos=self.coordinates(*v)?;
-                let end=if self.vm.heap.class(*v)?==BLOCK{pos.map(|n|n+1.)}else{pos};
+                let end=if matches!(self.vm.heap.class(*v)?,BLOCK|CRAFT_BLOCK){pos.map(|n|n+1.)}else{pos};
                 Aabb::new(pos,end)
             }
             [a,b]=>{
                 let mut area=Aabb::new(self.coordinates(*a)?,self.coordinates(*b)?);
-                if self.vm.heap.class(*a)?==BLOCK{area.max=area.max.map(|n|n+1.);}
+                if matches!(self.vm.heap.class(*a)?,BLOCK|CRAFT_BLOCK){area.max=area.max.map(|n|n+1.);}
                 area
             }
             [point,extent @ ..] if extent.len()==3=>{

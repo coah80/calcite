@@ -188,6 +188,15 @@ fn command_teleport(game:&mut Game,target:Target,world:usize,position:[f64;3],fl
     let (to,flags)=if let Target::Player(id)=target{
         let Some(destination)=game.plugin_destination(id,location,"COMMAND",flags)else{return Ok(false)};
         destination
+    }else if let Target::Entity(level,id)=target && game.plugins.is_some(){
+        let Some(entity)=game.entities[level].get(id) else{return Ok(false)};
+        let uuid=entity.uuid;
+        let origin=calcite_plugins::Location{world:level,position:entity.body.position,rotation:entity.body.rotation};
+        match game.with_plugins(|vm,game|vm.entity_teleport(game,uuid,origin,location)){
+            calcite_plugins::Motion::Allow=>(location,flags),
+            calcite_plugins::Motion::Redirect(to)=>(to,Relatives::NONE),
+            calcite_plugins::Motion::Cancel(_)|calcite_plugins::Motion::Handled=>return Ok(false),
+        }
     }else{(location,flags)};
     perform(game,(target,to.world),to.position,flags,to.rotation)?;
     Ok(true)

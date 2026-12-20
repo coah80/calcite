@@ -119,6 +119,9 @@ const COMPONENT: &str = "net/kyori/adventure/text/Component";
 
 #[derive(Default)]
 pub(crate) struct Bindings {
+    rendered_maps: HashMap<i32,(usize,Value)>,
+    map_buffers: HashMap<i32,(Value,Vec<u8>)>,
+    rendered_viewers: std::collections::HashSet<(i32,u128)>,
     bars: bossbars::Bars,
     pack_callbacks: HashMap<(u128, u128), (usize, Value)>,
     advancements: advancements::Advancements,
@@ -179,6 +182,7 @@ impl Bindings {
 
     pub fn roots(&self, roots: &mut Vec<Value>) {
         roots.extend(self.services.iter().map(|s| s.object));
+        roots.extend(self.map_buffers.values().map(|(array,_)| *array));
         self.bars.roots(roots);
         roots.extend(self.pack_callbacks.values().map(|&(_, callback)| callback));
         self.permissions.roots(roots);
@@ -219,6 +223,8 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
         "org/slf4j/Logger"=>name=="net/kyori/adventure/text/logger/slf4j/ComponentLogger",
         "net/kyori/adventure/text/serializer/ComponentSerializer"=>matches!(name,adventure::MINI|adventure::PLAIN|adventure::LEGACY|adventure::ANSI),
         maps::VIEW=>name==maps::CRAFT_VIEW,
+        maps::RENDERER=>name==maps::DEFAULT,
+        "org/bukkit/map/MapCanvas"=>name==maps::CANVAS,
         "net/kyori/adventure/text/event/HoverEventSource"=>name=="net/kyori/adventure/text/event/HoverEvent",
         registry::game::HOLDER=>name==registry::game::REFERENCE,
         registry::game::ACCESS=>name==registry::game::FROZEN,
@@ -522,6 +528,10 @@ impl Execution<'_> {
         if rays::applies(m)&&let Some(value)=self.ray_api(m,this,args)?{return Ok(Some(value));}
         if let Some(value)=crate::sponge::dispatch(self,m,this,args)?{return Ok(Some(value));}
         if fonts::native(m.class)&&let Some(value)=self.font_api(m,this,args)?{return Ok(Some(value));}
+        if m.name=="sendMap"&&m.descriptor=="(Lorg/bukkit/map/MapView;)V" {
+            self.send_map_view(this,arg(args,0)?)?;
+            return Ok(Some(Null));
+        }
         if (maps::native(m.class)||matches!(m.class,BUKKIT|SERVER|CRAFT_SERVER)&&matches!(m.name,"createMap"|"getMap"))&&let Some(value)=self.map_api(m,this,args)?{return Ok(Some(value));}
         if (datapacks::native(m.class)||matches!(m.class,BUKKIT|SERVER|CRAFT_SERVER)&&m.name=="getDatapackManager")&&let Some(value)=self.datapack_api(m,this,args)?{return Ok(Some(value));}
         if (links::native(m.class)||matches!(m.class,BUKKIT|SERVER|CRAFT_SERVER)&&m.name=="getServerLinks")&&let Some(value)=self.links_api(m,this,args)?{return Ok(Some(value));}

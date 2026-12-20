@@ -405,6 +405,14 @@ impl Game {
                     self.shared.world.levels[level].game_event(event, at, context);
                     self.deliver_posted(level);
                 }
+                Effect::BreakHanging(cause, drops, source) => {
+                    let remover = source.as_ref().and_then(|s| s.causing.as_ref().or(s.direct.as_ref())).map(|c| c.uuid);
+                    if !self.cancel_hanging_break(level, id, cause, remover)
+                        && let Some(entity) = self.entities[level].get_mut(id) {
+                        let effects = super::hanging::break_effects(entity, source.as_deref(), drops);
+                        discarded |= self.apply_entity_effects(level, id, position, effects);
+                    }
+                }
                 Effect::FrameChanged(pos) => self.frame_changed(level, id, pos),
                 Effect::Pushed(target, impulse) => self.push_member(level, target, impulse),
                 Effect::Pull(target, delta) => self.pull_member(level, target, delta),

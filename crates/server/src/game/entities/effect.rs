@@ -130,6 +130,7 @@ pub enum Effect {
     GameEvent(calcite_data::GameEvent, [f64; 3], crate::world::game_events::Context),
     OwnerGameEvent(calcite_data::GameEvent, [f64; 3], Option<u128>),
     StruckDrop(calcite_items::ItemStack, [f64; 3]),
+    BreakHanging(&'static str, bool, Option<Box<crate::game::play::DamageSource>>),
     FrameChanged([i32; 3]),
     Pushed(i32, [f64; 3]),
     RemovedFromFrame(i32, [i32; 3]),

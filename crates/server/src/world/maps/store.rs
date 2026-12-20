@@ -76,14 +76,28 @@ impl MapStore {
         MapStore { folder: folder.to_path_buf(), last_id: None, last_id_dirty: false, maps: HashMap::new() }
     }
 
-    pub fn next_id(&mut self) -> i32 {
-        let last = match self.last_id {
+    pub fn last_id(&mut self) -> i32 {
+        match self.last_id {
             Some(last) => last,
-            None => read(&self.folder, LAST_ID).and_then(|data| data.int(LAST_ID_KEY)).unwrap_or(NO_MAP_ID),
-        };
-        self.last_id = Some(last + 1);
-        self.last_id_dirty = true;
-        last + 1
+            None => {
+                let last = read(&self.folder, LAST_ID).and_then(|data| data.int(LAST_ID_KEY)).unwrap_or(NO_MAP_ID);
+                self.last_id = Some(last);
+                last
+            }
+        }
+    }
+
+    pub fn set_last_id(&mut self, id: i32) {
+        if self.last_id() != id {
+            self.last_id = Some(id);
+            self.last_id_dirty = true;
+        }
+    }
+
+    pub fn next_id(&mut self) -> i32 {
+        let next = self.last_id().wrapping_add(1);
+        self.set_last_id(next);
+        next
     }
 
     pub fn get(&mut self, id: i32) -> Option<&mut MapData> {

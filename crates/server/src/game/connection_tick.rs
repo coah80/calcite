@@ -151,6 +151,7 @@ impl Game {
                     player.set_colliders(colliders);
                 }
                 let trader = self.refresh_viewed_trader(id);
+                self.render_held_maps(id);
                 let mut visit = |game: &mut Game, stage| {
                     let mut scores = Scores { board: &mut game.scoreboard, to_others: &mut others };
                     let Some(Peer { listener: Listener::Play(player), commands, .. }) = game.peers.get_mut(&id) else {

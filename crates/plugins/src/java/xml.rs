@@ -17,6 +17,9 @@ const FACTORY:&str="javax/xml/parsers/DocumentBuilderFactory";
 const BUILDER:&str="javax/xml/parsers/DocumentBuilder";
 const DOCUMENT:&str="org/w3c/dom/Document";
 const ELEMENT:&str="org/w3c/dom/Element";
+pub(super) const METADATA_NODE:&str="javax/imageio/metadata/IIOMetadataNode";
+const NAMED_NODES:&str="org/w3c/dom/NamedNodeMap";
+const ATTRIBUTE:&str="org/w3c/dom/Attr";
 const NODE:&str="org/w3c/dom/Node";
 const LIST:&str="org/w3c/dom/NodeList";
 const TEXT:&str="org/w3c/dom/Text";
@@ -26,13 +29,14 @@ const SAX:&str="org/xml/sax/SAXException";
 const PARSE:&str="org/xml/sax/SAXParseException";
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,OUTPUT|STREAM_WRITER|INPUT|STREAM|QNAME|CONSTANTS|DATATYPE|XPATH_FACTORY|XPATH|FACTORY|BUILDER|DOCUMENT|ELEMENT|NODE|LIST|TEXT|CDATA|COMMENT|SAX|PARSE|"javax/xml/parsers/ParserConfigurationException")
+    matches!(class,OUTPUT|STREAM_WRITER|INPUT|STREAM|QNAME|CONSTANTS|DATATYPE|XPATH_FACTORY|XPATH|FACTORY|BUILDER|DOCUMENT|ELEMENT|METADATA_NODE|NAMED_NODES|ATTRIBUTE|NODE|LIST|TEXT|CDATA|COMMENT|SAX|PARSE|"javax/xml/parsers/ParserConfigurationException")
 }
 
 pub(super) fn assignable(class:&str,target:&str)->bool{
     match target{
-        NODE=>matches!(class,DOCUMENT|ELEMENT|TEXT|CDATA|COMMENT),
-        LIST => class == ELEMENT,
+        NODE=>matches!(class,DOCUMENT|ELEMENT|METADATA_NODE|ATTRIBUTE|TEXT|CDATA|COMMENT),
+        ELEMENT=>class==METADATA_NODE,
+        LIST => matches!(class,ELEMENT|METADATA_NODE),
         TEXT=>class==CDATA,
         SAX=>class==PARSE,
         _=>false
@@ -74,7 +78,7 @@ fn reference(value:quick_xml::events::BytesRef<'_>)->Result<String>{
 }
 
 impl Execution<'_>{
-    fn xml_node(&mut self,parent:Value,class:&str,name:&str,content:Option<&str>)->Result<Value>{
+    pub(super) fn xml_node(&mut self,parent:Value,class:&str,name:&str,content:Option<&str>)->Result<Value>{
         let node=self.allocate(class,Data::Text(name.to_owned()))?;
         let children=self.allocate(LIST,Data::Values(Vec::new()))?;
         self.put(node,"children",children)?;
@@ -163,7 +167,7 @@ impl Execution<'_>{
         while let Some(node)=stack.pop(){
             self.charge(1)?;
             match self.vm.heap.class(node)?{
-                ELEMENT|DOCUMENT=>{
+                ELEMENT|METADATA_NODE|DOCUMENT=>{
                     if node!=root&&let Some(name)=tag&&(name=="*"||self.text(node)?==name){found.push(node);}
                     stack.extend(self.vm.heap.values(self.field(node,"children"))?.iter().rev().copied());
                 }
@@ -453,17 +457,37 @@ impl Execution<'_>{
                 }
                 Null
             }
-            (ELEMENT|DOCUMENT,"getElementsByTagName")=>{
+            (ELEMENT|METADATA_NODE|DOCUMENT,"getElementsByTagName")=>{
                 let name=self.text(first()?)?.to_owned();
                 self.xml_search(this,Some(&name))?
             }
-            (LIST | ELEMENT, "getLength" | "item") => {
-                let list = if self.vm.heap.class(this)? == ELEMENT { self.field(this, "children") } else { this };
+            (LIST | ELEMENT | METADATA_NODE, "getLength" | "item") => {
+                let list = if matches!(self.vm.heap.class(this)?, ELEMENT | METADATA_NODE) { self.field(this, "children") } else { this };
                 let nodes = self.vm.heap.values(list)?;
                 if m.name == "getLength" { Int(nodes.len() as i32) }
                 else { nodes.get(first()?.int()? as usize).copied().unwrap_or_default() }
             }
-            (ELEMENT,"getAttribute"|"hasAttribute")=>{
+            (_,"getAttributes")=>{
+                let map=self.field(this,"attributes");
+                if !matches!(self.vm.heap.class(this)?,ELEMENT|METADATA_NODE){Null}
+                else{self.boxed(NAMED_NODES,map)?}
+            }
+            (NAMED_NODES,"getNamedItem"|"item"|"getLength")=>{
+                let map=self.field(this,"value");
+                let pairs=if map==Null{&[][..]}else{self.pairs(map)?};
+                if m.name=="getLength"{return Ok(Some(Int(pairs.len() as i32)));}
+                let key=first()?;
+                let found=if m.name=="item"{pairs.get(key.int()? as usize)}
+                    else{pairs.iter().find(|(name,_)|self.equal(*name,key))};
+                if let Some(&(name,value))=found{
+                    let name=self.text(name)?.to_owned();
+                    let node=self.xml_node(Null,ATTRIBUTE,&name,None)?;
+                    self.put(node,"value",value)?;
+                    node
+                }else{Null}
+            }
+            (ATTRIBUTE,"getValue")=>self.field(this,"value"),
+            (ELEMENT|METADATA_NODE,"getAttribute"|"hasAttribute")=>{
                 let map=self.field(this,"attributes");
                 let value=if map!=Null&&let Some(i)=self.collection_index(map,first()?)?{self.pairs(map)?[i].1}else{Null};
                 if m.name=="hasAttribute"{(value!=Null).into()}else if value==Null{self.string("")?}else{value}
@@ -483,10 +507,10 @@ impl Execution<'_>{
             (_,"getNamespaceURI")=>self.field(this,"namespace"),
             (FACTORY|BUILDER,"isValidating")=>false.into(),
             (_,"getNodeName"|"getTagName")=>self.string(self.text(this)?.to_owned())?,
-            (_,"getNodeType")=>Int(match self.vm.heap.class(this)?{ELEMENT=>1,TEXT=>3,CDATA=>4,COMMENT=>8,DOCUMENT=>9,_=>return Ok(None)}),
+            (_,"getNodeType")=>Int(match self.vm.heap.class(this)?{ELEMENT|METADATA_NODE=>1,ATTRIBUTE=>2,TEXT=>3,CDATA=>4,COMMENT=>8,DOCUMENT=>9,_=>return Ok(None)}),
             (_,"getNodeValue"|"getData")=>self.field(this,"value"),
             (_,"getTextContent")=>match self.vm.heap.class(this)?{
-                ELEMENT=>self.xml_search(this,None)?,
+                ELEMENT|METADATA_NODE=>self.xml_search(this,None)?,
                 DOCUMENT=>Null,
                 _=>self.field(this,"value"),
             },

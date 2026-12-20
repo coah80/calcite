@@ -253,7 +253,43 @@ pub struct Biome {
     pub grass_color:Option<i32>,
 }
 
-pub trait Worlds {
+pub struct MapCursor {
+    pub kind: u32,
+    pub x: i8,
+    pub y: i8,
+    pub rotation: i8,
+    pub name: Option<crate::Message>,
+}
+
+pub struct MapPatch {
+    pub x: u8,
+    pub y: u8,
+    pub width: u8,
+    pub height: u8,
+    pub colors: Vec<u8>,
+}
+
+pub struct MapPacket {
+    pub id: i32,
+    pub scale: i8,
+    pub locked: bool,
+    pub cursors: Option<Vec<MapCursor>>,
+    pub patch: Option<MapPatch>,
+}
+
+pub trait Maps {
+    fn map_colors(&self, id: i32) -> Option<Vec<u8>>;
+    fn set_map_colors(&mut self, id: i32, colors: &[u8]) -> bool;
+    fn map_cursors(&self, id: i32) -> Vec<MapCursor>;
+    fn map_viewers(&self, id: i32) -> Vec<u128>;
+    fn render_map(&mut self, id: i32, viewer: u128, colors: &[u8], cursors: Vec<MapCursor>) -> bool;
+    fn send_map_patch(&mut self, viewer: u128, packet: MapPacket) -> bool;
+    fn last_map_id(&self) -> i32;
+    fn set_last_map_id(&mut self, id: i32);
+    fn insert_map(&mut self, world: usize, id: i32, origin: [f64; 2], scale: i8, tracking: [bool; 2]) -> bool;
+}
+
+pub trait Worlds: Maps {
     fn save_world(&mut self,index:usize);
     fn world_loaded(&self, index: usize) -> bool;
     fn is_paused(&self)->bool;
@@ -288,6 +324,14 @@ pub trait Worlds {
     fn projectile(&self, uuid: u128) -> Option<Projectile>;
     fn change_projectile(&mut self, uuid: u128, change: ProjectileChange) -> bool;
     fn entity(&self, uuid: u128) -> Option<Entity>;
+    fn entity_trackers(&self, uuid: u128) -> Vec<u128>;
+    fn entity_flags(&self, uuid: u128) -> Option<u8>;
+    fn entity_persistent(&mut self, uuid: u128, set: Option<bool>) -> bool;
+    fn frame_item(&mut self, uuid: u128, set: Option<&crate::Item>, sound: bool) -> Option<crate::Item>;
+    fn frame_rotation(&mut self, uuid: u128, set: Option<i32>) -> Option<i32>;
+    fn frame_fixed(&mut self, uuid: u128, set: Option<bool>) -> Option<bool>;
+    fn hanging_face(&self, uuid: u128) -> Option<[i32; 3]>;
+    fn set_hanging_face(&mut self, uuid: u128, face: [i32; 3], force: bool) -> bool;
     fn entities(&self, world: usize) -> Vec<u128>;
     fn nearby_entities(&self,world:usize,area:&crate::Aabb)->Vec<u128>;
     fn set_velocity(&mut self, uuid: u128, delta: [f64; 3]) -> bool;

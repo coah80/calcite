@@ -18,7 +18,7 @@ pub struct EntityPlan {
 }
 
 impl PlayListener {
-    pub(super) fn place_hanging(&mut self, stack: &mut ItemStack, hit: BlockHit, plan: &mut EntityPlan, shared: &mut Shared) -> Used {
+    pub(super) fn place_hanging(&mut self, hit: BlockHit, plan: &mut EntityPlan, shared: &mut Shared) -> Used {
         let pos = hit.direction.relative(hit.pos);
         let level = &shared.world.levels[self.level];
         let allowed = if plan.on_walls_only { hit.direction.is_horizontal() } else { pos[1] >= level.min_y() && pos[1] <= level.max_y() };
@@ -31,7 +31,6 @@ impl PlayListener {
         };
         entity.id = id;
         plan.placed = Some(entity);
-        stack.count -= 1;
         Used::Success { to_self: false }
     }
 

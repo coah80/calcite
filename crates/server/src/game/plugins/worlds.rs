@@ -6,6 +6,7 @@ use calcite_random::RandomSource;
 use super::super::{send, sounds::{PlacedSound, SOUND_EVENTS}};
 
 use super::Game;
+use super::super::entities::{Behavior, hanging::{self, frame}};
 use super::super::packs::{Pack,PackSource};
 use super::super::commands::{Target, View, leave_vehicle, perform_teleport, vehicle_of};
 use super::super::mounting::Mount;
@@ -576,6 +577,86 @@ impl Worlds for Game {
             Some(view.entity_id())
         } else { None };
         self.entities[world].get_mut(id).is_some_and(|entity| super::projectile::update(entity, change, owner))
+    }
+
+    fn entity_trackers(&self, uuid: u128) -> Vec<u128> {
+        let Some(target) = self.plugin_target(uuid) else { return Vec::new() };
+        let (level, id) = match target {
+            Target::Entity(level, id) => (level, id),
+            Target::Player(connection) => {
+                let Some(player) = self.player(connection) else { return Vec::new() };
+                (player.level_index(), player.entity_id())
+            }
+        };
+        self.sights[level].trackers(id).iter().filter_map(|&id| self.player(id).map(|p| p.uuid())).collect()
+    }
+
+    fn entity_flags(&self, uuid: u128) -> Option<u8> {
+        Some(match self.plugin_target(uuid)? {
+            Target::Entity(level, id) => self.entities[level].get(id)?.data.byte(super::super::entities::FLAGS),
+            Target::Player(id) => self.player(id)?.plugin_flags(),
+        })
+    }
+
+    fn entity_persistent(&mut self, uuid: u128, set: Option<bool>) -> bool {
+        let Some(target) = self.plugin_target(uuid) else { return false };
+        let Target::Entity(level, id) = target else { return true };
+        let Some(entity) = self.entities[level].get_mut(id) else { return false };
+        if let Some(persistent) = set { entity.persistent = persistent; }
+        entity.persistent
+    }
+
+    fn frame_item(&mut self, uuid: u128, set: Option<&Item>, sound: bool) -> Option<Item> {
+        let Target::Entity(level, id) = self.plugin_target(uuid)? else { return None };
+        let entity = self.entities[level].get_mut(id)?;
+        let Behavior::Frame(state) = &entity.behavior else { return None };
+        let Some(item) = set else { return Item::from_stack(&state.stack) };
+        let stack = if item.is_empty() { calcite_items::ItemStack::new(0, 0, Default::default()) } else { item.stack()? };
+        let previous = state.stack.clone();
+        let position = entity.body.position;
+        let mut effects = frame::set_item(entity, stack, true);
+        if !sound { effects.retain(|effect| !matches!(effect, super::super::entities::Effect::Sound(..))); }
+        self.reload_frame(level, id, Some(previous));
+        self.apply_entity_effects(level, id, position, effects);
+        Some(item.clone())
+    }
+
+    fn frame_rotation(&mut self, uuid: u128, set: Option<i32>) -> Option<i32> {
+        let Target::Entity(level, id) = self.plugin_target(uuid)? else { return None };
+        let entity = self.entities[level].get_mut(id)?;
+        if !matches!(entity.behavior, Behavior::Frame(_)) { return None }
+        let Some(rotation) = set else { return Some(frame::rotation(entity)) };
+        let position = entity.body.position;
+        let effects = frame::set_rotation(entity, rotation, true);
+        self.apply_entity_effects(level, id, position, effects);
+        Some(rotation)
+    }
+
+    fn frame_fixed(&mut self, uuid: u128, set: Option<bool>) -> Option<bool> {
+        let Target::Entity(level, id) = self.plugin_target(uuid)? else { return None };
+        let Behavior::Frame(frame) = &mut self.entities[level].get_mut(id)?.behavior else { return None };
+        if let Some(fixed) = set { frame.fixed = fixed; }
+        Some(frame.fixed)
+    }
+
+    fn hanging_face(&self, uuid: u128) -> Option<[i32; 3]> {
+        let Target::Entity(level, id) = self.plugin_target(uuid)? else { return None };
+        Some(hanging::hanging(self.entities[level].get(id)?)?.direction.offset())
+    }
+
+    fn set_hanging_face(&mut self, uuid: u128, face: [i32; 3], force: bool) -> bool {
+        let Some(Target::Entity(level, id)) = self.plugin_target(uuid) else { return false };
+        let Some(direction) = calcite_data::Direction::ALL.into_iter().find(|dir| dir.offset() == face) else { return false };
+        let Some(entity) = self.entities[level].get_mut(id) else { return false };
+        let Some(old) = hanging::hanging(entity).map(|state| state.direction) else { return false };
+        if !hanging::set_direction(entity, direction) { return false; }
+        if !force && let Some(entity) = self.entities[level].get(id)
+            && !hanging::survives(entity, &self.shared.world, level, &self.entities[level]) {
+            if let Some(entity) = self.entities[level].get_mut(id) { hanging::set_direction(entity, old); }
+            return false;
+        }
+        self.sync_frame(level, id);
+        true
     }
 
     fn entity(&self, uuid: u128) -> Option<Entity> {

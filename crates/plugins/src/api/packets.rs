@@ -8,6 +8,7 @@ const PAYLOAD:&str="net/minecraft/network/protocol/common/ClientboundCustomPaylo
 const DISCARDED:&str="net/minecraft/network/protocol/common/custom/DiscardedPayload";
 const CHAT:&str="net/minecraft/network/protocol/game/ClientboundSystemChatPacket";
 mod synced;
+mod maps;
 pub(super) use synced::SYNC;
 mod data;
 mod component;
@@ -48,13 +49,13 @@ const PREFIX: &str = "net/minecraft/network/protocol/game/";
 
 fn kind(name: &str) -> Option<&str> {
     match name.strip_prefix(PREFIX)? {
-        packet @ (TAB_LIST | scores::SET | scores::DISPLAY | scores::SCORE | scores::RESET | POS_ROT | PASSENGERS | BLOCK_UPDATE | SWING | HEAD | EQUIPMENT | ATTRIBUTES | team::PACKET | BUNDLE | ADD | REMOVE | METADATA | ROTATE | INFO | REMOVE_INFO | TELEPORT | MOTION) => Some(packet),
+        packet @ (TAB_LIST | scores::SET | scores::DISPLAY | scores::SCORE | scores::RESET | POS_ROT | PASSENGERS | BLOCK_UPDATE | SWING | HEAD | EQUIPMENT | ATTRIBUTES | team::PACKET | BUNDLE | ADD | REMOVE | METADATA | maps::PACKET | ROTATE | INFO | REMOVE_INFO | TELEPORT | MOTION) => Some(packet),
         _ => None,
     }
 }
 
 pub(super) fn native(class: &str) -> bool {
-    protocol::native(class)||component::native(class)||position::native(class)||spawn::native(class)||channel::native(class)||matches!(class,CHAT|PAYLOAD|DISCARDED)||equipment::native(class)||synced::native(class)||scores::native(class)||team::native(class)||entity::native(class)||delta::native(class)||matches!(class,DELTA|ANIMATION|VEC|PACKET|POSITION|INFO_ENTRY) || kind(class).is_some() || data::native(class)
+    protocol::native(class)||component::native(class)||position::native(class)||spawn::native(class)||channel::native(class)||matches!(class,CHAT|PAYLOAD|DISCARDED)||equipment::native(class)||synced::native(class)||maps::native(class)||scores::native(class)||team::native(class)||entity::native(class)||delta::native(class)||matches!(class,DELTA|ANIMATION|VEC|PACKET|POSITION|INFO_ENTRY) || kind(class).is_some() || data::native(class)
 }
 
 pub(super) fn assignable(name:&str, target:&str) -> bool {
@@ -97,6 +98,9 @@ impl Execution<'_> {
     pub(super) fn packet_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>> {
         use Value::Null;
         let first=||arg(args,0);
+        if maps::native(m.class) || kind(m.class)==Some(maps::PACKET) && m.name!="<init>" {
+            return self.map_packet_api(m,this,args);
+        }
         if let Some(value)=self.protocol_api(m,this,args)?{return Ok(Some(value));}
         if component::native(m.class)&&let Some(value)=self.native_chat_api(m,this,args)?{return Ok(Some(value));}
         if position::native(m.class){return self.native_position_method(m,this,args);}
@@ -309,6 +313,7 @@ impl Execution<'_> {
             }
             Some(MOTION)=>EntityPacket::Motion(at(0)?.int()?,self.coordinates(at(1)?)?),
             Some(ROTATE)=>EntityPacket::Rotate(at(0)?.int()?,at(1)?.int()? as i8,at(2)?.int()? as i8,at(3)?.truth()),
+            Some(maps::PACKET) => self.map_packet(&values)?,
             Some(METADATA) => EntityPacket::Data(at(0)?.int()?,self.metadata_values(at(1)?)?),
             _=>return Err(Fault::invalid(format!("unsupported entity packet {name}"))),
         })

@@ -176,7 +176,7 @@ impl Game {
             }
         }
         if let Some(placed) = placed {
-            self.place_entity(level, id, placed);
+            self.place_entity(level, id, request, placed);
             if let Some(peer) = self.peers.get_mut(&id)
                 && let Listener::Play(player) = &mut peer.listener
             {

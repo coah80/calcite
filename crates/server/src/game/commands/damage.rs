@@ -152,6 +152,7 @@ fn kill(game: &mut Game, context: &Ctx, targets: &[Target]) -> Result<i32, Comma
                 if named {
                     only = game.entities[level].get(id).map(|entity| entity.display_name(None));
                 }
+                if game.cancel_hanging_break(level, id, "DEFAULT", None) { continue; }
                 game.kill_hanging(level, id);
                 game.crystal_killed(level, id);
                 game.discard_entity(level, id);

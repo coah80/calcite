@@ -79,7 +79,7 @@ impl PlayListener {
                 Some(used) => used,
                 None => self.transform_with(stack, hit, (slot, nearby.players), commands, shared, scores),
             },
-            ItemUseOnRule::Hanging => self.place_hanging(stack, hit, &mut nearby.placing, shared),
+            ItemUseOnRule::Hanging => self.place_hanging(hit, &mut nearby.placing, shared),
             ItemUseOnRule::ArmorStand | ItemUseOnRule::EndCrystal | ItemUseOnRule::Minecart | ItemUseOnRule::Cushion => self.place_planned(stack, &mut nearby.placing, shared),
             ItemUseOnRule::Compass => match self.lock_compass(stack, hit.pos, commands, shared) {
                 Some(used) => used,

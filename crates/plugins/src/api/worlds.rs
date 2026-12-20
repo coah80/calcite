@@ -46,7 +46,7 @@ fn tile_class(entity:crate::BlockEntity)->&'static str{
     if entity.container{CONTAINER}else{TILE}
 }
 
-fn offset(face: &str) -> Option<[i32; 3]> {
+pub(super) fn offset(face: &str) -> Option<[i32; 3]> {
     let mut pos = [0;3];
     for part in face.split('_') {
         match part {
@@ -713,7 +713,7 @@ impl Execution<'_> {
                 let dest = first()?;
                 let loc = if self.is_instance(dest,LOCATION)? { self.location(dest)? } else { self.entity_location(dest)? };
                 let id = self.id(this)?;
-                let moved = self.teleport_player(id,loc,&args[1..])?;
+                let moved = self.teleport_bukkit_entity(id,loc,&args[1..])?;
                 if m.name == "teleport" { moved.into() } else {
                     let done = self.boxed("java/lang/Boolean",moved.into())?;
                     self.completed_future(done)?
@@ -749,6 +749,15 @@ impl Execution<'_> {
                 let biome=self.named(super::registry::game::BIOME,"minecraft:plains")?;
                 self.named_holder("minecraft:worldgen/biome","minecraft:plains",biome)?
             }
+            (LEVEL,"getFreeMapId")=>{
+                let index=self.named(super::maps::INDEX,"server")?;
+                self.next_map_id(index)?
+            }
+            (LEVEL,"getMapData")=>{
+                let view=self.map_view_value(self.field(first()?,"id").int()?)?;
+                self.world_map(view)?
+            }
+            (LEVEL,"setMapData")=>{self.set_level_map(this,first()?,arg(args,1)?)?;Value::Null}
             (LEVEL,"dimension")=>self.resource_key("minecraft:dimension",&self.text(this)?.to_owned())?,
             (LEVEL, "getWorld") => self.world_value(self.level_index(this)?)?,
             (LEVEL, "getServer") => self.named(super::MINECRAFT_SERVER, "Calcite")?,

@@ -2,6 +2,10 @@ use super::{Change, Data, Execution, Member, Plugins, Result, Sender, Server, Va
 use crate::{BlockState, Item, Location, java::arg};
 
 type Pos = [i32; 3];
+pub const HANGING_PLACE: &str = "org/bukkit/event/hanging/HangingPlaceEvent";
+pub const HANGING_BREAK: &str = "org/bukkit/event/hanging/HangingBreakEvent";
+pub const HANGING_REMOVER: &str = "org/bukkit/event/hanging/HangingBreakByEntityEvent";
+pub const ENTITIES_LOAD: &str = "org/bukkit/event/world/EntitiesLoadEvent";
 pub const ENTITY_EXPLODE: &str = "org/bukkit/event/entity/EntityExplodeEvent";
 pub const BLOCK_EXPLODE: &str = "org/bukkit/event/block/BlockExplodeEvent";
 pub const EXTEND: &str = "org/bukkit/event/block/BlockPistonExtendEvent";
@@ -26,7 +30,7 @@ pub const ENTITY_SPAWN: &str = "org/bukkit/event/entity/EntitySpawnEvent";
 pub const PISTON: &str = "org/bukkit/event/block/BlockPistonEvent";
 
 pub(crate) fn cancellable(class: &str) -> bool {
-    matches!(class, ENTITY_EXPLODE | BLOCK_EXPLODE | EXTEND | RETRACT | PISTON | CHANGE | BURN | IGNITE | FLOW | FADE | DECAY | SPAWN | ENTITY_SPAWN | TARGET | LIVING_TARGET | LAUNCH | HIT | SHOOT | SPLASH | FISH | UNLOAD | REGISTER)
+    matches!(class, HANGING_PLACE | HANGING_BREAK | HANGING_REMOVER | ENTITY_EXPLODE | BLOCK_EXPLODE | EXTEND | RETRACT | PISTON | CHANGE | BURN | IGNITE | FLOW | FADE | DECAY | SPAWN | ENTITY_SPAWN | TARGET | LIVING_TARGET | LAUNCH | HIT | SHOOT | SPLASH | FISH | UNLOAD | REGISTER)
 }
 
 pub enum BlockAction<'a> {
@@ -233,6 +237,49 @@ impl Plugins {
         })
     }
 
+    pub fn hanging_place(&mut self, server: &mut dyn Server, id: u128, player: u128, hit: crate::BlockHit, offhand: bool, stack: &calcite_items::ItemStack) -> bool {
+        self.event(server, HANGING_PLACE, |exec, event| {
+            exec.event_entity(event, "entity", id)?;
+            exec.event_entity(event, "player", player)?;
+            let world = exec.world_value(hit.world)?;
+            let block = exec.block_object(world, hit.block)?;
+            let face = exec.face(hit.face)?;
+            exec.put(event, "block", block)?;
+            exec.put(event, "face", face)?;
+            exec.event_enum(event, "hand", crate::api::enums::SLOT, if offhand { "OFF_HAND" } else { "HAND" })?;
+            if let Some(item) = Item::from_stack(stack) {
+                let value = exec.item_value(item)?;
+                exec.put(event, "item", value)?;
+            }
+            exec.fire(event)?;
+            Ok(exec.cancelled(event))
+        })
+    }
+
+    pub fn hanging_break(&mut self, server: &mut dyn Server, id: u128, cause: &str, remover: Option<u128>) -> bool {
+        let class = if remover.is_some() { HANGING_REMOVER } else { HANGING_BREAK };
+        self.event(server, class, |exec, event| {
+            exec.event_entity(event, "entity", id)?;
+            if let Some(remover) = remover { exec.event_entity(event, "remover", remover)?; }
+            exec.event_enum(event, "cause", "org/bukkit/event/hanging/HangingBreakEvent$RemoveCause", cause)?;
+            exec.fire(event)?;
+            Ok(exec.cancelled(event))
+        })
+    }
+
+    pub fn entities_loaded(&mut self, server: &mut dyn Server, level: usize, (x, z): (i32, i32), ids: &[u128]) {
+        self.event(server, ENTITIES_LOAD, |exec, event| {
+            let world = exec.world_value(level)?;
+            let chunk = exec.chunk_object(world, x, z)?;
+            let entities = ids.iter().map(|&id| exec.entity_value(id)).collect::<Result<Vec<_>>>()?;
+            let entities = exec.list(entities)?;
+            exec.put(event, "world", world)?;
+            exec.put(event, "chunk", chunk)?;
+            exec.put(event, "entities", entities)?;
+            exec.fire(event)
+        });
+    }
+
     pub fn chunk_event(&mut self, server: &mut dyn Server, level: usize, chunk: (i32, i32), new: Option<bool>) -> bool {
         self.event(server, if new.is_some() { CHUNK_LOAD } else { CHUNK_UNLOAD }, |exec, event| {
             exec.chunk_fields(event, level, chunk, new, true)?;
@@ -337,6 +384,11 @@ impl Execution<'_> {
             (PISTON | EXTEND | RETRACT, "getDirection") | (FLOW, "getFace") => "direction",
             (RETRACT, "getRetractLocation") => "retract",
             (EXTEND, "getLength") => return Ok(Some(Value::Int(self.vm.heap.values(self.field(event, "blocks"))?.len() as i32))),
+            (HANGING_PLACE, "getHand") => "hand",
+            (HANGING_PLACE, "getBlockFace") => "face",
+            (HANGING_PLACE, "getItemStack") => "item",
+            (HANGING_BREAK | HANGING_REMOVER, "getCause") => "cause",
+            (HANGING_REMOVER, "getRemover") => "remover",
             (CHANGE, "getTo") => "to",
             (CHANGE, "getBlockData") => "data",
             (BURN | IGNITE, "getIgnitingBlock") => "source",

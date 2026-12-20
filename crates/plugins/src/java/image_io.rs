@@ -1,3 +1,7 @@
+mod gif;
+mod reader;
+mod raster;
+
 use std::io::Cursor;
 use image::{DynamicImage,ImageFormat,ImageReader,Limits,RgbaImage};
 use super::arg;
@@ -11,6 +15,7 @@ const REGISTRY:&str="javax/imageio/spi/IIORegistry";
 const SPI:&str="javax/imageio/spi/ImageReaderSpi";
 const SPI_FIELDS:[&str;18]=["VendorName","Version","FormatNames","FileSuffixes","MIMETypes","PluginClassName","InputTypes","ImageWriterSpiNames","StandardStreamMetadataFormatSupported","NativeStreamMetadataFormatName","NativeStreamMetadataFormatClassName","ExtraStreamMetadataFormatNames","ExtraStreamMetadataFormatClassNames","StandardImageMetadataFormatSupported","NativeImageMetadataFormatName","NativeImageMetadataFormatClassName","ExtraImageMetadataFormatNames","ExtraImageMetadataFormatClassNames"];
 const READER:&str="javax/imageio/ImageReader";
+pub(super) const IN_STREAM:&str="javax/imageio/stream/ImageInputStream";
 pub(super) const WRITER:&str="javax/imageio/ImageWriter";
 pub(super) const WRITE_PARAM:&str="javax/imageio/ImageWriteParam";
 pub(super) const IIO_IMAGE:&str="javax/imageio/IIOImage";
@@ -18,11 +23,11 @@ pub(super) const OUT_STREAM:&str="javax/imageio/stream/ImageOutputStream";
 const MAX_PIXELS:usize=4_194_304;
 
 pub(super) fn native(class:&str)->bool{
-    matches!(class,GRAPHICS|"java/awt/Graphics"|"java/awt/RenderingHints"|"java/awt/RenderingHints$Key"|SPI|"javax/imageio/spi/ImageReaderWriterSpi"|"javax/imageio/spi/IIOServiceProvider"|REGISTRY|IO|IMAGE|MODEL|READER|WRITER|WRITE_PARAM|IIO_IMAGE|OUT_STREAM)
+    raster::native(class)||matches!(class,"java/awt/Point"|"java/awt/Composite"|"java/awt/AlphaComposite"|reader::PARAM|reader::METADATA|IN_STREAM|GRAPHICS|"java/awt/Graphics"|"java/awt/RenderingHints"|"java/awt/RenderingHints$Key"|SPI|"javax/imageio/spi/ImageReaderWriterSpi"|"javax/imageio/spi/IIOServiceProvider"|REGISTRY|IO|IMAGE|MODEL|READER|WRITER|WRITE_PARAM|IIO_IMAGE|OUT_STREAM)
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
-    matches!((name,target),(GRAPHICS,"java/awt/Graphics")|(SPI,"javax/imageio/spi/ImageReaderWriterSpi"|"javax/imageio/spi/IIOServiceProvider")|(IMAGE,"java/awt/Image"|"java/awt/image/RenderedImage")|(OUT_STREAM,"java/io/Closeable"|"java/lang/AutoCloseable"))
+    raster::assignable(name,target)||matches!((name,target),("java/awt/AlphaComposite","java/awt/Composite")|(GRAPHICS,"java/awt/Graphics")|(SPI,"javax/imageio/spi/ImageReaderWriterSpi"|"javax/imageio/spi/IIOServiceProvider")|(IMAGE,"java/awt/Image"|"java/awt/image/RenderedImage")|(OUT_STREAM|IN_STREAM,"java/io/Closeable"|"java/lang/AutoCloseable"))
 }
 
 pub(super) fn rgb_hsb(r:i32,g:i32,b:i32)->[f32;3]{
@@ -67,7 +72,8 @@ fn pixels(width:u32,height:u32)->Result<usize>{
 }
 
 fn decode(input:&[u8])->Result<Option<RgbaImage>>{
-    let Some(format)=image::guess_format(input).ok().filter(ImageFormat::reading_enabled)else{return Ok(None)};
+    let Some(format)=image::guess_format(input).ok().filter(reader::supported)else{return Ok(None)};
+    if format==ImageFormat::Gif{return Ok(gif::decode_frames(input,true)?.frames.pop().map(|frame|frame.image));}
     let reader=||ImageReader::with_format(Cursor::new(input),format);
     let (width,height)=reader().into_dimensions().map_err(invalid)?;
     pixels(width,height)?;
@@ -118,13 +124,26 @@ impl Execution<'_>{
         Ok((root,offset,self.field(root,"width").int()? as usize))
     }
 
-    fn image_pixels(&self,image:Value,width:u32,height:u32)->Result<RgbaImage>{
+    pub(crate) fn image_pixels(&self,image:Value,width:u32,height:u32)->Result<RgbaImage>{
         let (root,start,stride)=self.image_layout(image)?;
-        let source=self.bytes(root)?;
         let mut data=Vec::with_capacity(pixels(width,height)?*4);
-        for row in 0..height as usize{
-            let at=(start+row*stride)*4;
-            data.extend_from_slice(source.get(at..at+width as usize*4).ok_or_else(bounds)?);
+        let array=self.field(root,"argb");
+        if array==Value::Null{
+            let source=self.bytes(root)?;
+            for row in 0..height as usize{
+                let at=(start+row*stride)*4;
+                data.extend_from_slice(source.get(at..at+width as usize*4).ok_or_else(bounds)?);
+            }
+        }else{
+            let source=&self.object(array)?.data;
+            let opaque=self.opaque_image(image);
+            for row in 0..height as usize{
+                let at=start+row*stride;
+                for index in at..at+width as usize{
+                    let [a,r,g,b]=source.array_get(index)?.int()?.to_be_bytes();
+                    data.extend_from_slice(&[r,g,b,if opaque{255}else{a}]);
+                }
+            }
         }
         RgbaImage::from_raw(width,height,data).ok_or_else(bounds)
     }
@@ -134,8 +153,16 @@ impl Execution<'_>{
         let h=self.field(image,"height").int()?;
         if !(0..w).contains(&x)||!(0..h).contains(&y){return Err(bounds());}
         let (root,start,stride)=self.image_layout(image)?;
-        let offset=(start+y as usize*stride+x as usize)*4;
+        let index=start+y as usize*stride+x as usize;
         let no_alpha=self.opaque_image(image);
+        let array=self.field(root,"argb");
+        if array!=Value::Null{
+            let data=&mut self.object_mut(array)?.data;
+            if let Some(value)=replace{data.array_set(index,Value::Int(value))?;}
+            let value=data.array_get(index)?.int()?;
+            return Ok(if no_alpha{value|!0xffffff}else{value});
+        }
+        let offset=index*4;
         let Data::Bytes(bytes)=&mut self.object_mut(root)?.data else{return Err(bounds())};
         let pixel=bytes.get_mut(offset..offset+4).ok_or_else(bounds)?;
         if let Some(value)=replace{
@@ -160,6 +187,36 @@ impl Execution<'_>{
         Ok(())
     }
 
+    pub(crate) fn resize_map_image(&mut self,source:Value)->Result<Value>{
+        self.scale_image(source,128,128,1)
+    }
+
+    fn scale_image(&mut self,source:Value,width:i32,height:i32,hints:i32)->Result<Value>{
+        let sw=self.field(source,"width").int()?;
+        let sh=self.field(source,"height").int()?;
+        let scaled=|n:i32,num:i32,den:i32| (i64::from(n)*i64::from(num)/i64::from(den)).max(1) as u32;
+        let (w,h)=match (width,height){
+            (..0,..0)=>(sw as u32,sh as u32),
+            (..0,h)=>(scaled(h,sw,sh),h as u32),
+            (w,..0)=>(w as u32,scaled(w,sh,sw)),
+            (w,h)=>(w as u32,h as u32),
+        };
+        self.charge(pixels(w,h)?+pixels(sw as u32,sh as u32)?)?;
+        let mut image=self.image_pixels(source,sw as u32,sh as u32)?;
+        if self.opaque_image(source){for pixel in image.pixels_mut(){pixel[3]=255;}}
+        if (w,h)!=image.dimensions(){
+            image=if hints&(4|16)!=0{
+                self.charge((w as usize*sh as usize+sw as usize*h as usize)/4)?;
+                raster::area_average(&image,w,h)
+            }else{
+                image::imageops::resize(&image,w,h,image::imageops::FilterType::Nearest)
+            };
+        }
+        let result=self.allocate(IMAGE,Data::Bytes(image.into_raw()))?;
+        self.set_image_size(result,w,h,2)?;
+        Ok(result)
+    }
+
     fn draw_buffered(&mut self,graphics:Value,args:&[Value])->Result<Value>{
         let target=self.field(graphics,"image");
         let source=arg(args,0)?;
@@ -181,7 +238,12 @@ impl Execution<'_>{
         let (crop_w,crop_h)=(left.abs_diff(right),top.abs_diff(bottom));
         if crop_w==0||crop_h==0{return Ok(true.into());}
         if width==0||height==0{return Ok(true.into());}
-        self.charge(pixels(width,height)?+pixels(sw,sh)?+pixels(tw,th)?)?;
+        let count=pixels(width,height)?;
+        if self.text(self.field(graphics,"composite")).is_ok_and(|rule|rule=="Clear"){
+            self.fill_rect(target,[x.min(dx),y.min(dy),width as i32,height as i32],0,false)?;
+            return Ok(true.into());
+        }
+        self.charge(count+pixels(sw,sh)?+pixels(tw,th)?)?;
         let mut src=self.image_pixels(source,sw,sh)?;
         if self.opaque_image(source){for pixel in src.pixels_mut(){pixel[3]=255;}}
         if args.len()==10{
@@ -204,13 +266,11 @@ impl Execution<'_>{
         }
         let mut dest=self.image_pixels(target,tw,th)?;
         if self.opaque_image(target){for pixel in dest.pixels_mut(){pixel[3]=255;}}
-        image::imageops::overlay(&mut dest,&src,i64::from(x),i64::from(y));
-        let (root,start,stride)=self.image_layout(target)?;
-        let Data::Bytes(bytes)=&mut self.object_mut(root)?.data else{return Err(bounds())};
-        for (row,data) in dest.as_raw().chunks_exact(tw as usize*4).enumerate(){
-            let offset=(start+row*stride)*4;
-            bytes.get_mut(offset..offset+data.len()).ok_or_else(bounds)?.copy_from_slice(data);
+        match self.text(self.field(graphics,"composite")).unwrap_or_default(){
+            "Src"=>image::imageops::replace(&mut dest,&src,i64::from(x),i64::from(y)),
+            _=>image::imageops::overlay(&mut dest,&src,i64::from(x),i64::from(y)),
         }
+        self.write_pixels(target,&dest)?;
         Ok(true.into())
     }
 
@@ -218,6 +278,8 @@ impl Execution<'_>{
         use Value::{Int,Null};
         let first=||arg(args,0);
         let int=|i|arg(args,i)?.int();
+        if (raster::native(m.class)||matches!(m.class,IMAGE|GRAPHICS|"java/awt/Graphics"))
+            &&let Some(value)=self.raster_api(m,this,args)?{return Ok(Some(value));}
         let value=match (m.class,m.name){
             (SPI,"<init>")=>{
                 if !args.is_empty(){
@@ -247,13 +309,18 @@ impl Execution<'_>{
                 let state=self.named(IO,"options")?;
                 if m.name=="setUseCache"{self.put(state,"useCache",first()?)?;Null}else{(self.field(state,"useCache")!=Int(0)).into()}
             }
-            (READER,"getFormatName")=>self.string(self.text(this)?.to_owned())?,
-            (READER,"dispose")=>{self.put(this,"input",Null)?;Null}
+            (READER|reader::PARAM|reader::METADATA|IN_STREAM|"java/awt/Point",_)=>return self.image_reader_api(m,this,args),
+            (_,"close") if self.vm.heap.class(this).ok()==Some(IN_STREAM)=>return self.image_reader_api(Member::new(IN_STREAM,m.name,m.descriptor),this,args),
+            (IO,"createImageInputStream")=>{
+                let bytes=self.image_input(first()?)?;
+                self.stream(IN_STREAM,bytes)?
+            }
+            (IO,"getImageReaders")=>self.image_readers(first()?)?,
             (IO,"getImageReadersByFormatName"|"getImageWritersByFormatName")=>{
                 let name=self.text(first()?)?.to_ascii_lowercase();
                 let mut items=Vec::new();
                 let reading=m.name=="getImageReadersByFormatName";
-                if ImageFormat::from_extension(&name).is_some_and(|f|if reading{f.reading_enabled()}else{f.writing_enabled()}){
+                if ImageFormat::from_extension(&name).is_some_and(|f|if reading{reader::supported(&f)}else{f.writing_enabled()}){
                     items.push(self.allocate(if reading{READER}else{WRITER},Data::Text(name))?);
                 }
                 self.iterator_of(items)?
@@ -266,7 +333,7 @@ impl Execution<'_>{
             (IO,"getReaderFileSuffixes"|"getWriterFileSuffixes"|"getReaderFormatNames"|"getWriterFormatNames"
                 |"getReaderMIMETypes"|"getWriterMIMETypes")=>{
                 let mut names=Vec::new();
-                for format in ImageFormat::all().filter(|f|if m.name.starts_with("getReader"){f.reading_enabled()}else{f.writing_enabled()}){
+                for format in ImageFormat::all().filter(|f|if m.name.starts_with("getReader"){reader::supported(f)}else{f.writing_enabled()}){
                     if m.name.ends_with("MIMETypes"){names.push(format.to_mime_type().to_owned());}
                     else{
                         for name in format.extensions_str(){
@@ -278,15 +345,7 @@ impl Execution<'_>{
                 self.strings_array(names)?
             }
             (IO,"read")=>{
-                let input=first()?;
-                let bytes=match self.vm.heap.class(input)?{
-                    "java/io/File"=>self.read_file(&self.file_path(input)?)?,
-                    "java/net/URL"=>{
-                        let stream=self.virtual_call(input,"openStream","()Ljava/io/InputStream;",&[])?;
-                        self.remaining_bytes(stream)?
-                    }
-                    _=>self.remaining_bytes(input)?,
-                };
+                let bytes=self.image_input(first()?)?;
                 self.charge(bytes.len()/8)?;
                 let Some(image)=decode(&bytes)?else{return Ok(Some(Null))};
                 let (w,h)=image.dimensions();
@@ -350,6 +409,13 @@ impl Execution<'_>{
                 let graphics=self.new_object(GRAPHICS)?;
                 self.put(graphics,"image",this)?;
                 graphics
+            }
+            (IMAGE|"java/awt/Image","getScaledInstance")=>self.scale_image(this,int(0)?,int(1)?,int(2)?)?,
+            (IMAGE|"java/awt/Image","flush")=>Null,
+            (GRAPHICS,"setComposite")=>{self.put(this,"composite",first()?)?;Null}
+            (GRAPHICS,"getComposite")=>{
+                let composite=self.field(this,"composite");
+                if composite==Null{self.named("java/awt/AlphaComposite","SrcOver")?}else{composite}
             }
             (GRAPHICS,"setRenderingHint")=>{
                 let key=self.text(first()?)?.to_owned();

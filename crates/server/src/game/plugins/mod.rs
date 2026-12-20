@@ -19,6 +19,7 @@ mod mob_death;
 pub(super) use combat::PendingDeath;
 mod movement;
 mod worlds;
+mod maps;
 pub(super) use worlds::describe_block;
 mod snapshot;
 mod entity_data;

@@ -100,6 +100,8 @@ impl Default for EntityData {
 }
 
 impl EntityData {
+    pub(in crate::game) fn shared_flags(&self) -> u8 { self.flags.value }
+
     fn flag(&self, bit: u8) -> bool {
         self.flags.value & (1 << bit) != 0
     }

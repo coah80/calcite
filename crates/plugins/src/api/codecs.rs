@@ -78,6 +78,12 @@ impl Execution<'_>{
             (super::keys::IDENTIFIER,"CODEC")=>self.named(CODEC,m.class)?,
             (CODEC,"PASSTHROUGH")=>self.named(CODEC,m.name)?,
             (CODEC,name)=>return self.primitive_codec(name),
+            (super::maps::INDEX,"TYPE")=>{
+                let data=self.named(saved::TYPE,"minecraft:maps/last_id")?;
+                let id=self.named(super::keys::IDENTIFIER,"minecraft:maps/last_id")?;
+                self.put(data,"id",id)?;
+                data
+            }
             (saved::RESOURCE,name) if let Some(id)=saved::level_resource(name)=>self.named(saved::RESOURCE,id)?,
             (saved::FIX_TYPES,"OPTIONS")=>self.named(saved::FIX_TYPES,m.name)?,
             (super::registry::blocks::STATE,"CODEC")=>self.named(CODEC,m.class)?,

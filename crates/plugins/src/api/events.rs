@@ -156,6 +156,7 @@ fn event_key(class:&str)->&str{
         PLAYER_DEATH=>DEATH,
         AT=>INTERACT,
         player_inventory::ARROW=>player_inventory::PLAYER_PICKUP,
+        world::HANGING_REMOVER => world::HANGING_BREAK,
         world::LIVING_TARGET => world::TARGET,
         world::SPAWN => world::ENTITY_SPAWN,
         _=>class,
@@ -171,12 +172,14 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
         "org/bukkit/event/Cancellable" if player_inventory::cancellable(name) => true,
         "org/bukkit/event/Cancellable" if name == player_inventory::BREAK => false,
         player_inventory::PLAYER_PICKUP => name == player_inventory::ARROW,
+        "org/bukkit/event/hanging/HangingEvent" => matches!(name, world::HANGING_PLACE | world::HANGING_BREAK | world::HANGING_REMOVER),
+        world::HANGING_BREAK => name == world::HANGING_REMOVER,
         world::TARGET => name == world::LIVING_TARGET,
         world::ENTITY_SPAWN => matches!(name, world::SPAWN | world::LAUNCH),
         world::PISTON => matches!(name, world::EXTEND | world::RETRACT),
         world::HIT => name == world::SPLASH,
         "org/bukkit/event/Event" if name == world::REGISTER => true,
-        "org/bukkit/event/Cancellable" if world::cancellable(name) => true,
+        "org/bukkit/event/Cancellable" if world::cancellable(name) || name==movement::ENTITY_TELEPORT => true,
         respawn::BASE=>matches!(name,respawn::BEFORE|respawn::AFTER),
         MOVE=>name==TELEPORT,
         INTERACT=>matches!(name,AT|MANIPULATE),
@@ -190,7 +193,7 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
         super::block_events::EXP=>name==super::block_events::BREAK,
         "org/bukkit/event/block/BlockEvent" => name.starts_with("org/bukkit/event/block/"),
         "org/bukkit/event/world/WorldEvent" =>name.starts_with("org/bukkit/event/world/"),
-        CHUNK=>matches!(name,CHUNK_LOAD|CHUNK_UNLOAD),
+        CHUNK=>matches!(name,CHUNK_LOAD|CHUNK_UNLOAD|world::ENTITIES_LOAD),
         "org/bukkit/event/server/ServerEvent" => name==world::REGISTER||name==super::ping::PAPER||name.starts_with("org/bukkit/event/server/")||name==super::commands::tab::ASYNC,
         "org/bukkit/event/Cancellable" => matches!(name, super::signs::CHANGE|OPEN_SIGN|AT|MANIPULATE|INTERACT|ATTACK|BY_ENTITY|BY_BLOCK|DEATH|PLAYER_DEATH|KICK|TELEPORT|SPRINT|FLIGHT|HELD|super::ping::PAPER| super::commands::tab::ASYNC|super::commands::tab::COMPLETE| MOUNT | DISMOUNT | SNEAK | SWIM | FOOD | REGAIN | PLAYER_COMMAND | CHAT | PAPER_CHAT | chat::BASE | chat::SYNC | "org/bukkit/event/player/PlayerChatEvent" | SERVER_COMMAND | REMOTE_COMMAND | ADVANCEMENT_GRANT | PRE_CREATURE_SPAWN | PLAYER_SET_SPAWN | PLAYER_SPAWN_CHANGE | ENTITY_PORTAL_READY)
             || name.ends_with("GameModeChangeEvent") || name.ends_with("BreakEvent") || name.ends_with("PlaceEvent") || name.ends_with("MoveEvent")
@@ -637,7 +640,7 @@ impl Execution<'_> {
         if matches!(m.class,KICK|QUIT)&&let Some(value)=self.departure_api(m,this,args)?{
             return Ok(Some(value));
         }
-        if matches!(m.class,MOVE|TELEPORT|HELD|CHANGED)&&let Some(value)=self.move_event_api(m,this,args)?{
+        if matches!(m.class,MOVE|TELEPORT|HELD|CHANGED|movement::ENTITY_TELEPORT)&&let Some(value)=self.move_event_api(m,this,args)?{
             return Ok(Some(value));
         }
         if (m.class==super::interact::EVENT||self.vm.heap.class(this).ok()==Some(super::interact::EVENT))&&let Some(value)=self.interact_api(m,this,args)?{
@@ -810,7 +813,8 @@ impl Execution<'_> {
                 }
                 Null
             }
-            (CHUNK|CHUNK_LOAD|CHUNK_UNLOAD,"getChunk")=>self.field(this,"chunk"),
+            (world::ENTITIES_LOAD,"getEntities")=>self.field(this,"entities"),
+            (CHUNK|CHUNK_LOAD|CHUNK_UNLOAD|world::ENTITIES_LOAD,"getChunk")=>self.field(this,"chunk"),
             (CHUNK_LOAD,"isNewChunk")=>self.field(this,"newChunk"),
             (CHUNK_UNLOAD,"isSaveChunk")=>self.field(this,"saveChunk"),
             (CHUNK_UNLOAD,"setSaveChunk")=>{self.put(this,"saveChunk",first()?)?;Null}

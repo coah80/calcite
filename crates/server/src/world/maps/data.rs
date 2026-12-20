@@ -101,6 +101,20 @@ impl MapData {
         }
     }
 
+    pub fn colors(&self) -> &[u8] {
+        &self.colors
+    }
+
+    pub fn replace_colors(&mut self, colors: &[u8]) {
+        if let Some([min, max]) = replace_pixels(&mut self.colors, colors) {
+            self.set_dirty();
+            for holder in &mut self.carried_by {
+                holder.mark_colors_dirty(min[0], min[1]);
+                holder.mark_colors_dirty(max[0], max[1]);
+            }
+        }
+    }
+
     pub(super) fn set_decorations_dirty(&mut self) {
         for holder in &mut self.carried_by {
             holder.mark_decorations_dirty();
@@ -110,4 +124,18 @@ impl MapData {
     pub fn is_tracked_count_over_limit(&self, limit: i32) -> bool {
         self.decorations.tracked_count() > limit
     }
+}
+
+pub(super) fn replace_pixels(old: &mut [u8], new: &[u8]) -> Option<[[i32;2];2]> {
+    if old == new { return None; }
+    let mut min = [MAP_SIZE; 2];
+    let mut max = [0; 2];
+    for (i, (a,b)) in old.iter_mut().zip(new).enumerate() {
+        if *a == *b { continue; }
+        *a = *b;
+        let (x,y) = (i as i32 % MAP_SIZE, i as i32 / MAP_SIZE);
+        min = [min[0].min(x), min[1].min(y)];
+        max = [max[0].max(x), y];
+    }
+    Some([min, max])
 }

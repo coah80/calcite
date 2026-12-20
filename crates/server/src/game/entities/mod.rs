@@ -30,7 +30,7 @@ mod effect_hooks;
 mod loaded_anger;
 mod departed;
 mod deflecting;
-pub use data::{GLOWING_FLAG,INVISIBLE_FLAG,SILENT, default_stack};
+pub use data::{FLAGS,GLOWING_FLAG,INVISIBLE_FLAG,SILENT, default_stack};
 mod dismount;
 mod drop;
 mod entity;

@@ -28,7 +28,6 @@ pub(in crate::java) fn fields(class:&str)->&'static [(&'static str,&'static str,
         "net/minecraft/commands/Commands"=>&[("parseBox","Lnet/minecraft/commands/ParseBox;",18)],
         "net/minecraft/commands/ParseBox$Result"=>&[("parseResults","Lcom/mojang/brigadier/ParseResults;",17)],
         "org/bukkit/plugin/java/PluginClassLoader"=>&[("dataFolder","Ljava/io/File;",18),("description","Lorg/bukkit/plugin/PluginDescriptionFile;",18)],
-        "org/bukkit/craftbukkit/map/RenderData"=>&[("cursors","Ljava/util/ArrayList;",17)],
         "org/bukkit/inventory/EquipmentSlotGroup"=>&[("ANY","Lorg/bukkit/inventory/EquipmentSlotGroup;",25)],
         "org/bukkit/inventory/SmithingTransformRecipe"=>&[("template","Lorg/bukkit/inventory/RecipeChoice;",18)],
         "io/papermc/paper/threadedregions/scheduler/FoliaGlobalRegionScheduler"=>&[("tasksByDeadline","Lit/unimi/dsi/fastutil/longs/Long2ObjectOpenHashMap;",18)],
@@ -68,7 +67,6 @@ pub(in crate::java) fn fields(class:&str)->&'static [(&'static str,&'static str,
         "com/velocitypowered/proxy/connection/backend/VelocityServerConnection"=>&[("registeredServer","Lcom/velocitypowered/proxy/server/VelocityRegisteredServer;",18)],
         "java/lang/Thread"=>&[("threadLocalRandomProbe","I",2),("contextClassLoader","Ljava/lang/ClassLoader;",2)],
         "sun/misc/Unsafe"=>&[("theInternalUnsafe","Ljdk/internal/misc/Unsafe;",26)],
-        "org/bukkit/craftbukkit/map/CraftMapView"=>&[("worldMap","Lnet/minecraft/world/level/saveddata/maps/MapItemSavedData;",18)],
         "net/minecraft/world/entity/EntityType"=>&[("MARKER","Lnet/minecraft/world/entity/EntityType;",25)],
         "org/bukkit/Material"=>&[("BY_NAME","Ljava/util/Map;",26)],
         crate::api::MINECRAFT_SERVER=>tick_data::FIELDS,
@@ -152,14 +150,12 @@ impl Execution<'_>{
                 folder
             }
             "threadLocalRandomProbe"=>Value::Int(0),
-            "worldMap"=>self.new_object("net/minecraft/world/level/saveddata/maps/MapItemSavedData")?,
             "yamlOptions"=>self.new_object("org/yaml/snakeyaml/DumperOptions")?,
             "permissions" if m.class=="org/bukkit/plugin/PluginDescriptionFile"=>self.virtual_call(this,"getPermissions","()Ljava/util/List;",&[])?,
             "description"=>{
                 let plugin=self.vm.plugins[self.object(this)?.owner].instance;
                 self.virtual_call(plugin,"getDescription","()Lorg/bukkit/plugin/PluginDescriptionFile;",&[])?
             }
-            "cursors"=>self.list(Vec::new())?,
             "tasksByDeadline"=>self.allocate("it/unimi/dsi/fastutil/longs/Long2ObjectOpenHashMap",Data::Map(Vec::new()))?,
             "template"=>self.virtual_call(this,"getTemplate","()Lorg/bukkit/inventory/RecipeChoice;",&[])?,
             "state"=>self.static_field(Member::new("com/velocitypowered/proxy/protocol/StateRegistry","HANDSHAKE","Lcom/velocitypowered/proxy/protocol/StateRegistry;"),None)?,

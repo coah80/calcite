@@ -131,7 +131,7 @@ pub fn place(entity: &mut Entity, pos: [i32; 3], direction: Direction) {
     set_direction(entity, direction);
 }
 
-fn set_direction(entity: &mut Entity, direction: Direction) {
+pub(super) fn set_direction(entity: &mut Entity, direction: Direction) {
     frame_mut(entity).hanging.direction = direction;
     set_direction_data(&mut entity.data, direction);
     turn_to(entity, direction);
@@ -235,11 +235,11 @@ pub(in crate::game) fn set_item(entity: &mut Entity, stack: ItemStack, update_ne
     effects
 }
 
-fn rotation(entity: &Entity) -> i32 {
+pub(in crate::game) fn rotation(entity: &Entity) -> i32 {
     entity.data.int(ITEM_FRAME_DATA_ROTATION)
 }
 
-fn set_rotation(entity: &mut Entity, rotation: i32, update_neighbours: bool) -> Vec<Effect> {
+pub(in crate::game) fn set_rotation(entity: &mut Entity, rotation: i32, update_neighbours: bool) -> Vec<Effect> {
     entity.data.set(ITEM_FRAME_DATA_ROTATION, EntityValue::Int(rotation % ROTATIONS));
     if update_neighbours { vec![Effect::FrameChanged(frame(entity).hanging.pos)] } else { Vec::new() }
 }

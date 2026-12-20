@@ -67,22 +67,25 @@ pub(crate) fn decode(class:&str,input:&str)->Result<Value>{
 }
 
 impl Execution<'_> {
-    pub(super) fn long_statistics(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
+    pub(super) fn integral_statistics(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::{Long,Int,Double,Null};
+        let int=self.vm.heap.class(this)?=="java/util/IntSummaryStatistics";
+        let empty=if int{(0,i64::from(i32::MAX),i64::from(i32::MIN),0)}else{(0,i64::MAX,i64::MIN,0)};
+        let number=|v|if let Int(i)=v{Ok(i64::from(i))}else{v.long()};
         let read=|v,key|self.field(v,key).long();
         let (count,min,max,sum)=match m.name{
-            "<init>" if args.is_empty()=>(0,i64::MAX,i64::MIN,0),
+            "<init>" if args.is_empty()=>empty,
             "<init>"=>{
                 let n=arg(args,0)?.long()?;
-                let lo=arg(args,1)?.long()?;
-                let hi=arg(args,2)?.long()?;
+                let lo=number(arg(args,1)?)?;
+                let hi=number(arg(args,2)?)?;
                 if n<0||n>0&&lo>hi{return Err(Fault::new("java/lang/IllegalArgumentException","invalid summary statistics"));}
-                if n==0{(0,i64::MAX,i64::MIN,0)}else{(n,lo,hi,arg(args,3)?.long()?)}
+                if n==0{empty}else{(n,lo,hi,arg(args,3)?.long()?)}
             }
             "accept"|"combine"=>{
                 let v=arg(args,0)?;
                 let (n,lo,hi,total)=if m.name=="combine"{(read(v,"count")?,read(v,"min")?,read(v,"max")?,read(v,"sum")?)}else{
-                    let x=if let Int(i)=v{i64::from(i)}else{v.long()?};
+                    let x=number(v)?;
                     (1,x,x,x)
                 };
                 (read(this,"count")?.wrapping_add(n),read(this,"min")?.min(lo),read(this,"max")?.max(hi),read(this,"sum")?.wrapping_add(total))
@@ -91,7 +94,10 @@ impl Execution<'_> {
                 let n=read(this,"count")?;
                 return Ok(Some(Double(if n>0{read(this,"sum")? as f64/n as f64}else{0.0})));
             }
-            "getCount"|"getSum"|"getMin"|"getMax"=>return Ok(Some(self.field(this,&m.name[3..].to_ascii_lowercase()))),
+            "getCount"|"getSum"|"getMin"|"getMax"=>{
+                let value=read(this,&m.name[3..].to_ascii_lowercase())?;
+                return Ok(Some(if m.result()=="I"{Int(value as i32)}else{Long(value)}));
+            }
             _=>return Ok(None)
         };
         for (key,n) in [("count",count),("min",min),("max",max),("sum",sum)]{self.put(this,key,Long(n))?;}

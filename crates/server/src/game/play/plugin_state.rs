@@ -13,6 +13,8 @@ impl super::EffectInstance{
 }
 
 impl PlayListener {
+    pub(in crate::game) fn plugin_flags(&self)->u8{self.entity_data.shared_flags()}
+
     pub(in crate::game) fn plugin_appearance(&self)->(bool,bool){
         (self.entity_data.glowing_tag(),self.entity_data.invisible())
     }

@@ -284,15 +284,15 @@ impl Execution<'_>{
                 None=>Null,
             },
             "hasInstrument"=>data.contains_key(INSTRUMENT).into(),
-            "hasDisplayName"|"hasCustomName"=>data.contains_key(CUSTOM_NAME).into(),
+            "hasDisplayName"|"hasCustomName"|"hasLocationName"=>data.contains_key(CUSTOM_NAME).into(),
             "hasItemName"=>data.contains_key(ITEM_NAME).into(),
             "hasLore"=>data.list(LORE).is_some_and(|list|!list.is_empty()).into(),
             "getPersistentDataContainer"=>self.data_view(this,true)?,
-            "setDisplayName"|"getDisplayName"|"displayName"|"customName"|"getItemName"|"setItemName"|"itemName"=>{
+            "setDisplayName"|"getDisplayName"|"displayName"|"customName"|"getItemName"|"setItemName"|"itemName"|"getLocationName"|"setLocationName"=>{
                 let key=if m.name.to_ascii_lowercase().contains("itemname"){ITEM_NAME}else{CUSTOM_NAME};
                 if args.is_empty(){
                     if let Some(value)=data.get(key){self.item_text(value,m.name.starts_with("get"))?}
-                    else if m.name.starts_with("get"){self.string("")?}else{Null}
+                    else if m.name.starts_with("get")&&m.name!="getLocationName"{self.string("")?}else{Null}
                 }else{
                     let tag=if first()?==Null{None}else{Some(message_tag(&self.message(first()?)?))};
                     set_tag(&mut data,key,tag);

@@ -56,6 +56,7 @@ impl Execution<'_>{
         let items=self.allocate(ITEMS,Data::Values(entries))?;
         let data=self.new_object(SYNC)?;
         self.put(data,"itemsById",items)?;
+        if self.field(entity,"networkId")==Value::Null { self.put(data,"entity",entity)?; }
         self.put(entity,"entityData",data)?;
         Ok(data)
     }
@@ -159,6 +160,20 @@ impl Execution<'_>{
             }
             (SYNC,"get"|"getItem")=>{
                 let item=self.data_item(this,first()?)?;
+                let entity=self.field(this,"entity");
+                if entity!=Value::Null && !self.field(item,"dirty").truth() {
+                    let id=self.id(entity)?;
+                    let key=self.text(self.field(item,"accessor"))?.split('.').next();
+                    let live=match key {
+                        Some("DATA_ITEM")=>self.server_mut()?.frame_item(id,None,false).map(MetadataValue::Item),
+                        Some("DATA_SHARED_FLAGS_ID")=>self.server()?.entity_flags(id).map(MetadataValue::Byte),
+                        _=>None,
+                    };
+                    if let Some(live)=live {
+                        let value=self.initial_data(live)?;
+                        self.put(item,"value",value)?;
+                    }
+                }
                 if m.name=="get"{self.field(item,"value")}else{item}
             }
             (SYNC,"isDirty"|"getNonDefaultValues"|"packDirty")=>{

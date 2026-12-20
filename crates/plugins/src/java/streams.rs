@@ -687,6 +687,18 @@ impl Execution<'_> {
                 if found == Some(Null) { return Err(Fault::null()); }
                 self.boxed(output, found.unwrap_or_default())?
             }
+            (INT|LONG|DOUBLE,"summaryStatistics")=>{
+                let stats=self.new_object(output)?;
+                let update=if m.class==DOUBLE {Self::double_statistics} else {Self::integral_statistics};
+                update(self,Member::new(output,"<init>","()V"),stats,&[])?;
+                let descriptor=format!("({elem})V");
+                let accept=Member::new(output,"accept",&descriptor);
+                self.stream_items(this,|vm,item|{
+                    update(vm,accept,stats,&[item])?;
+                    Ok(true)
+                })?;
+                stats
+            }
             (INT|LONG|DOUBLE,"average")=>{
                 let mut count=0_u64;
                 let mut total=0_i64;

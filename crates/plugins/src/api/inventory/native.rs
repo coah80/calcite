@@ -187,6 +187,16 @@ impl Execution<'_>{
                 Null
             }
             "setChanged"=>{self.server_mut()?.sync_inventory(id);Null}
+            "add" if range.start==0&&args.len()==1=>{
+                let stack=arg(args,0)?;
+                let mut item=self.item_data(stack)?.clone();
+                if item.is_empty(){return Ok(Some(false.into()));}
+                let before=item.amount;
+                item.amount=self.server_mut()?.add_item(id,&item);
+                let added=item.amount<before;
+                self.update_stack(stack,item)?;
+                added.into()
+            }
             "iterator"|"toArray"|"stream"|"listIterator"|"contains"|"forEach"=>{
                 let items=range.map(|i|self.native_read(id,i)).collect::<Result<_>>()?;
                 let list=self.allocate("java/util/ArrayList",Data::Values(items))?;
