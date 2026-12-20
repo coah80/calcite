@@ -24,6 +24,12 @@ impl Execution<'_>{
 
     pub(super) fn provided_suggestions(&mut self,node:Value,context:Value,line:&str,start:usize)->Result<Suggestions<Message>>{
         let callback=self.field(node,"suggests");
+        let command=self.field(callback,"bukkitCommand");
+        if command!=Value::Null {
+            let sender=self.field(self.field(context,"source"),"sender");
+            let (label,rest)=line.split_once(' ').unwrap_or((line,""));
+            return self.bukkit_suggestions(command,sender,label,rest,line);
+        }
         let parser=self.field(node,"parser");
         let input=self.field(context,"input");
         let builder=self.suggestion_builder(input,line[..start].encode_utf16().count() as i32)?;
@@ -51,7 +57,7 @@ impl Execution<'_>{
         Ok(Suggestions::create(line,suggestions))
     }
 
-    pub(super) fn java_suggestions(&mut self,input:Value,suggestions:Suggestions<Message>)->Result<Value>{
+    pub(in crate::api) fn java_suggestions(&mut self,input:Value,suggestions:Suggestions<Message>)->Result<Value>{
         let mut entries=Vec::new();
         for suggestion in suggestions.list{
             let range=self.new_object(RANGE)?;

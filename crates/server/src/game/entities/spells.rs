@@ -45,7 +45,7 @@ impl Game {
                 self.scoreboard.add_to_team(&uuid_to_string(vex.uuid), team, &mut packets);
                 self.scoreboard_packets(packets);
             }
-            self.spawn_entity(level, vex);
+            self.spawn_with_reason(level, vex, "SPELL");
             self.caster_place_event(level, caster, block_center(block));
         }
     }

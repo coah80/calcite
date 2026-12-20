@@ -111,7 +111,7 @@ impl Game {
         }
         let (uuid, source) = (tree[0].uuid, vibration_source(&tree[0]));
         for entity in tree {
-            self.spawn_entity(level, entity);
+            if !self.spawn_with_reason(level, entity, "TRIAL_SPAWNER") { return None; }
         }
         let flame = if ominous { OMINOUS_FLAME } else { NORMAL_FLAME };
         let here = &mut self.shared.world.levels[level];

@@ -176,6 +176,12 @@ impl Level {
         }
     }
 
+    fn burn_out(&mut self, pos: Pos) {
+        self.fade_block(pos, BlockState::AIR, move |level, next| {
+            if next.is_air() { level.remove_block(pos); } else { level.set_block(pos, next, UPDATE_ALL); }
+        });
+    }
+
     pub(in crate::world) fn fire_tick(&mut self, state: BlockState, pos: Pos) {
         let delay = TICK_DELAY + self.random.next_int_bounded(TICK_SPREAD);
         self.schedule_tick(pos, known().fire, delay);
@@ -183,7 +189,8 @@ impl Level {
             return;
         }
         if !self.fire_survives(pos) {
-            self.remove_block(pos);
+            self.burn_out(pos);
+            return;
         }
         let below = Direction::Down.relative(pos);
         let infiniburn = self.infiniburn(self.block(below));
@@ -193,7 +200,7 @@ impl Level {
             && self.is_near_rain(pos)
             && self.random.next_float() < RAIN_CHANCE + age as f32 * RAIN_CHANCE_PER_AGE
         {
-            self.remove_block(pos);
+            self.burn_out(pos);
             return;
         }
         let new_age = MAX_AGE.min(age + self.random.next_int_bounded(3) / 2);
@@ -203,12 +210,12 @@ impl Level {
         if !infiniburn {
             if !self.valid_fire_location(pos) {
                 if !self.face_sturdy(self.block(below), below, Direction::Up, SupportType::Full) || age > 3 {
-                    self.remove_block(pos);
+                    self.burn_out(pos);
                 }
                 return;
             }
             if age == MAX_AGE && self.random.next_int_bounded(4) == 0 && !can_burn(self.block(below)) {
-                self.remove_block(pos);
+                self.burn_out(pos);
                 return;
             }
         }
@@ -222,7 +229,7 @@ impl Level {
             (Direction::North, BURN_OUT_SIDES),
             (Direction::South, BURN_OUT_SIDES),
         ] {
-            self.check_burn_out(direction.relative(pos), chance + extra, age);
+            self.check_burn_out(pos, direction.relative(pos), chance + extra, age);
         }
         self.spread_fire(pos, age, increased);
     }
@@ -250,7 +257,7 @@ impl Level {
                     {
                         let spread_age = MAX_AGE.min(age + self.random.next_int_bounded(5) / 4);
                         let fire = self.fire_with_age(target, spread_age);
-                        self.set_block(target, fire, UPDATE_ALL);
+                        self.ignite_block_from(target, fire, "SPREAD", Some([x,y,z]), None);
                     }
                 }
             }
@@ -264,22 +271,28 @@ impl Level {
         Direction::ALL.iter().map(|direction| state_ignite_odds(self.block(direction.relative(pos)))).max().unwrap_or(0)
     }
 
-    fn check_burn_out(&mut self, pos: Pos, chance: i32, age: i32) {
+    fn check_burn_out(&mut self, from: Pos, pos: Pos, chance: i32, age: i32) {
         let odds = state_burn_odds(self.block(pos));
         if self.random.next_int_bounded(chance) >= odds {
             return;
         }
         let burnt = self.block(pos).block();
-        if self.random.next_int_bounded(age + BURN_OUT_DAMPING) < BURN_OUT_ODDS && !self.is_raining_at(pos) {
+        let fire = if self.random.next_int_bounded(age + BURN_OUT_DAMPING) < BURN_OUT_ODDS && !self.is_raining_at(pos) {
             let new_age = (age + self.random.next_int_bounded(5) / 4).min(MAX_AGE);
-            let fire = self.fire_with_age(pos, new_age);
-            self.set_block(pos, fire, UPDATE_ALL);
-        } else {
-            self.remove_block(pos);
-        }
-        if is_tnt(burnt) {
-            self.prime_tnt(pos);
-        }
+            Some(self.fire_with_age(pos, new_age))
+        } else { None };
+        let consume = move |level: &mut Level| {
+            let apply = move |level: &mut Level| {
+                if let Some(fire) = fire { level.set_block(pos, fire, UPDATE_ALL); } else { level.remove_block(pos); }
+                if is_tnt(burnt) { level.prime_tnt(pos); }
+            };
+            if fire.is_some() && level.plugin_events.ignite {
+                level.protected_change(pos, calcite_plugins::world_events::BlockAction::Ignite("SPREAD", Some(from), None), apply);
+            } else { apply(level); }
+        };
+        if self.plugin_events.burn {
+            self.protected_change(pos, calcite_plugins::world_events::BlockAction::Burn(from), consume);
+        } else { consume(self); }
     }
 
     pub(in crate::world) fn lava_random_tick(&mut self, pos: Pos) {
@@ -300,7 +313,7 @@ impl Level {
                 if state.is_air() {
                     if Direction::ALL.iter().any(|direction| self.lava_ignites(direction.relative(target))) {
                         let fire = self.fire_state(target);
-                        self.set_block(target, fire, UPDATE_ALL);
+                        self.ignite_block_from(target, fire, "LAVA", Some(pos), None);
                         return;
                     }
                 } else if block_tag(BLOCKS_LAVA_FIRE_SPREAD).contains(state) {
@@ -318,7 +331,7 @@ impl Level {
                 let above = Direction::Up.relative(target);
                 if self.is_empty_block(above) && self.lava_ignites(target) {
                     let fire = self.fire_state(target);
-                    self.set_block(above, fire, UPDATE_ALL);
+                    self.ignite_block_from(above, fire, "LAVA", Some(pos), None);
                 }
             }
         }

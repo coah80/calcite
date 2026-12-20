@@ -114,7 +114,7 @@ fn create_entity(game: &mut Game, context: &Ctx, at: [f64; 3], tag: Option<&Comp
             let name = entity.definition().name;
             log::warn(&format!("Tried to add entity {name} but it was marked as removed already"));
         } else {
-            game.spawn_entity(level, entity);
+            if !game.spawn_with_reason(level, entity, "COMMAND") { return Err(failure("commands.summon.failed", Vec::new())); }
         }
     }
     Ok((Target::Entity(level, id), shown))

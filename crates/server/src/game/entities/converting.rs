@@ -68,10 +68,16 @@ impl Game {
     }
 
     pub(super) fn end_conversion(&mut self, level: usize, id: i32, converting: Converting) {
-        let Some(converted) = self.admit_entity(level, converting.to) else {
-            self.discard_entity(level, id);
-            return;
+        let reason = match converting.to.definition().name {
+            "minecraft:zombie_villager" => "INFECTION",
+            "minecraft:villager" => "CURED",
+            "minecraft:drowned" => "DROWNED",
+            "minecraft:stray" => "FROZEN",
+            "minecraft:zombified_piglin" | "minecraft:zoglin" => "PIGLIN_ZOMBIFIED",
+            "minecraft:frog" => "METAMORPHOSIS",
+            _ => "DEFAULT",
         };
+        let Some(converted) = self.admit_entity(level, converting.to, Some(reason)) else { return };
         if let Some(connection) = converting.rider {
             self.start_player_riding(connection, converted, Mount::Use);
         }

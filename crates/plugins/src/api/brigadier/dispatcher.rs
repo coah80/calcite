@@ -19,6 +19,10 @@ impl Execution<'_>{
         let mut commands=self.vm.bindings.commands.iter().map(|(k,c)|(k.clone(),c.object)).collect::<Vec<_>>();
         commands.sort_unstable_by(|a,b|a.0.cmp(&b.0));
         for (name,object) in commands{
+            if let Some(&event) = self.vm.bindings.registered.get(&name) {
+                if !self.cancelled(event) { self.vm.heap.append_element(root,self.field(event,"literal"))?; }
+                continue;
+            }
             let tree=self.field(object,"tree");
             let child=if tree!=Value::Null&&self.text(self.field(tree,"name")).ok()==Some(name.as_str()){
                 tree
@@ -57,6 +61,7 @@ impl Execution<'_>{
             self.put(error,"type",kind)?;
             return Err(self.throwable(error)?);
         }
+        if self.field(callback,"bukkitCommand")!=Value::Null { return self.run_wrapper(callback,context); }
         self.virtual_call(callback,"run","(Lcom/mojang/brigadier/context/CommandContext;)I",&[context])
     }
 

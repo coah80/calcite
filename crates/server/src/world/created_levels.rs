@@ -23,6 +23,27 @@ fn folder_safe(key: &str) -> bool {
 }
 
 impl World {
+    pub fn skip_chunk_saves(&mut self, index: usize, skip: &[(i32, i32)]) {
+        for pos in skip {
+            if let Some(super::Slot::Loaded { unsaved, .. }) = self.levels[index].chunks.get_mut(pos) { *unsaved = false; }
+        }
+    }
+
+    pub fn detach_level(&mut self, index: usize) {
+        let positions = self.levels[index].chunks.keys().copied().collect::<Vec<_>>();
+        for pos in positions { self.process_unload(index, pos, false); }
+        self.io.close_level(index);
+        self.loaded_entities.retain(|entry| entry.level != index);
+        let level = &mut self.levels[index];
+        let distances = level.chunk_map.distances();
+        level.link = None;
+        level.chunk_map = super::ChunkMap::new(distances.view, distances.simulation, false);
+        level.protos.clear();
+        level.drafts.clear();
+        level.plugin_events = Default::default();
+        level.plugin_events.unloaded = true;
+    }
+
     pub fn create_level(&mut self, request: &LevelRequest<'_>) -> Result<usize, String> {
         let name = request.name.trim();
         if name.is_empty() {
@@ -35,7 +56,7 @@ impl World {
         if let Some(index) = self.level_index(&key) {
             return Ok(index);
         }
-        if let Some(index) = self.levels.iter().position(|level| level.runtime.as_ref().is_some_and(|runtime| runtime.name == name)) {
+        if let Some(index) = self.levels.iter().position(|level| !level.plugin_events.unloaded && level.runtime.as_ref().is_some_and(|runtime| runtime.name == name)) {
             return Ok(index);
         }
         let mut dimension = creation::preset_dimension(request.preset, request.dimension)?;

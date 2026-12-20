@@ -120,9 +120,15 @@ pub fn teleport_egg(level: &mut Level, state: BlockState, pos: Pos) {
             && level.is_inside_build_height(target[1])
         {
             let packed = ((dx + EGG_REACH) & PACKED_MASK) << 16 | ((dy + EGG_HEIGHT) & PACKED_MASK) << 8 | (dz + EGG_REACH) & PACKED_MASK;
-            level.level_event(EGG_EVENT, pos, packed);
-            level.set_block(target, state, UPDATE_CLIENTS);
-            level.remove_block(pos);
+            let teleport = move |level: &mut Level| {
+                if !level.block(target).is_air() { return; }
+                level.level_event(EGG_EVENT, pos, packed);
+                level.set_block(target, state, UPDATE_CLIENTS);
+                level.remove_block(pos);
+            };
+            if level.plugin_events.flow {
+                level.protected_change(pos, calcite_plugins::world_events::BlockAction::Flow(target), teleport);
+            } else { teleport(level); }
             return;
         }
     }

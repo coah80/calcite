@@ -5,7 +5,7 @@ use calcite_data::{Block, RedstoneRule, UseRule};
 use super::block_entities::type_id;
 use super::potent_sulfur::is_potent_sulfur;
 use super::blocks::Pos;
-use super::{Level, World};
+use super::Level;
 
 const END_GATEWAY: &str = "minecraft:end_gateway";
 const MOB_SPAWNER: &str = "minecraft:mob_spawner";
@@ -49,13 +49,8 @@ impl BlockEvents {
     }
 }
 
-impl World {
-    pub fn run_block_events(&mut self, level: usize) -> Vec<Fired> {
-        self.levels[level].run_block_events(|level, [x, _, z]| level.chunk_map.in_block_ticking_range((x >> 4, z >> 4)))
-    }
-}
-
 impl Level {
+    pub(crate) fn pop_block_event(&mut self) -> Option<BlockEvent> { self.block_events.queued.pop_front() }
     pub fn block_event(&mut self, pos: Pos, block: Block, b0: u8, b1: u8) {
         self.block_events.add(BlockEvent { pos, block, b0, b1 });
     }
@@ -67,18 +62,7 @@ impl Level {
         self.block_events.queued.retain(|event| !inside(event.pos));
     }
 
-    pub fn run_block_events(&mut self, can_tick: impl Fn(&Level, Pos) -> bool) -> Vec<Fired> {
-        let mut rescheduled = Vec::new();
-        let mut fired = Vec::new();
-        while let Some(event) = self.block_events.queued.pop_front() {
-            if !can_tick(self, event.pos) {
-                rescheduled.push(event);
-                continue;
-            }
-            let state = self.block(event.pos);
-            if state.block() != event.block {
-                continue;
-            }
+    pub(crate) fn fire_block_event(&mut self, state: calcite_data::BlockState, event: BlockEvent, fired: &mut Vec<Fired>) {
             let triggered = match state.block().redstone_rule() {
                 RedstoneRule::Note => self.note_triggered(state, event.pos).map(Some),
                 RedstoneRule::Piston => self.piston_triggered(state, event.pos, event.b0, event.b1).then_some(None),
@@ -93,10 +77,5 @@ impl Level {
                 let effects = self.release();
                 fired.push(Fired { event, sound, effects });
             }
-        }
-        for event in rescheduled {
-            self.block_events.add(event);
-        }
-        fired
     }
 }

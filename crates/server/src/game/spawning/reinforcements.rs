@@ -92,9 +92,9 @@ impl Game {
         let jockey = host.jockey;
         let rider = self.seat_jockey(level, &mut reinforcement, jockey);
         mob::charge_callee(&mut reinforcement);
-        self.spawn_entity(level, reinforcement);
+        self.spawn_with_reason(level, reinforcement, "REINFORCEMENTS");
         if let Some(rider) = rider {
-            self.spawn_entity(level, rider);
+            self.spawn_with_reason(level, rider, "JOCKEY");
         }
         if let Some(entity) = self.entities[level].get_mut(caller) {
             mob::charge_caller(entity);

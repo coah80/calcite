@@ -12,7 +12,7 @@ use super::entity::{Behavior, Entity};
 use super::members::Member;
 use super::projectile::heading;
 
-pub use bobbing::{physique, tick};
+pub use bobbing::{finish_hit, physique, tick};
 pub use reeling::{Reeled, retrieve};
 
 pub const HOOKED_EVENT: u8 = 31;
@@ -135,6 +135,13 @@ const BITE_DIP: f32 = -0.4;
 const SYNCHRONIZED_SEED: i64 = 0;
 const BITE_MIN: f32 = 0.6;
 const BITE_MAX: f32 = 1.0;
+
+pub(super) fn cancel_bite(entity: &mut Entity) {
+    let hook = state_mut(entity);
+    hook.nibble = 0;
+    hook.time_until_hooked = 0;
+    set_biting(entity, false);
+}
 
 fn set_biting(entity: &mut Entity, biting: bool) {
     entity.data.set(FISHING_HOOK_DATA_BITING, EntityValue::Bool(biting));

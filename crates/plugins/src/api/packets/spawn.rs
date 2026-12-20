@@ -192,10 +192,9 @@ impl Execution<'_>{
             persistent:self.field(handle,"persist").truth(),
             data:self.entity_tag(handle)?,
         };
-        if !self.server_mut()?.spawn_entity(spawn){return Ok(false);}
+        let Some((bukkit,true))=self.attach_spawn(spawn,"CUSTOM",None)? else{return Ok(false)};
         self.put(handle,"networkId",Value::Null)?;
         self.put(handle,"attached",true.into())?;
-        let bukkit=self.entity_value(uuid)?;
         self.put(bukkit,"handle",handle)?;
         self.put(handle,"bukkitEntity",bukkit)?;
         if !self.resolve_rides(handle)?{

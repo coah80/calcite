@@ -127,7 +127,7 @@ impl Game {
             if entity.removed || self.entities[level].has_uuid(entity.uuid) {
                 continue;
             }
-            self.spawn_entity(level, entity);
+            if let Some(id) = self.admit_entity(level, entity, None) { self.start_admitted(level, id, None); }
         }
     }
 
@@ -145,7 +145,9 @@ impl Game {
         for (chunk, tags) in generated.chunks {
             let mut entities = self.deserialize_entities(chunk, WORLDGEN_SOURCE, tags);
             self.settle_loaded_batch(level, &mut entities);
-            self.add_loaded_trees(level, entities);
+            for entity in entities {
+                if !entity.removed && !self.entities[level].has_uuid(entity.uuid) { self.spawn_with_reason(level, entity, "CHUNK_GEN"); }
+            }
         }
     }
 

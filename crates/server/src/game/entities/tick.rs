@@ -259,7 +259,9 @@ impl Game {
         let onlookers = self.sight(level, sighting);
         let Game { entities, shared, scoreboard, .. } = self;
         let around = Around { onlookers, marks: &marks, shooter: shooter.as_ref(), board: scoreboard, rider, experimental_carts };
-        let ticked = tick_entity(&mut entity, &mut entities[level], &mut shared.world, level, &around, entity_drops);
+        let watch_target = shared.world.levels[level].plugin_events.target && matches!(entity.behavior, Behavior::Mob(_));
+        let old_target = watch_target.then(|| mob::get_target(&entity));
+        let mut ticked = tick_entity(&mut entity, &mut entities[level], &mut shared.world, level, &around, entity_drops);
         let (removed, position) = (entity.removed, entity.body.position);
         let departed = removed
             .then(|| super::minecart::state_mut(&mut entity).and_then(|cart| cart.spawner.take()))
@@ -267,6 +269,7 @@ impl Game {
             .map(|spawner| crate::game::spawning::DepartedCart::new(level, id, position, spawner));
         self.entities[level].restore(entity);
         self.entities[level].return_reins(id);
+        if self.shared.world.levels[level].plugin_events.pending() { self.flush_world_actions(level); }
         self.apply_tracking_changes(level);
         if position != before {
             self.update_entity_waypoint(level, id);
@@ -275,6 +278,7 @@ impl Game {
         for other in ticked.discarded {
             self.discard_entity(level, other);
         }
+        if let Some(old) = old_target { self.review_target(level, id, old, &mut ticked.effects); }
         let mut discarded = self.apply_entity_effects(level, id, position, ticked.effects);
         let mut removed = removed;
         let mut paused = ticked.paused;
@@ -309,14 +313,34 @@ impl Game {
         self.keep_pearl_loaded(level, id, before);
     }
 
-    fn finish_paused_tick(&mut self, level: usize, id: i32, onlookers: &Onlookers, paused: Paused) -> Option<(bool, bool, Option<Paused>)> {
+    fn finish_paused_tick(&mut self, level: usize, id: i32, onlookers: &Onlookers, mut paused: Paused) -> Option<(bool, bool, Option<Paused>)> {
+        let marks = match &mut paused {
+            Paused::Impact(impact) => {
+                use calcite_physics::HitResult;
+                let hit = match impact.as_ref() {
+                    Impact::Landing((landing, _)) => &landing.hit,
+                    Impact::Bullet(hit) | Impact::Hook(hit, _) | Impact::Rocket(hit, _) => hit,
+                };
+                let cancelled = match hit {
+                    HitResult::Entity(hit) => self.cancel_projectile_hit(level, id, Some(hit.entity.target), None),
+                    HitResult::Block(block) => self.cancel_projectile_hit(level, id, None, Some(block)),
+                    HitResult::Miss(_) => false,
+                };
+                if let Impact::Hook(_, skip) | Impact::Rocket(_, skip) = impact.as_mut() { *skip = cancelled; }
+                else if cancelled { return Some((false, false, None)); }
+                self.player_marks(level)
+            }
+            _ => Vec::new(),
+        };
         let mut entity = self.take_related(level, id)?;
         let Game { entities, shared, scoreboard, .. } = self;
-        let around = Around { onlookers, marks: &[], shooter: None, board: scoreboard, rider: None, experimental_carts: false };
-        let (effects, paused) = finish_paused(&mut entity, &mut entities[level], &mut shared.world, level, &around, paused);
+        let around = Around { onlookers, marks: &marks, shooter: None, board: scoreboard, rider: None, experimental_carts: false };
+        let old_target = shared.world.levels[level].plugin_events.target.then(|| mob::get_target(&entity));
+        let (mut effects, paused) = finish_paused(&mut entity, &mut entities[level], &mut shared.world, level, &around, paused);
         let (removed, position) = (entity.removed, entity.body.position);
         self.entities[level].restore(entity);
         self.apply_tracking_changes(level);
+        if let Some(old) = old_target { self.review_target(level, id, old, &mut effects); }
         Some((self.apply_entity_effects(level, id, position, effects), removed, paused))
     }
 
@@ -503,11 +527,16 @@ fn tick_entity(
             if flying::portals_after_move(entity) || flight.bullet.is_some() && crate::game::portal_process::inside_this_tick(&entity.portal) {
                 entity.handle_portal(world, level, &mut effects);
             }
+            if let Some(hit) = flight.rocket { paused = Some(Paused::Impact(Box::new(Impact::Rocket(hit, false)))); }
             if let Some(landing) = flight.landing.filter(|_| !entity.removed) {
-                effects.extend(flying::land(entity, store, (world, level), marks, landing));
+                if world.levels[level].plugin_events.hit && !matches!(landing.0.hit, calcite_physics::HitResult::Miss(_)) {
+                    paused = Some(Paused::Impact(Box::new(Impact::Landing(landing))));
+                } else { effects.extend(flying::land(entity, store, (world, level), marks, landing)); }
             }
             if let Some(hit) = flight.bullet.filter(|_| !entity.removed) {
-                effects.extend(flying::bullet_land(entity, store, (world, level), marks, hit));
+                if world.levels[level].plugin_events.hit && !matches!(hit, calcite_physics::HitResult::Miss(_)) {
+                    paused = Some(Paused::Impact(Box::new(Impact::Bullet(hit))));
+                } else { effects.extend(flying::bullet_land(entity, store, (world, level), marks, hit)); }
             }
         }
         Behavior::Cloud(_) => {
@@ -515,7 +544,11 @@ fn tick_entity(
             cloud::tick(entity, &mut effects);
         }
         Behavior::Arrow(_) => effects = super::shooting::tick(entity, store, (world, level), (marks, around.shooter)),
-        Behavior::Hook(_) => effects = super::fishing::tick(entity, store, (world, level), marks),
+        Behavior::Hook(_) => {
+            let mut hit = None;
+            effects = super::fishing::tick(entity, store, (world, level), marks, &mut hit);
+            paused = hit.map(|hit| Paused::Impact(Box::new(Impact::Hook(hit, false))));
+        }
         Behavior::Knot(_) => effects = super::knot::tick(entity, world, level),
         Behavior::Cushion(_) => effects = super::cushion::tick(entity, world, level, entity_drops),
         Behavior::Lightning(_) => effects = super::lightning::tick(entity, world, level),
@@ -544,7 +577,15 @@ fn tick_entity(
     Ticked { discarded, effects: portaled, item_rest, paused }
 }
 
+enum Impact {
+    Landing((super::projectile::Landing<super::Member>, bool)),
+    Bullet(super::projectile::Hit<super::Member>),
+    Hook(super::projectile::Hit<super::Member>, bool),
+    Rocket(super::projectile::Hit<super::Member>, bool),
+}
+
 enum Paused {
+    Impact(Box<Impact>),
     Mob(mob::Paused),
     Cart(super::minecart::Resume),
 }
@@ -552,6 +593,16 @@ enum Paused {
 fn finish_paused(entity: &mut Entity, store: &mut Entities, world: &mut World, level: usize, around: &Around, paused: Paused) -> (Vec<Effect>, Option<Paused>) {
     let paused = match paused {
         Paused::Mob(paused) => paused,
+        Paused::Impact(impact) => {
+            let mut effects = match *impact {
+                Impact::Landing(landing) => flying::land(entity, store, (world, level), around.marks, landing),
+                Impact::Bullet(hit) => flying::bullet_land(entity, store, (world, level), around.marks, hit),
+                Impact::Hook(hit, cancelled) => super::fishing::finish_hit(entity, world, level, around.marks, hit, cancelled),
+                Impact::Rocket(hit, cancelled) => flying::finish_rocket(entity, store, (world, level), around.marks, hit, cancelled),
+            };
+            effects.extend(motion_effects(entity));
+            return (effects, None);
+        }
         Paused::Cart(resume) => {
             let mut effects = Vec::new();
             super::minecart::resume(entity, world, level, resume, &mut effects);

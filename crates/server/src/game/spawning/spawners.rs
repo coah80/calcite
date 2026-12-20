@@ -205,7 +205,7 @@ impl Game {
         }
         let (root, source) = (tree[0].id, vibration_source(&tree[0]));
         for entity in tree {
-            self.spawn_entity(level, entity);
+            if !self.spawn_with_reason(level, entity, "SPAWNER") { return SpawnerTry::Stop; }
         }
         self.shared.world.levels[level].level_event(SPAWNER_PARTICLES, pos, 0);
         self.send_level_events(level);

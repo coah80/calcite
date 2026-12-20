@@ -254,6 +254,7 @@ pub struct Biome {
 
 pub trait Worlds {
     fn save_world(&mut self,index:usize);
+    fn world_loaded(&self, index: usize) -> bool;
     fn is_paused(&self)->bool;
     fn create_map(&mut self,world:usize)->Option<i32>;
     fn map_view(&self,id:i32)->Option<calcite_nbt::Compound>;
@@ -274,7 +275,8 @@ pub trait Worlds {
     fn trading_player(&self, uuid:u128) -> Option<u128>;
     fn merchant_offers(&mut self, uuid:u128) -> Option<calcite_nbt::Compound>;
     fn entity_snapshot(&self, uuid:u128) -> Option<calcite_nbt::Compound>;
-    fn spawn_entity(&mut self,entity:EntitySpawn)->bool;
+    fn stage_entity(&mut self,entity:EntitySpawn)->bool;
+    fn finish_spawn(&mut self,world:usize,id:i32,uuid:u128,accept:bool)->bool;
     fn orb_experience(&mut self,uuid:u128,amount:Option<i32>)->Option<i32>;
     fn dropped_item(&mut self,uuid:u128,item:Option<&crate::Item>)->Option<crate::Item>;
     fn remove_entity(&mut self,uuid:u128)->bool;
@@ -294,6 +296,8 @@ pub trait Worlds {
     fn sound(&self, player: Option<u128>, loc: Location, sound: Sound);
     fn set_time(&mut self,index:usize,ticks:i64)->bool;
     fn world_count(&self) -> usize;
+    fn can_unload_world(&self, index: usize) -> bool;
+    fn unload_world(&mut self, index: usize, save: bool, skip: &[(i32, i32)]) -> bool;
     fn world(&self, index: usize) -> Option<World>;
     fn create_world(&mut self, _creation: &WorldCreation) -> Result<usize, String> {
         Err("this server cannot create worlds while running".into())

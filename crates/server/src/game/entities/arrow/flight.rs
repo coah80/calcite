@@ -231,6 +231,7 @@ pub fn step<A: Airspace>(
     if inside_this_tick(&entity.portal) {
         return Flight::Portal(None, Box::new(block_hit));
     }
+    if level.plugin_events.hit && !block_hit.miss { return Flight::Struck(Vec::new(), Box::new(block_hit)); }
     hit_block(entity, &block_hit, level, effects);
     Flight::Flew
 }

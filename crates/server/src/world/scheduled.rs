@@ -140,19 +140,24 @@ impl Level {
                     if u32::from(state.block().id()) == tick.kind {
                         self.tick_block(state, tick.pos);
                     }
-                    if self.command_tick_paused() || self.has_reaching_effects() {
+                    if self.command_tick_paused() || self.has_reaching_effects() || self.plugin_events.pending() {
                         return false;
                     }
                 }
                 TickKind::Fluids => {
                     if let Some(fluid) = FluidType::from_id(tick.kind) {
                         self.tick_fluid(tick.pos, fluid);
+                        if self.plugin_events.pending() { return false; }
                     }
                 }
             }
         }
         self.scheduled.ticks(kind).finish();
         true
+    }
+
+    pub(crate) fn resume_fluid_ticks(&mut self) -> bool {
+        self.drain_scheduled(TickKind::Fluids)
     }
 
     fn block_tick_pause(&mut self, finished: bool) -> Option<BlockTickPause> {
@@ -190,13 +195,13 @@ impl World {
         level.block_tick_pause(finished)
     }
 
-    pub fn tick_fluid_ticks(&mut self, level: usize, entities_loaded: &crate::world::pos_hash::PosSet<(i32, i32)>) {
+    pub fn tick_fluid_ticks(&mut self, level: usize, entities_loaded: &crate::world::pos_hash::PosSet<(i32, i32)>) -> bool {
         let game_time = self.data.game_time;
         let (water, lava) = (self.rules.boolean(WATER_SOURCE_CONVERSION), self.rules.boolean(LAVA_SOURCE_CONVERSION));
         let level = &mut self.levels[level];
         level.set_source_conversion(water, lava);
         let loaded = |x, z| entities_loaded.contains(&(x, z));
-        level.tick_scheduled(TickKind::Fluids, game_time, |level, x, z| level.is_position_ticking(x, z), loaded);
+        level.tick_scheduled(TickKind::Fluids, game_time, |level, x, z| level.is_position_ticking(x, z), loaded)
     }
 
     pub fn sync_game_time(&mut self) {

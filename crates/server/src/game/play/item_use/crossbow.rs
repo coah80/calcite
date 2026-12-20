@@ -144,7 +144,7 @@ impl PlayListener {
         let Some((slot, ammo)) = self.find_ammo(Held::ArrowsOrRockets) else {
             return false;
         };
-        let drawn = self.draw(stack, slot, ammo, shared);
+        let drawn = self.draw(stack, slot, ammo, shared, false);
         if drawn.is_empty() {
             return false;
         }
@@ -165,8 +165,11 @@ impl PlayListener {
         let mut angles = Spread::new(projectiles.len(), spread);
         for (index, projectile) in projectiles.iter().enumerate().filter(|(_, projectile)| !projectile.is_empty()) {
             let angle = angles.next_angle(index);
-            self.loose_bolt(weapon, projectile, index, power, angle, origin);
             let wear = if is_rocket(projectile) { ROCKET_WEAR } else { ARROW_WEAR };
+            let events = &origin.shared.world.levels[self.level].plugin_events;
+            let defer = events.launch || events.shoot;
+            self.loose_bolt(weapon, projectile, index, power, angle, origin, defer.then_some((hand, wear)));
+            if defer { continue; }
             self.hurt_and_break(weapon, wear, hand, &mut Wear { shared: origin.shared, commands: origin.commands, scores: origin.scores });
             if weapon.is_empty() {
                 break;
@@ -197,7 +200,7 @@ impl PlayListener {
         Some(entity)
     }
 
-    fn loose_bolt(&mut self, weapon: &ItemStack, projectile: &ItemStack, index: usize, power: f32, angle: f32, origin: &mut UseOrigin) {
+    fn loose_bolt(&mut self, weapon: &ItemStack, projectile: &ItemStack, index: usize, power: f32, angle: f32, origin: &mut UseOrigin, deferred: Option<(EquipmentSlot, i32)>) {
         let Some(mut entity) = self.crossbow_bolt(weapon, projectile, origin.shared) else {
             return;
         };
@@ -207,6 +210,9 @@ impl PlayListener {
         shoot(&mut entity, shot, power, UNCERTAINTY);
         let pitch = shot_pitch(index, &mut self.random);
         self.sound_for_all(registered(SHOOT_SOUND), PLAYERS, 1.0, pitch, &mut origin.context());
-        self.spawn_launched(entity, projectile, origin.commands);
+        if let Some((hand, wear)) = deferred {
+            let shot = super::BowShot { weapon: weapon.clone(), projectile: projectile.clone(), hand, power, wear, crossbow: true };
+            self.signal(super::super::sight::Signal::Shot(Box::new(entity), Box::new(shot)));
+        } else { self.spawn_launched(entity, projectile, origin.shared, origin.commands); }
     }
 }

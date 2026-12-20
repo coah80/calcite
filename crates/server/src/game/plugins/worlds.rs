@@ -315,6 +315,29 @@ impl Worlds for Game {
         true
     }
 
+    fn world_loaded(&self, index: usize) -> bool {
+        self.shared.world.levels.get(index).is_some_and(|level| !level.plugin_events.unloaded)
+    }
+
+    fn can_unload_world(&self, index: usize) -> bool {
+        index != 0 && self.world_loaded(index) && self.shared.world.respawn_level() != index
+            && self.shared.world.levels[index].runtime.is_some() && !self.shared.world.levels[index].handling_tick
+            && self.entities[index].players_in_order().is_empty()
+    }
+
+    fn unload_world(&mut self, index: usize, save: bool, skip: &[(i32, i32)]) -> bool {
+        if !self.can_unload_world(index) { return false; }
+        if save {
+            self.shared.world.skip_chunk_saves(index, skip);
+            self.save_plugin_world(index);
+        }
+        self.shared.world.detach_level(index);
+        self.entities[index] = crate::game::entities::Entities::sectioned();
+        self.sights[index] = crate::game::Sightlines::new();
+        self.plugin_spawns[index] = None;
+        true
+    }
+
     fn world_count(&self) -> usize {
         self.shared.world.levels.len()
     }
@@ -344,6 +367,7 @@ impl Worlds for Game {
     }
 
     fn world(&self, index: usize) -> Option<World> {
+        if !self.world_loaded(index) { return None; }
         let source = &self.shared.world;
         let level = source.levels.get(index)?;
         let base = &source.data.level_name;
@@ -440,11 +464,11 @@ impl Worlds for Game {
         self.entities[world].get(id)?.save_alone()
     }
 
-    fn spawn_entity(&mut self,mut spawn:calcite_plugins::EntitySpawn)->bool{
+    fn stage_entity(&mut self,mut spawn:calcite_plugins::EntitySpawn)->bool{
         let level=spawn.location.world;
         let Some(kind)=calcite_data::entity_type_id(&spawn.kind) else{return false;};
         let position=spawn.location.position;
-        if level>=self.world_count()||!calcite_data::entity_types()[kind].summon
+        if !self.world_loaded(level)||!calcite_data::entity_types()[kind].summon
             ||!position.iter().all(|n|n.is_finite())||!spawn.location.rotation.into_iter().all(f32::is_finite)
             ||!self.shared.world.levels[level].is_in_world_bounds(position.map(|n|n.floor() as i32))
             ||self.target_by_uuid(spawn.uuid).is_some()||self.entities[level].member(spawn.id).is_some(){
@@ -458,9 +482,17 @@ impl Worlds for Game {
         if entity.removed||entity.uuid!=spawn.uuid{return false;}
         entity.persistent=spawn.persistent;
         let [x,_,z]=position.map(|n|n.floor() as i32);
-        self.hold_plugin_chunk(level,(x>>4,z>>4));
-        self.spawn_entity(level,entity);
-        self.target_by_uuid(spawn.uuid).is_some()
+        self.hold_plugin_chunk(level,(x>>4,z>>4)) && self.admit_entity(level,entity,None).is_some()
+    }
+
+    fn finish_spawn(&mut self,level:usize,id:i32,uuid:u128,accept:bool)->bool{
+        let Some(entity)=self.entities[level].get(id).filter(|e|e.uuid==uuid) else{return false};
+        if !accept || entity.removed {
+            self.entities[level].forget(id);
+            return false;
+        }
+        self.start_admitted(level,id,None);
+        true
     }
 
     fn display_transformation(&self,uuid:u128)->Option<calcite_plugins::DisplayTransformation>{

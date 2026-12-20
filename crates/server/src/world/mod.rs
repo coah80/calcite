@@ -236,6 +236,7 @@ pub enum ChunkState<'a> {
 pub struct Level {
     pub name: String,
     pub runtime: Option<created_levels::RuntimeLevel>,
+    pub plugin_events: crate::game::plugins::world_events::WorldEvents,
     pub plugin_data: plugin_data::WorldData,
     reporter: ChunkReporter,
     pub dimension_type: &'static DimensionType,
@@ -574,7 +575,7 @@ impl World {
     }
 
     pub fn level_index(&self, name: &str) -> Option<usize> {
-        self.levels.iter().position(|level| level.name == name)
+        self.levels.iter().position(|level| !level.plugin_events.unloaded && level.name == name)
     }
 
     pub fn chunk(&self, level: usize, x: i32, z: i32) -> ChunkState<'_> {
@@ -660,6 +661,7 @@ impl Level {
         Level {
             name: setup.name,
             runtime: None,
+            plugin_events: Default::default(),
             plugin_data: plugin_data::WorldData::default(),
             reporter: setup.reporter,
             dimension_type: setup.dimension_type,

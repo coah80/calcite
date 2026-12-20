@@ -35,7 +35,7 @@ impl Execution<'_> {
 
     pub(super) fn level_index(&self, world: Value) -> Result<usize> {
         let index = self.field(world, "index").int()? as usize;
-        if index >= self.loaded_world_count()? { return Err(illegal("unknown world")); }
+        if index >= self.loaded_world_count()? || !self.server()?.world_loaded(index) { return Err(illegal("unknown world")); }
         Ok(index)
     }
 

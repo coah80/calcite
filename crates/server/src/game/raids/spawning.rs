@@ -143,7 +143,7 @@ impl Game {
         let buffs = mob::RaidBuffs { wave: group, enchant_odds: raid.enchant_odds(), special };
         mob::apply_raid_buffs(&mut raider, &buffs);
         raider.body.on_ground = true;
-        self.spawn_entity(level, raider);
+        self.spawn_with_reason(level, raider, "RAID");
     }
 
     pub(super) fn play_raid_horn(&mut self, level: usize, id: i32, origin: [i32; 3]) {

@@ -28,6 +28,27 @@ pub enum Igniter {
     FireCharge,
 }
 
+impl crate::game::Game {
+    pub(in crate::game) fn plugin_ignite(&mut self, id: crate::messages::ConnectionId, level: usize, igniter: Igniter, (pos, clicked): (Pos, Pos), lit: BlockState, (slot, item): (EquipmentSlot, u32)) {
+        let Some(uuid) = self.player(id).map(PlayListener::uuid) else { return };
+        let cause = if igniter == Igniter::FireCharge { "FIREBALL" } else { "FLINT_AND_STEEL" };
+        let old = self.shared.world.levels[level].block(pos);
+        if self.cancel_block_action(level, pos, calcite_plugins::world_events::BlockAction::Ignite(cause, None, Some(uuid)))
+            || self.shared.world.levels[level].block(pos) != old { return; }
+        let Some(peer) = self.peers.get_mut(&id) else { return };
+        let crate::game::Listener::Play(player) = &mut peer.listener else { return };
+        if player.level != level || player.inventory.item_by_slot(slot).is_none_or(|s| s.item != item) { return; }
+        let Some(mut stack) = player.inventory.set_item_by_slot(slot, None) else { return };
+        let mut others = Vec::new();
+        let mut scores = Scores { board: &mut self.scoreboard, to_others: &mut others };
+        let count = stack.count;
+        player.finish_ignite(igniter, (pos, clicked), lit, (&mut stack, slot), &peer.commands, &mut self.shared, &mut scores);
+        if player.has_infinite_materials() { stack.count = count; }
+        player.inventory.set_item_by_slot(slot, (!stack.is_empty()).then_some(stack));
+        self.broadcast_from(id, &others);
+    }
+}
+
 impl PlayListener {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn ignite(
@@ -52,7 +73,16 @@ impl PlayListener {
             }
             (pos, BlockState::AIR)
         };
-        self.ignite_at(igniter, (pos, hit.pos), lit, commands, shared);
+        if level.plugin_events.ignite {
+            self.signal(super::Signal::Ignite(igniter, pos, hit.pos, lit, slot, stack.item));
+            return Used::Success { to_self: false };
+        }
+        self.finish_ignite(igniter, (pos, hit.pos), lit, (stack, slot), commands, shared, scores);
+        Used::Success { to_self: false }
+    }
+
+    fn finish_ignite(&mut self, igniter: Igniter, (pos, clicked): (Pos, Pos), lit: BlockState, (stack, slot): (&mut ItemStack, EquipmentSlot), commands: &Outbox, shared: &mut Shared, scores: &mut Scores) {
+        self.ignite_at(igniter, (pos, clicked), lit, commands, shared);
         match igniter {
             Igniter::FlintAndSteel => {
                 if lit.is_air() {
@@ -62,7 +92,6 @@ impl PlayListener {
             }
             Igniter::FireCharge => stack.count -= 1,
         }
-        Used::Success { to_self: false }
     }
 
     fn ignite_at(&mut self, igniter: Igniter, (pos, clicked): (Pos, Pos), lit: BlockState, commands: &Outbox, shared: &mut Shared) {

@@ -228,12 +228,19 @@ impl Game {
                 break;
             };
             if let Some(projectile) = self.mob_bolt(level, &mut entity, (&weapon, &bolt), target) {
+                let info = calcite_plugins::world_events::Shot { shooter: entity.uuid, projectile: projectile.uuid, bow: &weapon, ammo: &bolt.projectile, offhand: slot == EquipmentSlot::OffHand, force: MOB_POWER, consume: true };
                 self.entities[level].restore(entity);
-                self.launch_entity(level, projectile, &bolt.projectile);
-                let Some(shooter) = self.entities[level].take(id) else {
-                    return;
-                };
+                let fired = self.shoot_bow(level, projectile, info);
+                let Some(shooter) = self.entities[level].take(id) else { return };
                 entity = shooter;
+                if fired != Some(true) && let Some(state) = mob::state_mut(&mut entity) {
+                    let mut charged = weapon.charged_projectiles();
+                    charged.push(bolt.projectile.clone());
+                    let mut restored = weapon;
+                    restored.set_charged_projectiles(&charged);
+                    state.equipment.set(slot, Some(restored));
+                }
+                if fired.is_none() { continue; }
             }
             let wear = if is_rocket(&bolt.projectile) { ROCKET_WEAR } else { ARROW_WEAR };
             let place = &self.shared.world.levels[level];

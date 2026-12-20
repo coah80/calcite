@@ -108,7 +108,7 @@ impl Game {
     }
 
     pub(super) fn save_plugin_world(&mut self,index:usize){
-        if index>=self.shared.world.levels.len(){return;}
+        if self.shared.world.levels.get(index).is_none_or(|level|level.plugin_events.unloaded){return;}
         self.save_level_entities(index);
         self.save_dimension_data(index..index+1);
         let now=self.shared.millis(Moment::now());
@@ -118,7 +118,9 @@ impl Game {
     pub(super) fn save_saved_data(&mut self, levels: bool) {
         if levels{
             self.with_plugins(|plugins,game|{
-                for index in 0..game.shared.world.levels.len(){plugins.before_world_save(game,index);}
+                for index in 0..game.shared.world.levels.len(){
+                    if !game.shared.world.levels[index].plugin_events.unloaded { plugins.before_world_save(game,index); }
+                }
             });
         }
         self.save_dimension_data(0..if levels{self.shared.world.levels.len()}else{0});
@@ -148,6 +150,7 @@ impl Game {
         }
         world.maps.lock().save_if_dirty();
         for level in &mut world.levels[levels] {
+            if level.plugin_events.unloaded { continue; }
             let folder = dimension_folder(&world.dir, &level.name).join(SAVED_DATA_FOLDER);
             results.push(("persistent_data.dat", level.plugin_data.save_if_dirty(&folder)));
             results.push(("world_border.dat", level.border.save_if_dirty(&folder)));

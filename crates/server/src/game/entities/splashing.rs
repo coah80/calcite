@@ -32,10 +32,24 @@ impl Game {
             Some(Behavior::Projectile(projectile)) => projectile.owner,
             _ => None,
         };
+        let mut affected = None;
+        if !splash.lingering && self.listens_for(calcite_plugins::world_events::SPLASH) {
+            let Some(uuid) = self.entities[level].get(potion).map(|e| e.uuid) else { return };
+            let mut targets = self.splashed(level, &splash_area(&splash.area)).into_iter().filter_map(|target| {
+                let distance = box_distance_squared(&splash.area, &target.area.inflate([f64::from(splash.margin); 3]));
+                if !within_splash(distance) { return None; }
+                let scale = if Some(target.member) == struck { 1.0 } else { splash_scale(distance) };
+                Some((self.member_uuid(level, target.member)?, scale))
+            }).collect::<Vec<_>>();
+            let hit = struck.and_then(|member| self.member_uuid(level, member));
+            let block = splash.douse.map(|(pos, direction)| (pos, direction.offset()));
+            if self.with_plugins(|vm, game| vm.splash_event(game, uuid, level, hit, block, &mut targets)) { return; }
+            affected = Some(targets);
+        }
         if let Some((pos, direction)) = splash.douse.filter(|_| splash.brew.douses_fire) {
             self.douse(level, direction.relative(pos), direction, owner);
         }
-        self.soak(level, potion, splash, owner);
+        self.soak(level, potion, splash, owner, affected.as_deref());
         if splash.brew.effects.is_empty() {
             return;
         }
@@ -44,19 +58,29 @@ impl Game {
             return;
         }
         let effect_source = self.effect_source(level, potion, owner);
-        for target in self.splashed(level, &splash_area(&splash.area)) {
-            let distance = box_distance_squared(&splash.area, &target.area.inflate([f64::from(splash.margin); 3]));
-            if !within_splash(distance) {
-                continue;
-            }
-            let scale = splash_scale(distance);
-            let source = self.effect_damage(level, potion, owner, Some([target.position[0] - splash.center[0], target.position[2] - splash.center[2]]));
+        let apply = |game: &mut Game, member: Member, position: [f64; 3], scale: f64| {
+            let source = game.effect_damage(level, potion, owner, Some([position[0] - splash.center[0], position[2] - splash.center[2]]));
             for effect in &splash.brew.effects {
                 if mob_effects()[effect.effect].instantaneous {
-                    self.apply_instant(level, target.member, effect, scale, &source);
+                    game.apply_instant(level, member, effect, scale, &source);
                 } else if let Some(instance) = splashed(effect, scale, splash.duration_scale) {
-                    self.add_member_effect(level, target.member, instance, Some(effect_source));
+                    game.add_member_effect(level, member, instance, Some(effect_source));
                 }
+            }
+        };
+        if let Some(targets) = affected {
+            for (uuid, scale) in targets {
+                let Some(member) = self.member_with_uuid(level, uuid) else { continue };
+                let position = match member {
+                    Member::Player(id) => self.player(id).filter(|p| p.level_index() == level).map(|p| p.position()),
+                    Member::Entity(id) => self.entities[level].get(id).map(|e| e.body.position),
+                };
+                if let Some(position) = position { apply(self, member, position, scale); }
+            }
+        } else {
+            for target in self.splashed(level, &splash_area(&splash.area)) {
+                let distance = box_distance_squared(&splash.area, &target.area.inflate([f64::from(splash.margin); 3]));
+                if within_splash(distance) { apply(self, target.member, target.position, splash_scale(distance)); }
             }
         }
     }

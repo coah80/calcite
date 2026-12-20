@@ -84,11 +84,11 @@ fn spawn_fire(entity: &mut Entity, world: &mut World, level: usize, sources: i32
     if !here.can_spread_fire_around(pos) {
         return;
     }
-    let mut placed = i32::from(here.place_lightning_fire(pos));
+    let mut placed = i32::from(here.place_lightning_fire(pos, entity.uuid));
     for _ in 0..sources {
         let random = &mut entity.random;
         let offset = [0; 3].map(|_| random.next_int_bounded(FLASH_ROLL) - 1);
-        placed += i32::from(here.place_lightning_fire([pos[0] + offset[0], pos[1] + offset[1], pos[2] + offset[2]]));
+        placed += i32::from(here.place_lightning_fire([pos[0] + offset[0], pos[1] + offset[1], pos[2] + offset[2]], entity.uuid));
     }
     state(entity).blocks_set_on_fire += placed;
 }

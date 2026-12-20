@@ -4,6 +4,38 @@ use crate::game::tracking::Subject;
 use calcite_java::mth::pack_degrees;
 use calcite_protocol::play::CartStep;
 
+impl crate::game::Game {
+    pub(in crate::game) fn spawn_with_reason(&mut self, level: usize, entity: Entity, reason: &'static str) -> bool {
+        let Some(id) = self.admit_entity(level, entity, Some(reason)) else { return false };
+        self.start_admitted(level, id, None);
+        true
+    }
+
+    pub(in crate::game) fn accept_fresh(&mut self, level: usize, id: i32, reason: &'static str) -> bool {
+        use calcite_plugins::world_events::{LAUNCH, SPAWN};
+        let Some(entity) = self.entities[level].get(id) else { return false };
+        let uuid = entity.uuid;
+        let reason = match entity.behavior {
+            Behavior::Mob(_) if self.listens_for(SPAWN) => Some(reason),
+            Behavior::Hook(_) => {
+                if self.fish_event(level, id, None, "FISHING", 0).is_none() {
+                    self.entities[level].forget(id);
+                    return false;
+                }
+                if !self.listens_for(LAUNCH) { return true; }
+                None
+            }
+            Behavior::Projectile(_) | Behavior::Arrow(_) if self.listens_for(LAUNCH) => None,
+            _ => return true,
+        };
+        if self.with_plugins(|vm, game| vm.cancel_spawn(game, uuid, reason)) {
+            self.entities[level].forget(id);
+            return false;
+        }
+        self.entities[level].get(id).is_some_and(|e| !e.removed)
+    }
+}
+
 impl Subject for Entity {
     fn position(&self) -> [f64; 3] {
         self.body.position

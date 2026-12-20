@@ -124,12 +124,12 @@ impl Game {
         let step = source.facing.offset().map(f64::from);
         let center = source.center();
         let position = std::array::from_fn(|axis| center[axis] + (shot.scale * step[axis] + shot.offset[axis]));
-        self.launch_projectile(level, projectile, shot, (position, step), stack);
+        if !self.launch_projectile(level, projectile, shot, (position, step), stack) { return Outcome::Failure; }
         stack.count -= 1;
         Outcome::Success
     }
 
-    pub(super) fn launch_projectile(&mut self, level: usize, projectile: Projectile, shot: &ShootProjectile, (position, step): ([f64; 3], [f64; 3]), stack: &ItemStack) {
+    pub(super) fn launch_projectile(&mut self, level: usize, projectile: Projectile, shot: &ShootProjectile, (position, step): ([f64; 3], [f64; 3]), stack: &ItemStack) -> bool {
         let Projectile { mut entity, spread } = projectile;
         entity.body.position = position;
         super::entities::arrow::settle_loyalty(&mut entity, &self.shared.world.levels[level]);
@@ -140,7 +140,7 @@ impl Game {
             }
         }
         shoot(&mut entity, step, shot.power, shot.uncertainty);
-        self.launch_entity(level, entity, stack);
+        self.launch_entity(level, entity, stack)
     }
 
     pub(super) fn dispensed_projectile(&mut self, stack: &ItemStack) -> Option<Projectile> {
@@ -245,7 +245,8 @@ impl Game {
         let area = block_area(source.target());
         let cube = self.sulfur_cubes_in(level, &area).into_iter().find(|id| self.entities[level].get(*id).is_some_and(mob::sulfur_can_explode));
         let primed = cube.is_some_and(|id| self.affect_mob(level, id, |entity, _, effects| mob::prime_sulfur(entity, false, tnt_explodes, effects)) == Some(true));
-        if !primed && !self.shared.world.levels[level].ignite_block(source) {
+        if !primed && (self.cancel_block_action(level, source.target(), calcite_plugins::world_events::BlockAction::Ignite("FLINT_AND_STEEL", Some(source.pos), None))
+            || !self.shared.world.levels[level].ignite_block(source)) {
             return Outcome::Failure;
         }
         self.wear_dispensed(level, stack, WEAR);
@@ -277,7 +278,7 @@ impl Game {
         let id = self.shared.next_entity_id();
         if let Some(mut entity) = create_placed(stack, kind as usize, (target, true, false), (&mut self.shared.world, level, id), mob::SpawnReason::Bucket) {
             mob::load_bucket_data(&mut entity, stack);
-            self.place_hatched_at(level, (entity, None), (block_center(target), Context::of(None, None)));
+            self.place_hatched_at(level, (entity, None), (block_center(target), Context::of(None, None)), "BUCKET");
         }
         let bucket = ItemStack::new(calcite_data::empty_bucket(), 1, Patch::default());
         self.shared.world.levels[level].consume_with_remainder(source, stack, bucket)

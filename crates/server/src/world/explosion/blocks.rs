@@ -157,7 +157,7 @@ impl Level {
                 && self.block(Direction::Down.relative(pos)).is_solid_render()
             {
                 let fire = self.fire_state(pos);
-                self.set_block(pos, fire, UPDATE_ALL);
+                self.ignite_block_from(pos, fire, "EXPLOSION", None, None);
             }
         }
     }

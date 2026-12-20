@@ -27,7 +27,7 @@ impl Game {
         let rider = self.finalize_hosted(level, &mut piglin, SpawnReason::Structure);
         piglin.portal_cooldown = piglin.dimension_changing_delay();
         let vehicle = piglin.vehicle;
-        self.spawn_sounding(level, piglin, rider);
+        self.spawn_sounding(level, piglin, rider, "NETHER_PORTAL");
         if let Some(vehicle) = vehicle.and_then(|vehicle| self.entities[level].get_mut(vehicle)) {
             vehicle.portal_cooldown = vehicle.dimension_changing_delay();
         }

@@ -105,7 +105,11 @@ impl Game {
         let mut custom = CustomWorld { level: &mut world.levels[level], entities: &mut self.entities[level], watchers: &watchers, ids, rules, spawned: Vec::new() };
         self.custom_spawners.tick(&mut custom);
         for id in custom.spawned {
-            self.start_tracking_entity(level, id, None);
+            let reason = match self.entities[level].get(id).map(|e| e.definition().name) {
+                Some("minecraft:pillager") => "PATROL",
+                _ => "NATURAL",
+            };
+            if self.accept_fresh(level, id, reason) { self.start_tracking_entity(level, id, None); }
         }
         self.tick_siege(level, &watchers);
         self.tick_trader(level);
@@ -160,7 +164,8 @@ impl Game {
         }
         let spawned = spawning.spawned;
         for id in spawned {
-            self.start_tracking_entity(level, id, None);
+            let reason = if self.entities[level].get(id).is_some_and(|e| e.vehicle.is_some()) { "JOCKEY" } else { "NATURAL" };
+            if self.accept_fresh(level, id, reason) { self.start_tracking_entity(level, id, None); }
         }
     }
 }

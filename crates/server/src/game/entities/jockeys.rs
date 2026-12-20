@@ -96,7 +96,7 @@ impl Game {
     pub(in crate::game) fn seat_jockey(&mut self, level: usize, finalized: &mut Entity, jockey: Option<Jockey>) -> Option<Entity> {
         let seated = seat(&mut self.entities[level], finalized, jockey);
         for mount in seated.before {
-            self.spawn_entity(level, mount);
+            self.spawn_with_reason(level, mount, "MOUNT");
         }
         seated.after
     }

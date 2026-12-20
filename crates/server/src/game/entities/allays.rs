@@ -96,7 +96,7 @@ impl Game {
         };
         allay.snap_to(position);
         mob::duplicated(&mut allay);
-        self.spawn_entity(level, allay);
+        self.spawn_with_reason(level, allay, "DUPLICATION");
     }
 
     pub(super) fn allay_dropped_item(&mut self, player: u128, pos: [i32; 3], stack: &ItemStack) {

@@ -117,6 +117,7 @@ impl Game {
     }
 
     pub(in crate::game) fn destroy_block_by_mob(&mut self, level: usize, id: i32, block: [i32; 3]) {
+        if self.cancel_entity_change(level, id, block, calcite_data::BlockState::AIR) { return; }
         let Some(source) = self.entities[level].get(id).map(super::vibration_source) else {
             return;
         };
@@ -167,12 +168,14 @@ impl Game {
         self.send_level_events(level);
     }
 
-    pub(super) fn place_block_by_mob(&mut self, level: usize, id: i32, block: [i32; 3], state: calcite_data::BlockState) {
+    pub(super) fn place_block_by_mob(&mut self, level: usize, id: i32, block: [i32; 3], state: calcite_data::BlockState) -> bool {
+        if self.cancel_entity_change(level, id, block, state) { return false; }
         let source = self.entities[level].get(id).map(super::vibration_source);
         let world = &mut self.shared.world.levels[level];
         world.set_block(block, state, UPDATE_ALL);
         world.block_game_event(BLOCK_PLACE, block, Context::of(source, Some(state)));
         self.send_level_events(level);
+        true
     }
 
     pub(super) fn lay_frogspawn(&mut self, level: usize, id: i32, block: [i32; 3]) {

@@ -55,6 +55,7 @@ impl Plugins {
         }
         for (name,command) in commands {
             let Value::Ref(id) = command.object else { continue };
+            if let Some(&event) = self.bindings.registered.get(&name) && self.heap.field(event,"cancelled").truth() { continue; }
             if !self.plugins[command.owner].enabled || name.is_empty() || name.contains(char::is_whitespace) || name.len()>256 { continue; }
             if *visible.entry(id).or_insert_with(||self.attempt(Some(server),command.owner,"command permission",|vm| {
                 vm.command_visible(command,sender)
@@ -79,23 +80,13 @@ impl Plugins {
         let result=self.attempt(Some(server),cmd.owner,"tab completion",|vm| vm.completion_handler(|vm| {
             if !vm.command_visible(cmd,from)? { return Ok(Suggestions::empty()); }
             let sender=vm.sender(from)?;
+            if let Some(&event) = vm.vm.bindings.registered.get(&label.to_ascii_lowercase()) {
+                if vm.cancelled(event) { return Ok(Suggestions::empty()); }
+                return vm.suggest_tree(vm.field(event, "literal"),label,sender,line);
+            }
             let root=vm.field(cmd.object,"tree");
             if root!=Value::Null { return vm.suggest_tree(root,label,sender,line); }
-            let values=vm.complete_arguments(cmd.object,sender,label,rest)?;
-            let mut builder = SuggestionsBuilder::new(line,line.rfind(' ').unwrap_or_default()+1);
-            if values==Value::Null {
-                for id in vm.server()?.online() {
-                    if let Sender::Player(viewer) = from && !vm.server()?.can_see(viewer, id) { continue; }
-                    if let Some(name)=vm.server()?.player_name(id) && name.to_lowercase().starts_with(builder.remaining_lower()) {
-                        builder.suggest(&name);
-                    }
-                }
-            }else{
-                for &v in vm.vm.heap.values(values)?.iter().take(4096) {
-                    if let Ok(text)=vm.text(v) && text.len() <= 32767 {builder.suggest(text);}
-                }
-            }
-            Ok(builder.build())
+            vm.bukkit_suggestions(cmd.object, sender, label, rest, line)
         }));
         Some(result.unwrap_or_else(Suggestions::empty))
     }
@@ -112,6 +103,25 @@ impl Execution<'_>{
         if basic!=Value::Null {return self.basic_permission(basic,sender);}
         let source=self.command_source(sender)?;
         Ok(self.virtual_call(requires,"test","(Ljava/lang/Object;)Z",&[source])?.truth())
+    }
+
+    pub(in crate::api) fn bukkit_suggestions(&mut self, object:Value, sender:Value, label:&str, rest:&str, line:&str)->Result<Suggestions<Message>> {
+        let from = self.as_sender(sender);
+        let values=self.complete_arguments(object,sender,label,rest)?;
+        let mut builder = SuggestionsBuilder::new(line,line.rfind(' ').map_or(0,|i|i+1));
+        if values==Value::Null {
+            for id in self.server()?.online() {
+                if let Some(Sender::Player(viewer)) = from && !self.server()?.can_see(viewer, id) { continue; }
+                if let Some(name)=self.server()?.player_name(id) && name.to_lowercase().starts_with(builder.remaining_lower()) {
+                    builder.suggest(&name);
+                }
+            }
+        }else{
+            for &v in self.vm.heap.values(values)?.iter().take(4096) {
+                if let Ok(text)=self.text(v) && text.len() <= 32767 {builder.suggest(text);}
+            }
+        }
+        Ok(builder.build())
     }
 
     fn complete_arguments(&mut self,object:Value,sender:Value,label:&str,rest:&str)->Result<Value>{

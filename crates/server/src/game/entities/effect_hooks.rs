@@ -141,7 +141,7 @@ impl Game {
         silverfish.body.rotation = [yaw, 0.0];
         silverfish.body.delta = motion;
         let id = silverfish.id;
-        self.spawn_entity(level, silverfish);
+        self.spawn_with_reason(level, silverfish, "POTION_EFFECT");
         self.entity_sound(level, id, SILVERFISH_HURT);
     }
 
@@ -168,7 +168,7 @@ impl Game {
             let yaw = self.shared.world.levels[level].random.next_float() * FULL_TURN;
             offspring.body.rotation = [yaw, 0.0];
             offspring.snap_to([x, y + OOZING_LIFT, z]);
-            self.spawn_entity(level, offspring);
+            self.spawn_with_reason(level, offspring, "POTION_EFFECT");
         }
     }
 }

@@ -97,6 +97,7 @@ impl Level {
             worldgen_heights,
         };
         self.chunks.insert(position, slot);
+        self.plugin_events.loaded(position, !imposter);
     }
 
     pub fn load_item_data(&mut self, pos: Pos, stack: &ItemStack, game_master: bool) {

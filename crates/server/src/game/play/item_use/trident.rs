@@ -85,7 +85,7 @@ impl PlayListener {
         shoot(&mut entity, aim(x_rot, y_rot, 0.0), POWER, UNCERTAINTY);
         entity.body.delta = with_source_movement(entity.body.delta, self.movement.known_movement(), self.movement.body.on_ground);
         let spot = (entity.id, entity.body.position);
-        self.spawn_launched(entity, &thrown, acting.commands);
+        self.spawn_launched(entity, &thrown, acting.shared, acting.commands);
         let mut context = UseContext { commands: acting.commands, shared: acting.shared, scores: acting.scores, announcements: &mut acting.others, hearing: None, entities: None };
         self.entity_sound_for_all(sound, PLAYERS, spot, &mut context);
         true

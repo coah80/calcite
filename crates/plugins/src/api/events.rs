@@ -1,5 +1,6 @@
 pub(super) mod chat;
 mod movement;
+pub mod world;
 mod entity_use;
 use entity_use::{ATTACK,INTERACT,AT,MANIPULATE};
 mod damage;
@@ -96,6 +97,7 @@ pub(super) struct Events {
     departures:HashMap<u128,Departure>,
     kicking:HashSet<u128>,
     saving:HashSet<usize>,
+    unloading: HashSet<usize>,
     last_damage: HashMap<u128,Value>,
     velocity_view:Value,
     velocity_keys:Vec<(String,Value)>,
@@ -150,6 +152,8 @@ fn event_key(class:&str)->&str{
         BY_ENTITY|BY_BLOCK=>DAMAGE,
         PLAYER_DEATH=>DEATH,
         AT=>INTERACT,
+        world::LIVING_TARGET => world::TARGET,
+        world::SPAWN => world::ENTITY_SPAWN,
         _=>class,
     }
 }
@@ -160,6 +164,12 @@ fn priority(name: &str) -> i32 {
 
 pub(super) fn assignable(name: &str, target: &str) -> bool {
     match target {
+        world::TARGET => name == world::LIVING_TARGET,
+        world::ENTITY_SPAWN => matches!(name, world::SPAWN | world::LAUNCH),
+        world::PISTON => matches!(name, world::EXTEND | world::RETRACT),
+        world::HIT => name == world::SPLASH,
+        "org/bukkit/event/Event" if name == world::REGISTER => true,
+        "org/bukkit/event/Cancellable" if world::cancellable(name) => true,
         respawn::BASE=>matches!(name,respawn::BEFORE|respawn::AFTER),
         MOVE=>name==TELEPORT,
         INTERACT=>matches!(name,AT|MANIPULATE),
@@ -174,7 +184,7 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
         "org/bukkit/event/block/BlockEvent" => name.starts_with("org/bukkit/event/block/"),
         "org/bukkit/event/world/WorldEvent" =>name.starts_with("org/bukkit/event/world/"),
         CHUNK=>matches!(name,CHUNK_LOAD|CHUNK_UNLOAD),
-        "org/bukkit/event/server/ServerEvent" => name==super::ping::PAPER||name.starts_with("org/bukkit/event/server/")||name==super::commands::tab::ASYNC,
+        "org/bukkit/event/server/ServerEvent" => name==world::REGISTER||name==super::ping::PAPER||name.starts_with("org/bukkit/event/server/")||name==super::commands::tab::ASYNC,
         "org/bukkit/event/Cancellable" => matches!(name, super::signs::CHANGE|OPEN_SIGN|AT|MANIPULATE|INTERACT|ATTACK|BY_ENTITY|BY_BLOCK|DEATH|PLAYER_DEATH|KICK|TELEPORT|SPRINT|FLIGHT|HELD|super::ping::PAPER| super::commands::tab::ASYNC|super::commands::tab::COMPLETE| MOUNT | DISMOUNT | SNEAK | SWIM | FOOD | REGAIN | PLAYER_COMMAND | CHAT | PAPER_CHAT | chat::BASE | chat::SYNC | "org/bukkit/event/player/PlayerChatEvent" | SERVER_COMMAND | REMOTE_COMMAND | ADVANCEMENT_GRANT | PRE_CREATURE_SPAWN | PLAYER_SET_SPAWN | PLAYER_SPAWN_CHANGE | ENTITY_PORTAL_READY)
             || name.ends_with("GameModeChangeEvent") || name.ends_with("BreakEvent") || name.ends_with("PlaceEvent") || name.ends_with("MoveEvent")
             || name.ends_with("InteractEvent") || name.ends_with("DamageEvent"),
@@ -583,6 +593,9 @@ impl Execution<'_> {
     pub(super) fn event_api(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
         use Value::Null;
         let first = || arg(args, 0);
+        if world::cancellable(m.class) && let Some(value) = self.world_event_api(m, this, args)? {
+            return Ok(Some(value));
+        }
         if matches!(m.class,ATTACK|AT|INTERACT|MANIPULATE)&&let Some(value)=self.entity_interaction_api(m,this,args)?{
             return Ok(Some(value));
         }

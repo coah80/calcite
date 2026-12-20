@@ -23,7 +23,8 @@ impl Game {
             entity.body.head = hatchling.y_rot;
         }
         let position = entity.body.position;
-        self.spawn_entity(level, entity);
+        let reason = if hatchling.kind == "minecraft:happy_ghast" { "REHYDRATION" } else { "EGG" };
+        if !self.spawn_with_reason(level, entity, reason) { return; }
         if let Some(sound) = hatchling.sound {
             let step = Footstep { sound: sound.into(), volume: SPAWN_VOLUME, pitch: SPAWN_PITCH, position };
             self.apply_entity_effects(level, id, position, vec![Effect::Heard(Heard { sound: step, source: BLOCKS, entity: true, except: None })]);

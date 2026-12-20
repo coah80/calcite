@@ -86,7 +86,8 @@ impl Game {
         }
         let gravity = arrow.gravity(super::arrow::GRAVITY);
         shoot(&mut arrow, lobbed_at(origin, (target, height), gravity), VELOCITY, self.mob_aim_uncertainty());
-        self.launch_entity(level, arrow, &projectile);
+        let info = calcite_plugins::world_events::Shot { shooter: uuid, projectile: arrow.uuid, bow: &bow, ammo: &projectile, offhand: shot.hand == EquipmentSlot::OffHand, force: shot.power, consume: false };
+        self.shoot_bow(level, arrow, info);
     }
 
     pub(in crate::game) fn mob_throw_trident(&mut self, level: usize, thrower: i32, target: i32, [x, y, z]: [f64; 3]) {
@@ -166,7 +167,7 @@ impl Game {
         }
         shoot(&mut projectile, lob.direction, lob.power, lob.uncertainty);
         match &lob.stack {
-            Some(stack) => self.launch_entity(level, projectile, stack),
+            Some(stack) => { self.launch_entity(level, projectile, stack); }
             None => self.spawn_entity(level, projectile),
         }
     }

@@ -49,7 +49,7 @@ impl PlayListener {
         };
         cast(&mut entity, &caster, luck, (lure * TICKS_PER_SECOND) as i32);
         self.fishing = Some(entity.id);
-        self.spawn_launched(entity, stack, origin.commands);
+        self.spawn_launched(entity, stack, origin.shared, origin.commands);
         self.award_item_used(stack.item, origin.commands, origin.scores);
         if stack.interact_vibrations() {
             self.vibrate(ITEM_INTERACT_START);

@@ -91,7 +91,7 @@ impl Game {
         self.remove_changed_dimension(from, id);
         moved.body.teleport_to(crossing.position, crossing.rotation, crossing.relatives);
         let new_id = moved.id;
-        self.spawn_entity(crossing.level, moved);
+        if let Some(id) = self.admit_entity(crossing.level, moved, None) { self.start_admitted(crossing.level, id, None); }
         for passenger in moved_passengers {
             match passenger {
                 Carried::Entity(passenger) => self.entities[crossing.level].start_riding(passenger, new_id),

@@ -12,16 +12,19 @@ const REHYDRATION: i32 = 1800;
 const AXOLOTL_MAX_AIR: i32 = 6000;
 
 impl Game {
-    pub(super) fn soak(&mut self, level: usize, potion: i32, splash: &Splash, owner: Option<u128>) {
+    pub(super) fn soak(&mut self, level: usize, potion: i32, splash: &Splash, owner: Option<u128>, affected: Option<&[(u128, f64)]>) {
+        let allowed = |game: &Game, member| affected.is_none_or(|targets| game.member_uuid(level, member).is_some_and(|id| targets.iter().any(|(uuid, _)| *uuid == id)));
         let brew = &splash.brew;
         let area = splash_area(&splash.area);
         if brew.hurts_water_sensitive || brew.extinguishes {
             for id in self.soaked_mobs(level, &area) {
+                if !allowed(self, Member::Entity(id)) { continue; }
                 self.soak_mob(level, (potion, id), splash, owner);
             }
         }
         if brew.extinguishes {
             for connection in self.burning_players(level, splash, &area) {
+                if !allowed(self, Member::Player(connection)) { continue; }
                 let mut others = Vec::new();
                 self.with_arena(connection, &mut others, |player, arena| player.extinguish_fire(arena));
                 for outcome in self.player_mut(connection).map(PlayListener::take_inside_outcomes).unwrap_or_default() {
@@ -35,6 +38,7 @@ impl Game {
                 Member::Entity(id) => Some(id),
                 Member::Player(_) => None,
             }) {
+                if !allowed(self, Member::Entity(id)) { continue; }
                 self.rehydrate(level, id, &area);
             }
         }

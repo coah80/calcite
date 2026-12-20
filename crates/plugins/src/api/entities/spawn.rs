@@ -7,12 +7,41 @@ use crate::vm::{Execution,Member,Result,Value};
 
 impl Execution<'_>{
     pub(in crate::api) fn create_world_entity(&mut self,location:Location,kind:&str,data:Compound)->Result<Value>{
+        self.spawn_configured(location,kind,data,"CUSTOM",None)
+    }
+
+    fn spawn_configured(&mut self,location:Location,kind:&str,data:Compound,reason:&str,consumer:Option<Value>)->Result<Value>{
         self.charge(8_192)?;
         let uuid=calcite_java_core::uuid::random_uuid().map_err(|e|illegal(e.to_string()))?;
         let id=self.server_mut()?.next_entity_id();
         let spawn=EntitySpawn{id,uuid,kind:kind.to_owned(),location,persistent:true,data};
-        if !self.server_mut()?.spawn_entity(spawn){return Err(illegal(format!("could not spawn {kind}")));}
-        self.entity_value(uuid)
+        let (entity, _) = self.attach_spawn(spawn,reason,consumer)?.ok_or_else(||illegal(format!("could not spawn {kind}")))?;
+        Ok(entity)
+    }
+
+    pub(in crate::api) fn attach_spawn(&mut self,spawn:EntitySpawn,reason:&str,consumer:Option<Value>)->Result<Option<(Value,bool)>>{
+        let (level,id,uuid)=(spawn.location.world,spawn.id,spawn.uuid);
+        if !self.server_mut()?.stage_entity(spawn){return Ok(None);}
+        let result = self.configure_spawn(uuid,reason,consumer);
+        let accept = result.as_ref().is_ok_and(|(_,cancelled)| !cancelled);
+        let attached = self.server_mut()?.finish_spawn(level,id,uuid,accept);
+        Ok(Some((result?.0,attached)))
+    }
+
+    fn configure_spawn(&mut self,uuid:u128,reason:&str,consumer:Option<Value>)->Result<(Value,bool)>{
+        let entity = self.entity_value(uuid)?;
+        if let Some(callback)=consumer { self.virtual_call(callback,"accept","(Ljava/lang/Object;)V",&[entity])?; }
+        let class = if self.server()?.entity(uuid).is_some_and(|e| e.living) {
+            Some(crate::world_events::SPAWN)
+        } else if self.server()?.projectile(uuid).is_some() {
+            Some(crate::world_events::LAUNCH)
+        } else { None };
+        if let Some(class) = class.filter(|class| self.vm.listens(class)) {
+            let event = self.new_object(class)?;
+            let cancelled = self.spawn_event(event, uuid, (class == crate::world_events::SPAWN).then_some(reason))?;
+            return Ok((entity,cancelled));
+        }
+        Ok((entity,false))
     }
 
     pub(super) fn spawn_bukkit_entity(&mut self,world:Value,m:Member<'_>,args:&[Value])->Result<Value>{
@@ -36,16 +65,17 @@ impl Execution<'_>{
             "spawnEntity"=>self.text(self.field(value,"registryKey"))?.to_owned(),
             _=>self.vm.classes.entities.spawn_type(self.text(value)?).ok_or_else(||illegal("entity type cannot be spawned by class"))?.to_owned(),
         };
-        let entity=self.create_world_entity(loc,&kind,data)?;
-        for (param,&callback) in m.arguments().zip(args).skip(2){
-            if callback!=Value::Null&&matches!(param,"Ljava/util/function/Consumer;"|"Lorg/bukkit/util/Consumer;"){
-                if let Err(error)=self.virtual_call(callback,"accept","(Ljava/lang/Object;)V",&[entity]){
-                    self.discard_entity(self.id(entity)?)?;
-                    return Err(error);
-                }
+        let mut reason=None;
+        let mut consumer=None;
+        for (param,&value) in m.arguments().zip(args).skip(2){
+            if value==Value::Null { continue; }
+            match param {
+                "Ljava/util/function/Consumer;"|"Lorg/bukkit/util/Consumer;"=>consumer=Some(value),
+                "Lorg/bukkit/event/entity/CreatureSpawnEvent$SpawnReason;"=>reason=Some(self.text(value)?.to_owned()),
+                _=>{}
             }
         }
-        Ok(entity)
+        self.spawn_configured(loc,&kind,data,reason.as_deref().unwrap_or("CUSTOM"),consumer)
     }
 
     pub(super) fn dropped_entity(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{

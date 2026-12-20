@@ -1,4 +1,4 @@
-use calcite_data::{Block, BlockState};
+use calcite_data::BlockState;
 use calcite_worldgen::feature::survive::can_survive;
 
 use super::super::Level;
@@ -23,7 +23,10 @@ impl Level {
         } else if moisture > 0 {
             self.set_block([x, y, z], with(state, MOISTURE, &(moisture - 1).to_string()), UPDATE_CLIENTS);
         } else if !known().maintains_farmland.contains(self.block([x, y + 1, z])) {
-            self.turn_to_base_block(state, [x, y, z]);
+            if let Some(base) = state.block().base_block() {
+                let pos = [x, y, z];
+                self.fade_block(pos, base.default_state(), move |level, next| level.turn_into(state, pos, next));
+            }
         }
     }
 
@@ -35,18 +38,18 @@ impl Level {
 
     fn turn_to_base_block(&mut self, state: BlockState, pos: Pos) {
         if let Some(base) = state.block().base_block() {
-            self.turn_into(state, pos, base);
+            self.turn_into(state, pos, base.default_state());
         }
     }
 
     pub(in crate::world) fn turn_path_to_dirt(&mut self, state: BlockState, pos: Pos) {
-        self.turn_into(state, pos, named(DIRT));
+        self.turn_into(state, pos, named(DIRT).default_state());
     }
 
-    fn turn_into(&mut self, state: BlockState, pos: Pos, base: Block) {
-        self.push_entities_up(state, base.default_state(), pos);
-        self.set_block(pos, base.default_state(), UPDATE_ALL);
-        self.block_game_event(BLOCK_CHANGE, pos, Context::of(None, Some(base.default_state())));
+    fn turn_into(&mut self, state: BlockState, pos: Pos, base: BlockState) {
+        self.push_entities_up(state, base, pos);
+        self.set_block(pos, base, UPDATE_ALL);
+        self.block_game_event(BLOCK_CHANGE, pos, Context::of(None, Some(base)));
     }
 
     fn near_water(&self, [x, y, z]: Pos) -> bool {

@@ -150,7 +150,7 @@ impl Game {
         };
         endermite.snap_to(position);
         endermite.body.rotation = rotation;
-        self.spawn_entity(level, endermite);
+        self.spawn_with_reason(level, endermite, "ENDER_PEARL");
     }
 
     fn play_teleport_sound(&self, level: usize, position: [f64; 3]) {

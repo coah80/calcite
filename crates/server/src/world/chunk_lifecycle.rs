@@ -29,6 +29,7 @@ impl World {
     }
 
     fn keep_entity_read(&mut self, EntityRead { level, pos, nbt }: EntityRead) {
+        if self.levels[level].plugin_events.unloaded { return; }
         let entities = load_entities(nbt, pos.0, pos.1, &self.levels[level].reporter);
         self.loaded_entities.push(LoadedEntities { level, chunk: pos, stored: entities.is_some(), entities: entities.unwrap_or_default() });
     }
@@ -73,7 +74,7 @@ impl World {
 
     fn apply_background(&mut self, result: Background) {
         let level = result.level();
-        self.levels[level].apply_background(result);
+        if !self.levels[level].plugin_events.unloaded { self.levels[level].apply_background(result); }
     }
 
     pub(super) fn attach_links(&mut self) {
@@ -109,7 +110,7 @@ impl World {
     }
 
     fn update_chunk_map(&mut self, index: usize, mobs: OriginalMobs) -> bool {
-        self.levels[index].update_chunk_map(mobs)
+        !self.levels[index].plugin_events.unloaded && self.levels[index].update_chunk_map(mobs)
     }
 
     pub fn tick_chunk_map(&mut self, index: usize, purge: bool) {
@@ -142,15 +143,8 @@ impl World {
         }
     }
 
-    pub fn process_unloads(&mut self, index: usize) -> Vec<(i32, i32)> {
-        let game_time = self.data.game_time;
-        let drops = self.levels[index].chunk_map.take_drops();
-        for &pos in &drops {
-            if let Some(job) = self.levels[index].unload(index, pos, game_time) {
-                self.io.save(job);
-            }
-        }
-        drops
+    pub fn process_unload(&mut self, index: usize, pos: (i32, i32), save: bool) {
+        if let Some(job) = self.levels[index].unload(index, pos, self.data.game_time, save) { self.io.save(job); }
     }
 
     pub fn save_protos(&mut self) {
@@ -184,18 +178,18 @@ impl Level {
         self.chunk_map.step_finished(step, persisted);
     }
 
-    fn unload(&mut self, index: usize, pos: (i32, i32), game_time: i64) -> Option<SaveJob> {
+    fn unload(&mut self, index: usize, pos: (i32, i32), game_time: i64, save: bool) -> Option<SaveJob> {
         self.settle(pos);
         self.lent_noise.returned(pos);
         self.blending.forget(pos);
         self.sync_column_light(pos);
         if let Some(proto) = self.protos.remove(&pos) {
             self.forget_light(pos);
-            let job = self.proto_job(index, pos, proto, game_time);
+            let job = if save { self.proto_job(index, pos, proto, game_time) } else { None };
             self.structures.remove(pos);
             return job;
         }
-        let job = self.save(index, pos, game_time);
+        let job = if save { self.save(index, pos, game_time) } else { None };
         self.structures.remove(pos);
         self.set_chunk_removed(pos);
         if let Some(Slot::Loaded { entities, .. }) = self.chunks.remove(&pos) {

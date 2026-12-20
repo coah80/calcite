@@ -18,6 +18,7 @@ mod sounds;
 mod steer;
 mod teleport;
 mod ammo;
+pub(in crate::game) use ammo::BowShot;
 mod riptide;
 mod rockets;
 mod archery;

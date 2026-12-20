@@ -54,12 +54,12 @@ fn first(state: BlockState) -> BlockState {
 }
 
 impl Level {
-    pub fn place_lightning_fire(&mut self, pos: Pos) -> bool {
+    pub fn place_lightning_fire(&mut self, pos: Pos, bolt: u128) -> bool {
         let fire = self.fire_state(pos);
         if !self.block(pos).is_air() || !self.fire_can_survive(fire, pos) {
             return false;
         }
-        self.set_block(pos, fire, UPDATE_ALL);
+        self.ignite_block_from(pos, fire, "LIGHTNING", None, Some(bolt));
         true
     }
 

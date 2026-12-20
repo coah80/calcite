@@ -46,6 +46,7 @@ enum Message {
     Flush(Sender<()>),
     Scan(usize, (i32, i32), Sender<Scanned>),
     AddLevel(LevelFiles),
+    CloseLevel(usize),
     Stop,
 }
 
@@ -100,6 +101,13 @@ impl ChunkIo {
     pub fn save(&self, job: SaveJob) {
         if let Some(jobs) = &self.jobs {
             let _ = jobs.send(Message::Save(job));
+        }
+    }
+
+    pub fn close_level(&self, index: usize) {
+        if let Some(jobs) = &self.jobs {
+            let _ = jobs.send(Message::CloseLevel(index));
+            self.flush();
         }
     }
 
@@ -211,7 +219,7 @@ impl Message {
 
     fn waits_for(&self, pending: &Message) -> bool {
         match (self, pending) {
-            (Message::Flush(_) | Message::Stop, _) => true,
+            (Message::Flush(_) | Message::CloseLevel(_) | Message::Stop, _) => true,
             (Message::Read(request), Message::Save(job)) => job.level == request.level && job.pos == (request.x, request.z),
             (Message::Scan(level, pos, _), Message::Save(job)) => job.level == *level && job.pos == *pos,
             (Message::ReadEntities(level, pos), Message::SaveEntities(saved, at, _)) => saved == level && at == pos,
@@ -413,6 +421,10 @@ impl Io<'_> {
                 let _ = reply.send(self.input(level, (x, z)).decode((x, z), false));
             }
             Message::AddLevel(files) => self.levels.push(files),
+            Message::CloseLevel(index) => {
+                self.storages.remove(&index);
+                self.entity_storages.remove(&index);
+            }
             Message::Stop => return false,
         }
         true

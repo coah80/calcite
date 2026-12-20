@@ -135,6 +135,15 @@ impl Level {
     }
 
     fn spread_to(&mut self, kind: FluidType, pos: Pos, state: BlockState, direction: Direction, target: FluidState) {
+        if self.plugin_events.flow {
+            let from = direction.opposite().relative(pos);
+            self.protected_change(from, calcite_plugins::world_events::BlockAction::Flow(pos), move |level| {
+                if level.block(pos) == state { level.apply_spread(kind, pos, state, direction, target); }
+            });
+        } else { self.apply_spread(kind, pos, state, direction, target); }
+    }
+
+    fn apply_spread(&mut self, kind: FluidType, pos: Pos, state: BlockState, direction: Direction, target: FluidState) {
         if direction == Direction::Down && kind == *LAVA && self.fluid(pos).kind().is_water() {
             if state.is_liquid_block() {
                 self.set_block(pos, STONE.default_state(), UPDATE_ALL);

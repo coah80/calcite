@@ -49,10 +49,15 @@ impl Game {
             let dimension = Some(self.shared.world.levels[level].name.clone());
             let facts = calcite_loot::EntityFacts { dimension, ..mob::loot_facts(&golem, &self.shared.world.levels[level]) };
             self.witness_summon(level, &area, &facts);
-            self.spawn_entity(level, golem);
+            self.spawn_with_reason(level, golem, "BUILD_WITHER");
             return;
         }
-        self.spawn_entity(level, golem);
+        let reason = match built.kind {
+            "minecraft:snow_golem" => "BUILD_SNOWMAN",
+            "minecraft:copper_golem" => "BUILD_COPPERGOLEM",
+            _ => "BUILD_IRONGOLEM",
+        };
+        if !self.spawn_with_reason(level, golem, reason) { return; }
         if let Some(facts) = self.loot_facts(Target::Entity(level, id)) {
             self.witness_summon(level, &area, &facts);
         }
@@ -112,6 +117,7 @@ impl Game {
         let clocks = &world.clocks;
         let mut spawning = Spawning { level: &mut world.levels[level], respawn: None, entities: &mut self.entities[level], players: &players, difficulty, clocks, ids, spawned: Vec::new() };
         let golem = spawning.try_spawn_golem(start)?;
+        if !self.accept_fresh(level, golem, "VILLAGE_DEFENSE") { return None; }
         self.start_tracking_entity(level, golem, None);
         Some(golem)
     }

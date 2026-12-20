@@ -119,7 +119,7 @@ impl Game {
             return false;
         };
         let block = trader.body.block_position();
-        self.spawn_sounding(level, trader, None);
+        self.spawn_sounding(level, trader, None, "NATURAL");
         for _ in 0..custom.trader_llamas {
             let random = &mut self.custom_spawners.trader.random;
             if let Some(llama_spot) = spawn_position_near(&self.shared.world.levels[level], random, (kind, block), custom.trader_llama_radius) {

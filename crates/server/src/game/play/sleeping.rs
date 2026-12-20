@@ -115,7 +115,7 @@ impl PlayListener {
             level.drain_events(&mut effects);
             self.apply_effects(commands, effects);
             if kind == BedRule::Bed {
-                self.signal(Signal::Explode(Box::new(Explosion {
+                self.signal(Signal::Explode(state, Box::new(Explosion {
                     center: pos.map(|axis| f64::from(axis) + BLAST_CENTER),
                     radius: BLAST_RADIUS,
                     fire: true,

@@ -31,6 +31,7 @@ impl Game {
                 Effect::DestroyBlock(block) => self.destroy_block_by_mob(level, id, block),
                 Effect::Wield(slot, stack) => self.wield(level, id, slot, stack),
                 Effect::SetBlock(block, state, flags) => {
+                    if self.cancel_entity_change(level, id, block, state) { continue; }
                     self.shared.world.levels[level].set_block(block, state, flags);
                     self.send_level_events(level);
                 }
@@ -241,6 +242,13 @@ impl Game {
                 Effect::Strike(strike) => self.strike(level, id, &strike),
                 Effect::Redirect(target, owner) => self.redirect_projectile(level, target, owner),
                 Effect::StrikeBlock(impact) => self.projectile_struck_block(level, &impact),
+                Effect::Fishing(state) => {
+                    if self.fish_event(level, id, None, state, 0).is_none()
+                        && let Some(entity) = self.entities[level].get_mut(id) {
+                        super::fishing::cancel_bite(entity);
+                        if state == "BITE" { break; }
+                    }
+                }
                 Effect::ArrowStrike(strike) => self.strike_with_arrow(level, id, *strike),
                 Effect::Hatch(hatch) => self.hatch(level, &hatch),
                 Effect::Attack(attack) => self.mob_attack(level, id, &attack),
@@ -268,7 +276,18 @@ impl Game {
                         mob::set_patrol_target(entity, target);
                     }
                 }
-                Effect::PlaceBlock(block, state) => self.place_block_by_mob(level, id, block, state),
+                Effect::PlaceBlock(block, state) => { self.place_block_by_mob(level, id, block, state); }
+                Effect::LandBlock(pos, state, dropping) => {
+                    if self.cancel_entity_change(level, id, pos, state) {
+                        self.discard_entity(level, id);
+                        return true;
+                    }
+                    if let Some(entity) = self.entities[level].get_mut(id) {
+                        let mut landing = Vec::new();
+                        super::falling::place_fallen(entity, &mut self.shared.world.levels[level], pos, state, dropping, &mut landing);
+                        discarded |= self.apply_entity_effects(level, id, position, landing);
+                    }
+                }
                 Effect::TakeCarried(block, state) => self.take_carried_block(level, id, block, state),
                 Effect::LeaveCarried(block) => self.leave_carried_block(level, id, block),
                 Effect::DropCarried(state) => self.drop_carried_block(level, id, state),
@@ -307,7 +326,9 @@ impl Game {
                 Effect::RemoveBlock(block, poofs, silent) => self.remove_block_by_mob(level, block, &poofs, silent),
                 Effect::WakeInfested(block, griefing) => self.wake_infested(level, id, block, griefing),
                 Effect::Infested(center, motion) => self.spawn_infested_silverfish(level, center, motion),
-                Effect::MergeIntoStone(block) => self.merge_into_stone(level, block),
+                Effect::MergeIntoStone(block) => {
+                    if !self.merge_into_stone(level, id, block) { return discarded; }
+                }
                 Effect::Shoot(shot) => self.mob_shoot(level, id, &shot),
                 Effect::VehicleLookAt(vehicle, target) => self.vehicle_look_at(level, vehicle, &target),
                 Effect::BlockProgress(packet, block) => self.send_block_progress(level, block, &packet),

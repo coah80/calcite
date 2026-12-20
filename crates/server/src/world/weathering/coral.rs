@@ -32,7 +32,7 @@ impl Level {
         if let Some(facing) = facing(state) {
             died = with(died, FACING, facing.name());
         }
-        self.set_block(pos, died, UPDATE_CLIENTS);
+        self.fade_block(pos, died, move |level, next| { level.set_block(pos, next, UPDATE_CLIENTS); });
     }
 
     fn schedule_coral_death(&mut self, state: BlockState, pos: Pos) {

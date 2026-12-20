@@ -23,7 +23,7 @@ impl PlayListener {
         let Some(rocket) = new_rocket(shared.next_entity_id(), position, stack, Some((self.uuid(), self.entity_id))) else {
             return Used::Pass;
         };
-        self.spawn_launched(rocket, stack, commands);
+        self.spawn_launched(rocket, stack, shared, commands);
         stack.count -= 1;
         Used::Success { to_self: false }
     }
@@ -37,7 +37,7 @@ impl PlayListener {
             return UseResult::Pass;
         };
         attach(&mut rocket, self.entity_id);
-        self.spawn_launched(rocket, stack, origin.commands);
+        self.spawn_launched(rocket, stack, origin.shared, origin.commands);
         if !self.has_infinite_materials() {
             stack.count -= 1;
         }

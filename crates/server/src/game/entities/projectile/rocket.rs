@@ -169,7 +169,7 @@ pub fn tick<A: Airspace<Target = Member>>(
     (owner, carrier): (Option<&Party<Member>>, Option<&Carrier>),
     (world, level): (&World, usize),
     effects: &mut Vec<Effect>,
-) {
+) -> Option<flight::Hit<Member>> {
     let area = entity.bounding_box();
     let delta = entity.body.delta;
     if !state(entity).has_been_shot {
@@ -205,11 +205,12 @@ pub fn tick<A: Airspace<Target = Member>>(
         hit
     };
     if !entity.no_physics && !entity.removed && !matches!(hit, HitResult::Miss(_)) {
+        if airspace.level().plugin_events.hit { return Some(hit); }
         land(entity, &hit, (airspace, world, level), effects);
         entity.body.needs_sync = true;
     }
-    entity.body.rotation = flight::turned(entity.body.rotation, entity.body.delta);
     finish_tick(entity, effects);
+    None
 }
 
 fn boosted(carrier: &Carrier) -> [f64; 3] {
@@ -238,7 +239,7 @@ fn follow(entity: &mut Entity, carrier: &Carrier, effects: &mut Vec<Effect>) {
     entity.body.delta = delta;
 }
 
-fn land<A: Airspace<Target = Member>>(entity: &mut Entity, hit: &flight::Hit<Member>, (airspace, world, level): (&A, &World, usize), effects: &mut Vec<Effect>) {
+pub(in crate::game::entities) fn land<A: Airspace<Target = Member>>(entity: &mut Entity, hit: &flight::Hit<Member>, (airspace, world, level): (&A, &World, usize), effects: &mut Vec<Effect>) {
     match hit {
         HitResult::Entity(struck) => {
             if let Some(deflection) = super::deflected(entity, &struck.entity) {
@@ -263,7 +264,8 @@ fn land<A: Airspace<Target = Member>>(entity: &mut Entity, hit: &flight::Hit<Mem
     }
 }
 
-fn finish_tick(entity: &mut Entity, effects: &mut Vec<Effect>) {
+pub(in crate::game::entities) fn finish_tick(entity: &mut Entity, effects: &mut Vec<Effect>) {
+    entity.body.rotation = flight::turned(entity.body.rotation, entity.body.delta);
     if rocket_of(entity).life == 0 && !entity.silent() {
         let position = entity.body.position;
         let sound = Footstep { sound: sound_id(LAUNCH_SOUND).into(), volume: rocket().launch_volume, pitch: 1.0, position };

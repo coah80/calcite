@@ -22,6 +22,14 @@ pub(super) struct Command {
 }
 
 impl Plugins {
+    pub(crate) fn sync_bukkit_commands(&mut self, server: &mut dyn Server) {
+        self.bindings.synced = true;
+        if !self.listens(super::world_events::REGISTER) { return; }
+        if let Some(owner) = self.bindings.commands.values().map(|cmd| cmd.owner).min() {
+            self.attempt(Some(server), owner, "command synchronization", |vm| vm.register_brigadier());
+        }
+    }
+
     pub fn command(&mut self, server: &mut dyn Server, sender: Sender, line: &str) -> bool {
         let changed = self.command_event(server, sender, line);
         let line = match &changed {
@@ -60,6 +68,62 @@ impl Plugins {
 }
 
 impl Execution<'_> {
+    pub(in crate::api) fn register_brigadier(&mut self) -> Result<()> {
+        if self.vm.bindings.registering || !self.vm.bindings.synced || !self.vm.listens(super::world_events::REGISTER) { return Ok(()); }
+        self.vm.bindings.registering = true;
+        let result = self.wrap_commands();
+        self.vm.bindings.registering = false;
+        result
+    }
+
+    fn wrap_commands(&mut self) -> Result<()> {
+        let root = self.allocate("com/mojang/brigadier/tree/RootCommandNode", Data::Values(Vec::new()))?;
+        let mut commands = self.vm.bindings.commands.iter().map(|(name, cmd)| (name.clone(), cmd.object)).collect::<Vec<_>>();
+        commands.sort_unstable_by(|a,b| a.0.cmp(&b.0));
+        self.vm.bindings.registered.clear();
+        for (name, object) in commands {
+            let tree = self.field(object, "tree");
+            if tree != Value::Null {
+                self.vm.heap.append_element(root, tree)?;
+                continue;
+            }
+            if self.field(object, "basic") != Value::Null || self.field(object, "proxy") != Value::Null { continue; }
+            let label = self.string(name.clone())?;
+            let wrapper = self.new_object("org/bukkit/craftbukkit/command/BukkitCommandWrapper")?;
+            self.put(wrapper, "bukkitCommand", object)?;
+            self.put(wrapper, "label", label)?;
+            let args = self.allocate(super::brigadier::ARGUMENT_NODE, Data::Values(Vec::new()))?;
+            let key = self.string("args")?;
+            let parser = self.allocate("com/mojang/brigadier/arguments/StringArgumentType", Data::Text("greedyString".into()))?;
+            self.put(args, "name", key)?;
+            self.put(args, "parser", parser)?;
+            self.put(args, "executes", wrapper)?;
+            self.put(args, "suggests", wrapper)?;
+            let literal = self.allocate(super::brigadier::LITERAL_NODE, Data::Values(vec![args]))?;
+            self.put(literal, "name", label)?;
+            self.put(literal, "executes", wrapper)?;
+            self.put(literal, "requires", wrapper)?;
+            let event = self.new_object(super::world_events::REGISTER)?;
+            for (key, value) in [("command", object), ("wrapper", wrapper), ("label", label), ("literal", literal), ("args", args), ("root", root), ("raw", false.into())] {
+                self.put(event, key, value)?;
+            }
+            self.fire(event)?;
+            if !self.cancelled(event) { self.vm.heap.append_element(root, self.field(event, "literal"))?; }
+            self.vm.bindings.registered.insert(name, event);
+        }
+        Ok(())
+    }
+
+    pub(in crate::api) fn run_wrapper(&mut self, wrapper: Value, context: Value) -> Result<Value> {
+        let sender = self.field(self.field(context, "source"), "sender");
+        let from = self.as_sender(sender).ok_or_else(Fault::null)?;
+        let line = self.text(self.field(context, "input"))?.to_owned();
+        let label = self.text(self.field(wrapper, "label"))?;
+        let Some(command) = self.vm.bindings.commands.get(label).copied() else { return Ok(Value::Int(0)) };
+        self.as_plugin(command.owner, |exec| exec.run_bukkit(from, &line, command, Some(sender)))?;
+        Ok(Value::Int(1))
+    }
+
     pub(crate) fn register_commands(&mut self) -> Result<()> {
         let declarations = self.vm.plugins[self.owner].info.metadata["commands"].as_object().cloned();
         for (label, declaration) in declarations.into_iter().flatten() {
@@ -138,6 +202,16 @@ impl Execution<'_> {
     }
 
     fn run_command(&mut self, from: Sender, line: &str, command: Command, supplied: Option<Value>) -> Result<()> {
+        let label = line.split_whitespace().next().unwrap_or_default();
+        if let Some(&event) = self.vm.bindings.registered.get(&label.to_ascii_lowercase())
+            && !self.cancelled(event) && !self.field(event, "raw").truth() && self.can_execute(command.object, from)? {
+            let sender = match supplied { Some(sender) => sender, None => self.sender(from)? };
+            return self.run_tree(self.field(event, "literal"), label, sender, line);
+        }
+        self.run_bukkit(from, line, command, supplied)
+    }
+
+    fn run_bukkit(&mut self, from: Sender, line: &str, command: Command, supplied: Option<Value>) -> Result<()> {
         let mut words = line.split_whitespace();
         let label = words.next().ok_or_else(|| Fault::invalid("empty command"))?;
         let object = command.object;
@@ -174,6 +248,7 @@ impl Execution<'_> {
         if let Some(value)=self.command_map(m,this,args,server)?{return Ok(Some(value));}
         let result = match m.name {
             "syncCommands" if server => {
+                self.register_brigadier()?;
                 self.refresh_commands();
                 Null
             }

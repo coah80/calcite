@@ -59,7 +59,7 @@ impl Game {
             bolt.cause = cause;
         }
         let name = uuid_to_string(spawned.uuid);
-        self.spawn_sounding(level, spawned, rider);
+        self.spawn_sounding(level, spawned, rider, "ENCHANTMENT");
         if let Some(team) = team {
             let mut packets = Vec::new();
             self.scoreboard.add_to_team(&name, &team, &mut packets);

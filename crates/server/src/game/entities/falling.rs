@@ -224,7 +224,25 @@ fn settle(entity: &mut Entity, (world, level): (&mut World, usize), (old_positio
             placing = placing.with_named(WATERLOGGED, "true").unwrap_or(placing);
             state(entity).state = placing;
         }
-        if world_level.set_block(pos, placing, UPDATE_ALL) {
+        if world_level.plugin_events.change {
+            effects.push(Effect::LandBlock(pos, placing, dropping));
+        } else {
+            place_fallen(entity, world_level, pos, placing, dropping, effects);
+        }
+    } else {
+        effects.push(Effect::Discard);
+        if dropping {
+            effects.extend(broken_after_fall(entity, block, pos));
+            effects.push(Effect::Drop(ItemStack::new(block.item(), 1, Patch::default())));
+        }
+    }
+}
+
+pub(super) fn place_fallen(entity: &mut Entity, world_level: &mut Level, pos: [i32; 3], placing: BlockState, dropping: bool, effects: &mut Vec<Effect>) {
+    let current = world_level.block(pos);
+    let block = placing.block();
+    let concrete = block.shape_rule() == ShapeRule::ConcretePowder;
+    if world_level.set_block(pos, placing, UPDATE_ALL) {
             let packed = pack_block_position(pos[0], pos[1], pos[2]);
             let placed = i32::from(world_level.block(pos).id());
             effects.push(Effect::ToTrackers(play::block_update(packed, placed)));
@@ -245,13 +263,6 @@ fn settle(entity: &mut Entity, (world, level): (&mut World, usize), (old_positio
             effects.extend(broken_after_fall(entity, block, pos));
             effects.push(Effect::Drop(ItemStack::new(block.item(), 1, Patch::default())));
         }
-    } else {
-        effects.push(Effect::Discard);
-        if dropping {
-            effects.extend(broken_after_fall(entity, block, pos));
-            effects.push(Effect::Drop(ItemStack::new(block.item(), 1, Patch::default())));
-        }
-    }
 }
 
 fn on_land(entity: &Entity, block: Block, pos: [i32; 3]) -> Vec<Effect> {

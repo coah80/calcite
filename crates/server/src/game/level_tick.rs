@@ -51,7 +51,7 @@ impl Game {
         self.tick_tracking(level);
         self.profiler.pop_push("unload");
         if !self.no_save {
-            let dropped = self.shared.world.process_unloads(level);
+            let dropped = self.unload_chunks(level);
             self.debug.chunks_dropped(level, &dropped);
             self.shared.world.save_chunks_eagerly(level, now);
         }
@@ -78,6 +78,8 @@ impl Game {
         self.recompute_reshaped_paths(level);
         self.shared.world.levels[level].load_missed_starts();
         self.shared.world.levels[level].apply_poi_changes();
+        self.flush_world_actions(level);
+        self.flush_chunk_loads(level);
         self.profiler.push("entityManagement");
         self.manage_entities(level);
         self.profiler.pop_push("entityTracking");

@@ -95,7 +95,10 @@ impl Execution<'_> {
     }
 
     fn world_list(&mut self, value: fn(&mut Self, usize) -> Result<Value>) -> Result<Value> {
-        let worlds = (0..self.loaded_world_count()?).map(|index| value(self, index)).collect::<Result<_>>()?;
+        let mut worlds = Vec::new();
+        for index in 0..self.loaded_world_count()? {
+            if self.server()?.world(index).is_some() { worlds.push(value(self, index)?); }
+        }
         self.list(worlds)
     }
 
@@ -621,6 +624,7 @@ impl Execution<'_> {
             }
             (_, "getWorld") if server => self.find_world(first()?)?,
             (_, "createWorld") if server => self.create_world(first()?)?,
+            (_, "unloadWorld") if server => self.unload_world(first()?, arg(args, 1)?.truth())?.into(),
             (creator::CREATOR, _) => return self.world_creator(m, this, args),
             (_, "isOwnedByCurrentRegion" | "isGlobalTickThread") if server => self.active_worker().is_none().into(),
             (PLAYER, "getX" | "getY" | "getZ" | "getYaw" | "getPitch") => {

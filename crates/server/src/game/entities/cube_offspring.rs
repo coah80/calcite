@@ -34,7 +34,7 @@ impl Game {
         self.scoreboard_packets(packets);
         self.apply_entity_effects(level, id, position, after);
         for child in children {
-            self.spawn_entity(level, child);
+            self.spawn_with_reason(level, child, "SLIME_SPLIT");
         }
     }
 }

@@ -10,6 +10,8 @@ pub(in crate::game) use visibility::HiddenEntities;
 mod players;
 mod combat;
 mod projectile;
+mod explosion;
+pub(crate) mod world_events;
 mod mob_death;
 pub(super) use combat::PendingDeath;
 mod movement;
@@ -81,6 +83,7 @@ impl Game {
         self.shared.combat_hooks=vm.combat_hooks();
         self.shared.world.plugin_deaths=self.shared.combat_hooks.death;
         self.shared.block_hooks=vm.block_hooks();
+        for level in &mut self.shared.world.levels { level.plugin_events.watch(vm); }
         self.shared.status.watch(vm.handles_ping());
         self.shared.live.channel_listeners.store(vm.has_channel_listeners(),std::sync::atomic::Ordering::Release);
     }

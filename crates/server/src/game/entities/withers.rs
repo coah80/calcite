@@ -115,7 +115,21 @@ impl Game {
         let Some((source, silent)) = self.entities[level].get(id).map(|wither| (super::vibration_source(wither), wither.silent())) else {
             return;
         };
-        self.shared.world.levels[level].wither_break_blocks(area.min, area.max, source, area.event, silent);
+        let mut destroyed = false;
+        for z in area.min[2]..=area.max[2] {
+            for y in area.min[1]..=area.max[1] {
+                for x in area.min[0]..=area.max[0] {
+                    let pos = [x, y, z];
+                    if crate::world::wither_breaking::wither_can_destroy(self.shared.world.levels[level].block(pos))
+                        && !self.cancel_entity_change(level, id, pos, calcite_data::BlockState::AIR) {
+                        destroyed |= self.shared.world.levels[level].destroy_block_by(pos, source, None);
+                    }
+                }
+            }
+        }
+        if destroyed && !silent {
+            self.shared.world.levels[level].level_event(crate::world::wither_breaking::BREAK_EVENT, area.event, 0);
+        }
         self.send_level_events(level);
     }
 

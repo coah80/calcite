@@ -81,8 +81,8 @@ impl Game {
         };
         let hatched = self.finalize_egg(level, entity, stack, SpawnReason::Dispenser);
         let at = source.pos.map(|axis| f64::from(axis) + BLOCK_CENTER);
+        if !self.place_hatched_at(level, hatched, (at, Context::of(None, None)), "DISPENSE_EGG") { return Outcome::Failure; }
         stack.count -= 1;
-        self.place_hatched_at(level, hatched, (at, Context::of(None, None)));
         Outcome::Success
     }
 
@@ -106,30 +106,31 @@ impl Game {
 
     pub(in crate::game) fn place_hatched(&mut self, level: usize, hatching: Hatching) {
         let Hatching { entity, spawn_pos, source, egg } = hatching;
+        let reason = if egg.is_some() { "SPAWNER_EGG" } else { "BUCKET" };
         let hatched = match egg {
             Some(stack) => self.finalize_egg(level, entity, &stack, SpawnReason::SpawnItemUse),
             None => (entity, None),
         };
         let at = spawn_pos.map(|axis| f64::from(axis) + BLOCK_CENTER);
-        self.place_hatched_at(level, hatched, (at, Context::of(Some(source), None)));
+        self.place_hatched_at(level, hatched, (at, Context::of(Some(source), None)), reason);
     }
 
-    pub(in crate::game) fn place_hatched_at(&mut self, level: usize, (entity, rider): (Entity, Option<Entity>), (at, context): ([f64; 3], Context)) {
-        self.spawn_sounding(level, entity, rider);
+    pub(in crate::game) fn place_hatched_at(&mut self, level: usize, (entity, rider): (Entity, Option<Entity>), (at, context): ([f64; 3], Context), reason: &'static str) -> bool {
+        if !self.spawn_sounding(level, entity, rider, reason) { return false; }
         self.shared.world.levels[level].game_event(GameEvent::named(ENTITY_PLACE), at, context);
+        true
     }
 
-    pub(in crate::game) fn spawn_sounding(&mut self, level: usize, mut entity: Entity, rider: Option<Entity>) {
+    pub(in crate::game) fn spawn_sounding(&mut self, level: usize, mut entity: Entity, rider: Option<Entity>, reason: &'static str) -> bool {
         let (id, position) = (entity.id, entity.body.position);
         let glimpses = self.player_glimpses(level);
         let world = &mut self.shared.world;
         let mut level_random = std::mem::replace(&mut *world.levels[level].random, calcite_random::LegacyRandom::new(0));
         let sounds: Vec<_> = mob::play_ambient_sound(&mut entity, (&*world, level), (&mut level_random, &glimpses)).into_iter().collect();
         *world.levels[level].random = level_random;
-        self.add_with_uuid(level, entity);
-        if let Some(rider) = rider {
-            self.add_with_uuid(level, rider);
-        }
+        if !self.add_unique(level, entity, reason) { return false; }
+        if let Some(rider) = rider { self.add_unique(level, rider, "JOCKEY"); }
         self.apply_entity_effects(level, id, position, sounds);
+        true
     }
 }

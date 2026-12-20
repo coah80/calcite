@@ -23,11 +23,12 @@ impl PlayListener {
     pub(super) fn use_charged_anchor(&mut self, pos: Pos, commands: &Outbox, shared: &mut Shared) -> Used {
         let level = &mut shared.world.levels[self.level];
         if !level.block_flag(calcite_data::env_ids::RESPAWN_ANCHOR_WORKS, pos) {
+            let state = level.block(pos);
             let in_water = level.detonate_anchor(pos);
             let mut effects = Vec::new();
             level.drain_events(&mut effects);
             self.apply_effects(commands, effects);
-            self.signal(Signal::Explode(Box::new(Explosion {
+            self.signal(Signal::Explode(state, Box::new(Explosion {
                 center: pos.map(|axis| f64::from(axis) + CENTER),
                 radius: BLAST_RADIUS,
                 fire: true,

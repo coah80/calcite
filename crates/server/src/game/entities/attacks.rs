@@ -420,11 +420,16 @@ impl Game {
     }
 
     pub(super) fn wake_infested(&mut self, level: usize, id: i32, block: [i32; 3], griefing: bool) {
+        let state = self.shared.world.levels[level].block(block);
+        let next = if griefing { calcite_data::BlockState::AIR } else {
+            let Some(host) = host_block(state.block()) else { return };
+            host.default_state().with_properties_of(state)
+        };
+        if self.cancel_entity_change(level, id, block, next) { return; }
         let uuid = self.entities[level].get(id).map(|entity| entity.uuid);
         let breaker = uuid.and_then(|uuid| self.source_of(level, uuid));
         let facts = self.loot_facts(crate::game::commands::Target::Entity(level, id)).map(|this| EntityParams { this, ..EntityParams::default() });
         let world = &mut self.shared.world.levels[level];
-        let state = world.block(block);
         match (griefing, breaker) {
             (true, Some(breaker)) => {
                 world.destroy_block_by(block, breaker, facts.as_ref());
@@ -433,21 +438,20 @@ impl Game {
                 world.destroy_block(block, true, UPDATE_LIMIT);
             }
             (false, _) => {
-                if let Some(host) = host_block(state.block()) {
-                    world.set_block(block, host.default_state().with_properties_of(state), UPDATE_ALL);
-                }
+                world.set_block(block, next, UPDATE_ALL);
             }
         }
         self.send_level_events(level);
     }
 
-    pub(super) fn merge_into_stone(&mut self, level: usize, block: [i32; 3]) {
-        let world = &mut self.shared.world.levels[level];
-        let state = world.block(block);
-        if let Some(infested) = infested_block(state.block()) {
-            world.set_block(block, infested.default_state().with_properties_of(state), UPDATE_ALL);
-        }
+    pub(super) fn merge_into_stone(&mut self, level: usize, id: i32, block: [i32; 3]) -> bool {
+        let state = self.shared.world.levels[level].block(block);
+        let Some(infested) = infested_block(state.block()) else { return false };
+        let next = infested.default_state().with_properties_of(state);
+        if self.cancel_entity_change(level, id, block, next) { return false; }
+        self.shared.world.levels[level].set_block(block, next, UPDATE_ALL);
         self.send_level_events(level);
+        true
     }
 
     pub(super) fn remove_block_by_mob(&mut self, level: usize, [x, y, z]: [i32; 3], poofs: &[[f64; 3]], silent: bool) {

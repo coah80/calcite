@@ -25,6 +25,45 @@ pub enum Held {
     ArrowsOrRockets,
 }
 
+pub(crate) struct BowShot {
+    pub weapon: ItemStack,
+    pub projectile: ItemStack,
+    pub hand: EquipmentSlot,
+    pub power: f32,
+    pub wear: i32,
+    pub crossbow: bool,
+}
+
+impl crate::game::Game {
+    pub(in crate::game) fn player_shot(&mut self, id: crate::messages::ConnectionId, level: usize, entity: Entity, shot: BowShot) {
+        use crate::game::play::{scores::Scores, wear::Wear};
+        let Some(player) = self.player(id) else { return };
+        let used = shot.projectile.component(INTANGIBLE).is_none();
+        let info = calcite_plugins::world_events::Shot { shooter: player.uuid(), projectile: entity.uuid, bow: &shot.weapon, ammo: &shot.projectile, offhand: shot.hand == EquipmentSlot::OffHand, force: shot.power, consume: used };
+        let fired = self.shoot_bow(level, entity, info);
+        let Some(peer) = self.peers.get_mut(&id) else { return };
+        let crate::game::Listener::Play(player) = &mut peer.listener else { return };
+        if player.inventory.item_by_slot(shot.hand).is_none_or(|s| s.item != shot.weapon.item) { return; }
+        let Some(mut weapon) = player.inventory.set_item_by_slot(shot.hand, None) else { return };
+        if shot.crossbow {
+            if fired.is_none() || fired == Some(false) && used {
+                let mut charged = weapon.charged_projectiles();
+                charged.push(shot.projectile);
+                weapon.set_charged_projectiles(&charged);
+            }
+        } else if fired == Some(true) && let Some((slot, ammo)) = player.find_ammo(Held::Arrows) && ammo.item == shot.projectile.item {
+            player.take_ammo(&slot, shot.projectile.count);
+        }
+        let mut others = Vec::new();
+        if fired.is_some() {
+            let mut scores = Scores { board: &mut self.scoreboard, to_others: &mut others };
+            player.hurt_and_break(&mut weapon, shot.wear, shot.hand, &mut Wear { shared: &mut self.shared, commands: &peer.commands, scores: &mut scores });
+        }
+        player.inventory.set_item_by_slot(shot.hand, Some(weapon));
+        self.broadcast_from(id, &others);
+    }
+}
+
 pub enum AmmoSlot {
     Hand(EquipmentSlot),
     Container(usize),
@@ -89,7 +128,7 @@ impl PlayListener {
         weapon_value(weapon, kind, &entity_scene(player_kind()), &mut filter, value)
     }
 
-    pub(super) fn draw(&mut self, weapon: &ItemStack, slot: AmmoSlot, ammo: ItemStack, shared: &Shared) -> Vec<ItemStack> {
+    pub(super) fn draw(&mut self, weapon: &ItemStack, slot: AmmoSlot, ammo: ItemStack, shared: &Shared, defer: bool) -> Vec<ItemStack> {
         let count = (self.wielder_value(weapon, "minecraft:projectile_count", shared, 1.0) as i32).max(0);
         let place = &shared.world.levels[self.level];
         let mut drawn = Vec::new();
@@ -105,7 +144,7 @@ impl PlayListener {
                 drawn.push(copy);
                 continue;
             }
-            let taken = self.take_ammo(&slot, used);
+            let taken = if defer { ammo.copy_with_count(used) } else { self.take_ammo(&slot, used) };
             if !taken.is_empty() {
                 drawn.push(taken);
             }

@@ -94,7 +94,7 @@ impl Game {
             let name = entity.definition().name;
             self.entities[level].restore(entity);
             self.resolve_arrived_display_text(level, id);
-            if self.confirm_admitted(level, id, name) {
+            if self.accept_fresh(level, id, "CHUNK_GEN") && self.confirm_admitted(level, id, name) {
                 self.start_admitted(level, id, None);
             }
         }

@@ -148,8 +148,9 @@ impl PlayListener {
         self.signal(Signal::Spawned(Box::new(entity), sees));
     }
 
-    pub(super) fn spawn_launched(&mut self, entity: Entity, item: &ItemStack, commands: &Outbox) {
-        let sees = self.pair_own_spawn(&entity, commands);
+    pub(super) fn spawn_launched(&mut self, entity: Entity, item: &ItemStack, shared: &crate::game::Shared, commands: &Outbox) {
+        let events = &shared.world.levels[self.level].plugin_events;
+        let sees = !events.launch && !events.fish && self.pair_own_spawn(&entity, commands);
         self.signal(Signal::Launched(Box::new(entity), sees, Box::new(item.clone())));
     }
 

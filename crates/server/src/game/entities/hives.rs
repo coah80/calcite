@@ -153,7 +153,7 @@ impl Game {
         world.block_game_event(BLOCK_CHANGE, hive.pos, Context::of(Some(source), Some(state)));
         self.send_level_events(level);
         let id = entity.id;
-        self.add_with_uuid(level, entity).then_some(id)
+        self.add_unique(level, entity, "BEEHIVE").then_some(id)
     }
 
     fn add_honey(&mut self, level: usize, pos: [i32; 3], state: BlockState) {

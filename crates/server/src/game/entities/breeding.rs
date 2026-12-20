@@ -37,7 +37,7 @@ impl Game {
         child.body.rotation = [0.0; 2];
         child.apply_components(&offspring.stack);
         let child_id = child.id;
-        self.spawn_entity(level, child);
+        if !self.spawn_with_reason(level, child, "SPAWNER_EGG") { return; }
         let Some(child) = self.entities[level].get_mut(child_id) else {
             return;
         };
@@ -133,13 +133,12 @@ impl Game {
             }
         }
         if fox {
-            self.spawn_entity(level, child);
+            if !self.spawn_with_reason(level, child, "BREEDING") { return; }
             self.send_to_entity_trackers(level, parent, &play::entity_event(parent, LOVE_EVENT));
             return self.spawn_breeding_experience(level, position, breeding.experience);
         }
         self.send_to_entity_trackers(level, parent, &play::entity_event(parent, LOVE_EVENT));
-        self.spawn_breeding_experience(level, position, breeding.experience);
-        self.spawn_entity(level, child);
+        if self.spawn_with_reason(level, child, "BREEDING") { self.spawn_breeding_experience(level, position, breeding.experience); }
     }
 
     pub(super) fn villager_birth(&mut self, level: usize, parent: i32, birth: &mob::VillagerBirth) {

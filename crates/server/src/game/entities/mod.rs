@@ -603,15 +603,16 @@ impl Game {
     }
 
     pub(in crate::game) fn spawn_entity_seen(&mut self, level: usize, entity: Entity, seen: Option<ConnectionId>) {
-        if let Some(id) = self.admit_entity(level, entity) {
+        if let Some(id) = self.admit_entity(level, entity, Some("DEFAULT")) {
             self.start_admitted(level, id, seen);
         }
     }
 
-    pub(super) fn admit_entity(&mut self, level: usize, mut entity: Entity) -> Option<i32> {
+    pub(super) fn admit_entity(&mut self, level: usize, mut entity: Entity, reason: Option<&'static str>) -> Option<i32> {
         self.settle_admitted(level, &mut entity);
         let (id, name) = (entity.id, entity.definition().name);
         self.entities[level].insert(entity);
+        if let Some(reason) = reason && !self.accept_fresh(level, id, reason) { return None; }
         self.resolve_arrived_display_text(level, id);
         self.confirm_admitted(level, id, name).then_some(id)
     }
@@ -643,14 +644,17 @@ impl Game {
     }
 
     pub(in crate::game) fn add_with_uuid(&mut self, level: usize, entity: Entity) -> bool {
+        self.add_unique(level, entity, "DEFAULT")
+    }
+
+    pub(in crate::game) fn add_unique(&mut self, level: usize, entity: Entity, reason: &'static str) -> bool {
         let player = self.in_game().any(|(_, player)| player.level_index() == level && player.uuid() == entity.uuid);
         if player || self.entities[level].has_uuid(entity.uuid) {
             let described = entity.described(&self.shared.world.data.level_name);
             crate::log::warn(&format!("UUID of added entity already exists: {described}"));
             return false;
         }
-        self.spawn_entity(level, entity);
-        true
+        self.spawn_with_reason(level, entity, reason)
     }
 
     pub(in crate::game) fn grow_loaded(&mut self, level: usize, id: i32) -> bool {

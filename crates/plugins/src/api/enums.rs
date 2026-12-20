@@ -109,6 +109,8 @@ fn listed_variants(ty: &str) -> Option<&'static [&'static str]> {
         "org/bukkit/event/entity/EntityUnleashEvent$UnleashReason"=>&["HOLDER_GONE","PLAYER_UNLEASH","DISTANCE","LEASHED_GONE","UNKNOWN"],
         "org/bukkit/event/player/PlayerExpCooldownChangeEvent$ChangeReason"=>&["PICKUP_ORB","PLUGIN"],
         "org/bukkit/event/block/BlockIgniteEvent$IgniteCause"=>&["LAVA","FLINT_AND_STEEL","SPREAD","LIGHTNING","FIREBALL","ENDER_CRYSTAL","EXPLOSION","ARROW"],
+        "org/bukkit/ExplosionResult" => &["KEEP", "DESTROY", "DESTROY_WITH_DECAY", "TRIGGER_BLOCK"],
+        "org/bukkit/event/entity/EntityTargetEvent$TargetReason" => &["TARGET_DIED","CLOSEST_PLAYER","TARGET_ATTACKED_ENTITY","PIG_ZOMBIE_TARGET","FORGOT_TARGET","TARGET_ATTACKED_OWNER","OWNER_ATTACKED_TARGET","RANDOM_TARGET","DEFEND_VILLAGE","TARGET_ATTACKED_NEARBY_ENTITY","REINFORCEMENT_TARGET","COLLISION","CUSTOM","CLOSEST_ENTITY","FOLLOW_LEADER","TEMPT","TARGET_OTHER_LEVEL","TARGET_INVALID","UNKNOWN"],
         "org/bukkit/event/entity/VillagerCareerChangeEvent$ChangeReason"=>&["LOSING_JOB","EMPLOYED"],
         super::profiles::MODEL=>&["CLASSIC","SLIM"],
         super::scoreboards::SLOT=>super::scoreboards::SLOTS,

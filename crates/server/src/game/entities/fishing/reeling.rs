@@ -64,6 +64,7 @@ pub(super) fn catching_fish(entity: &mut Entity, level: &Level, block: [i32; 3],
             hook.time_until_lured = 0;
             hook.time_until_hooked = 0;
             set_biting(entity, false);
+            if level.plugin_events.fish { effects.push(Effect::Fishing("FAILED_ATTEMPT")); }
         }
     } else if hook.time_until_hooked > 0 {
         hook.time_until_hooked -= speed;
@@ -86,6 +87,7 @@ pub(super) fn catching_fish(entity: &mut Entity, level: &Level, block: [i32; 3],
                 effects.push(Effect::particles("minecraft:fishing", fish, 0, [-wake_z, 0.01, wake_x], 1.0));
             }
         } else {
+            if level.plugin_events.fish { effects.push(Effect::Fishing("BITE")); }
             let pitch = SPLASH_BASE + (entity.random.next_float() - entity.random.next_float()) * SPLASH_PITCH_SPREAD;
             effects.push(sound("minecraft:entity.fishing_bobber.splash", [x, y, z], SPLASH_VOLUME, pitch));
             let lifted = [x, y + BITE_LIFT, z];
@@ -123,6 +125,7 @@ pub(super) fn catching_fish(entity: &mut Entity, level: &Level, block: [i32; 3],
             let hook = state_mut(entity);
             hook.fish_angle = angle;
             hook.time_until_hooked = hooked;
+            if level.plugin_events.fish { effects.push(Effect::Fishing("LURED")); }
         }
     } else {
         let lured = next_int(&mut entity.random, LURE_TIME);

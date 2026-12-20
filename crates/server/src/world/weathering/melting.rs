@@ -13,9 +13,11 @@ impl Level {
     pub(in crate::world) fn snow_layer_random_tick(&mut self, pos: Pos) {
         if self.brightness(LightLayer::Block, pos) > SNOW_MELT_LIGHT {
             let state = self.block(pos);
-            self.drop_resources(state, pos);
-            self.remove_block(pos);
-            self.block_game_event(BLOCK_DESTROY, pos, Context::of(None, Some(state)));
+            self.fade_block(pos, BlockState::AIR, move |level, next| {
+                level.drop_resources(state, pos);
+                if next.is_air() { level.remove_block(pos); } else { level.set_block(pos, next, UPDATE_ALL); }
+                level.block_game_event(BLOCK_DESTROY, pos, Context::of(None, Some(state)));
+            });
         }
     }
 
@@ -26,14 +28,16 @@ impl Level {
     }
 
     pub(super) fn melt_ice(&mut self, state: BlockState, pos: Pos) {
-        self.block_game_event(BLOCK_DESTROY, pos, Context::of(None, Some(state)));
-        if self.block_flag(calcite_data::env_ids::WATER_EVAPORATES, pos) {
-            self.remove_block(pos);
-            return;
-        }
-        let melted = state.block().melts_into().expect("an ice block melts into a state");
-        self.set_block(pos, melted, UPDATE_ALL);
-        self.neighbor_changed_at(pos, melted.block(), None);
+        let melted = if self.block_flag(calcite_data::env_ids::WATER_EVAPORATES, pos) {
+            BlockState::AIR
+        } else { state.block().melts_into().expect("an ice block melts into a state") };
+        self.fade_block(pos, melted, move |level, next| {
+            level.block_game_event(BLOCK_DESTROY, pos, Context::of(None, Some(state)));
+            if next.is_air() { level.remove_block(pos); } else {
+                level.set_block(pos, next, UPDATE_ALL);
+                level.neighbor_changed_at(pos, next.block(), None);
+            }
+        });
     }
 
     pub fn melt_broken_ice(&mut self, pos: Pos, melted: BlockState) {

@@ -42,12 +42,15 @@ impl PlayListener {
         if power < MIN_POWER {
             return false;
         }
-        let drawn = self.draw(bow, slot, ammo, acting.shared);
+        let events = &acting.shared.world.levels[self.level].plugin_events;
+        let defer = events.launch || events.shoot;
+        let drawn = self.draw(bow, slot, ammo, acting.shared, defer);
         let spread = if drawn.is_empty() { 0.0 } else { self.wielder_value(bow, SPREAD, acting.shared, 0.0).max(0.0) };
         let mut angles = Spread::new(drawn.len(), spread);
         for (index, arrow) in drawn.into_iter().enumerate() {
             let angle = angles.next_angle(index);
-            self.loose_arrow(bow, arrow, power, angle, acting);
+            self.loose_arrow(bow, arrow, power, angle, acting, defer.then_some(hand));
+            if defer { continue; }
             let Acting { shared, commands, scores, .. } = acting;
             self.hurt_and_break(bow, 1, hand, &mut Wear { shared, commands, scores });
             if bow.is_empty() {
@@ -62,13 +65,16 @@ impl PlayListener {
         true
     }
 
-    fn loose_arrow(&mut self, bow: &ItemStack, drawn: ItemStack, power: f32, angle: f32, acting: &mut Acting) {
+    fn loose_arrow(&mut self, bow: &ItemStack, drawn: ItemStack, power: f32, angle: f32, acting: &mut Acting, deferred: Option<EquipmentSlot>) {
         let Some(mut entity) = self.create_arrow(bow, &drawn, power == 1.0, acting.shared) else {
             return;
         };
         let [y_rot, x_rot] = self.movement.body.rotation;
         shoot(&mut entity, aim(x_rot, y_rot + angle, 0.0), power * VELOCITY_SCALE, UNCERTAINTY);
         entity.body.delta = with_source_movement(entity.body.delta, self.movement.known_movement(), self.movement.body.on_ground);
-        self.spawn_launched(entity, &drawn, acting.commands);
+        if let Some(hand) = deferred {
+            let shot = super::BowShot { weapon: bow.clone(), projectile: drawn, hand, power, wear: 1, crossbow: false };
+            self.signal(super::super::sight::Signal::Shot(Box::new(entity), Box::new(shot)));
+        } else { self.spawn_launched(entity, &drawn, acting.shared, acting.commands); }
     }
 }

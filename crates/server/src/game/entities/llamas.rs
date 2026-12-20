@@ -50,7 +50,7 @@ impl Game {
         let kind = entity_type_id(mob::equine::TRADER_LLAMA)?;
         let id = self.shared.next_entity_id();
         let llama = crate::game::spawn_eggs::create_at(kind, (pos, false, false), (&mut self.shared.world, level, id), mob::SpawnReason::Event)?;
-        self.spawn_sounding(level, llama, None);
+        self.spawn_sounding(level, llama, None, "NATURAL");
         self.leash_to(level, id, trader);
         Some(id)
     }

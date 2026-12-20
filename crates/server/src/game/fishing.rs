@@ -94,6 +94,8 @@ impl Game {
             let (reeled, damage) = fishing::retrieve(entity, owner.position, hooked_item.is_some());
             match reeled {
                 Reeled::Entity { hooked, pull } => {
+                    let caught = self.member_uuid(level, hooked);
+                    if self.fish_event(level, hook, caught, "CAUGHT_ENTITY", 0).is_none() { return; }
                     if let Member::Entity(target) = hooked
                         && let Some(target) = self.entities[level].get_mut(target)
                     {
@@ -119,10 +121,13 @@ impl Game {
                         if fish.contains(&stack.item) {
                             fishes += 1;
                         }
-                        self.land_catch(level, hook, &owner, [x, y, z], stack);
+                        if !self.land_catch(level, hook, &owner, [x, y, z], stack) { return; }
                     }
                 }
-                Reeled::Nothing => {}
+                Reeled::Nothing => {
+                    let state = if entity.body.on_ground { "IN_GROUND" } else { "REEL_IN" };
+                    if self.fish_event(level, hook, None, state, 0).is_none() { return; }
+                }
             }
             damage
         };
@@ -146,18 +151,25 @@ impl Game {
         self.player_suffers(id, |player, arena| player.trigger_fishing_rod_hooked(&hooked, arena));
     }
 
-    fn land_catch(&mut self, level: usize, hook: i32, owner: &Owner, at: [f64; 3], stack: ItemStack) {
+    fn land_catch(&mut self, level: usize, hook: i32, owner: &Owner, at: [f64; 3], stack: ItemStack) -> bool {
         let [dx, dy, dz] = [0, 1, 2].map(|axis| owner.position[axis] - at[axis]);
         let lift = (dx * dx + dy * dy + dz * dz).sqrt().sqrt() * ITEM_LIFT;
         let delta = [dx * ITEM_PULL, dy * ITEM_PULL + lift, dz * ITEM_PULL];
-        if let Some(item) = item_entity(&self.shared, at, Some(delta), stack, 0) {
-            self.spawn_entity(level, item);
-        }
+        let Some(item) = item_entity(&self.shared, at, Some(delta), stack, 0) else { return false };
+        let caught = item.uuid;
+        let Some(id) = self.admit_entity(level, item, None) else { return false };
         let value = self.entities[level].get_mut(hook).map_or(1, |entity| entity.random.next_int_bounded(ORB_VALUES) + 1);
+        let Some(value) = self.fish_event(level, hook, Some(caught), "CAUGHT_FISH", value) else {
+            self.entities[level].forget(id);
+            return false;
+        };
+        self.start_admitted(level, id, None);
+        if value <= 0 { return true; }
         let kind = entity_type_id(EXPERIENCE_ORB).expect("vanilla has experience orbs");
         let [x, y, z] = owner.position;
         let mut orb = orb::awarded(self.shared.next_entity_id(), kind, [x, y + ORB_LIFT, z + ORB_LIFT], [0.0; 3], value);
         orb::unstick_orb(&mut orb, &self.shared.world.levels[level], &self.entities[level]);
         self.spawn_entity(level, orb);
+        true
     }
 }

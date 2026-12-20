@@ -171,6 +171,7 @@ impl<'l> Resolver<'l> {
                 }
                 return true;
             }
+            if !self.extending && pos == self.piston_direction.relative(self.piston) { return true; }
             let state = self.level.block(pos);
             if state.is_air() {
                 return true;

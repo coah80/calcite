@@ -55,7 +55,7 @@ impl PlayListener {
         let [y_rot, x_rot] = self.movement.body.rotation;
         shoot(&mut entity, aim(x_rot, y_rot, throw.pitch_offset), throw.power, throw.uncertainty);
         entity.body.delta = with_source_movement(entity.body.delta, self.movement.known_movement(), self.movement.body.on_ground);
-        self.spawn_launched(entity, stack, origin.commands);
+        self.spawn_launched(entity, stack, origin.shared, origin.commands);
         true
     }
 

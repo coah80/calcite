@@ -50,6 +50,7 @@ impl Game {
         self.shared.world.update_respawn_data();
         for level in 0..self.shared.world.levels.len() {
             let world = &self.shared.world;
+            if world.levels[level].plugin_events.unloaded { continue; }
             self.profiler.push_with(|| format!("ServerLevel[{}] {}", world.data.level_name, world.levels[level].name));
             self.profiler.push("tick");
             self.tick_level(level, runs, now);

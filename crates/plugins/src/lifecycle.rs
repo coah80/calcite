@@ -125,6 +125,7 @@ impl Plugins {
         self.visible_worlds=usize::MAX;
         for index in 0..count { self.world_event(server,index,"org/bukkit/event/world/WorldLoadEvent"); }
         self.enable_phase(server,Some((&early,false)));
+        self.sync_bukkit_commands(server);
         self.server_load(server,false);
         self.load_plugins(server,true);
         self.enable_phase(server,None);

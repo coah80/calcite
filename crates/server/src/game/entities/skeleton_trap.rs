@@ -28,7 +28,7 @@ impl Game {
         if let Some(horse) = self.entities[level].get_mut(id) {
             riding::mount(&mut rider, horse);
         }
-        self.spawn_entity(level, rider);
+        self.spawn_with_reason(level, rider, "TRAP");
         for push in spring.pushes {
             let Some(mut mount) = self.trap_horse(level, &spawn, position) else {
                 continue;
@@ -38,8 +38,8 @@ impl Game {
             };
             riding::mount(&mut rider, &mut mount);
             mount.body.push([push[0], 0.0, push[1]]);
-            self.spawn_entity(level, mount);
-            self.spawn_entity(level, rider);
+            self.spawn_with_reason(level, mount, "TRAP");
+            self.spawn_with_reason(level, rider, "TRAP");
         }
     }
 

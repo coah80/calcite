@@ -48,6 +48,29 @@ static EXTEND_SOUND: LazyLock<u32> = LazyLock::new(|| sound_event("minecraft:blo
 static CONTRACT_SOUND: LazyLock<u32> = LazyLock::new(|| sound_event("minecraft:block.piston.contract"));
 
 
+impl Level {
+    pub(crate) fn piston_move(&self, state: BlockState, event: super::block_events::BlockEvent) -> Option<(bool, bool, Direction, Vec<Pos>)> {
+        let extending = event.b0 == EXTEND;
+        let direction = facing(state)?;
+        let pos = event.pos;
+        if self.piston_signal(pos, direction) != extending { return None; }
+        let sticky = is_sticky_piston(state);
+        let mut resolver = Resolver::new(self, pos, direction, extending);
+        let blocks = if (extending || sticky && self.can_pull(pos, direction, event.b0)) && resolver.resolve() {
+            resolver.to_push.extend(resolver.to_destroy);
+            resolver.to_push
+        } else if extending { return None } else { Vec::new() };
+        Some((extending, sticky, direction, blocks))
+    }
+
+    fn can_pull(&self, pos: Pos, direction: Direction, b0: u8) -> bool {
+        let two = step(pos, direction, 2);
+        let state = self.block(two);
+        b0 == CONTRACT && !state.is_air() && is_pushable(self, state, two, direction.opposite(), false, direction)
+            && (state.block().push_reaction() == PushReaction::PushPull || is_piston(state))
+    }
+}
+
 fn is_sticky_piston(state: BlockState) -> bool {
     state.block() == *STICKY_PISTON
 }
@@ -219,8 +242,7 @@ impl Level {
             self.finish_moving_piston(two);
             return;
         }
-        let pullable = state.block().push_reaction() == PushReaction::PushPull || is_piston(state);
-        if b0 != CONTRACT || state.is_air() || !is_pushable(self, state, two, direction.opposite(), false, direction) || !pullable {
+        if !self.can_pull(pos, direction, b0) {
             self.remove_block(direction.relative(pos));
         } else {
             self.move_blocks(pos, direction, false, true);

@@ -332,10 +332,40 @@ impl Game {
         }
     }
 
-    pub(in crate::game) fn launch_entity(&mut self, level: usize, entity: Entity, item: &ItemStack) {
+    pub(in crate::game) fn launch_entity(&mut self, level: usize, entity: Entity, item: &ItemStack) -> bool {
         let projectile = entity.id;
-        self.spawn_entity(level, entity);
+        if !self.spawn_with_reason(level, entity, "DEFAULT") { return false; }
         self.projectile_spawned(level, projectile, item);
+        true
+    }
+
+    pub(in crate::game) fn shoot_bow(&mut self, level: usize, entity: Entity, shot: calcite_plugins::world_events::Shot<'_>) -> Option<bool> {
+        use calcite_plugins::Change;
+        let id = self.admit_entity(level, entity, None)?;
+        let mut consume = shot.consume;
+        let projectile = shot.projectile;
+        let ammo = shot.ammo;
+        if self.listens_for(calcite_plugins::world_events::SHOOT) {
+            match self.with_plugins(|vm, game| vm.shoot_event(game, shot)) {
+                Change::Keep => {}
+                Change::Cancel => { self.entities[level].forget(id); return None; }
+                Change::Replace((uuid, next)) => {
+                    consume = next;
+                    if projectile != uuid {
+                        self.entities[level].forget(id);
+                        return self.entities[level].entity_with_uuid(uuid).map(|_| consume);
+                    }
+                }
+            }
+        }
+        if !consume && let Some(entity) = self.entities[level].get_mut(id)
+            && let Behavior::Arrow(arrow) = &mut entity.behavior {
+            arrow.pickup = super::entities::arrow::Pickup::CreativeOnly;
+        }
+        if !self.accept_fresh(level, id, "DEFAULT") { return None; }
+        self.start_admitted(level, id, None);
+        self.projectile_spawned(level, id, ammo);
+        Some(consume)
     }
 
     pub(in crate::game) fn projectile_spawned(&mut self, level: usize, projectile: i32, item: &ItemStack) {

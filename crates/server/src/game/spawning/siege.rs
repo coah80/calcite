@@ -132,9 +132,9 @@ impl Game {
         let rider = self.finalize_hosted(level, &mut entity, SpawnReason::Event);
         entity.body.rotation = [self.shared.world.levels[level].random.next_float() * FULL_TURN_DEGREES, 0.0];
         entity.snap_to(spot);
-        self.spawn_entity(level, entity);
+        self.spawn_with_reason(level, entity, "VILLAGE_INVASION");
         if let Some(rider) = rider {
-            self.spawn_entity(level, rider);
+            self.spawn_with_reason(level, rider, "JOCKEY");
         }
     }
 }

@@ -32,6 +32,10 @@ fn unit_cube([x, y, z]: [i32; 3]) -> Aabb {
 
 impl Game {
     pub(super) fn take_carried_block(&mut self, level: usize, id: i32, block: [i32; 3], state: BlockState) {
+        if self.cancel_entity_change(level, id, block, BlockState::AIR) { return; }
+        if let Some(entity) = self.entities[level].get_mut(id) {
+            mob::set_carried_block(&mut entity.data, Some(state.block().default_state()));
+        }
         let source = self.entities[level].get(id).map(super::vibration_source);
         let world = &mut self.shared.world.levels[level];
         world.remove_block(block);
@@ -51,7 +55,7 @@ impl Game {
             self.send_level_events(level);
             return;
         }
-        self.place_block_by_mob(level, id, block, updated);
+        if !self.place_block_by_mob(level, id, block, updated) { return; }
         if let Some(entity) = self.entities[level].get_mut(id) {
             mob::set_carried_block(&mut entity.data, None);
         }

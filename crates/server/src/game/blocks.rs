@@ -53,6 +53,7 @@ impl Game {
             let outcome = match paused {
                 BlockTickPause::Command(request) => Some(self.run_block_command(level, request)),
                 BlockTickPause::Effects => {
+                    self.flush_world_actions(level);
                     if self.settle_level_effects(level, &mut lent) {
                         self.prepare_occupants(level);
                     }
@@ -66,12 +67,16 @@ impl Game {
     }
 
     pub(super) fn tick_fluid_ticks(&mut self, level: usize) {
-        self.shared.world.tick_fluid_ticks(level, self.entities[level].entities_loaded());
+        let mut finished = self.shared.world.tick_fluid_ticks(level, self.entities[level].entities_loaded());
+        while !finished {
+            self.flush_world_actions(level);
+            finished = self.shared.world.levels[level].resume_fluid_ticks();
+        }
         self.send_level_events(level);
     }
 
     pub(super) fn run_block_events(&mut self, level: usize) {
-        let events = self.shared.world.run_block_events(level);
+        let events = self.fire_block_events(level);
         self.recompute_reshaped_paths(level);
         for fired in events {
             self.apply_level_effects(level, fired.effects);

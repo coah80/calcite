@@ -70,7 +70,7 @@ fn stops_fishing(entity: &Entity, owner: Option<&PlayerMark>) -> bool {
     !holds || distance > MAX_OWNER_DISTANCE_SQR
 }
 
-pub fn tick(entity: &mut Entity, store: &Entities, (world, level): (&World, usize), marks: &[PlayerMark]) -> Vec<Effect> {
+pub fn tick(entity: &mut Entity, store: &Entities, (world, level): (&World, usize), marks: &[PlayerMark], pending: &mut Option<Hit<Member>>) -> Vec<Effect> {
     let mut effects = Vec::new();
     let old_position = entity.body.position;
     let owner = marks.iter().find(|mark| mark.entity_id == state_mut(entity).owner_id);
@@ -122,7 +122,12 @@ pub fn tick(entity: &mut Entity, store: &Entities, (world, level): (&World, usiz
                 state_mut(entity).phase = Phase::Bobbing;
                 return effects;
             }
-            effects.extend(check_collision(entity, store, place_level, marks, party.as_ref()));
+            let hit = check_collision(entity, store, place_level, marks, party.as_ref());
+            if place_level.plugin_events.hit && !matches!(hit, HitResult::Miss(_)) {
+                *pending = Some(hit);
+                return effects;
+            }
+            effects.extend(collide(entity, place_level, marks, hit));
         }
         Phase::HookedInEntity => {
             if let Some(member) = state_mut(entity).hooked {
@@ -138,7 +143,19 @@ pub fn tick(entity: &mut Entity, store: &Entities, (world, level): (&World, usiz
         }
         Phase::Bobbing => bob(entity, place_level, block, liquid_height, in_water, &mut effects),
     }
-    if !fluid.kind().is_water() && !entity.body.on_ground && state_mut(entity).hooked.is_none() {
+    move_hook(entity, world, level, old_position, !fluid.kind().is_water(), &mut effects);
+    effects
+}
+
+pub fn finish_hit(entity: &mut Entity, world: &World, level: usize, marks: &[PlayerMark], hit: Hit<Member>, cancelled: bool) -> Vec<Effect> {
+    let old = entity.body.position;
+    let mut effects = if cancelled { Vec::new() } else { collide(entity, &world.levels[level], marks, hit) };
+    move_hook(entity, world, level, old, true, &mut effects);
+    effects
+}
+
+fn move_hook(entity: &mut Entity, world: &World, level: usize, old_position: [f64; 3], dry: bool, effects: &mut Vec<Effect>) {
+    if dry && !entity.body.on_ground && state_mut(entity).hooked.is_none() {
         entity.apply_gravity(GRAVITY);
     }
     let size = entity.size();
@@ -146,24 +163,25 @@ pub fn tick(entity: &mut Entity, store: &Entities, (world, level): (&World, usiz
     let physique = physique(entity);
     let delta = entity.body.delta;
     entity.body.move_by(&place, &physique, delta);
-    entity.apply_block_effects(world, level, old_position, &mut effects);
+    entity.apply_block_effects(world, level, old_position, effects);
     entity.body.rotation = projectile::turned(entity.body.rotation, entity.body.delta);
     if state_mut(entity).phase == Phase::Flying && (entity.body.on_ground || entity.body.collisions()[1]) {
         entity.body.delta = [0.0; 3];
     }
     entity.body.delta = entity.body.delta.map(|axis| axis * INERTIA);
-    effects
 }
 
-fn check_collision(entity: &mut Entity, store: &Entities, level: &crate::world::Level, marks: &[PlayerMark], party: Option<&Party<Member>>) -> Vec<Effect> {
+fn check_collision(entity: &mut Entity, store: &Entities, level: &crate::world::Level, marks: &[PlayerMark], party: Option<&Party<Member>>) -> Hit<Member> {
     let airspace = hook_airspace(level, store, marks);
     let left_owner = state_mut(entity).left_owner;
     let owner_root = party.map(|party| party.root);
     let can_hit = |candidate: &Candidate<Member>| left_owner || owner_root.is_none_or(|root| root != candidate.root);
     let area = entity.body.area(entity.size());
     let context = projectile::collision_context(entity);
-    let hit: Hit<Member> =
-        projectile::hit_on_move(&airspace, (entity.body.position, entity.body.delta), &area, projectile::margin(entity.tick_count), &context, can_hit);
+    projectile::hit_on_move(&airspace, (entity.body.position, entity.body.delta), &area, projectile::margin(entity.tick_count), &context, can_hit)
+}
+
+fn collide(entity: &mut Entity, level: &crate::world::Level, marks: &[PlayerMark], hit: Hit<Member>) -> Vec<Effect> {
     match &hit {
         HitResult::Entity(struck) => {
             if let Some(deflection) = projectile::deflected(entity, &struck.entity) {

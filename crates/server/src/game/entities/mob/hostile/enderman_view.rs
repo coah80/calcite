@@ -8,7 +8,7 @@ use super::super::gaze::{Gaze, is_looking_at_me};
 use super::super::monster::magic_value_at;
 use super::super::view::MobCtx;
 use super::blink::Blink;
-use super::enderman::{CARRY_STATE, STARED_AT, aim, carried_in, carried_value};
+use super::enderman::{CARRY_STATE, STARED_AT, aim, carried_in};
 use crate::game::entities::data::SILENT;
 use crate::game::entities::tick::Effect;
 use crate::world::clip::ClipFluid;
@@ -131,6 +131,5 @@ impl EndermanView for MobCtx<'_> {
             return;
         }
         self.strike(Effect::TakeCarried(block, state));
-        self.synched.push((CARRY_STATE, carried_value(Some(state.block().default_state()))));
     }
 }

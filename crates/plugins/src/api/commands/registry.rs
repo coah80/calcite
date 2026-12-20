@@ -47,7 +47,7 @@ impl Execution<'_>{
                 self.vm.bindings.commands.entry(key).or_insert(command);
             }
         }
-        if registered!=self.vm.bindings.commands.len(){self.refresh_commands();}
+        if registered!=self.vm.bindings.commands.len(){self.refresh_commands();self.register_brigadier()?;}
         Ok(primary)
     }
 
@@ -114,6 +114,7 @@ impl Execution<'_>{
             commands.insert(key,Command{owner,object});
         }
         self.vm.bindings.commands=commands;
+        self.register_brigadier()?;
         self.refresh_commands();
         Ok(())
     }
@@ -216,6 +217,7 @@ impl Execution<'_>{
                 let n=self.vm.bindings.commands.len();
                 self.vm.bindings.commands.retain(|_,c|c.object!=this);
                 let changed=n!=self.vm.bindings.commands.len();
+                if changed { self.register_brigadier()?; }
                 if changed{self.refresh_commands();}
                 changed.into()
             }

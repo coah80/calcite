@@ -225,7 +225,7 @@ impl Execution<'_> {
         self.completion_for(parsed,None)
     }
 
-    pub(super) fn run_tree(&mut self,root:Value,label:&str,sender:Value,line:&str)->Result<()>{
+    pub(in crate::api) fn run_tree(&mut self,root:Value,label:&str,sender:Value,line:&str)->Result<()>{
         let source=self.command_source(sender)?;
         let parsed=self.parse_tree(root,label,source,line,0)?;
         self.execute_parsed(parsed).map(|_|())

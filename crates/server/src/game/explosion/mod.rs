@@ -242,8 +242,11 @@ impl Game {
         };
         let mut positions = self.shared.world.levels[level].exploded_positions(&blast);
         self.hurt_by_explosion(level, &blast, explosion.source.as_ref(), (&damage, harm));
+        let mut blast = blast;
         if blast.interacts_with_blocks() {
+            self.plugin_explosion(level, &mut blast, explosion.source.as_ref(), &mut positions);
             self.explode_blocks(level, &blast, &mut positions, &damage);
+            blast.radius = explosion.radius;
         }
         if blast.fire {
             self.shared.world.levels[level].explosion_fire(&positions);

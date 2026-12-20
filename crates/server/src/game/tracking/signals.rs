@@ -114,7 +114,7 @@ impl Game {
                 Signal::Fall(fall) => self.spawn_fall(level, &fall),
                 Signal::Primed(primed) => self.spawn_primed(level, &primed),
                 Signal::Dispense(request) => self.dispense_from(level, *request),
-                Signal::Explode(explosion) => self.explode(level, *explosion),
+                Signal::Explode(state, explosion) => self.explode_block(level, state, *explosion),
                 Signal::Drop(drop) => self.spawn_block_drop(level, drop),
                 Signal::WakeUp { forceful, risen } => self.end_sleep(id, forceful, risen),
                 Signal::RidingJump(amount) => self.start_riding_jump(level, id, amount),
@@ -145,11 +145,19 @@ impl Game {
                 Signal::Announce(broadcast) => self.announce(id, std::slice::from_ref(&broadcast)),
                 Signal::DeathMessage(chat, hearers) => self.send_death_message(id, &chat, &hearers),
                 Signal::Killed(kill, packets) => self.credit_kill(id, &kill, packets),
+                Signal::Ignite(igniter, pos, clicked, lit, slot, item) => self.plugin_ignite(id, level, igniter, (pos, clicked), lit, (slot, item)),
                 Signal::Spawned(entity, seen) => self.spawn_entity_seen(level, *entity, seen.then_some(id)),
+                Signal::Shot(entity, shot) => self.player_shot(id, level, *entity, *shot),
                 Signal::Launched(entity, seen, item) => {
-                    let projectile = entity.id;
-                    self.spawn_entity_seen(level, *entity, seen.then_some(id));
-                    self.projectile_spawned(level, projectile, &item);
+                    let hook = matches!(entity.behavior, crate::game::entities::Behavior::Hook(_));
+                    if let Some(projectile) = self.admit_entity(level, *entity, Some("DEFAULT")) {
+                        self.start_admitted(level, projectile, seen.then_some(id));
+                        self.projectile_spawned(level, projectile, &item);
+                    } else if hook {
+                        self.forget_lost_hook(id);
+                    } else if let Some(player) = self.player_mut(id) && !player.has_infinite_materials() {
+                        player.insert_item(&mut item.copy_with_count(1), false);
+                    }
                 }
                 Signal::Respawned(respawn) => self.respawn_from_shoulder(level, *respawn),
                 Signal::DeathHooks(dying) => self.run_player_death_hooks(id, level, *dying),
@@ -238,6 +246,7 @@ impl Game {
                 Signal::RaidOmen { origin, amplifier, packets } => self.create_or_extend_raid(id, (origin, amplifier), packets),
             }
         }
+        self.flush_world_actions(level);
         self.spawn_block_drops(level);
     }
 

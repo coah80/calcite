@@ -51,7 +51,7 @@ impl Game {
         };
         mob::set_shulker_color(&mut child.data, split.color);
         child.snap_to(split.at);
-        self.spawn_entity(level, child);
+        self.spawn_with_reason(level, child, "BREEDING");
     }
 
     fn push_by_peek(&mut self, level: usize, id: i32, area: &Aabb, push: [f64; 3]) {

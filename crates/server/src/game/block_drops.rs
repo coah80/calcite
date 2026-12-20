@@ -112,7 +112,7 @@ impl Game {
         silverfish.snap_to([x + 0.5, y, z + 0.5]);
         silverfish.body.rotation = [0.0, 0.0];
         let id = silverfish.id;
-        self.spawn_entity(level, silverfish);
+        self.spawn_with_reason(level, silverfish, "SILVERFISH_BLOCK");
         self.send_to_entity_trackers(level, id, &calcite_protocol::play::entity_event(id, SPAWN_ANIM_EVENT));
     }
 

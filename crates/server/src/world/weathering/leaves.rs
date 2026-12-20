@@ -12,8 +12,13 @@ const FAR: i32 = 7;
 impl Level {
     pub(in crate::world) fn leaves_random_tick(&mut self, state: BlockState, pos: Pos) {
         if !is_true(state, PERSISTENT) && own_distance(state) == FAR {
-            self.drop_resources(state, pos);
-            self.remove_block(pos);
+            let decay = move |level: &mut Level| {
+                level.drop_resources(state, pos);
+                level.remove_block(pos);
+            };
+            if self.plugin_events.decay {
+                self.protected_change(pos, calcite_plugins::world_events::BlockAction::Decay, decay);
+            } else { decay(self); }
         }
     }
 

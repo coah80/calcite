@@ -62,6 +62,7 @@ fn strikes(flight: Flight<Member>, entity: &mut Entity, (world, index): (&mut Wo
             }
             match hits {
                 Some(hits) => strikes(Flight::Struck(hits, block_hit), entity, (world, index), effects),
+                None if world.levels[index].plugin_events.hit && !block_hit.miss => Some(ArrowStrike { hits: Vec::new(), block_hit }),
                 None => {
                     arrow::hit_block(entity, &block_hit, &world.levels[index], effects);
                     strikes(Flight::Flew, entity, (world, index), effects)
@@ -152,8 +153,15 @@ fn hurt_effects(entity: &Entity) -> Vec<EffectInstance> {
 impl Game {
     pub(in crate::game) fn strike_with_arrow(&mut self, level: usize, id: i32, mut strike: ArrowStrike) {
         loop {
-            let mut bounced = false;
+            let block = strike.hits.is_empty();
+            let land = block && !self.cancel_projectile_hit(level, id, None, Some(&strike.block_hit));
+            let mut bounced = block;
+            let mut passed = false;
             for (hit, location) in &strike.hits {
+                if self.cancel_projectile_hit(level, id, Some(hit.target), None) {
+                    passed = true;
+                    continue;
+                }
                 let deflection = self.entities[level].get_mut(id).and_then(|entity| deflected(entity, hit).map(|effects| (entity.body.position, effects)));
                 if let Some((position, effects)) = deflection {
                     self.apply_entity_effects(level, id, position, effects);
@@ -180,10 +188,19 @@ impl Game {
             entity.body.needs_sync = true;
             let marks = self.player_marks(level);
             let shooter = self.arrow_shooter(&entity);
-            let (next, effects) = if !bounced && arrow::pierce_level(&entity.data) > 0 {
+            let (next, effects) = if passed && !bounced {
+                let mut effects = Vec::new();
+                entity.body.position = strike.block_hit.location;
+                let next = if strike.block_hit.miss {
+                    finish_tick(&mut entity, &self.shared.world.levels[level], &mut effects);
+                    None
+                } else { Some(ArrowStrike { hits: Vec::new(), block_hit: strike.block_hit }) };
+                (next, effects)
+            } else if !bounced && arrow::pierce_level(&entity.data) > 0 {
                 resume(&mut entity, &self.entities[level], (&mut self.shared.world, level), (&marks, shooter.as_ref()), *strike.block_hit)
             } else {
                 let mut effects = Vec::new();
+                if land { arrow::hit_block(&mut entity, &strike.block_hit, &self.shared.world.levels[level], &mut effects); }
                 finish_tick(&mut entity, &self.shared.world.levels[level], &mut effects);
                 (None, effects)
             };

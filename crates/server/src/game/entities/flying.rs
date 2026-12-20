@@ -55,6 +55,7 @@ pub struct Flight {
     pub effects: Vec<Effect>,
     pub landing: Option<(projectile::Landing<Member>, bool)>,
     pub bullet: Option<projectile::Hit<Member>>,
+    pub rocket: Option<projectile::Hit<Member>>,
 }
 
 pub fn portals_after_move(entity: &Entity) -> bool {
@@ -73,14 +74,14 @@ pub fn fly(entity: &mut Entity, store: &Entities, (world, level): (&World, usize
     let party = owner.and_then(|owner| airspace.party(owner));
     if bullet {
         let (effects, hit) = super::bullets::fly(entity, &airspace, (owner, party.as_ref()), store, players);
-        return Flight { effects, landing: None, bullet: Some(hit) };
+        return Flight { effects, landing: None, bullet: Some(hit), rocket: None };
     }
     let mut effects = Vec::new();
     if rocket {
         let attached = projectile::rocket::attached(entity);
         let carrier = attached.and_then(|id| players.iter().find(|mark| mark.entity_id == id)).map(|mark| &mark.carrier);
-        projectile::rocket::tick(entity, &airspace, (party.as_ref(), carrier), (world, level), &mut effects);
-        return Flight { effects, landing: None, bullet: None };
+        let rocket = projectile::rocket::tick(entity, &airspace, (party.as_ref(), carrier), (world, level), &mut effects);
+        return Flight { effects, landing: None, bullet: None, rocket };
     }
     let (landing, discard) = if spit {
         let spat = projectile::tick_spit(entity, &airspace, party.as_ref(), &mut effects);
@@ -91,7 +92,18 @@ pub fn fly(entity: &mut Entity, store: &Entities, (world, level): (&World, usize
     if landing.is_none() && discard {
         effects.push(Effect::Discard);
     }
-    Flight { effects, landing: landing.map(|landing| (landing, discard)), bullet: None }
+    Flight { effects, landing: landing.map(|landing| (landing, discard)), bullet: None, rocket: None }
+}
+
+pub fn finish_rocket(entity: &mut Entity, store: &Entities, (world, level): (&World, usize), players: &[PlayerMark], hit: projectile::Hit<Member>, cancelled: bool) -> Vec<Effect> {
+    let mut effects = Vec::new();
+    if !cancelled {
+        let airspace = arrow_flight_airspace((world, level), store, players);
+        projectile::rocket::land(entity, &hit, (&airspace, world, level), &mut effects);
+        entity.body.needs_sync = true;
+    }
+    projectile::rocket::finish_tick(entity, &mut effects);
+    effects
 }
 
 pub fn bullet_land(entity: &mut Entity, store: &Entities, (world, level): (&World, usize), players: &[PlayerMark], hit: projectile::Hit<Member>) -> Vec<Effect> {
@@ -290,7 +302,7 @@ impl Game {
         let shared = &self.shared;
         let chicks = projectile::hatchlings(&shared.world.levels[level], hatch, || shared.next_entity_id());
         for chick in chicks {
-            self.spawn_entity(level, chick);
+            self.spawn_with_reason(level, chick, "EGG");
         }
     }
 }
