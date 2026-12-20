@@ -103,7 +103,9 @@ impl Game {
     fn log_level_saves(&self) {
         let world = &self.shared.world;
         for level in &world.levels {
-            log::info(&format!("Saving chunks for level 'ServerLevel[{}]'/{}", world.data.level_name, level.name));
+            if !level.plugin_events.unloaded {
+                log::info(&format!("Saving chunks for level 'ServerLevel[{}]'/{}", world.data.level_name, level.name));
+            }
         }
     }
 

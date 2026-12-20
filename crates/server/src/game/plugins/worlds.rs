@@ -798,7 +798,7 @@ impl Worlds for Game {
     }
 
     fn loaded_chunks(&self, index: usize) -> Vec<(i32, i32)> {
-        self.shared.world.levels.get(index).map_or_else(Vec::new, |level| level.chunk_map.full_level_chunks())
+        self.shared.world.levels.get(index).map_or_else(Vec::new, |level| level.loaded_positions())
     }
 
     fn generated_chunk(&self, index: usize, x: i32, z: i32) -> bool {

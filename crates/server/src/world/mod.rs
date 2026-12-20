@@ -753,6 +753,13 @@ impl Level {
             _ => None,
         }
     }
+
+    pub(crate) fn loaded_positions(&self) -> Vec<(i32, i32)> {
+        self.chunks
+            .iter()
+            .filter_map(|(&pos, slot)| matches!(slot, Slot::Loaded { .. }).then_some(pos))
+            .collect()
+    }
 }
 
 pub fn registry_entries(registry: &str) -> Option<&'static [&'static str]> {
