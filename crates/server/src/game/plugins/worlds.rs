@@ -55,7 +55,7 @@ fn valid_chunk(x: i32, z: i32) -> bool {
 fn plugin_target(uuid: u128, player: Option<super::ConnectionId>, levels: &[crate::game::entities::Entities]) -> Option<Target> {
     player.map(Target::Player).or_else(|| {
         levels.iter().enumerate().find_map(|(world, store)| {
-            store.entity_with_uuid(uuid).map(|id| Target::Entity(world, id))
+            store.live_entity_with_uuid(uuid).map(|id| Target::Entity(world, id))
         })
     })
 }
