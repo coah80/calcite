@@ -6,12 +6,14 @@ fn columns(db: &Connection, table: &str, column: &str) -> Result<ResultSet> {
     let mut result=db.execute(
         "SELECT NULL AS TABLE_CAT, NULL AS TABLE_SCHEM, s.name AS TABLE_NAME, p.name AS COLUMN_NAME,
          0 AS DATA_TYPE, p.type AS TYPE_NAME, NULL AS COLUMN_SIZE, NULL AS BUFFER_LENGTH,
-         NULL AS DECIMAL_DIGITS, 10 AS NUM_PREC_RADIX, 1-p.[notnull] AS NULLABLE,
+         NULL AS DECIMAL_DIGITS, 10 AS NUM_PREC_RADIX,
+         CASE WHEN p.[notnull] OR p.pk>0 THEN 0 ELSE 1 END AS NULLABLE,
          NULL AS REMARKS, p.dflt_value AS COLUMN_DEF, NULL AS SQL_DATA_TYPE,
          NULL AS SQL_DATETIME_SUB, NULL AS CHAR_OCTET_LENGTH, p.cid+1 AS ORDINAL_POSITION,
-         CASE WHEN p.[notnull]=1 THEN 'NO' ELSE 'YES' END AS IS_NULLABLE,
+         CASE WHEN p.[notnull] OR p.pk>0 THEN 'NO' ELSE 'YES' END AS IS_NULLABLE,
          NULL AS SCOPE_CATALOG, NULL AS SCOPE_SCHEMA, NULL AS SCOPE_TABLE, NULL AS SOURCE_DATA_TYPE,
-         '' AS IS_AUTOINCREMENT, '' AS IS_GENERATEDCOLUMN
+         CASE WHEN p.pk=1 AND upper(p.type)='INTEGER' AND instr(upper(s.sql),'AUTOINCREMENT')>0
+              THEN 'YES' ELSE 'NO' END AS IS_AUTOINCREMENT, 'NO' AS IS_GENERATEDCOLUMN
          FROM sqlite_schema AS s JOIN pragma_table_info(s.name) AS p
          WHERE s.type IN ('table','view') AND s.name LIKE ? AND p.name LIKE ?
          ORDER BY s.name,p.cid",vec![Cell::Text(table.into()),Cell::Text(column.into())],0
@@ -95,13 +97,13 @@ pub(super) fn constant(name: &str, result: &str) -> Option<Constant> {
 fn imported_keys(db: &Connection, table: &str) -> Result<ResultSet> {
     db.execute(
         "SELECT NULL AS PKTABLE_CAT, NULL AS PKTABLE_SCHEM, f.[table] AS PKTABLE_NAME, f.[to] AS PKCOLUMN_NAME,
-         NULL AS FKTABLE_CAT, NULL AS FKTABLE_SCHEM, ? AS FKTABLE_NAME, f.[from] AS FKCOLUMN_NAME,
+         NULL AS FKTABLE_CAT, NULL AS FKTABLE_SCHEM, ?1 AS FKTABLE_NAME, f.[from] AS FKCOLUMN_NAME,
          f.seq+1 AS KEY_SEQ, CASE f.on_update WHEN 'CASCADE' THEN 0 WHEN 'RESTRICT' THEN 1 WHEN 'SET NULL' THEN 2
          WHEN 'SET DEFAULT' THEN 4 ELSE 3 END AS UPDATE_RULE, CASE f.on_delete WHEN 'CASCADE' THEN 0
          WHEN 'RESTRICT' THEN 1 WHEN 'SET NULL' THEN 2 WHEN 'SET DEFAULT' THEN 4 ELSE 3 END AS DELETE_RULE,
-         '' AS FK_NAME, '' AS PK_NAME, 7 AS DEFERRABILITY
-         FROM pragma_foreign_key_list(?) AS f ORDER BY PKTABLE_NAME, KEY_SEQ",
-        vec![Cell::Text(table.into()), Cell::Text(table.into())], 0
+         'FK_' || ?1 || '_' || f.id AS FK_NAME, 'PK_' || f.[table] AS PK_NAME, 7 AS DEFERRABILITY
+         FROM pragma_foreign_key_list(?1) AS f ORDER BY PKTABLE_NAME, KEY_SEQ",
+        vec![Cell::Text(table.into())], 0
     ).map_err(sql_error)
 }
 
@@ -120,9 +122,9 @@ fn indexes(db: &Connection, table: &str, unique: bool) -> Result<ResultSet> {
 
 fn primary_keys(db: &Connection, table: &str) -> Result<ResultSet> {
     db.execute(
-        "SELECT NULL AS TABLE_CAT, NULL AS TABLE_SCHEM, ? AS TABLE_NAME, name AS COLUMN_NAME,
-         pk AS KEY_SEQ, NULL AS PK_NAME FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk",
-        vec![Cell::Text(table.into()), Cell::Text(table.into())], 0
+        "SELECT NULL AS TABLE_CAT, NULL AS TABLE_SCHEM, ?1 AS TABLE_NAME, name AS COLUMN_NAME,
+         pk AS KEY_SEQ, 'PK_' || ?1 AS PK_NAME FROM pragma_table_info(?1) WHERE pk > 0 ORDER BY pk",
+        vec![Cell::Text(table.into())], 0
     ).map_err(sql_error)
 }
 

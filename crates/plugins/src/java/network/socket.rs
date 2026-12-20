@@ -72,7 +72,7 @@ pub(super) struct Client {
     pub(super) tls_protocols: Vec<String>,
     pub(super) tls_ciphers: Vec<String>,
     pub(super) tls_alpn: Vec<Vec<u8>>,
-    pub(super) tls_roots: Option<rustls::RootCertStore>,
+    pub(super) verifier: Option<Arc<rustls_platform_verifier::Verifier>>,
     deadline: Option<Instant>,
     written: usize,
     pending_input: std::collections::VecDeque<u8>,
@@ -92,7 +92,7 @@ impl Client {
             tls_protocols: Vec::new(),
             tls_ciphers: Vec::new(),
             tls_alpn: Vec::new(),
-            tls_roots: None,
+            verifier: None,
             deadline: None,
             written: 0,
             pending_input: Default::default(),
@@ -108,7 +108,7 @@ impl Client {
                 &self.tls_ciphers,
                 &self.tls_alpn,
                 host,
-                self.tls_roots.clone(),
+                self.verifier.clone(),
             )?);
         }
         Ok(())
@@ -698,7 +698,7 @@ mod tests {
     use super::*;
     use crate::vm::{Data, test_plugins};
     use Value::{Int, Null};
-    use rustls::{ProtocolVersion, RootCertStore, ServerConfig, ServerConnection, StreamOwned};
+    use rustls::{ProtocolVersion, ServerConfig, ServerConnection, StreamOwned};
     use std::net::TcpListener;
 
     fn factory(exec: &mut Execution<'_>, name: &str) -> Result<Value> {
@@ -765,8 +765,9 @@ mod tests {
     #[test]
     fn layered_client_negotiates_tls_and_transfers_slices() -> Result<()> {
         let (cert, key) = calcite_http::certificate::generate("localhost").unwrap();
-        let mut roots = RootCertStore::empty();
-        roots.add(cert.der().clone()).unwrap();
+        let verifier = Arc::new(rustls_platform_verifier::Verifier::new_with_extra_roots(
+            [cert.der().clone()], calcite_http::provider(),
+        ).unwrap());
         let mut server_config = ServerConfig::builder_with_provider(calcite_http::provider())
             .with_safe_default_protocol_versions()
             .unwrap()
@@ -885,7 +886,7 @@ mod tests {
             )?;
             let client = vm.client(socket)?;
             client.tls = None;
-            client.tls_roots = Some(roots.clone());
+            client.verifier = Some(verifier.clone());
             let server = ServerConnection::new(config.clone()).unwrap();
             let worker = std::thread::spawn(move || {
                 let (tcp, _) = listener.accept().unwrap();

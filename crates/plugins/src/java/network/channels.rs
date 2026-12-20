@@ -13,6 +13,7 @@ const SERVER_SOCKET: &str = "java/net/ServerSocket";
 const SERVER: &str = "java/nio/channels/ServerSocketChannel";
 const STREAM: &str = "java/nio/channels/SocketChannel";
 const SELECTOR: &str = "java/nio/channels/Selector";
+const ABSTRACT_SELECTOR: &str = "java/nio/channels/spi/AbstractSelector";
 const KEY: &str = "java/nio/channels/SelectionKey";
 const READ: i32 = 1;
 const WRITE: i32 = 4;
@@ -26,6 +27,7 @@ pub(in crate::java) fn native(class: &str) -> bool {
             | SERVER
             | STREAM
             | SELECTOR
+            | ABSTRACT_SELECTOR
             | KEY
             | "java/nio/channels/SelectableChannel"
             | "java/nio/channels/NetworkChannel"
@@ -35,7 +37,7 @@ pub(in crate::java) fn native(class: &str) -> bool {
 pub(in crate::java) fn handles(class: &str) -> bool {
     matches!(
         class,
-        PROVIDER | SERVER_SOCKET | SERVER | STREAM | SELECTOR | KEY
+        PROVIDER | SERVER_SOCKET | SERVER | STREAM | SELECTOR | ABSTRACT_SELECTOR | KEY
     )
 }
 
@@ -149,6 +151,7 @@ impl Execution<'_> {
 
     fn accept_tcp(&mut self, this: Value) -> Result<Value> {
         let channels = &self.vm.network.channels;
+        if self.field(this, "closed").truth() { return Err(closed()); }
         let listener = channels.listeners.get(&this.index()?).ok_or_else(unbound)?;
         if listener.owner != self.principal {
             return Err(closed());
@@ -368,14 +371,24 @@ impl Execution<'_> {
         args: &[Value],
     ) -> Result<Option<Value>> {
         let first = || arg(args, 0);
-        let class = self.vm.heap.class(this).unwrap_or(m.class).to_owned();
+        let class = match self.vm.heap.class(this).unwrap_or(m.class) {
+            ABSTRACT_SELECTOR => SELECTOR,
+            other => other,
+        }.to_owned();
         self.vm.network.channels.check_owner(this, self.principal)?;
         if class == SERVER_SOCKET {
-            if m.name=="<init>"&&args.is_empty(){
-                let channel=self.new_object(SERVER)?;
-                self.put(channel,"blocking",true.into())?;
-                self.put(this,"channel",channel)?;
-                self.put(this,"standalone",true.into())?;
+            if m.name == "<init>" {
+                let channel = self.new_object(SERVER)?;
+                self.put(channel, "blocking", true.into())?;
+                self.put(this, "channel", channel)?;
+                self.put(this, "standalone", true.into())?;
+                if let Some(&port) = args.first() {
+                    let address = self.new_object("java/net/InetSocketAddress")?;
+                    let host = args.get(2).copied().unwrap_or(Null);
+                    self.address_api(Member::new("java/net/InetSocketAddress", "<init>", "(Ljava/net/InetAddress;I)V"),
+                        address, &[host, port])?;
+                    self.listen_tcp(channel, address, args.get(1).map_or(Ok(0), |v| v.int())?)?;
+                }
                 return Ok(Some(Null));
             }
             let channel = self.field(this, "channel");
@@ -387,6 +400,15 @@ impl Execution<'_> {
                 .channels
                 .check_owner(channel, self.principal)?;
             let local = self.field(channel, "local");
+            if matches!(m.name, "bind" | "accept") {
+                if self.field(channel, "closed").truth() {
+                    return Err(Fault::new("java/net/SocketException", "socket closed"));
+                }
+                if (m.name == "bind") == (local != Null) {
+                    let reason = if local == Null { "socket not bound" } else { "socket already bound" };
+                    return Err(Fault::new("java/net/SocketException", reason));
+                }
+            }
             return Ok(Some(match m.name {
                 "bind" => {
                     self.listen_tcp(channel, first()?, args.get(1).map_or(Ok(0), |v| v.int())?)?;
@@ -450,7 +472,7 @@ impl Execution<'_> {
         let value = match (class.as_str(), m.name) {
             (PROVIDER | SELECTOR | SERVER | STREAM, "provider") => self.named(PROVIDER, "mio")?,
             (PROVIDER, "openSelector") | (SELECTOR, "open") => {
-                let selector = self.new_object(SELECTOR)?;
+                let selector = self.new_object(ABSTRACT_SELECTOR)?;
                 for name in ["keys", "selected"] {
                     let set = self.set(Vec::new())?;
                     self.put(selector, name, set)?;

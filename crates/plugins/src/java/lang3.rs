@@ -2,6 +2,8 @@ use calcite_java_core::character;
 use crate::java::arg;
 use crate::vm::{Data,Execution,Member,Result,Value};
 
+pub(super) const NUMBERS: &str = "org/apache/commons/lang3/math/NumberUtils";
+pub(super) const LEGACY_NUMBERS: &str = "org/apache/commons/lang/math/NumberUtils";
 pub(super) const STRING_UTILS:&str="org/apache/commons/lang3/StringUtils";
 pub(super) const ENUM_UTILS:&str="org/apache/commons/lang3/EnumUtils";
 pub(super) const OBJECT_UTILS:&str="org/apache/commons/lang3/ObjectUtils";
@@ -37,6 +39,22 @@ fn replace(text:&str,search:&str,with:&str,limit:Option<usize>,ignore_case:bool)
 }
 
 impl Execution<'_>{
+    pub(super) fn number_utils(&self, m: Member<'_>, args: &[Value]) -> Result<Option<Value>> {
+        let input = arg(args, 0)?;
+        let text = if input == Value::Null { "" } else { self.text(input)? };
+        let parsed = match m.name {
+            "toInt" | "stringToInt" => calcite_java_core::number::parse_decimal_int(text).map(Value::Int),
+            "toShort" => text.parse::<i16>().ok().map(|n| Value::Int(n.into())),
+            "toByte" => text.parse::<i8>().ok().map(|n| Value::Int(n.into())),
+            "toLong" => text.parse().ok().map(Value::Long),
+            "toFloat" => text.trim().parse().ok().map(Value::Float),
+            "toDouble" => text.trim().parse().ok().map(Value::Double),
+            "isDigits" => Some((!text.is_empty() && text.chars().all(|c| character::digit(c, 10).is_some())).into()),
+            _ => return Ok(None),
+        };
+        Ok(Some(parsed.or_else(|| args.get(1).copied()).unwrap_or_else(|| Value::zero(m.result()))))
+    }
+
     fn exception_message(&mut self, error: Value) -> Result<Value> {
         if error == Value::Null { return self.string(""); }
         let message = self.virtual_call(error, "getMessage", "()Ljava/lang/String;", &[])?;

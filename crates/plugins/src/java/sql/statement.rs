@@ -2,8 +2,52 @@ use calcite_database::{Cell,ResultSet};
 use super::{arg, invalid,sql_error,PREPARED};
 use crate::vm::{Data, Execution, Member, Result, Value};
 
+pub(super) struct ColumnChange<'a> {
+    pub sql: String,
+    table: &'a str,
+    column: &'a str,
+}
+
+impl ColumnChange<'_> {
+    fn execute(self, db: &calcite_database::Connection, params: Vec<Cell>) -> Result<ResultSet> {
+        let rename = format!("ALTER TABLE {} RENAME COLUMN __calcite_modified TO {}", self.table, self.column);
+        db.execute("SAVEPOINT calcite_modify", vec![], 0).map_err(sql_error)?;
+        let result = db.execute(&self.sql, params, 0).and_then(|_| db.execute(&rename, vec![], 0));
+        if result.is_err() {
+            db.execute("ROLLBACK TO calcite_modify", vec![], 0).map_err(sql_error)?;
+        }
+        db.execute("RELEASE calcite_modify", vec![], 0).map_err(sql_error)?;
+        result.map_err(sql_error)
+    }
+}
+
+pub(super) fn column_change(sql: &str) -> Option<ColumnChange<'_>> {
+    let mut rest = sql.trim_ascii_start();
+    let mut word = || {
+        let (token, tail) = rest.split_once(char::is_whitespace)?;
+        rest = tail.trim_ascii_start();
+        Some(token)
+    };
+    if word().is_some_and(|s| s.eq_ignore_ascii_case("ALTER"))
+        && word().is_some_and(|s| s.eq_ignore_ascii_case("TABLE"))
+        && let Some(table) = word()
+        && word().is_some_and(|s| s.eq_ignore_ascii_case("MODIFY"))
+        && word().is_some_and(|s| s.eq_ignore_ascii_case("COLUMN"))
+        && let Some(column) = word()
+        && !rest.is_empty()
+        && [table, column].iter().all(|name| {
+            let name = name.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(name);
+            !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+    {
+        let sql = format!("ALTER TABLE {table} ALTER COLUMN {column} TO __calcite_modified {rest}");
+        return Some(ColumnChange { sql, table, column });
+    }
+    None
+}
+
 impl Execution<'_>{
-    fn sql_param(&mut self,value:Value)->Result<Cell>{
+    pub(super) fn sql_param(&mut self,value:Value)->Result<Cell>{
         Ok(match value{
             Value::Null=>Cell::Null,
             Value::Int(n)=>Cell::Integer(i64::from(n)),
@@ -37,7 +81,15 @@ impl Execution<'_>{
             }
         }
         let max=self.field(stmt,"MaxRows").int().unwrap_or_default();
-        let result=db.execute(self.text(query)?,params,max as usize).map_err(sql_error)?;
+        let sql = self.text(query)?;
+        let result = if let Some(call) = self.function_query(self.field(stmt, "connection"), sql)? {
+            let rows = db.execute(&call.sql, params, 0).map_err(sql_error)?;
+            self.apply_function(call, rows, max as usize)?
+        } else if let Some(change) = column_change(sql) {
+            change.execute(&db, params)?
+        } else {
+            db.execute(sql, params, max as usize).map_err(sql_error)?
+        };
         let has_rows=!result.columns.is_empty();
         let changed=if has_rows{-1}else{result.changed};
         self.put(stmt,"updateCount",Value::Long(changed))?;

@@ -1,6 +1,8 @@
 use crate::java::arg;
 use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 use std::net::{Ipv4Addr, Ipv6Addr};
+use std::sync::Arc;
+use rustls_platform_verifier::Verifier;
 use x509_cert::der::{Decode, Encode};
 use x509_cert::ext::pkix::{SubjectAltName, name::GeneralName};
 
@@ -235,6 +237,15 @@ impl Execution<'_> {
             Ok((self.string(alias)?, self.allocate(X509_CERT, Data::Bytes(der.to_vec()))?))
         }).collect()
     }
+    fn secure_factory(&mut self, context: Value) -> Result<Value> {
+        if !self.field(context, "ready").truth() {
+            return Err(Fault::new("java/lang/IllegalStateException", "TLS context is uninitialized"));
+        }
+        let factory = self.allocate(SECURE_SOCKETS, Data::Text(self.text(context)?.to_owned()))?;
+        self.put(factory, "manager", self.field(context, "manager"))?;
+        Ok(factory)
+    }
+
     fn string_array(&mut self, items: impl IntoIterator<Item = String>) -> Result<Value> {
         let mut values = Vec::new();
         for item in items {
@@ -447,6 +458,30 @@ impl Execution<'_> {
                 }
             }
             (KEY_STORE, "getDefaultType") => self.string("pkcs12")?,
+            (SECURITY, "getProperty" | "setProperty") => {
+                let properties = self.named(SECURITY, &self.principal.to_string())?;
+                let key = self.text(first()?)?.to_owned();
+                let value = self.field(properties, &key);
+                if m.name == "setProperty" {
+                    let new = arg(args, 1)?;
+                    if key.len() > 512 || self.text(new)?.len() > 8192
+                        || value == Null && self.object(properties)?.fields.len() >= 1024
+                    {
+                        return Err(Fault::invalid("security property limit exceeded"));
+                    }
+                    self.put(properties, &key, new)?;
+                    Null
+                } else if value != Null {
+                    self.string(self.text(value)?.trim().to_owned())?
+                } else {
+                    match key.as_str() {
+                        "ssl.TrustManagerFactory.algorithm" => self.string("PKIX")?,
+                        "ssl.KeyManagerFactory.algorithm" => self.string("SunX509")?,
+                        "keystore.type" => self.string("pkcs12")?,
+                        _ => Null,
+                    }
+                }
+            }
             (SECURITY, "getProviders") if args.is_empty() => {
                 let provider = self.named(PROVIDER, "RustCrypto")?;
                 if !matches!(self.object(provider)?.data,Data::Map(_)){
@@ -572,9 +607,18 @@ impl Execution<'_> {
                     if !self.field(store, "ready").truth() {
                         return Err(Fault::new("java/security/KeyStoreException", "uninitialized keystore"));
                     }
-                    let certs = self.pairs(store)?.iter().map(|entry| entry.1).collect();
+                    let certs: Vec<_> = self.pairs(store)?.iter().map(|entry| entry.1).collect();
+                    let mut roots = Vec::with_capacity(certs.len());
+                    for &cert in &certs {
+                        if self.vm.heap.class(cert)? != X509_CERT {
+                            return Err(Fault::new("java/security/KeyStoreException", "expected X.509 certificate"));
+                        }
+                        roots.push(rustls::pki_types::CertificateDer::from(self.bytes(cert)?.to_vec()));
+                    }
+                    let verifier = Verifier::new_with_extra_roots(roots, calcite_http::provider())
+                        .map_err(|e| Fault::new("java/security/KeyStoreException", e.to_string()))?;
                     let issuers = self.allocate("[Ljava/security/cert/X509Certificate;", Data::Values(certs))?;
-                    let manager = self.new_object(X509)?;
+                    let manager = self.allocate(X509, Data::TlsVerifier(Arc::new(verifier)))?;
                     self.put(manager, "issuers", issuers)?;
                     manager
                 };
@@ -613,35 +657,40 @@ impl Execution<'_> {
                 let state=self.named(CONTEXT,&self.principal.to_string())?;
                 let configured=self.field(state,"default");
                 if configured!=Null{return Ok(Some(configured));}
-                let context = self.named(CONTEXT, "TLS")?;
+                let context = self.allocate(CONTEXT, Data::Text("TLS".into()))?;
                 self.put(context, "ready", true.into())?;
+                self.put(state, "default", context)?;
                 context
             }
             (CONTEXT, "init") => {
                 let managers = arg(args, 1)?;
-                let platform = self.named(X509, PLATFORM)?;
-                if first()? != Null && !self.vm.heap.values(first()?)?.is_empty()
-                    || arg(args, 2)? != Null
-                    || managers != Null && *self.vm.heap.values(managers)? != [platform]
-                {
-                    return Err(Fault::new(
-                        "java/security/KeyManagementException",
-                        "only platform verification is supported",
-                    ));
+                let unsupported = || Fault::new("java/security/KeyManagementException", "unsupported TLS manager");
+                if first()? != Null && !self.vm.heap.values(first()?)?.is_empty() || arg(args, 2)? != Null {
+                    return Err(unsupported());
                 }
+                let manager = if managers == Null {
+                    Null
+                } else {
+                    let platform = self.named(X509, PLATFORM)?;
+                    let values = self.vm.heap.values(managers)?;
+                    for &value in values.iter() {
+                        if value != platform && (value == Null || !matches!(self.object(value)?.data, Data::TlsVerifier(_))) {
+                            return Err(unsupported());
+                        }
+                    }
+                    values.first().copied().unwrap_or(Null)
+                };
+                self.put(this, "manager", manager)?;
                 self.put(this, "ready", true.into())?;
                 Null
             }
-            (CONTEXT, "getSocketFactory") => {
-                if !self.field(this, "ready").truth() {
-                    return Err(Fault::new(
-                        "java/lang/IllegalStateException",
-                        "TLS context is uninitialized",
-                    ));
-                }
-                self.named(SECURE_SOCKETS, &self.text(this)?.to_owned())?
+            (CONTEXT, "getSocketFactory") => self.secure_factory(this)?,
+            (SECURE_SOCKETS, "getDefault") => {
+                let state = self.named(CONTEXT, &self.principal.to_string())?;
+                let context = self.field(state, "default");
+                if context == Null { self.named(SECURE_SOCKETS, "TLS")? } else { self.secure_factory(context)? }
             }
-            (SECURE_SOCKETS | SOCKETS, "getDefault") => self.named(m.class, "TLS")?,
+            (SOCKETS, "getDefault") => self.named(SOCKETS, "TLS")?,
             (SECURE_SOCKETS | SOCKETS, "createSocket") => {
                 let secure = self.vm.heap.class(this)? == SECURE_SOCKETS;
                 let protocol = if secure {
@@ -649,7 +698,13 @@ impl Execution<'_> {
                 } else {
                     Null
                 };
-                self.create_client(protocol, args)?
+                let socket = self.create_client(protocol, args)?;
+                let manager = self.field(this, "manager");
+                if manager != Null && let Data::TlsVerifier(verifier) = &self.object(manager)?.data {
+                    let verifier = verifier.clone();
+                    self.client(socket)?.verifier = Some(verifier);
+                }
+                socket
             }
             (PARAMETERS, "<init>") if args.is_empty() => Null,
             (PARAMETERS, "getEndpointIdentificationAlgorithm") => self.field(this, "endpoint"),
@@ -931,7 +986,7 @@ pub(super) fn session(
     ciphers: &[String],
     alpn: &[Vec<u8>],
     host: &str,
-    roots: Option<rustls::RootCertStore>,
+    verifier: Option<Arc<Verifier>>,
 ) -> Result<rustls::ClientConnection> {
     use rustls::{ClientConfig, ClientConnection, ProtocolVersion, pki_types::ServerName, version};
     use rustls_platform_verifier::BuilderVerifierExt;
@@ -984,8 +1039,8 @@ pub(super) fn session(
     let builder = ClientConfig::builder_with_provider(crypto.into())
         .with_protocol_versions(&versions)
         .map_err(error)?;
-    let mut config = match roots {
-        Some(roots) => builder.with_root_certificates(roots),
+    let mut config = match verifier {
+        Some(verifier) => builder.dangerous().with_custom_certificate_verifier(verifier),
         None => builder.with_platform_verifier().map_err(error)?,
     }
     .with_no_client_auth();

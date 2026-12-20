@@ -15,7 +15,10 @@ fn closed()->Fault{Fault::new("java/nio/file/ClosedFileSystemException","closed 
 fn missing(name:&str)->Fault{Fault::new("java/nio/file/NoSuchFileException",name)}
 
 fn entry_name(path:&str)->String{
-    path_string(&normalized(&Path::new("/").join(path))).trim_start_matches('/').to_owned()
+    let path = normalized(&Path::new("/").join(path));
+    let name = path.to_string_lossy();
+    let name = name.trim_start_matches(std::path::is_separator);
+    if cfg!(windows) { name.replace('\\', "/") } else { name.to_owned() }
 }
 
 fn children<'a>(paths:impl Iterator<Item=&'a str>,root:&str,depth:usize)->Result<BTreeSet<PathBuf>>{

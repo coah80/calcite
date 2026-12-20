@@ -7,6 +7,8 @@ use crate::vm::{Data,Execution,Member,Result,Value};
 
 pub(in crate::java) fn fields(class:&str)->&'static [(&'static str,&'static str,u16)]{
     match class{
+        "com/mojang/authlib/minecraft/client/MinecraftClient" => &[("LOGGER", "Lorg/slf4j/Logger;", 26)],
+        "net/minecraft/world/entity/Entity" => &[("bukkitEntity", "Lorg/bukkit/craftbukkit/entity/CraftEntity;", 2)],
         "org/bukkit/plugin/PluginDescriptionFile"=>&[("permissions","Ljava/util/List;",2)],
         crate::java::vectors::VECTOR=>&[("x","F",1),("y","F",1),("z","F",1)],
         crate::java::vectors::QUATERNION=>&[("x","F",1),("y","F",1),("z","F",1),("w","F",1)],
@@ -321,7 +323,19 @@ pub(crate) fn methods(class:&str)->Vec<Signature>{
         "net/minecraft/commands/ParseBox"=>add("parse","(Ljava/lang/String;Lnet/minecraft/commands/ParseContext;)Lnet/minecraft/commands/ParseBox$Result;",1),
         "net/minecraft/commands/ParseBox$Result"=>add("unpack","()Lcom/mojang/brigadier/context/ContextChain;",1),
         "net/minecraft/commands/ParseContext"=>add("of","(Lnet/minecraft/commands/CommandSourceStack;)Lnet/minecraft/commands/ParseContext;",9),
-        "net/minecraft/server/network/ServerGamePacketListenerImpl"=>add("handleCommand","(Ljava/lang/String;)V",2),
+        "net/minecraft/server/network/ServerCommonPacketListenerImpl"
+        | "net/minecraft/server/network/ServerGamePacketListenerImpl" => {
+            add("send", "(Lnet/minecraft/network/protocol/Packet;)V", 1);
+            if class.ends_with("/ServerGamePacketListenerImpl") { add("handleCommand", "(Ljava/lang/String;)V", 2); }
+        }
+        "org/bukkit/inventory/meta/Damageable" => {
+            add("setDamage", "(I)V", 1025);
+            add("getDamage", "()I", 1025);
+            add("hasDamage", "()Z", 1025);
+            add("hasMaxDamage", "()Z", 1025);
+            add("getMaxDamage", "()I", 1025);
+            add("setMaxDamage", "(Ljava/lang/Integer;)V", 1025);
+        }
         "java/lang/invoke/MethodHandles$Lookup"=>{
             for name in ["findVarHandle","findStaticVarHandle"]{
                 add(name,"(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/invoke/VarHandle;",1);

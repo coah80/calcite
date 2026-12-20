@@ -256,8 +256,9 @@ impl Execution<'_> {
     fn metadata_path(&self,value:Value)->Result<(PathBuf,bool)>{
         if let Ok(path)=self.input_path(value){return Ok(path);}
         let path=lexical(self.text(value)?)?;
-        if absolute(&self.vm.plugins[self.principal].data_dir)?.parent()==Some(&path){
-            return Ok((checked_path(&path,&path)?,true));
+        let data = absolute(&self.vm.plugins[self.principal].data_dir)?;
+        if data.parent() == Some(&path) || data.parent().and_then(Path::parent) == Some(&path) {
+            return Ok((checked_path(&path, &path)?, true));
         }
         if let Ok(server)=self.server(){
             let root=absolute(server.world_directory())?;
@@ -290,11 +291,25 @@ impl Execution<'_> {
         self.resolve_named_path(path, false)
     }
 
+    fn addon_config(&self, path: &Path, root: &Path) -> bool {
+        path.parent().and_then(Path::parent) == root.parent()
+            && path.file_name().and_then(|s| s.to_str()).is_some_and(|file| {
+                (file.starts_with("config-") || file.starts_with("messages-")) && config_file(Path::new(file))
+            })
+            && self.vm.plugins.iter().enumerate().any(|(id, dependency)| {
+                id != self.principal && self.vm.requires_classpath(self.principal, id)
+                    && absolute(&dependency.data_dir).is_ok_and(|dir| Some(dir.as_path()) == path.parent())
+            })
+    }
+
     fn resolve_named_path(&self, path: &str, inspect_link: bool) -> Result<PathBuf> {
         let checked_path = |root:&Path,path:&Path| resolve_path(root, path, inspect_link);
         let root = absolute(&self.vm.plugins[self.principal].data_dir)?;
         let path = lexical(path)?;
         if path.starts_with(&root) { return checked_path(&root, &path); }
+        if self.addon_config(&path, &root) && let Some(file) = path.file_name() {
+            return checked_path(&root, &root.join(file));
+        }
         if self.owner!=self.principal && self.vm.joins_classpath(self.principal,self.owner,false) {
             let library=absolute(&self.vm.plugins[self.owner].data_dir)?;
             if path.starts_with(&library){return checked_path(&library,&path);}
@@ -675,7 +690,8 @@ impl Execution<'_> {
             ("java/nio/file/FileSystem", "getSeparator") => self.string(std::path::MAIN_SEPARATOR_STR)?,
             ("java/nio/file/FileSystem", "isReadOnly") => false.into(),
             ("java/nio/file/FileSystem", "isOpen") => true.into(),
-            (FILES, "readAttributes" | "getLastModifiedTime" | "setLastModifiedTime" | "size" | "getPosixFilePermissions" | "setPosixFilePermissions")
+            (FILES, "getFileAttributeView" | "readAttributes" | "getLastModifiedTime" | "setLastModifiedTime" | "size" | "getPosixFilePermissions" | "setPosixFilePermissions")
+                | (attributes::BASIC_VIEW, _)
                 | (FILE_STORE, "supportsFileAttributeView")
                 | ("java/nio/file/attribute/BasicFileAttributes" | "java/nio/file/attribute/FileTime" | "java/nio/file/attribute/PosixFilePermissions",_) =>
                 return self.file_attributes(m, this, args),
@@ -776,11 +792,12 @@ impl Execution<'_> {
                         let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
                             return Ok(Some(Null));
                         };
-                        parent.to_owned()
+                        let root = &self.vm.plugins[self.principal].data_dir;
+                        if self.addon_config(path, root) { root.clone() } else { parent.to_owned() }
                     }
                     "getName" | "getFileName" => PathBuf::from(path.file_name().unwrap_or_default()),
                     "getAbsoluteFile" | "getAbsolutePath" | "toAbsolutePath" => absolute(path)?,
-                    "getCanonicalFile" | "getCanonicalPath" => self.file_path(this)?,
+                    "getCanonicalFile" | "getCanonicalPath" => self.metadata_path(this)?.0,
                     "toRealPath" => {
                         let (resolved,_)=self.metadata_path(this)?;
                         fs::metadata(&resolved).map_err(|error| if error.kind()==ErrorKind::NotFound {

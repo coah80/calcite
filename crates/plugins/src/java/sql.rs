@@ -1,4 +1,5 @@
 mod config;
+mod functions;
 mod metadata;
 mod rows;
 mod statement;
@@ -11,6 +12,8 @@ use calcite_database::Connection;
 use crate::vm::{Data, Execution, Fault, Member, Result, Value};
 use super::arg;
 
+const FUNCTION: &str = "org/sqlite/Function";
+const AGGREGATE: &str = "org/sqlite/Function$Aggregate";
 const PREFIX:&str="jdbc:sqlite:";
 const MANAGER:&str="java/sql/DriverManager";
 const DRIVER:&str="org/sqlite/JDBC";
@@ -21,7 +24,7 @@ const ROWS:&str="org/sqlite/jdbc4/JDBC4ResultSet";
 const META:&str="org/sqlite/jdbc4/JDBC4DatabaseMetaData";
 
 pub(crate) fn native(class:&str)->bool{
-    config::native(class)||matches!(class,MANAGER|DRIVER|CONNECTION|STATEMENT|PREPARED|ROWS|META|
+    config::native(class)||matches!(class,FUNCTION|AGGREGATE|MANAGER|DRIVER|CONNECTION|STATEMENT|PREPARED|ROWS|META|
         "org/sqlite/SQLiteConnection"|"java/sql/Connection"|"java/sql/Statement"|
         "java/sql/PreparedStatement"|"java/sql/ResultSet"|"java/sql/SQLException"|
         "java/sql/Driver"|"java/sql/ResultSetMetaData"|"java/sql/DatabaseMetaData"|"java/sql/ParameterMetaData")
@@ -29,6 +32,7 @@ pub(crate) fn native(class:&str)->bool{
 
 pub(super) fn assignable(class:&str,target:&str)->bool{
     match target{
+        FUNCTION | "java/lang/Cloneable" if class == AGGREGATE => true,
         "java/sql/Driver"=>class==DRIVER,
         "java/sql/Connection"|"org/sqlite/SQLiteConnection"=>class==CONNECTION,
         "java/sql/Statement"=>matches!(class,PREPARED|STATEMENT|"java/sql/PreparedStatement"),
@@ -149,6 +153,7 @@ impl Execution<'_>{
     pub(super) fn jdbc(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::{Int,Null};
         let first=||arg(args,0);
+        if matches!(m.class, FUNCTION | AGGREGATE) { return self.sqlite_function(m, this, args); }
         if config::native(m.class){return self.sqlite_config(m,this,args);}
         if m.class==MANAGER||m.class==DRIVER{
             if m.class==MANAGER&&matches!(m.name,"getConnection"|"getDriver")&&first()?==Null{
@@ -256,7 +261,10 @@ impl Execution<'_>{
             "createStatement"|"prepareStatement"=>{
                 let prepared=m.name=="prepareStatement";
                 let count=if prepared{
-                    db.parameter_count(self.text(first()?)?).map_err(sql_error)?
+                    let sql = self.text(first()?)?;
+                    let call = self.function_query(this, sql)?;
+                    let rewritten = call.map(|call| call.sql).or_else(|| statement::column_change(sql).map(|change| change.sql));
+                    db.parameter_count(rewritten.as_deref().unwrap_or(sql)).map_err(sql_error)?
                 }else{0};
                 let stmt=self.allocate(if prepared{PREPARED}else{STATEMENT},Data::Values(vec![Null;count]))?;
                 self.put(stmt,"connection",this)?;

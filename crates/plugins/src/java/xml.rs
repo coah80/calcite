@@ -32,6 +32,7 @@ pub(super) fn native(class:&str)->bool{
 pub(super) fn assignable(class:&str,target:&str)->bool{
     match target{
         NODE=>matches!(class,DOCUMENT|ELEMENT|TEXT|CDATA|COMMENT),
+        LIST => class == ELEMENT,
         TEXT=>class==CDATA,
         SAX=>class==PARSE,
         _=>false
@@ -456,8 +457,12 @@ impl Execution<'_>{
                 let name=self.text(first()?)?.to_owned();
                 self.xml_search(this,Some(&name))?
             }
-            (LIST,"getLength")=>Int(self.vm.heap.values(this)?.len() as i32),
-            (LIST,"item")=>self.vm.heap.values(this)?.get(first()?.int()? as usize).copied().unwrap_or_default(),
+            (LIST | ELEMENT, "getLength" | "item") => {
+                let list = if self.vm.heap.class(this)? == ELEMENT { self.field(this, "children") } else { this };
+                let nodes = self.vm.heap.values(list)?;
+                if m.name == "getLength" { Int(nodes.len() as i32) }
+                else { nodes.get(first()?.int()? as usize).copied().unwrap_or_default() }
+            }
             (ELEMENT,"getAttribute"|"hasAttribute")=>{
                 let map=self.field(this,"attributes");
                 let value=if map!=Null&&let Some(i)=self.collection_index(map,first()?)?{self.pairs(map)?[i].1}else{Null};

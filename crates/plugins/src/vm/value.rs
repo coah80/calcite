@@ -269,6 +269,7 @@ pub(crate) enum Data {
     Archive(Arc<calcite_archive::zip::ZipArchive>),
     File(Arc<std::fs::File>),
     Database(Arc<calcite_database::Connection>),
+    TlsVerifier(Arc<rustls_platform_verifier::Verifier>),
     Rows(Arc<calcite_database::ResultSet>),
     Values(Vec<Value>),
     Map(Vec<(Value, Value)>),

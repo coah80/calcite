@@ -4,6 +4,7 @@ use std::time::{SystemTime, Duration, UNIX_EPOCH};
 use super::{Execution, Fault, Member, Result, Value, FILES, FILE_STORE, arg};
 
 const BASIC: &str = "java/nio/file/attribute/BasicFileAttributes";
+pub(super) const BASIC_VIEW: &str = "java/nio/file/attribute/BasicFileAttributeView";
 const TIME: &str = "java/nio/file/attribute/FileTime";
 const PERMISSION: &str = "java/nio/file/attribute/PosixFilePermission";
 const PERMISSIONS: [(&str, u32); 9] = [
@@ -13,7 +14,7 @@ const PERMISSIONS: [(&str, u32); 9] = [
 ];
 
 fn supported_view(view: &str) -> bool {
-    matches!(view, "java/nio/file/attribute/BasicFileAttributeView" | "basic")
+    matches!(view, BASIC_VIEW | "basic")
         || cfg!(unix) && matches!(view, "java/nio/file/attribute/PosixFileAttributeView" | "posix")
 }
 
@@ -108,6 +109,17 @@ impl Execution<'_> {
                 self.set(permissions)?
             }
             (FILE_STORE, "supportsFileAttributeView") => supported_view(self.text(first()?)?).into(),
+            (FILES, "getFileAttributeView") => {
+                if self.text(arg(args,1)?)? != BASIC_VIEW { return Ok(Some(Null)); }
+                let view = self.new_object(BASIC_VIEW)?;
+                self.put(view, "path", first()?)?;
+                view
+            }
+            (BASIC_VIEW, "name") => self.string("basic")?,
+            (BASIC_VIEW, "readAttributes") => {
+                let ty = self.string(BASIC)?;
+                return self.file_attributes(Member::new(FILES,"readAttributes","(Ljava/nio/file/Path;Ljava/lang/Class;[Ljava/nio/file/LinkOption;)Ljava/nio/file/attribute/BasicFileAttributes;"), Null, &[self.field(this,"path"),ty]);
+            }
             (FILES, "getPosixFilePermissions") => {
                 let (path, _) = self.metadata_path(first()?)?;
                 let mode = file_mode(&path).map_err(|_| unsupported_posix())?;

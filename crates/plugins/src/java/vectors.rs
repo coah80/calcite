@@ -96,6 +96,23 @@ impl Execution<'_>{
                 }
                 component(if matches!(m.name,"length"|"distance"){result.sqrt()}else{result})
             }
+            "transform" if base == QUATERNION && m.result() == "Lorg/joml/Vector3f;" => {
+                let (source, dest) = match args {
+                    [vector] => (args, *vector),
+                    [_, dest] | [_, _, _, dest] => (&args[..args.len()-1], *dest),
+                    [_, _, _] => (args, self.new_object(VECTOR)?),
+                    _ => return Ok(None),
+                };
+                let q @ [x, y, z, w] = self.vector_values(this, 4, false)?;
+                let scale = x*x + y*y + z*z + w*w;
+                let product = quaternion_product(q, self.vector_input(source, 3)?);
+                let rotated = quaternion_product(product, [-x, -y, -z, w]);
+                self.object(dest)?;
+                for (&axis, value) in COMPONENTS[..3].iter().zip(rotated) {
+                    self.put(dest, axis, component(value / scale))?;
+                }
+                dest
+            }
             "conjugate" if base==QUATERNION=>{
                 let dest=args.first().copied().unwrap_or(this);
                 let [x,y,z,w]=self.vector_values(this,4,false)?;

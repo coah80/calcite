@@ -139,6 +139,7 @@ impl Execution<'_> {
                         let name=info.utf8(field.name_index)?;
                         let desc=info.utf8(field.descriptor_index)?;
                         let flags=crate::api::internals::fields(&ty).iter()
+                            .chain(catalog::fields(&ty))
                             .find(|&&(key,descriptor,_)|key==name&&descriptor==desc)
                             .map_or(field.access_flags.bits(),|&(_,_,flags)|flags);
                         if include(self,name,desc,flags)?{return Ok(members);}

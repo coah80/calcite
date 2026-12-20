@@ -3,7 +3,7 @@ use calcite_database::{Cell, ResultSet};
 use crate::vm::{Data,Execution,Member,Result,Value};
 use super::{arg, invalid, ROWS};
 
-fn string(value:&Cell)->String{
+pub(super) fn string(value:&Cell)->String{
     match value{
         Cell::Integer(n)=>n.to_string(),
         Cell::Real(n)=>calcite_java_core::number::double_to_string(*n),
@@ -13,7 +13,7 @@ fn string(value:&Cell)->String{
     }
 }
 
-fn number(value:&Cell)->f64{
+pub(super) fn number(value:&Cell)->f64{
     match value{
         Cell::Integer(n)=>*n as f64,
         Cell::Real(n)=>*n,
@@ -22,7 +22,7 @@ fn number(value:&Cell)->f64{
     }
 }
 
-fn integer(value:&Cell)->i64{
+pub(super) fn integer(value:&Cell)->i64{
     match value{
         Cell::Integer(n)=>*n,
         Cell::Text(s)=>s.trim().parse().unwrap_or_else(|_|number(value) as i64),

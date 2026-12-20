@@ -116,12 +116,13 @@ impl Execution<'_>{
             return Ok(Some(if m.name=="<init>"{Value::Null}else{this}));
         }
         let value=match m.name{
-            "getAvailableLocales"=>{
+            "getAvailableLocales" | "availableLocales" => {
                 let mut values=Vec::new();
                 for name in ["","en","en_US","en_GB","en_CA","fr","fr_FR","fr_CA","de","de_DE","it","it_IT","zh","zh_CN","zh_TW","ja","ja_JP","ko","ko_KR","es","es_ES","pt","pt_BR","ru","ru_RU","pl","pl_PL","tr","tr_TR","nl","nl_NL","de_CH","da","da_DK","id","id_ID","el","el_GR","ro","ro_RO","vi","vi_VN","cs","cs_CZ","uk","uk_UA","fi","fi_FI","sv","sv_SE","nb","nb_NO","hu","hu_HU"]{
                     values.push(self.named(LOCALE,name)?);
                 }
-                self.allocate(m.result(),Data::Values(values))?
+                if m.name == "availableLocales" { self.value_stream(super::streams::STREAM, values)? }
+                else { self.allocate(m.result(),Data::Values(values))? }
             }
             "getDefault"|"setDefault"=>{
                 let defaults=self.vm.heap.class_object(0,LOCALE)?;

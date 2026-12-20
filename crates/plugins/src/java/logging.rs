@@ -747,7 +747,7 @@ fn format_log(mut pattern:&str,level:&str,logger:&str,message:&str)->String{
                     pattern=rest;
                     super::time::pattern(spec).unwrap_or_else(|_|"%F %T".into())
                 }else{"%F %T".into()};
-                if let Ok(stamp)=jiff::fmt::strtime::format(spec,&jiff::Zoned::now()){output.push_str(&stamp);}
+                if let Ok(stamp)=super::time::format_pattern(&spec,&jiff::Zoned::now()){output.push_str(&stamp);}
             }
             'm'=>{pattern=pattern.strip_prefix("sg").or_else(||pattern.strip_prefix("essage")).unwrap_or(pattern);output.push_str(message);}
             'n'=>output.push('\n'),

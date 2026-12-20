@@ -79,6 +79,13 @@ impl Execution<'_> {
         use Value::{Int, Null};
         let first = || arg(args, 0);
         let result = match (m.class, m.name) {
+            ("com/google/gson/internal/Primitives", "wrap" | "unwrap" | "isWrapperType") => {
+                return self.guava(Member::new("com/google/common/primitives/Primitives", m.name, m.descriptor), this, args);
+            }
+            ("com/google/gson/internal/Primitives", "isPrimitive") => {
+                let name = self.text(first()?)?;
+                super::members::PRIMITIVES.iter().any(|p| name == p.0).into()
+            }
             (OBJECT|ARRAY|ELEMENT|PRIMITIVE|NULL,"deepCopy")=>{
                 if matches!(self.vm.heap.class(this)?,PRIMITIVE|NULL){this}else{
                     let data=self.encode_data(this)?;

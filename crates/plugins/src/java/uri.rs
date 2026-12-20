@@ -24,6 +24,14 @@ pub(super) fn file_url(path:&Path)->Result<String>{
     Ok(format!("file:{}",utf8_percent_encode(&text,FILE_ESCAPES)))
 }
 
+pub(super) fn file_path_text(path: &str) -> &str {
+    if cfg!(windows) && matches!(path.as_bytes(), [b'/', b'a'..=b'z' | b'A'..=b'Z', b':', b'/', ..]) {
+        &path[1..]
+    } else {
+        path
+    }
+}
+
 fn decoded(text:&str)->String{
     percent_decode_str(text).decode_utf8_lossy().into_owned()
 }
@@ -109,8 +117,7 @@ impl Execution<'_>{
             local
         }else{path};
         let path=decoded(path);
-        if cfg!(windows) && path.as_bytes().get(2)==Some(&b':') {return Ok(PathBuf::from(&path[1..]));}
-        Ok(PathBuf::from(path))
+        Ok(PathBuf::from(file_path_text(&path)))
     }
 
     fn uri_input(&mut self,m:Member<'_>,args:&[Value])->Result<String>{

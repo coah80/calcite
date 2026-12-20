@@ -22,7 +22,7 @@ const DEFAULTS:&[(&str,&str)]=&[
     ("path.separator",super::io::PATH_SEPARATOR),
     ("file.encoding","UTF-8"),
     ("native.encoding","UTF-8"),
-    ("java.version","25"),
+    ("java.version","25.0.2"),
     ("java.runtime.name","Calcite Runtime Environment"),
     ("java.runtime.version","25"),
     ("java.vendor","Calcite"),

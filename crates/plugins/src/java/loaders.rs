@@ -9,7 +9,9 @@ pub(crate) const URL_PATH:&str="jdk/internal/loader/URLClassPath";
 pub(crate) const URL_LOADER: &str = "java/net/URLClassLoader";
 const BOOT_TYPES:&[&str]=&["java/lang/Comparable","java/lang/Cloneable","java/lang/Iterable","java/lang/Runnable","java/lang/AutoCloseable",
     "java/lang/constant/Constable","java/lang/constant/ConstantDesc","java/io/Serializable","java/io/Closeable",
-    "java/util/Iterator","java/util/ListIterator","java/util/Map$Entry","java/util/Comparator"];
+    "java/util/Iterator","java/util/ListIterator","java/util/Map$Entry","java/util/Comparator",
+    "java/util/AbstractList", "java/util/AbstractCollection", "java/util/AbstractSet", "java/util/AbstractMap",
+    "java/util/AbstractSequentialList", "java/util/AbstractQueue"];
 
 pub(crate) fn classgraph(name:&str)->bool{
     name.rsplit_once('/').is_some_and(|(package,class)|{
@@ -158,6 +160,10 @@ impl Execution<'_> {
             let paper=platform==crate::Platform::Paper;
             let class=match platform{crate::Platform::Paper=>PAPER,crate::Platform::Bukkit=>PLUGIN_LOADER,_=>URL_LOADER};
             instance = self.vm.heap.allocate(owner, class, Data::Empty)?;
+            if class == PLUGIN_LOADER {
+                let description = self.vm.heap.allocate(owner, "org/bukkit/plugin/PluginDescriptionFile", Data::Empty)?;
+                self.put(instance, "description", description)?;
+            }
             if paper{
                 let libraries=self.vm.heap.allocate(owner,URL_LOADER,Data::Empty)?;
                 let entries=self.vm.heap.allocate(owner,"java/util/ArrayList",Data::Values(Vec::new()))?;

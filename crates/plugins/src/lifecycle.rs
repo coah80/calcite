@@ -19,6 +19,8 @@ impl Plugins {
 
     pub fn bootstrap(directory: &Path, environment: Environment) -> std::io::Result<Self> {
         let mut errors = Vec::new();
+        let directory = std::path::absolute(directory)?;
+        let directory = directory.as_path();
         let candidates = manifest::discover(directory, &mut errors)?;
         for error in errors {
             (environment.log)(Log::Error, &format!("Plugin loader: {error}"));

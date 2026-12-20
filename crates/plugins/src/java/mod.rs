@@ -124,6 +124,14 @@ fn direct_library_class(class: &str) -> bool {
 }
 
 pub(crate) fn native_class(class: &str) -> bool {
+    if matches!(class, lang3::NUMBERS | lang3::LEGACY_NUMBERS | "org/apache/commons/lang/StringUtils"
+        | "org/apache/commons/lang/Validate" | "org/apache/commons/lang3/Validate"
+        | "java/security/AccessControlContext" | "java/security/AccessController"
+        | "java/nio/file/SimpleFileVisitor" | "java/nio/file/FileVisitor" | "java/text/ParsePosition"
+        | "com/google/gson/JsonParseException" | "com/google/gson/JsonIOException"
+        | "com/google/gson/JsonSyntaxException" | "com/google/gson/stream/MalformedJsonException") {
+        return true;
+    }
     if matches!(class,"com/velocitypowered/proxy/protocol/packet/LegacyPlayerListItemPacket"
         |"com/velocitypowered/proxy/protocol/packet/UpsertPlayerInfoPacket"
         |"com/velocitypowered/proxy/protocol/packet/RemovePlayerInfoPacket"){return true;}
@@ -453,6 +461,8 @@ impl Execution<'_> {
         if netty::native(field.class)&&let Some(value)=self.buffer_field(field)?{return Ok(Some(value));}
         if let Some(value)=self.sqlite_enum(field)?{return Ok(Some(value));}
         let value = match (field.class, field.name) {
+            ("com/mojang/authlib/minecraft/client/MinecraftClient", "LOGGER") =>
+                self.named("org/slf4j/Logger", "com.mojang.authlib.minecraft.client.MinecraftClient")?,
             ("org/bukkit/Material","BY_NAME") if field.descriptor=="Ljava/util/Map;"=>self.material_by_name()?,
             ("org/bukkit/craftbukkit/scoreboard/CraftCriteria","DEFAULTS")=>self.default_criteria()?,
             (jars::ATTRIBUTE_NAME,name)=>{
@@ -739,6 +749,7 @@ impl Execution<'_> {
         if matches!(name, "isAnnotationPresent" | "getAnnotation" | "getDeclaredAnnotation" | "getAnnotations"
             | "getDeclaredAnnotations" | "getAnnotationsByType" | "getDeclaredAnnotationsByType" | "getDefaultValue")
             && matches!(m.class, "java/lang/Class" | "java/lang/reflect/AnnotatedElement" | "java/lang/reflect/Method"
+                | "java/lang/reflect/Type" | types::WILDCARD | types::ARRAY | types::GENERIC
                 | members::RECORD_COMPONENT|types::PARAMETER|types::VARIABLE|types::ANNOTATED|types::ANNOTATED_GENERIC|types::ANNOTATED_WILDCARD|types::ANNOTATED_ARRAY|types::ANNOTATED_VARIABLE|"java/lang/reflect/Executable"
                 | "java/lang/reflect/Field" | "java/lang/reflect/Constructor" | "java/lang/reflect/AccessibleObject")
         {
@@ -999,7 +1010,8 @@ impl Execution<'_> {
                     array
                 }
             }
-            (ty, _) if ty.starts_with("com/google/gson/") => return self.gson(m, this, args),
+            (ty, _) if ty.starts_with("com/google/gson/") && !assignable(ty,"java/lang/Throwable") =>
+                return self.gson(m, this, args),
             ("java/lang/System","mapLibraryName")=>{
                 let name=self.text(first()?)?;
                 self.string(format!("{}{}{}",std::env::consts::DLL_PREFIX,name,std::env::consts::DLL_SUFFIX))?
@@ -1065,7 +1077,14 @@ impl Execution<'_> {
             ("java/lang/Object" | "java/lang/Record" | "java/io/OutputStream" | "java/io/InputStream"
                 | "java/io/Reader" | "java/io/Writer", "<init>") => Null,
             (_, "wait") if this!=Null=>{
-                return self.monitor_wait(this,args.first().copied().unwrap_or(Long(0)).long()?,args.get(1).copied().unwrap_or(Int(0)).int()?).map(Some)
+                let millis = args.first().copied().unwrap_or(Long(0)).long()?;
+                let nanos = args.get(1).copied().unwrap_or(Int(0)).int()?;
+                if self.vm.stopping && self.active_worker().is_none() && millis >= 0
+                    && (0..1_000_000).contains(&nanos) && self.step_worker(0)?
+                {
+                    return Ok(Some(Null));
+                }
+                return self.monitor_wait(this, millis, nanos).map(Some);
             }
             (_, "notify"|"notifyAll") if this!=Null=>{
                 self.monitor_notify(this,name=="notifyAll")?;
@@ -1263,6 +1282,12 @@ impl Execution<'_> {
                 }
             }
             ("java/security/MessageDigest"|"java/util/HexFormat",_)=>return self.digests(m,this,args),
+            ("java/security/AccessControlContext", "<init>") if m.descriptor == "([Ljava/security/ProtectionDomain;)V" => {
+                let domains = self.copy_object(first()?, "[Ljava/security/ProtectionDomain;")?;
+                self.put(this, "domains", domains)?;
+                self.put(this, "principal", Int(self.principal as i32))?;
+                Null
+            }
             ("java/security/AccessController","getContext")=>{
                 let context=self.new_object("java/security/AccessControlContext")?;
                 self.put(context,"principal",Int(self.principal as i32))?;
@@ -1408,6 +1433,7 @@ impl Execution<'_> {
                 if m.result()=="V"{Null}else{value}
             }
             ("org/apache/logging/log4j/util/Strings","isEmpty"|"isNotEmpty"|"isBlank"|"isNotBlank") |
+            (lang3::NUMBERS | lang3::LEGACY_NUMBERS, _) => return self.number_utils(m, args),
             (lang3::STRING_UTILS|"org/apache/commons/lang/StringUtils",_)=>return self.string_utils(m,args),
             (lang3::ENUM_UTILS,_)=>return self.enum_utils(m,args),
             (lang3::EXCEPTION_UTILS,_)=>return self.exception_utils(m,args),

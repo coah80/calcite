@@ -17,6 +17,10 @@ pub(super) fn sql_date(class:&str)->bool{
 }
 
 mod clock;
+mod parsing;
+pub(super) use parsing::format as format_pattern;
+
+const CYCLE_MILLIS: i64 = 146097 * 86400000;
 pub(super) const SIGN:&str="java/time/format/SignStyle";
 const FORMAT_BUILDER:&str="java/time/format/DateTimeFormatterBuilder";
 const INSTANT: &str = "java/time/Instant";
@@ -78,6 +82,8 @@ pub(super) fn pattern(input: &str) -> Result<String> {
             ('D', _) => "%j",
             ('E', 1..=3) => "%a",
             ('E', _) => "%A",
+            ('k', 1) => "%-K",
+            ('k', _) => "%K",
             ('H', 1) => "%-H",
             ('H', _) => "%H",
             ('h', 1) => "%-I",
@@ -317,8 +323,18 @@ impl Execution<'_> {
         TimeZone::get(self.text(zone)?).map_err(invalid)
     }
 
+    fn civil_millis(&self, date: Value) -> Result<(i64, i32)> {
+        let millis = self.epoch_nanos(date)?.div_euclid(1_000_000);
+        if (i128::from(Timestamp::MIN.as_millisecond())..=i128::from(Timestamp::MAX.as_millisecond())).contains(&millis) {
+            return Ok((millis as i64, 0));
+        }
+        let cycle = i128::from(CYCLE_MILLIS);
+        let cycles = (millis - 946684800000).div_euclid(cycle);
+        Ok(((millis - cycles * cycle) as i64, (cycles * 400) as i32))
+    }
+
     pub(super) fn zoned(&self,date:Value,zone:Value)->Result<Zoned>{
-        let at = Timestamp::from_millisecond(self.field(date, "millis").long()?).map_err(invalid)?;
+        let at = Timestamp::from_millisecond(self.civil_millis(date)?.0).map_err(invalid)?;
         let zone = if zone == Value::Null { self.field(date, "zone") } else { zone };
         let rules=self.zone_rules(zone)?;
         Ok(Zoned::new(at,rules))
@@ -375,7 +391,7 @@ impl Execution<'_> {
             "RFC_1123_DATE_TIME"=>"%a, %-d %b %Y %H:%M:%S %z",
             pattern=>pattern
         };
-        let text = strtime::format(pattern, &time).map_err(invalid)?;
+        let text = parsing::format(pattern, &time).map_err(invalid)?;
         self.string(text)
     }
 
@@ -522,7 +538,7 @@ impl Execution<'_> {
                 let parsed=if matches!(spec,"ISO_LOCAL_DATE_TIME"|"ISO_DATE_TIME"){
                     input.parse::<jiff::civil::DateTime>().map_err(|e|Fault::new("java/time/format/DateTimeParseException",e.to_string()))?
                 }else{
-                    self.parse_optional(arg(args,1)?,|fmt|jiff::civil::DateTime::strptime(fmt,input))?
+                    self.parse_optional(arg(args,1)?,|fmt|parsing::parse(fmt,input)?.to_datetime())?
                 };
                 self.local_date_time(LOCAL,parsed.date(),parsed.time())?
             }
@@ -650,6 +666,7 @@ impl Execution<'_> {
                     Null
                 }
             }
+            (SIMPLE | "java/text/DateFormat", "parse" | "parseObject") => self.parse_date(this, args)?,
             (SIMPLE, "toPattern" | "toLocalizedPattern")=>self.field(this,"pattern"),
             (SIMPLE,"set2DigitYearStart")=>{
                 let date=first()?;
@@ -664,7 +681,7 @@ impl Execution<'_> {
                 let zone=self.field(this,"zone");
                 if zone==Null{self.allocate(TIMEZONE,Data::Text(TimeZone::system().iana_name().unwrap_or("UTC").into()))?}else{zone}
             }
-            (ZONE, "systemDefault") => self.named(ZONE, TimeZone::system().iana_name().unwrap_or("UTC"))?,
+            (ZONE | OFFSET, "systemDefault") => self.named(ZONE, TimeZone::system().iana_name().unwrap_or("UTC"))?,
             (ZONE, "of") if self.text(first()?)?.starts_with(['+','-'])||self.text(first()?)?=="Z"=>{
                 return self.time_api(Member::new(OFFSET,"of",m.descriptor),this,args);
             }
@@ -802,7 +819,7 @@ impl Execution<'_> {
             (TIME,"of"|"parse")=>{
                 let time=if m.name=="of"{self.civil_time(args)?}else if let Some(&formatter)=args.get(1)&&!matches!(self.text(formatter)?,"ISO_LOCAL_TIME"|"ISO_TIME"){
                     let input=self.text(first()?)?;
-                    self.parse_optional(formatter,|spec|jiff::civil::Time::strptime(spec,input))?
+                    self.parse_optional(formatter,|spec|parsing::parse(spec,input)?.to_time())?
                 }else{
                     let text=self.text(first()?)?;
                     let invalid=||Fault::new("java/time/format/DateTimeParseException",text);
@@ -875,22 +892,25 @@ impl Execution<'_> {
                 value
             }
             (LOCAL|DAY|ZONED,"of") if m.class!=ZONED||args.len()==8=>{
-                let year=first()?.int()?.try_into().map_err(invalid)?;
+                let year = first()?.int()?;
+                if !(-999999999..=999999999).contains(&year) {
+                    return Err(Fault::new("java/time/DateTimeException", "year out of range"));
+                }
+                let civil_year = if (-9998..=9998).contains(&year) { year } else { 2000 + year.rem_euclid(400) };
+                let cycles = (year - civil_year) / 400;
                 let month=match arg(args,1)?{
                     Value::Int(m)=>m,other=>self.field(other,"ordinal").int()?.saturating_add(1)
                 }.try_into().map_err(invalid)?;
                 let day=arg(args,2)?.int()?.try_into().map_err(invalid)?;
-                let date=jiff::civil::Date::new(year,month,day).map_err(invalid)?;
-                let time=self.civil_time(&args[3..])?;
-                if m.class==ZONED{
-                    let zone=arg(args,7)?;
-                    if zone==Null{return Err(Fault::null());}
-                    let at=date.to_datetime(time).to_zoned(self.zone_rules(zone)?).map_err(invalid)?;
-                    let out=self.date_value(ZONED,at.timestamp().as_millisecond())?;
-                    self.put(out,"zone",zone)?;
-                    self.put(out,"submillis",Value::Int(time.subsec_nanosecond()%1_000_000))?;
-                    out
-                }else{self.local_date_time(m.class,date,time)?}
+                let date = jiff::civil::Date::new(civil_year as i16, month, day).map_err(invalid)?;
+                let time = self.civil_time(&args[3..])?;
+                let zone = if m.class == ZONED { arg(args, 7)? } else { Null };
+                if m.class == ZONED && zone == Null { return Err(Fault::null()); }
+                let at = date.to_datetime(time).to_zoned(self.zone_rules(zone)?).map_err(invalid)?;
+                let nanos = at.timestamp().as_nanosecond() + i128::from(cycles) * i128::from(CYCLE_MILLIS) * 1_000_000;
+                let out = self.new_object(m.class)?;
+                if zone != Null { self.put(out, "zone", zone)?; }
+                self.instant_nanos(out, nanos)?
             }
             (DAY,"ofEpochDay")=>{
                 let at=Timestamp::from_second(first()?.long()?.checked_mul(86_400).ok_or_else(||invalid("invalid epoch day"))?).map_err(invalid)?;
@@ -960,11 +980,12 @@ impl Execution<'_> {
             (LOCAL|ZONED|OFFSET_DATE|DAY,"getMonth"|"getDayOfWeek"|"getYear"|"getMonthValue"|"getDayOfYear"|"getDayOfMonth"|"getHour"|"getMinute"|"getSecond"|"getNano")=>{
                 let time=self.zoned(this,Null)?;
                 match m.name {
+                    "getYear" => Value::Int(i32::from(time.year()) + self.civil_millis(this)?.1),
                     "getMonth"=>self.enum_at("java/time/Month",i32::from(time.month())-1)?,
                     "getDayOfWeek"=>self.enum_at("java/time/DayOfWeek",i32::from(time.weekday().to_monday_zero_offset()))?,
                     "getMonthValue"=>Value::Int(i32::from(time.month())),
-                    "getNano"=>Value::Int(time.subsec_nanosecond()+self.field(this,"submillis").int().unwrap_or_default()),
-                    name=>Value::Int(calendar_field(&time,match name{"getYear"=>1,"getDayOfYear"=>6,"getDayOfMonth"=>5,"getHour"=>11,"getMinute"=>12,_=>13})?),
+                    "getNano" => Value::Int(self.epoch_nanos(this)?.rem_euclid(1_000_000_000) as i32),
+                    name=>Value::Int(calendar_field(&time,match name{"getDayOfYear"=>6,"getDayOfMonth"=>5,"getHour"=>11,"getMinute"=>12,_=>13})?),
                 }
             }
             ("java/time/Month"|"java/time/DayOfWeek","of")=>self.enum_at(m.class,first()?.int()?.saturating_sub(1))?,
@@ -1074,11 +1095,7 @@ impl Execution<'_> {
             (ZONED|OFFSET_DATE,"toEpochSecond") | (INSTANT, "getEpochSecond") => Long(self.epoch_nanos(this)?.div_euclid(1_000_000_000) as i64),
             (INSTANT, "toEpochMilli") => Long(self.epoch_nanos(this)?.div_euclid(1_000_000).try_into().map_err(|_|Fault::new("java/lang/ArithmeticException","long overflow"))?),
             (DATE|SQL_TIMESTAMP|SQL_TIME|SQL_DATE, "getTime") => self.field(this, "millis"),
-            (DATE | ZONED | OFFSET_DATE, "toInstant") =>{
-                let out=self.date_value(INSTANT,self.field(this,"millis").long()?)?;
-                self.put(out,"submillis",self.field(this,"submillis"))?;
-                out
-            }
+            (DATE | ZONED | OFFSET_DATE, "toInstant") => self.instant_nanos(Null, self.epoch_nanos(this)?)?,
             (INSTANT,"atZone"|"atOffset")|(LOCAL|ZONED|OFFSET_DATE,"ofInstant")=>{
                 let (instant,zone)=if this==Null{(first()?,arg(args,1)?)}else{(this,first()?)};
                 let zoned=self.zoned(instant,zone)?;
