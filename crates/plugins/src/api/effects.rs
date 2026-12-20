@@ -209,7 +209,6 @@ impl Execution<'_> {
         use Value::Null;
         let Some(&first)=args.first() else{return Ok((None,None))};
         let class = self.vm.heap.class(first)?;
-        let default_channel = (!matches!(class, STOP | ADVENTURE_SOUND)).then_some(0);
         let (sound,source)=match class{
             STOP|ADVENTURE_SOUND=>(self.field(first,"name"),self.field(first,"source")),
             SOURCE|ADVENTURE_SOURCE=>(Null,first),
@@ -219,11 +218,7 @@ impl Execution<'_> {
             let key=self.text(sound)?;
             Some(if key.contains(':'){key.to_owned()}else{format!("minecraft:{key}")})
         };
-        let channel = if source != Null {
-            Some(channel(self.text(source)?))
-        } else {
-            default_channel
-        };
+        let channel = (source != Null).then_some(source).map(|value| Ok::<_, Fault>(channel(self.text(value)?))).transpose()?;
         Ok((name, channel))
     }
 
