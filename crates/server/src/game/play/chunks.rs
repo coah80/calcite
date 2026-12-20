@@ -151,6 +151,7 @@ impl ChunkView {
     pub fn send_next(
         &mut self,
         world: &mut World,
+        threshold: Option<usize>,
         level: usize,
         player_chunk: (i32, i32),
         commands: &Outbox,
@@ -176,15 +177,19 @@ impl ChunkView {
             (dx * dx + dz * dz, x, z)
         };
         let mut batch: Vec<(i32, i32)> = self.pending.iter().copied().collect();
+        let count = self.quota.floor() as usize;
+        if count < batch.len() {
+            batch.select_nth_unstable_by_key(count, distance);
+            batch.truncate(count);
+        }
         batch.sort_unstable_by_key(distance);
-        batch.truncate(self.quota.floor() as usize);
         let mut packets = Vec::new();
         let mut bytes = 0usize;
         for &(x, z) in &batch {
-            let Some(packet) = world.chunk_packet(level, x, z) else {
+            let Some(packet) = world.chunk_packet(level, x, z, threshold) else {
                 continue;
             };
-            let len = packet.bytes().len();
+            let len = packet.len;
             if self.throttled && !packets.is_empty() && bytes.saturating_add(len) > BACKPRESSURED_BATCH_BYTES {
                 break;
             }
@@ -200,7 +205,7 @@ impl ChunkView {
         self.unacknowledged += 1;
         send(commands, play::chunk_batch_start());
         for (position, packet) in &packets {
-            let _ = commands.send(Command::SendShared(packet.clone()));
+            let _ = commands.send(Command::SendChunk(packet.clone()));
             sent(*position);
         }
         send(commands, play::chunk_batch_finished(packets.len() as i32));

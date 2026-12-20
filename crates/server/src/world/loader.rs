@@ -14,6 +14,7 @@ use crate::log::{self, IO_THREAD, SERVER_THREAD};
 const MISSING_VALUE: &str = "java.util.NoSuchElementException";
 
 pub struct Request {
+    pub order: u64,
     pub level: usize,
     pub x: i32,
     pub z: i32,
@@ -21,7 +22,7 @@ pub struct Request {
 
 pub struct Read {
     pub request: Request,
-    pub nbt: Result<Option<Compound>, String>,
+    pub record: super::chunk_io::Input,
 }
 
 pub enum Outcome {
@@ -39,6 +40,7 @@ pub struct Source {
 }
 
 pub struct Finished {
+    pub order: u64,
     pub level: usize,
     pub x: i32,
     pub z: i32,
@@ -47,14 +49,16 @@ pub struct Finished {
 }
 
 pub fn finish(read: Read, source: &Source) -> Finished {
-    let Request { level, x, z } = read.request;
-    let nbt = read.nbt.map(|nbt| nbt.map(|nbt| calcite_datafix::upgrade_chunk(nbt, &source.dimension, Some(&source.generator))));
+    let Request { level, x, z, order } = read.request;
+    let nbt = read.record.decode((x, z), true)
+        .map(|nbt| nbt.map(|nbt| calcite_datafix::upgrade_chunk(nbt, &source.dimension, Some(&source.generator))));
     let structures = match &nbt {
         Ok(Some(nbt)) => nbt.compound("structures").map(|saved| read_structures(saved, [x, z], source.seed)),
         _ => None,
     };
     let outcome = load(nbt, source, x, z);
     Finished {
+        order,
         level,
         x,
         z,
@@ -133,7 +137,7 @@ fn prime_missing_heightmaps(chunk: &mut Chunk, nbt: &Compound) {
         };
         let stored = saved.and_then(|saved| saved.long_array(kind.key()));
         if stored.is_none_or(|longs| longs.len() != chunk.heightmap(final_kind).len()) {
-            chunk.heightmaps[final_kind as usize] = kind.prime(chunk);
+            chunk.heightmaps[final_kind as usize] = Arc::new(kind.prime(chunk));
         }
     }
 }

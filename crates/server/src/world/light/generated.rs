@@ -18,6 +18,9 @@ pub fn light_edits(before: &[(usize, Section)], after: &Chunk) -> LightEdits {
     let min_section = after.min_y >> 4;
     for (index, old) in before {
         let (index, new) = (*index, &after.sections[*index]);
+        if old.shares_data(new) {
+            continue;
+        }
         let (was_empty, empty) = (old.has_only_air(), new.has_only_air());
         if was_empty && empty {
             continue;

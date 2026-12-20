@@ -43,6 +43,7 @@ pub enum Stored {
 pub struct Holder {
     pub level: u8,
     pub stored: Stored,
+    pub read_order: Option<u64>,
     pub reached: Option<ChunkStatus>,
     pub persisted: Option<ChunkStatus>,
     pub busy: bool,
@@ -58,6 +59,7 @@ impl Holder {
         Holder {
             level,
             stored: Stored::Unread,
+            read_order: None,
             reached: None,
             persisted: None,
             busy: false,

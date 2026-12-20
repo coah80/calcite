@@ -2,7 +2,8 @@ use std::mem;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use calcite_lighting::{DataLayer, LAYER_BYTES, LightLayer};
+use calcite_lighting::{DataLayer, LightLayer};
+use calcite_world::SavedLight;
 
 use super::changes::SectionBits;
 use crate::world::{Level, Slot};
@@ -61,17 +62,23 @@ impl Level {
             for index in sections.iter() {
                 let section_y = min_section + index as i32;
                 let engine = &self.light.engine;
-                if let Some(slot) = chunk.block_light.get_mut(index) {
-                    store(slot, engine.data_layer(LightLayer::Block, x, section_y, z));
-                }
-                if let Some(slot) = chunk.sky_light.get_mut(index) {
-                    store(slot, engine.data_layer(LightLayer::Sky, x, section_y, z));
-                }
+                let count = chunk.sections.len() + 2;
+                store(&mut chunk.block_light, index, count, engine.data_layer(LightLayer::Block, x, section_y, z));
+                store(&mut chunk.sky_light, index, count, engine.data_layer(LightLayer::Sky, x, section_y, z));
             }
         }
     }
 }
 
-fn store(slot: &mut Option<Arc<[u8; LAYER_BYTES]>>, layer: Option<&DataLayer>) {
-    *slot = layer.filter(|layer| !layer.is_empty()).map(DataLayer::shared);
+fn store(layers: &mut Vec<Option<SavedLight>>, index: usize, count: usize, layer: Option<&DataLayer>) {
+    let layer = layer.filter(|layer| !layer.is_empty());
+    if layers.is_empty() && layer.is_some() {
+        layers.resize(count, None);
+    }
+    if let Some(slot) = layers.get_mut(index) {
+        *slot = layer.map(|data| match data.packed() {
+            Some(planes) => SavedLight::Planes(planes.clone()),
+            None => SavedLight::Dense(data.shared()),
+        });
+    }
 }

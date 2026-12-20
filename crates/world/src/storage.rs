@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-use calcite_anvil::{Compression, DEFAULT_DEFLATE_LEVEL, ExternalWrite, HeaderProblem, RegionError, RegionFile};
+use calcite_anvil::{ChunkRecord, Compression, DEFAULT_DEFLATE_LEVEL, ExternalWrite, HeaderProblem, RegionError, RegionFile};
 use calcite_nbt::{Accounter, Compound, Oversized, read_named, write_named};
 
 const MAX_OPEN_REGIONS: usize = 256;
@@ -34,7 +34,8 @@ fn selected_compression() -> Compression {
 
 pub struct ChunkStorage {
     dir: PathBuf,
-    open: HashMap<(i32, i32), RegionFile>,
+    open: HashMap<(i32, i32), (u64, RegionFile)>,
+    access: u64,
     header_problems: Option<Vec<(PathBuf, HeaderProblem)>>,
     oversized: Vec<Oversized>,
     external_writes: Vec<ExternalWrite>,
@@ -52,6 +53,7 @@ impl ChunkStorage {
         ChunkStorage {
             dir,
             open: HashMap::new(),
+            access: 0,
             header_problems: None,
             oversized: Vec::new(),
             external_writes: Vec::new(),
@@ -61,15 +63,7 @@ impl ChunkStorage {
     }
 
     pub fn reporting(dir: PathBuf) -> ChunkStorage {
-        ChunkStorage {
-            dir,
-            open: HashMap::new(),
-            header_problems: Some(Vec::new()),
-            oversized: Vec::new(),
-            external_writes: Vec::new(),
-            mixed_streams: false,
-            deflate_level: DEFAULT_DEFLATE_LEVEL,
-        }
+        ChunkStorage { header_problems: Some(Vec::new()), ..Self::new(dir) }
     }
 
     pub fn set_deflate_level(&mut self, level: u8) {
@@ -84,21 +78,22 @@ impl ChunkStorage {
     }
 
     pub fn read_checked(&mut self, x: i32, z: i32) -> Result<Option<Compound>, ReadFailure> {
+        self.read_record(x, z)?.as_ref().map(Self::decode).transpose()
+    }
+
+    pub fn read_record(&mut self, x: i32, z: i32) -> Result<Option<ChunkRecord>, ReadFailure> {
         let Some(region) = self.region(x, z, false).map_err(ReadFailure::Broken)? else {
             return Ok(None);
         };
-        let read = region.read_chunk(x, z);
+        let read = region.read_record(x, z);
         let mixed = region.take_mixed_streams();
         self.mixed_streams |= mixed;
-        let bytes = match read {
-            Ok(Some(bytes)) => bytes,
-            Ok(None) => return Ok(None),
-            Err(RegionError::Io(error)) => return Err(ReadFailure::Broken(error.to_string())),
-            Err(error) => return Err(ReadFailure::Stream(error)),
-        };
-        read_named(&bytes, &mut Accounter::unlimited())
-            .map(Some)
-            .map_err(|error| ReadFailure::Broken(error.to_string()))
+        read.map_err(ReadFailure::from)
+    }
+
+    pub fn decode(record: &ChunkRecord) -> Result<Compound, ReadFailure> {
+        let bytes = record.decode()?;
+        read_named(&bytes, &mut Accounter::unlimited()).map_err(|error| ReadFailure::Broken(error.to_string()))
     }
 
     pub fn take_oversized(&mut self) -> Vec<Oversized> {
@@ -118,15 +113,25 @@ impl ChunkStorage {
     }
 
     pub fn write(&mut self, x: i32, z: i32, chunk: &Compound) -> Result<(), String> {
+        let (record, oversized) = Self::encode(chunk, self.deflate_level);
+        self.oversized.extend(oversized);
+        self.write_records(&[(x, z, &record?)])
+    }
+
+    pub fn encode(chunk: &Compound, deflate_level: u8) -> (Result<ChunkRecord, String>, Vec<Oversized>) {
         let mut bytes = Vec::new();
-        self.oversized.extend(write_named(chunk, &mut bytes));
-        let deflate_level = self.deflate_level;
+        let oversized = write_named(chunk, &mut bytes);
+        let record = ChunkRecord::encode(selected_compression(), &bytes, deflate_level);
+        (record.map_err(|error| error.to_string()), oversized)
+    }
+
+    pub fn write_records(&mut self, records: &[(i32, i32, &ChunkRecord)]) -> Result<(), String> {
+        let Some(&(x, z, _)) = records.first() else { return Ok(()) };
         let region = self.region(x, z, true)?.expect("created on demand");
-        let written = region.write_chunk_at(x, z, &bytes, deflate_level).map_err(|error| error.to_string());
+        let written = region.write_batch(records, SYNC_WRITES.load(Ordering::Relaxed));
         let external = region.take_external_writes();
-        let result = written.and_then(|()| synced(region));
         self.external_writes.extend(external);
-        result
+        written.map_err(|error| error.to_string())
     }
 
     pub fn clear(&mut self, x: i32, z: i32) -> Result<(), String> {
@@ -139,7 +144,7 @@ impl ChunkStorage {
 
     pub fn close(&mut self) -> Result<(), String> {
         let mut result = Ok(());
-        for (_, region) in self.open.drain() {
+        for (_, (_, region)) in self.open.drain() {
             if let Err(error) = region.close() {
                 result = Err(error.to_string());
             }
@@ -155,20 +160,36 @@ impl ChunkStorage {
                 return Ok(None);
             }
             if self.open.len() >= MAX_OPEN_REGIONS {
-                self.open.clear();
+                let oldest = *self.open.iter().min_by_key(|(_, (access, _))| *access).expect("cache is full").0;
+                if let Some((_, region)) = self.open.remove(&oldest) {
+                    region.close().map_err(|error| error.to_string())?;
+                }
             }
             fs::create_dir_all(&self.dir).map_err(|error| format!("{}: {error}", self.dir.display()))?;
             let (region, problems) = RegionFile::open(&path, selected_compression())
                 .map_err(|error| format!("{}: {error}", path.display()))?;
             self.note_problems(&path, problems);
-            self.open.insert(key, region);
+            self.open.insert(key, (0, region));
         }
-        Ok(self.open.get_mut(&key))
+        self.access += 1;
+        Ok(self.open.get_mut(&key).map(|(access, region)| {
+            *access = self.access;
+            region
+        }))
     }
 
     fn note_problems(&mut self, path: &Path, problems: Vec<HeaderProblem>) {
         if let Some(noted) = &mut self.header_problems {
             noted.extend(problems.into_iter().map(|problem| (path.to_path_buf(), problem)));
+        }
+    }
+}
+
+impl From<RegionError> for ReadFailure {
+    fn from(error: RegionError) -> Self {
+        match error {
+            RegionError::Io(error) => Self::Broken(error.to_string()),
+            error => Self::Stream(error),
         }
     }
 }

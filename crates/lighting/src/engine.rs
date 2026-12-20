@@ -2,7 +2,7 @@ use crate::chunk::{ChunkCache, LightChunkGetter};
 use crate::data_layer::DataLayer;
 use crate::node_set::NodeSet;
 use crate::pos::{Direction, Node, block_node, column_node, index_neighbor, section_node, section_x, section_y, section_z};
-use crate::queue::{Queue, from_level, is_increase_from_emission};
+use crate::queue::{Increases, Queue, from_level, is_increase_from_emission};
 use crate::storage::{LayerStorage, SectionStorage};
 
 const CHECK_CAPACITY: usize = 512;
@@ -38,6 +38,7 @@ pub(crate) struct LightEngine<K> {
     checking: Vec<i64>,
     pub(crate) decreases: Queue,
     pub(crate) increases: Queue,
+    pub(crate) spread: Increases,
 }
 
 impl<K: LayerKind> LightEngine<K> {
@@ -48,6 +49,7 @@ impl<K: LayerKind> LightEngine<K> {
             checking: Vec::new(),
             decreases: Queue::default(),
             increases: Queue::default(),
+            spread: Increases::default(),
         }
     }
 
@@ -99,16 +101,26 @@ impl<K: LayerKind> LightEngine<K> {
             K::propagate_decrease(self, &mut chunks, &from, entry);
         }
         while let Some((node, entry)) = self.increases.pop() {
-            count += 1;
             let from = self.source(node);
             let slot = from.slot.expect("light is only read in sections that store it");
+            self.spread.push(slot, from.index, entry);
+        }
+        while let Some((slot, index, entry)) = self.spread.pop() {
+            count += 1;
             let target = from_level(entry);
-            let mut level = self.storage.level(slot, from.index);
+            let mut level = self.storage.level(slot, index);
             if is_increase_from_emission(entry) && level < target {
-                self.storage.set_level(slot, from.index, target);
+                self.storage.set_level(slot, index, target);
                 level = target;
             }
             if level == target {
+                let section = self.storage.section(slot);
+                let node = Node {
+                    x: section_x(section) << 4 | index as i32 & 15,
+                    y: section_y(section) << 4 | (index >> 8) as i32,
+                    z: section_z(section) << 4 | (index >> 4) as i32 & 15,
+                };
+                let from = Source { node, slot: Some(slot), index };
                 K::propagate_increase(self, &mut chunks, &from, entry, level);
             }
         }

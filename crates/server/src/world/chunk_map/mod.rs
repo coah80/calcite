@@ -36,6 +36,8 @@ pub use status::ChunkStatus;
 
 pub type ChunkPos = (i32, i32);
 
+const MAX_ACTIVE_READS: usize = 128;
+
 fn no_ticket_level() -> i32 {
     i32::from(RULES.max_level) + 1
 }
@@ -66,8 +68,10 @@ pub struct ChunkMap {
     needs_generation: crate::world::pos_hash::PosMap<(ChunkPos, ChunkStatus), bool>,
     far_ready: RefCell<crate::world::pos_hash::PosSet<(ChunkPos, ChunkStatus)>>,
     drops: BTreeSet<ChunkPos>,
-    reads: Vec<ChunkPos>,
+    reads: BTreeSet<(u8, ChunkPos)>,
+    active_reads: usize,
     steps: Vec<Step>,
+    active_steps: usize,
     ready: Vec<ChunkPos>,
     levelled: Vec<ChunkPos>,
     reports: Reports,
@@ -98,8 +102,10 @@ impl ChunkMap {
             needs_generation: Default::default(),
             far_ready: RefCell::default(),
             drops: BTreeSet::new(),
-            reads: Vec::new(),
+            reads: BTreeSet::new(),
+            active_reads: 0,
             steps: Vec::new(),
+            active_steps: 0,
             ready: Vec::new(),
             levelled: Vec::new(),
             reports: Reports::default(),
@@ -349,6 +355,9 @@ impl ChunkMap {
         }
         match self.holders.get_mut(&pos) {
             Some(holder) => {
+                if holder.stored == Stored::Reading && self.reads.remove(&(holder.level, pos)) {
+                    self.reads.insert((new, pos));
+                }
                 holder.level = new;
                 holder.accessible_since_save |= RULES.is_full(new);
                 self.forget_recent();
@@ -382,19 +391,26 @@ impl ChunkMap {
             && holder.stored == Stored::Unread
         {
             holder.stored = Stored::Reading;
-            self.reads.push(pos);
+            self.reads.insert((holder.level, pos));
         }
     }
 
-    pub fn take_reads(&mut self) -> Vec<ChunkPos> {
-        let mut reads = std::mem::take(&mut self.reads);
-        reads.sort_by_key(|&pos| (self.level(pos), pos));
-        reads
+    pub fn next_read(&mut self, reserve: impl FnOnce() -> u64) -> Option<(ChunkPos, u64)> {
+        if self.active_reads == MAX_ACTIVE_READS {
+            return None;
+        }
+        let (_, pos) = self.reads.pop_first()?;
+        let order = reserve();
+        self.holders.get_mut(&pos).expect("queued read has a holder").read_order = Some(order);
+        self.active_reads += 1;
+        Some((pos, order))
     }
 
-    pub fn read_finished(&mut self, pos: ChunkPos, stored: Stored) -> bool {
+    pub fn read_finished(&mut self, pos: ChunkPos, order: u64, stored: Stored) -> bool {
+        self.active_reads -= 1;
         match self.holders.get_mut(&pos) {
-            Some(holder) if holder.stored == Stored::Reading => {
+            Some(holder) if holder.read_order == Some(order) => {
+                holder.read_order = None;
                 holder.stored = stored;
                 self.demand_stale = true;
                 holder.reached = match stored {
@@ -423,7 +439,9 @@ impl ChunkMap {
             drops.into_iter().partition(|pos| self.holders.get(pos).is_some_and(|holder| holder.busy));
         self.drops.extend(busy);
         for pos in &idle {
-            self.holders.remove(pos);
+            if let Some(holder) = self.holders.remove(pos) {
+                self.reads.remove(&(holder.level, *pos));
+            }
             self.forget_recent();
             self.pending_full.remove(pos);
             self.task_order.remove(pos);

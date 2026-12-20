@@ -1,9 +1,9 @@
 use std::any::Any;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::thread;
 use std::time::Duration;
 
@@ -59,6 +59,8 @@ pub struct Generated {
 pub enum Work {
     Parse(Read),
     Generate(Job),
+    Save(Box<dyn FnOnce() + Send>),
+    Packet(usize, Box<dyn FnOnce() + Send>),
 }
 
 impl Work {
@@ -66,26 +68,35 @@ impl Work {
         match self {
             Work::Parse(_) => Area::SavedWorld,
             Work::Generate(_) => Area::NewTerrain,
+            Work::Save(_) => Area::Saving,
+            Work::Packet(..) => Area::Compression,
         }
     }
 }
 
 #[derive(Default)]
 struct Queues {
-    running: [usize; 2],
-    waiting: [VecDeque<Work>; 2],
+    running: [usize; 4],
+    waiting: [VecDeque<Queued>; 4],
     live: usize,
+    cursor: usize,
+    packet_bytes: usize,
+    submitted: u64,
+    published: u64,
+    completed: BTreeMap<u64, (Option<Background>, Option<Box<dyn Any + Send>>)>,
 }
 
-fn slot(area: Area) -> usize {
-    usize::from(area == Area::NewTerrain)
+struct Queued {
+    order: Option<u64>,
+    work: Work,
 }
 
 #[derive(Clone)]
 pub struct Dispatch(Arc<Dispatcher>);
 
 struct Dispatcher {
-    work: Sender<Work>,
+    available: Condvar,
+    capacity: Condvar,
     queues: Mutex<Queues>,
     threads: usize,
     performance: Arc<Performance>,
@@ -93,43 +104,54 @@ struct Dispatcher {
 }
 
 struct Crew {
-    waiting: Mutex<Receiver<Work>>,
     finished: Sender<Sent>,
     dimensions: RwLock<Vec<Arc<Source>>>,
     wake: Wake,
     hired: AtomicUsize,
 }
 
+impl Queues {
+    fn reserve(&mut self) -> u64 {
+        let next = self.submitted;
+        self.submitted += 1;
+        next
+    }
+}
+
 impl Dispatch {
+    pub fn reserve_read(&self) -> u64 {
+        self.0.queues().reserve()
+    }
+
     pub fn send(&self, work: Work) {
         let dispatcher = &self.0;
         let area = work.area();
         let mut queues = dispatcher.queues();
-        if queues.running[slot(area)] < dispatcher.limit(area) {
-            queues.running[slot(area)] += 1;
-            let _ = dispatcher.work.send(work);
-            self.staff(&mut queues);
-        } else {
-            queues.waiting[slot(area)].push_back(work);
-        }
-    }
-
-    fn finished(&self, area: Area) {
-        let dispatcher = &self.0;
-        let mut queues = dispatcher.queues();
-        queues.running[slot(area)] -= 1;
-        while queues.running[slot(area)] < dispatcher.limit(area) {
-            let Some(next) = queues.waiting[slot(area)].pop_front() else {
-                break;
-            };
-            queues.running[slot(area)] += 1;
-            let _ = dispatcher.work.send(next);
-        }
+        let order = match &work {
+            Work::Packet(bytes, _) => {
+                let slot = Area::Compression as usize;
+                while queues.packet_bytes > 0 && (queues.packet_bytes.saturating_add(*bytes) > 16 * 1024 * 1024
+                    || queues.waiting[slot].len() + queues.running[slot] >= 128)
+                {
+                    queues = dispatcher.capacity.wait(queues).expect("packet queue lock");
+                }
+                queues.packet_bytes += bytes;
+                None
+            }
+            Work::Save(_) => None,
+            Work::Parse(read) => Some(read.request.order),
+            Work::Generate(_) => Some(queues.reserve()),
+        };
+        queues.waiting[area as usize].push_back(Queued { order, work });
         self.staff(&mut queues);
+        dispatcher.available.notify_one();
     }
 
     fn staff(&self, queues: &mut Queues) {
-        let wanted = queues.running.iter().sum::<usize>().min(self.0.threads);
+        let wanted = Area::ALL.into_iter().map(|area| {
+            let slot = area as usize;
+            (queues.running[slot] + queues.waiting[slot].len()).min(self.0.limit(area))
+        }).sum::<usize>().min(self.0.threads);
         while queues.live < wanted {
             if let Err(error) = self.hire() {
                 log::error(&format!("Couldn't start a chunk worker thread: {error}"));
@@ -145,17 +167,56 @@ impl Dispatch {
         thread::Builder::new().name(format!("Worker-Main-{index}")).spawn(move || work_loop(&dispatch)).map(drop)
     }
 
-    fn next_work(&self) -> Option<Work> {
-        let waiting = self.0.crew.waiting.lock().expect("a worker thread panicked");
-        if let Ok(work) = waiting.recv_timeout(IDLE_EXIT) {
-            return Some(work);
-        }
+    fn next_work(&self) -> Option<Queued> {
         let mut queues = self.0.queues();
-        if let Ok(work) = waiting.try_recv() {
-            return Some(work);
+        loop {
+            for offset in 0..Area::ALL.len() {
+                let slot = (queues.cursor + offset) % Area::ALL.len();
+                if queues.running[slot] < self.0.limit(Area::ALL[slot])
+                    && let Some(job) = queues.waiting[slot].pop_front()
+                {
+                    queues.running[slot] += 1;
+                    queues.cursor = slot + 1;
+                    return Some(job);
+                }
+            }
+            let (next, timeout) = self.0.available.wait_timeout(queues, IDLE_EXIT).expect("worker queue lock");
+            queues = next;
+            if timeout.timed_out() && queues.waiting.iter().all(VecDeque::is_empty) {
+                queues.live -= 1;
+                return None;
+            }
         }
-        queues.live -= 1;
-        None
+    }
+
+    fn finished(&self, area: Area, bytes: usize, order: Option<u64>, result: Option<Background>, crash: Option<Box<dyn Any + Send>>) {
+        let mut queues = self.0.queues();
+        queues.running[area as usize] -= 1;
+        if area == Area::Compression {
+            queues.packet_bytes -= bytes;
+            self.0.capacity.notify_one();
+        }
+        let Some(order) = order else {
+            if let Some(panic) = crash {
+                let _ = self.0.crew.finished.send(Sent::Crashed(panic));
+                self.0.crew.wake.wake();
+            }
+            return;
+        };
+        queues.completed.insert(order, (result, crash));
+        let mut next = queues.published;
+        while let Some((result, crash)) = queues.completed.remove(&next) {
+            for message in result.map(Sent::Done).into_iter().chain(crash.map(Sent::Crashed)) {
+                let _ = self.0.crew.finished.send(message);
+            }
+            next += 1;
+        }
+        let progressed = next != queues.published;
+        queues.published = next;
+        drop(queues);
+        if progressed {
+            self.0.crew.wake.wake();
+        }
     }
 }
 
@@ -248,14 +309,24 @@ impl Results {
         result
     }
 
+    fn stashed_for(&self, level: usize) -> Option<Background> {
+        let mut stash = self.stash();
+        let index = stash.iter().position(|result| result.level() == level)?;
+        stash.remove(index)
+    }
+
     pub fn wait_for(&self, level: usize, timeout: Duration) -> Option<Background> {
-        let sent = self.receiver().recv_timeout(timeout).ok()?;
-        self.of_level(sent, level)
+        self.stashed_for(level).or_else(|| {
+            let sent = self.receiver().recv_timeout(timeout).ok()?;
+            self.of_level(sent, level)
+        })
     }
 
     pub fn ready_for(&self, level: usize) -> Option<Background> {
-        let sent = self.receiver().try_recv().ok()?;
-        self.of_level(sent, level)
+        self.stashed_for(level).or_else(|| {
+            let sent = self.receiver().try_recv().ok()?;
+            self.of_level(sent, level)
+        })
     }
 
     fn of_level(&self, sent: Sent, level: usize) -> Option<Background> {
@@ -275,15 +346,14 @@ pub struct Workers {
 
 impl Workers {
     pub fn start(dimensions: Vec<Source>, threads: usize, wake: &Wake, performance: Arc<Performance>) -> std::io::Result<Workers> {
-        let (work, waiting) = channel::<Work>();
         let (finished, results) = channel();
         let dimensions = RwLock::new(dimensions.into_iter().map(Arc::new).collect());
-        let crew = Crew { waiting: Mutex::new(waiting), finished, dimensions, wake: wake.clone(), hired: AtomicUsize::new(0) };
-        let work = Dispatch(Arc::new(Dispatcher { work, queues: Mutex::default(), threads, performance, crew }));
-        for _ in 0..threads {
-            work.hire()?;
-            work.0.queues().live += 1;
-        }
+        let crew = Crew { finished, dimensions, wake: wake.clone(), hired: AtomicUsize::new(0) };
+        let work = Dispatch(Arc::new(Dispatcher {
+            available: Condvar::new(), capacity: Condvar::new(), queues: Mutex::default(), threads, performance, crew,
+        }));
+        work.hire()?;
+        work.0.queues().live = 1;
         Ok(Workers { work, results: Arc::new(Results { receiver: Mutex::new(results), stash: Mutex::default(), delayed: Mutex::default() }) })
     }
 
@@ -310,37 +380,34 @@ impl Workers {
 
 fn work_loop(dispatch: &Dispatch) {
     let crew = &dispatch.0.crew;
-    while let Some(next) = dispatch.next_work() {
-        let area = next.area();
-        let mut crash = None;
-        let result = match next {
+    while let Some(Queued { order, work }) = dispatch.next_work() {
+        let area = work.area();
+        let bytes = if let Work::Packet(len, _) = &work { *len } else { 0 };
+        let outcome = catch_unwind(AssertUnwindSafe(|| match work {
             Work::Parse(read) => {
-                let source = Arc::clone(&crew.dimensions.read().expect("no thread panics while it holds the dimension list")[read.request.level]);
+                let sources = crew.dimensions.read().expect("dimension list lock");
+                let source = Arc::clone(&sources[read.request.level]);
+                drop(sources);
                 Some(Background::Loaded(finish(read, &source)))
             }
-            Work::Generate(job) => match catch_unwind(AssertUnwindSafe(job)) {
-                Ok(mut generated) => {
-                    crash = generated.output.take_crash();
-                    Some(Background::Generated(generated))
-                }
-                Err(panic) => {
-                    crash = Some(panic);
-                    None
-                }
-            },
+            Work::Generate(job) => Some(Background::Generated(job())),
+            Work::Save(job) | Work::Packet(_, job) => {
+                job();
+                None
+            }
+        }));
+        let (result, crash) = match outcome {
+            Ok(Some(Background::Generated(mut generated))) => {
+                let crash = generated.output.take_crash();
+                (Some(Background::Generated(generated)), crash)
+            }
+            Ok(result) => (result, None),
+            Err(panic) => (None, Some(panic)),
         };
         if let Some(panic) = &crash {
             report_caught(panic.as_ref());
         }
-        let sent = result.map(Sent::Done).into_iter().chain(crash.map(Sent::Crashed));
-        for message in sent {
-            if crew.finished.send(message).is_err() {
-                dispatch.0.queues().live -= 1;
-                return;
-            }
-        }
-        dispatch.finished(area);
-        crew.wake.wake();
+        dispatch.finished(area, bytes, order, result, crash);
     }
 }
 

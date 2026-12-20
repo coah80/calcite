@@ -23,7 +23,7 @@ impl<M> Pacing<M> {
     pub fn next(&mut self, waiting: &Receiver<M>, mut idle: impl FnMut()) -> Next<M> {
         loop {
             let now = Instant::now();
-            if now >= self.rest_until
+            if (now >= self.rest_until || self.deferred.len() >= 128)
                 && let Some(deferred) = self.deferred.pop_front()
             {
                 return Next::Deferred(deferred);
@@ -63,6 +63,10 @@ impl<M> Pacing<M> {
         let (taken, kept): (VecDeque<M>, VecDeque<M>) = self.deferred.drain(..).partition(|message| matches(message));
         self.deferred = kept;
         taken.into()
+    }
+
+    pub fn pop_if(&mut self, matches: impl FnOnce(&M) -> bool) -> Option<M> {
+        self.deferred.pop_front_if(|message| matches(message))
     }
 
     pub fn take_all(&mut self) -> Vec<M> {

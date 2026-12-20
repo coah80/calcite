@@ -85,6 +85,34 @@ pub struct ExternalWrite {
     pub path: PathBuf,
 }
 
+pub struct ChunkRecord {
+    data: Vec<u8>,
+}
+
+impl ChunkRecord {
+    pub fn encode(compression: Compression, nbt: &[u8], deflate_level: u8) -> io::Result<Self> {
+        let version = compression.id();
+        let mut data = vec![0, 0, 0, 0, version];
+        compression.compress_at(nbt, &mut data, deflate_level)?;
+        let length = i32::try_from(data.len() - CHUNK_HEADER_SIZE + 1)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "chunk exceeds 2 GiB"))?;
+        data[..4].copy_from_slice(&length.to_be_bytes());
+        Ok(Self { data })
+    }
+
+    pub fn decode(&self) -> Result<Vec<u8>, RegionError> {
+        decompress(self.data[4], &self.data[CHUNK_HEADER_SIZE..])
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.data.len()
+    }
+
+    fn external(&self) -> bool {
+        self.bytes().div_ceil(SECTOR_BYTES) >= EXTERNAL_CHUNK_THRESHOLD
+    }
+}
+
 pub struct RegionFile {
     file: File,
     external_dir: PathBuf,
@@ -201,6 +229,10 @@ impl RegionFile {
     }
 
     pub fn read_chunk(&mut self, x: i32, z: i32) -> Result<Option<Vec<u8>>, RegionError> {
+        self.read_record(x, z)?.map(|record| record.decode()).transpose()
+    }
+
+    pub fn read_record(&mut self, x: i32, z: i32) -> Result<Option<ChunkRecord>, RegionError> {
         let offset = self.offsets[index(x, z)];
         if offset == 0 {
             return Ok(None);
@@ -229,7 +261,12 @@ impl RegionFile {
             if !path.is_file() {
                 return Err(RegionError::MissingExternalFile(path));
             }
-            return decompress(version & !EXTERNAL_STREAM_FLAG, &fs::read(path)?).map(Some);
+            let mut file = File::open(path)?;
+            let mut data = vec![0, 0, 0, 0, version & !EXTERNAL_STREAM_FLAG];
+            file.read_to_end(&mut data)?;
+            let length = (data.len() - CHUNK_HEADER_SIZE + 1) as i32;
+            data[..4].copy_from_slice(&length.to_be_bytes());
+            return Ok(Some(ChunkRecord { data }));
         }
         let stream_length = length.wrapping_sub(1);
         let remaining = available - CHUNK_HEADER_SIZE;
@@ -242,8 +279,8 @@ impl RegionFile {
         if stream_length < 0 {
             return Err(RegionError::NegativeLength(length));
         }
-        let stream = &buffer[CHUNK_HEADER_SIZE..CHUNK_HEADER_SIZE + stream_length as usize];
-        decompress(version, stream).map(Some)
+        buffer.truncate(CHUNK_HEADER_SIZE + stream_length as usize);
+        Ok(Some(ChunkRecord { data: buffer }))
     }
 
     pub fn take_mixed_streams(&mut self) -> bool {
@@ -259,35 +296,102 @@ impl RegionFile {
     }
 
     pub fn write_chunk_at(&mut self, x: i32, z: i32, nbt: &[u8], deflate_level: u8) -> io::Result<()> {
-        let mut data = vec![0, 0, 0, 0, self.compression.id()];
-        self.compression.compress_at(nbt, &mut data, deflate_level)?;
-        let stream_length =
-            i32::try_from(data.len() - CHUNK_HEADER_SIZE + 1).expect("chunk under 2 GiB");
-        data[0..4].copy_from_slice(&stream_length.to_be_bytes());
-        let index = index(x, z);
-        let previous = self.offsets[index];
-        let sectors_needed = data.len().div_ceil(SECTOR_BYTES);
-        let external = self.external_path(x, z);
-        if sectors_needed >= EXTERNAL_CHUNK_THRESHOLD {
-            self.external_writes.push(ExternalWrite { x, z, bytes: data.len(), path: external.clone() });
-            let sector = self.sectors.allocate(1);
-            let temporary = self.external_dir.join(format!("tmp.{x}.{z}.tmp"));
-            fs::write(&temporary, &data[CHUNK_HEADER_SIZE..])?;
-            let mut stub = 1i32.to_be_bytes().to_vec();
-            stub.push(self.compression.id() | EXTERNAL_STREAM_FLAG);
-            self.write_at(sector, &stub)?;
-            self.set_offset(index, pack(sector, 1))?;
-            fs::rename(&temporary, &external)?;
-        } else {
-            let sector = self.sectors.allocate(sectors_needed);
-            self.write_at(sector, &data)?;
-            self.set_offset(index, pack(sector, sectors_needed))?;
-            remove_if_exists(&external)?;
+        let record = ChunkRecord::encode(self.compression, nbt, deflate_level)?;
+        self.write_batch(&[(x, z, &record)], false)
+    }
+
+    pub fn write_batch(&mut self, records: &[(i32, i32, &ChunkRecord)], sync: bool) -> io::Result<()> {
+        if records.is_empty() {
+            return Ok(());
         }
-        if previous != 0 {
-            let (old_sector, old_count) = unpack(previous);
-            self.sectors.free(old_sector, old_count);
+        let mut seen = [0u64; CHUNKS / 64];
+        for &(x, z, _) in records {
+            let i = index(x, z);
+            let bit = 1 << (i % 64);
+            if seen[i / 64] & bit != 0 || (x >> 5, z >> 5) != (records[0].0 >> 5, records[0].1 >> 5) {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected distinct chunks in one region"));
+            }
+            seen[i / 64] |= bit;
         }
+        let mut changes = Vec::with_capacity(records.len());
+        let staged = (|| {
+            for &(x, z, record) in records {
+                let count = if record.external() { 1 } else { record.bytes().div_ceil(SECTOR_BYTES) };
+                let sector = self.sectors.allocate(count);
+                if sector > 0xff_ffff {
+                    self.sectors.free(sector, count);
+                    return Err(io::Error::other("region offset exceeds 24 bits"));
+                }
+                let i = index(x, z);
+                changes.push((i, self.offsets[i], pack(sector, count)));
+                if record.external() {
+                    self.write_at(sector, &[0, 0, 0, 1, record.data[4] | EXTERNAL_STREAM_FLAG])?;
+                } else {
+                    self.write_at(sector, &record.data)?;
+                }
+            }
+            if sync {
+                self.sync_data()?;
+            }
+            for &(x, z, record) in records {
+                if record.external() {
+                    self.write_external(x, z, record, sync)?;
+                }
+            }
+            Ok::<_, io::Error>(())
+        })();
+        if let Err(error) = staged {
+            for (_, _, new) in changes {
+                let (sector, count) = unpack(new);
+                self.sectors.free(sector, count);
+            }
+            return Err(error);
+        }
+        let stamp = now();
+        for &(i, _, new) in &changes {
+            self.offsets[i] = new;
+            self.timestamps[i] = stamp;
+        }
+        self.write_header()?;
+        if sync {
+            self.sync_data()?;
+        }
+        for (_, old, _) in changes {
+            if old != 0 {
+                let (sector, count) = unpack(old);
+                self.sectors.free(sector, count);
+            }
+        }
+        for &(x, z, record) in records {
+            if !record.external() {
+                remove_if_exists(&self.external_path(x, z))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn write_external(&mut self, x: i32, z: i32, record: &ChunkRecord, sync: bool) -> io::Result<()> {
+        let path = self.external_path(x, z);
+        let temporary = self.external_dir.join(format!("tmp.{x}.{z}.tmp"));
+        let result = (|| {
+            let mut file = File::create(&temporary)?;
+            file.write_all(&record.data[CHUNK_HEADER_SIZE..])?;
+            if sync {
+                file.sync_all()?;
+            }
+            drop(file);
+            fs::rename(&temporary, &path)?;
+            #[cfg(unix)]
+            if sync {
+                File::open(&self.external_dir)?.sync_all()?;
+            }
+            Ok::<_, io::Error>(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        result?;
+        self.external_writes.push(ExternalWrite { x, z, bytes: record.bytes(), path });
         Ok(())
     }
 

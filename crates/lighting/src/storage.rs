@@ -85,6 +85,10 @@ impl<K> SectionStorage<K> {
         Some(&mut self.slots[slot as usize].layer)
     }
 
+    pub(crate) fn section(&self, slot: u32) -> i64 {
+        self.slots[slot as usize].key
+    }
+
     pub(crate) fn level(&self, slot: u32, index: usize) -> u8 {
         self.slots[slot as usize].layer.get_index(index)
     }
@@ -166,7 +170,7 @@ impl<K> SectionStorage<K> {
     pub(crate) fn queue_section_data(&mut self, section: i64, data: Option<DataLayer>) {
         match data {
             Some(mut layer) => {
-                layer.share_uniform();
+                layer.compact();
                 self.queued.insert(section, Queued::Own(layer));
                 self.has_inconsistencies = true;
             }
@@ -191,7 +195,7 @@ impl<K> SectionStorage<K> {
     pub(crate) fn collect_affected(&mut self) {
         for slot in self.dirty.drain(..) {
             let entry = &mut self.slots[slot as usize];
-            entry.layer.share_uniform();
+            entry.layer.compact();
             let mask = std::mem::take(&mut entry.affected);
             self.affected.mark(entry.key, mask);
         }

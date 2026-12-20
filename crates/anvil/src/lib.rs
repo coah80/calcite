@@ -4,4 +4,4 @@ mod region;
 mod sectors;
 
 pub use compression::{Compression, DEFAULT_DEFLATE_LEVEL};
-pub use region::{ExternalWrite, HeaderProblem, RegionError, RegionFile};
+pub use region::{ChunkRecord, ExternalWrite, HeaderProblem, RegionError, RegionFile};

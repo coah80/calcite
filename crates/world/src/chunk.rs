@@ -17,7 +17,24 @@ pub const NOISE_BIOMES: &str = "noise_biomes";
 static COMPARATOR: LazyLock<Block> = LazyLock::new(|| Block::from_name("minecraft:comparator").expect("comparators are vanilla blocks"));
 
 #[derive(Clone)]
-pub struct Section {
+pub struct Section(Arc<SectionData>);
+
+impl std::ops::Deref for Section {
+    type Target = SectionData;
+
+    fn deref(&self) -> &SectionData {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Section {
+    fn deref_mut(&mut self) -> &mut SectionData {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+#[derive(Clone)]
+pub struct SectionData {
     pub blocks: Container,
     pub biomes: Container,
     pub non_air: u16,
@@ -31,11 +48,19 @@ pub struct Section {
 
 impl Section {
     fn new(blocks: Container, biomes: Container) -> Section {
-        let mut section = Section { blocks: Container::single(0), biomes, non_air: 0, fluids: 0, ticking_blocks: 0, ticking_fluids: 0, odd_shapes: 0, inside_effects: 0, comparators: 0 };
-        section.replace_blocks(blocks);
-        section
+        let [non_air, fluids, ticking_blocks, ticking_fluids, odd_shapes, inside_effects, comparators] =
+            blocks.counts(|id| weights(state(id)));
+        Section(Arc::new(SectionData {
+            blocks, biomes, non_air, fluids, ticking_blocks, ticking_fluids, odd_shapes, inside_effects, comparators,
+        }))
     }
 
+    pub fn shares_data(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl SectionData {
     pub fn replace_blocks(&mut self, blocks: Container) {
         [self.non_air, self.fluids, self.ticking_blocks, self.ticking_fluids, self.odd_shapes, self.inside_effects, self.comparators] = blocks.counts(|id| weights(state(id)));
         self.blocks = blocks;
@@ -125,14 +150,56 @@ pub struct Kept {
 }
 
 #[derive(Clone)]
+pub enum SavedLight {
+    Dense(Arc<[u8; LIGHT_BYTES]>),
+    Planes(Arc<dyn std::ops::Index<usize, Output = [u8; 128]> + Send + Sync>),
+}
+
+impl SavedLight {
+    pub fn plane(&self, y: usize) -> &[u8; 128] {
+        match self {
+            Self::Dense(bytes) => &bytes.as_chunks::<128>().0[y],
+            Self::Planes(planes) => &planes[y],
+        }
+    }
+
+    pub fn shared(&self) -> Arc<[u8; LIGHT_BYTES]> {
+        if let Self::Dense(bytes) = self {
+            return Arc::clone(bytes);
+        }
+        let mut data = [0; LIGHT_BYTES];
+        for (y, plane) in data.as_chunks_mut::<128>().0.iter_mut().enumerate() {
+            *plane = *self.plane(y);
+        }
+        Arc::new(data)
+    }
+
+    pub fn len(&self) -> usize {
+        LIGHT_BYTES
+    }
+
+    pub fn is_empty(&self) -> bool {
+        false
+    }
+}
+
+impl std::ops::Index<usize> for SavedLight {
+    type Output = u8;
+
+    fn index(&self, index: usize) -> &u8 {
+        &self.plane(index / 128)[index % 128]
+    }
+}
+
+#[derive(Clone)]
 pub struct Chunk {
     pub x: i32,
     pub z: i32,
     pub min_y: i32,
     pub sections: Vec<Section>,
-    pub sky_light: Vec<Option<Arc<[u8; LIGHT_BYTES]>>>,
-    pub block_light: Vec<Option<Arc<[u8; LIGHT_BYTES]>>>,
-    pub heightmaps: [Vec<u64>; 4],
+    pub sky_light: Vec<Option<SavedLight>>,
+    pub block_light: Vec<Option<SavedLight>>,
+    pub heightmaps: [Arc<Vec<u64>>; 4],
     pub block_entities: Vec<Compound>,
     pub kept: Kept,
 }
@@ -140,19 +207,16 @@ pub struct Chunk {
 impl Chunk {
     pub fn empty(x: i32, z: i32, dimension: &DimensionType) -> Chunk {
         let plains = plains();
-        let sections = (0..dimension.section_count())
-            .map(|_| Section::new(Container::single(0), Container::single(plains)))
-            .collect();
-        let light_count = dimension.section_count() + 2;
-        let longs = HeightPacking::for_sections(dimension.section_count()).longs();
+        let sections = vec![Section::new(Container::single(0), Container::single(plains)); dimension.section_count()];
+        let heights = Arc::new(vec![0; HeightPacking::for_sections(dimension.section_count()).longs()]);
         Chunk {
             x,
             z,
             min_y: dimension.min_y,
             sections,
-            sky_light: vec![None; light_count],
-            block_light: vec![None; light_count],
-            heightmaps: std::array::from_fn(|_| vec![0; longs]),
+            sky_light: Vec::new(),
+            block_light: Vec::new(),
+            heightmaps: std::array::from_fn(|_| Arc::clone(&heights)),
             block_entities: Vec::new(),
             kept: Kept::default(),
         }
@@ -250,8 +314,8 @@ fn parse_full(
     let block_bits = ceil_log2(BlockState::count());
     let mut sections: Vec<Option<Section>> = (0..section_count).map(|_| None).collect();
     let mut noise_biomes: Vec<Option<Container>> = vec![None; section_count];
-    let mut sky_light = vec![None; light_count];
-    let mut block_light = vec![None; light_count];
+    let mut sky_light = Vec::new();
+    let mut block_light = Vec::new();
     for section in nbt.list("sections").unwrap_or_default() {
         let Tag::Compound(section) = section else {
             continue;
@@ -260,8 +324,15 @@ fn parse_full(
         if let Ok(light_index) = usize::try_from(y - (min_section - 1))
             && light_index < light_count
         {
-            sky_light[light_index] = light_layer(section, "SkyLight")?;
-            block_light[light_index] = light_layer(section, "BlockLight")?;
+            for (layers, name) in [(&mut sky_light, "SkyLight"), (&mut block_light, "BlockLight")] {
+                let layer = light_layer(section, name)?;
+                if layer.is_some() && layers.is_empty() {
+                    layers.resize(light_count, None);
+                }
+                if let Some(slot) = layers.get_mut(light_index) {
+                    *slot = layer.map(SavedLight::Dense);
+                }
+            }
         }
         let Some(index) = usize::try_from(y - min_section)
             .ok()
@@ -295,13 +366,13 @@ fn parse_full(
     let stored_heightmaps = nbt.compound("Heightmaps");
     let expected_longs = HeightPacking::for_sections(dimension.section_count()).longs();
     let heightmaps = HeightmapKind::ALL.map(|kind| {
-        stored_heightmaps
+        Arc::new(stored_heightmaps
             .and_then(|heightmaps| heightmaps.long_array(kind.key()))
             .filter(|longs| longs.len() == expected_longs)
             .map_or_else(
                 || vec![0; expected_longs],
                 |longs| longs.iter().map(|&long| long as u64).collect(),
-            )
+            ))
     });
     let block_entities = nbt
         .list("block_entities")

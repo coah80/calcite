@@ -70,6 +70,7 @@ pub enum Command {
     SendOr(Vec<u8>, Fallback),
     Skip(&'static str, Option<Vec<u8>>),
     SendShared(Arc<SharedPacket>),
+    SendChunk(Arc<crate::world::ChunkPacket>),
     ApplyEncryption(Profile),
     FinishLogin(Vec<u8>, Option<usize>),
     Disconnect(Component),

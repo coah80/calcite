@@ -3,6 +3,8 @@ mod heightmaps;
 mod retrogen;
 mod save;
 
+use std::sync::Arc;
+
 use calcite_data::DimensionType;
 use calcite_nbt::{Compound, Tag};
 use calcite_world::{Chunk, Container, Recoverable, parse_partial};
@@ -24,7 +26,7 @@ pub struct Proto {
     pub retrogen: Option<SavedRetrogen>,
     noise_biomes: Option<Vec<Container>>,
     present: Vec<Heightmap>,
-    worldgen: [Vec<u64>; 2],
+    worldgen: [Arc<Vec<u64>>; 2],
     post_processing: Option<Tag>,
     generated: Option<Box<draft::Generated>>,
     entities: Vec<Compound>,
@@ -90,7 +92,7 @@ impl Proto {
             let longs = saved.and_then(|saved| saved.long_array(kind.key()));
             match longs {
                 Some(longs) if longs.len() == proto.heightmap(kind).len() => {
-                    *proto.heightmap_mut(kind) = longs.iter().map(|&long| long as u64).collect();
+                    *proto.heightmap_mut(kind) = Arc::new(longs.iter().map(|&long| long as u64).collect());
                     proto.present.push(kind);
                 }
                 _ if Heightmap::after(status).contains(&kind) => proto.prime(kind),
@@ -132,7 +134,7 @@ impl Proto {
     }
 
     pub fn world_surface_wg(&self) -> Option<&[u64]> {
-        self.present.contains(&Heightmap::WorldSurfaceWg).then(|| self.heightmap(Heightmap::WorldSurfaceWg))
+        self.present.contains(&Heightmap::WorldSurfaceWg).then(|| self.heightmap(Heightmap::WorldSurfaceWg).as_slice())
     }
 
     pub fn blending(&self) -> Option<Packed> {
@@ -143,7 +145,7 @@ impl Proto {
         Heightmap::ALL
             .into_iter()
             .filter(|kind| self.present.contains(kind))
-            .map(|kind| (kind, self.heightmap(kind)))
+            .map(|kind| (kind, self.heightmap(kind).as_slice()))
     }
 
 
@@ -160,7 +162,7 @@ impl Proto {
     }
 
     pub fn prime(&mut self, kind: Heightmap) {
-        *self.heightmap_mut(kind) = kind.prime(&self.chunk);
+        *self.heightmap_mut(kind) = Arc::new(kind.prime(&self.chunk));
         if !self.present.contains(&kind) {
             self.present.push(kind);
         }
@@ -172,14 +174,14 @@ impl Proto {
         for column in 0..256 {
             packing.set(&mut longs, column, height);
         }
-        *self.heightmap_mut(kind) = longs;
+        *self.heightmap_mut(kind) = Arc::new(longs);
         if !self.present.contains(&kind) {
             self.present.push(kind);
         }
     }
 
     pub fn copy_heightmap(&mut self, from: Heightmap, to: Heightmap) {
-        *self.heightmap_mut(to) = self.heightmap(from).to_vec();
+        *self.heightmap_mut(to) = Arc::clone(self.heightmap(from));
         if !self.present.contains(&to) {
             self.present.push(to);
         }
@@ -206,14 +208,14 @@ impl Proto {
         self.chunk
     }
 
-    fn heightmap(&self, kind: Heightmap) -> &[u64] {
+    fn heightmap(&self, kind: Heightmap) -> &Arc<Vec<u64>> {
         match kind.final_kind() {
-            Some(final_kind) => self.chunk.heightmap(final_kind),
+            Some(final_kind) => &self.chunk.heightmaps[final_kind as usize],
             None => &self.worldgen[usize::from(kind == Heightmap::OceanFloorWg)],
         }
     }
 
-    fn heightmap_mut(&mut self, kind: Heightmap) -> &mut Vec<u64> {
+    fn heightmap_mut(&mut self, kind: Heightmap) -> &mut Arc<Vec<u64>> {
         match kind.final_kind() {
             Some(final_kind) => &mut self.chunk.heightmaps[final_kind as usize],
             None => &mut self.worldgen[usize::from(kind == Heightmap::OceanFloorWg)],

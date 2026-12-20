@@ -49,8 +49,8 @@ impl LayerKind for SkyLayer {
             let new_level = new_level as u8;
             engine.storage.set_level(slot, to_index, new_level);
             if new_level > 1 {
-                engine.enqueue_increase(
-                    to.pack(),
+                engine.spread.push(
+                    slot, to_index,
                     increase_skip_one_direction(new_level, to_state.is_empty_shape(), direction.opposite()),
                 );
             }
@@ -120,18 +120,18 @@ impl LightEngine<SkyLayer> {
         let mut section_y = (to.y >> 4) - 1;
         let bottom = section_y - empty_below + 1;
         while section_y >= bottom {
-            if self.storage.storing(section_node(x >> 4, section_y, z >> 4)) {
+            if let Some(slot) = self.storage.slot(section_node(x >> 4, section_y, z >> 4)) {
                 let min_y = section_y << 4;
                 for local_y in (0..16).rev() {
-                    let node = block_node(x, min_y + local_y, z);
+                    let index = (local_y << 8 | (z & 15) << 4 | x & 15) as usize;
                     if increase {
-                        self.storage.set_stored_level(node, level);
+                        self.storage.set_level(slot, index, level);
                         if level > 1 {
-                            self.enqueue_increase(node, increase_skip_one_direction(level, true, direction.opposite()));
+                            self.spread.push(slot, index, increase_skip_one_direction(level, true, direction.opposite()));
                         }
                     } else {
-                        self.storage.set_stored_level(node, 0);
-                        self.enqueue_decrease(node, decrease_skip_one_direction(level, direction.opposite()));
+                        self.storage.set_level(slot, index, 0);
+                        self.enqueue_decrease(block_node(x, min_y + local_y, z), decrease_skip_one_direction(level, direction.opposite()));
                     }
                 }
             }

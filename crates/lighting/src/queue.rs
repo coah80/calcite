@@ -9,6 +9,21 @@ const FROM_EMISSION: u16 = 1 << 11;
 
 pub(crate) const PULL_LIGHT_IN: u16 = decrease_all_directions(1);
 
+const _: () = assert!(LEVEL_MASK | ALL_DIRECTIONS | FROM_EMPTY_SHAPE | FROM_EMISSION == 0xfff);
+
+#[derive(Default)]
+pub(crate) struct Increases(VecDeque<u64>);
+
+impl Increases {
+    pub(crate) fn push(&mut self, slot: u32, index: usize, entry: u16) {
+        self.0.push_back(u64::from(slot) << 24 | (index as u64) << 12 | u64::from(entry));
+    }
+
+    pub(crate) fn pop(&mut self) -> Option<(u32, usize, u16)> {
+        self.0.pop_front().map(|node| ((node >> 24) as u32, (node >> 12) as usize & 0xfff, node as u16 & 0xfff))
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Queue(VecDeque<(i64, u16)>);
 

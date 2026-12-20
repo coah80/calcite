@@ -1,12 +1,12 @@
 use calcite_data::BlockState;
 
-use crate::chunk::{Chunk, HeightmapKind, Section, biome_registry, state as state_of, weights};
+use crate::chunk::{Chunk, HeightmapKind, SectionData, biome_registry, state as state_of, weights};
 use crate::container::{Container, Kind, Palette, ceil_log2};
 
 const LAYER_BLOCKS: u16 = 256;
 
 
-impl Section {
+impl SectionData {
     pub fn set_block(&mut self, [x, y, z]: [usize; 3], state: BlockState) -> BlockState {
         let index = ((y << 4 | z) << 4) | x;
         let global_bits = ceil_log2(BlockState::count());
@@ -152,6 +152,7 @@ impl Chunk {
 
     fn set_height(&mut self, kind: HeightmapKind, x: usize, z: usize, height: i32) {
         let packing = self.height_packing();
-        packing.set(&mut self.heightmaps[kind as usize], x + z * 16, (height - self.min_y) as u64);
+        let heights = std::sync::Arc::make_mut(&mut self.heightmaps[kind as usize]);
+        packing.set(heights, x + z * 16, (height - self.min_y) as u64);
     }
 }

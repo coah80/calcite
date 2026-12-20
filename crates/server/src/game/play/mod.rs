@@ -815,6 +815,7 @@ impl PlayListener {
     pub fn send_chunks(&mut self, commands: &Outbox, shared: &mut Shared, sent: &mut dyn FnMut((i32, i32))) {
         self.chunks.send_next(
             &mut shared.world,
+            crate::messages::requested_compression(shared.settings.compression_threshold),
             self.level,
             chunk_of(self.movement.body.position),
             commands,

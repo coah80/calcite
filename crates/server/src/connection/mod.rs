@@ -348,6 +348,15 @@ impl Connection<'_> {
                     }
                 }
             }
+            Command::SendChunk(pending) => {
+                let packet = match pending.resolve().await {
+                    Ok(packet) => packet,
+                    Err(error) => return self.fail(&error),
+                };
+                if let Err(error) = self.send_shared(&packet) {
+                    return self.fail(&error);
+                }
+            }
             Command::SendShared(packet) => {
                 if let Err(error) = self.send_shared(&packet) {
                     return self.fail(&error);

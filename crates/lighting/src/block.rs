@@ -77,8 +77,8 @@ impl LayerKind for BlockLayer {
             let new_level = new_level as u8;
             engine.storage.set_level(slot, to_index, new_level);
             if new_level > 1 {
-                engine.enqueue_increase(
-                    to.pack(),
+                engine.spread.push(
+                    slot, to_index,
                     increase_skip_one_direction(new_level, to_state.is_empty_shape(), direction.opposite()),
                 );
             }

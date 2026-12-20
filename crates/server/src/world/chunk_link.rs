@@ -81,8 +81,8 @@ impl Level {
                 self.chunk_reads.forget_recent();
                 progressed = true;
             }
-            for (x, z) in self.chunk_map.take_reads() {
-                link.io.read(Request { level: link.level, x, z });
+            while let Some(((x, z), order)) = self.chunk_map.next_read(|| link.work.reserve_read()) {
+                link.io.read(Request { level: link.level, x, z, order });
             }
             let steps = self.chunk_map.take_steps();
             if steps.is_empty() {
@@ -191,15 +191,15 @@ impl Level {
 
     fn apply_loaded(&mut self, finished: Finished) {
         let position = (finished.x, finished.z);
-        self.prefetch_poi(position);
         let stored = match &finished.outcome {
             Outcome::Loaded(_) => Stored::Saved(ChunkStatus::Full),
             Outcome::Partial(proto) => Stored::Saved(proto.status),
             Outcome::Absent => Stored::Missing,
         };
-        if !self.chunk_map.read_finished(position, stored) {
+        if !self.chunk_map.read_finished(position, finished.order, stored) {
             return;
         }
+        self.prefetch_poi(position);
         self.saving.mark_stored(position, stored == Stored::Saved(ChunkStatus::Full));
         if !matches!(finished.outcome, Outcome::Absent) {
             let (starts, references) = finished.structures;

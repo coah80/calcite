@@ -31,6 +31,7 @@ fn command_bytes(command: &Command) -> usize {
         Command::Send(packet) | Command::SendOr(packet, _) | Command::FinishLogin(packet, _) => packet.len(),
         Command::Filtered { inbound: false, packet } => packet.len(),
         Command::SendShared(packet) => packet.bytes().len(),
+        Command::SendChunk(packet) => packet.len,
         _ => 0,
     }
 }

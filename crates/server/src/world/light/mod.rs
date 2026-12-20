@@ -9,7 +9,6 @@ mod view;
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::mem;
-use std::sync::Arc;
 
 use calcite_data::{BlockState, DimensionType};
 use calcite_world::Section;
@@ -26,7 +25,7 @@ use tasks::{BATCH, Task};
 use view::ChunkView;
 
 pub use generated::{LightEdits, light_edits};
-pub use packet::write_light_data;
+pub(super) use packet::PacketLight;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Status {
@@ -125,8 +124,9 @@ impl Level {
         let has_sky = self.light.engine.has_sky_light();
         let min_section = self.light.engine.min_light_section();
         let mut tasks = Vec::new();
-        for (index, (block, sky)) in chunk.block_light.iter().zip(&chunk.sky_light).enumerate() {
-            let (block, sky) = (block.as_ref(), sky.as_ref().filter(|_| has_sky));
+        for index in 0..chunk.block_light.len().max(chunk.sky_light.len()) {
+            let block = chunk.block_light.get(index).and_then(Option::as_ref);
+            let sky = chunk.sky_light.get(index).and_then(Option::as_ref).filter(|_| has_sky);
             if block.is_none() && sky.is_none() {
                 continue;
             }
@@ -136,7 +136,7 @@ impl Level {
             let section = [x, min_section + index as i32, z];
             for (layer, saved) in [(LightLayer::Block, block), (LightLayer::Sky, sky)] {
                 if let Some(bytes) = saved {
-                    tasks.push(Task::QueueData(layer, section, DataLayer::from_shared(Arc::clone(bytes))));
+                    tasks.push(Task::QueueData(layer, section, DataLayer::from_shared(bytes.shared())));
                 }
             }
         }

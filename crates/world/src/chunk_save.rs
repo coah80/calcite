@@ -74,12 +74,12 @@ fn sections(chunk: &Chunk, dimension: &DimensionType, noise_biomes: Option<&[Con
             }
         }
         if let Some(Some(light)) = chunk.block_light.get(light_index) {
-            section.insert("BlockLight".to_owned(), light_array(light.as_slice()));
+            section.insert("BlockLight".to_owned(), light_array(light));
         }
         if dimension.has_skylight
             && let Some(Some(light)) = chunk.sky_light.get(light_index)
         {
-            section.insert("SkyLight".to_owned(), light_array(light.as_slice()));
+            section.insert("SkyLight".to_owned(), light_array(light));
         }
         if !section.is_empty() {
             let y = dimension.min_section() - 1 + light_index as i32;
@@ -90,8 +90,12 @@ fn sections(chunk: &Chunk, dimension: &DimensionType, noise_biomes: Option<&[Con
     sections
 }
 
-fn light_array(light: &[u8]) -> Tag {
-    Tag::ByteArray(light.iter().map(|&byte| byte as i8).collect())
+fn light_array(light: &crate::SavedLight) -> Tag {
+    let mut bytes = Vec::with_capacity(light.len());
+    for y in 0..16 {
+        bytes.extend(light.plane(y).iter().map(|&byte| byte as i8));
+    }
+    Tag::ByteArray(bytes)
 }
 
 fn block_states(container: &Container) -> Compound {

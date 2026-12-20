@@ -152,7 +152,7 @@ impl Draft {
                 let heights: Vec<u16> = (0..256)
                     .map(|column| (raw.first_available(raw_kind(kind), column % 16, column / 16) - raw.min_y()) as u16)
                     .collect();
-                *proto.heightmap_mut(kind) = pack_heights(proto.chunk.height_packing(), &heights);
+                *proto.heightmap_mut(kind) = pack_heights(proto.chunk.height_packing(), &heights).into();
                 if !proto.present.contains(&kind) {
                     proto.present.push(kind);
                 }

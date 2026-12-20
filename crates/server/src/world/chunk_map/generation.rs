@@ -3,6 +3,8 @@ use super::rules::RULES;
 use super::status::{ChunkStatus, Pyramid};
 use super::{ChunkMap, ChunkPos};
 
+const MAX_ACTIVE_STEPS: usize = 64;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Step {
     pub pos: ChunkPos,
@@ -32,7 +34,13 @@ impl ChunkMap {
         if std::mem::take(&mut self.demand_stale) {
             self.demand = self.work_out_demand();
         }
+        if self.active_steps == MAX_ACTIVE_STEPS {
+            return;
+        }
         let covered = self.plan_features();
+        if self.active_steps == MAX_ACTIVE_STEPS {
+            return;
+        }
         let mut candidates: Vec<(u8, ChunkPos, Option<ChunkStatus>)> = self
             .demand
             .iter()
@@ -45,6 +53,9 @@ impl ChunkMap {
         candidates.sort_unstable();
         let mut reserved: crate::world::pos_hash::PosSet<ChunkPos> = Default::default();
         for (_, pos, loaded) in candidates {
+            if self.active_steps == MAX_ACTIVE_STEPS {
+                break;
+            }
             let holder = &self.holders[&pos];
             if holder.busy {
                 continue;
@@ -83,6 +94,9 @@ impl ChunkMap {
         for (_, _, target) in tasks {
             let mut waiting = false;
             for pos in x_then_z(target) {
+                if self.active_steps == MAX_ACTIVE_STEPS {
+                    return covered;
+                }
                 if !self.wants_features(pos) || !covered.insert(pos) {
                     continue;
                 }
@@ -124,8 +138,8 @@ impl ChunkMap {
             .collect();
         targets.sort_unstable();
         let mut wanted: crate::world::pos_hash::PosMap<ChunkPos, Demand> = Default::default();
-        let requests: Vec<(ChunkPos, ChunkStatus)> = self.requests.iter().map(|(&pos, &status)| (pos, status)).collect();
-        let requested = requests.into_iter().map(|(target, status)| (self.level(target), target, status));
+        let mut requested: Vec<_> = self.requests.iter().map(|(&target, &status)| (self.level(target), target, status)).collect();
+        requested.sort_unstable();
         let full = targets.into_iter().map(|(level, target)| (level, target, ChunkStatus::Full));
         let all: Vec<(u8, ChunkPos, ChunkStatus)> = full.chain(requested).collect();
         let tasks: crate::world::pos_hash::PosSet<(ChunkPos, ChunkStatus)> = all.iter().map(|&(_, target, status)| (target, status)).collect();
@@ -221,6 +235,7 @@ impl ChunkMap {
     }
 
     fn claim(&mut self, step: &Step) {
+        self.active_steps += 1;
         let radius = step.pyramid().step_to(step.status).write_radius;
         for other in around(step.pos, radius) {
             if let Some(holder) = self.holders.get_mut(&other) {
@@ -249,6 +264,7 @@ impl ChunkMap {
     }
 
     fn release(&mut self, step: Step) {
+        self.active_steps -= 1;
         let pos = step.pos;
         let radius = step.pyramid().step_to(step.status).write_radius;
         for other in around(pos, radius) {

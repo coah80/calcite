@@ -35,6 +35,7 @@ mod chunk_lifecycle;
 mod chunk_link;
 pub mod chunk_map;
 mod chunk_packet;
+pub use chunk_packet::ChunkPacket;
 mod chunk_reads;
 pub mod recall;
 mod chunk_slots;
@@ -218,7 +219,7 @@ enum Slot {
     Loaded {
         chunk: Arc<Chunk>,
         entities: BlockEntities,
-        packet: Option<std::sync::Weak<crate::messages::SharedPacket>>,
+        packet: Option<std::sync::Weak<ChunkPacket>>,
         unsaved: bool,
         imposter: bool,
         worldgen_heights: worldgen_heights::WorldgenHeights,
@@ -615,34 +616,6 @@ impl World {
 
     pub fn is_sendable(&self, level: usize, x: i32, z: i32) -> bool {
         self.levels[level].chunk_map.is_ticking((x, z))
-    }
-
-    pub fn chunk_packet(&mut self, level: usize, x: i32, z: i32) -> Option<Arc<crate::messages::SharedPacket>> {
-        if !self.is_sendable(level, x, z) {
-            return None;
-        }
-        if let Some(Slot::Loaded {
-            packet: Some(packet),
-            ..
-        }) = self.levels[level].chunks.get(&(x, z))
-            && let Some(alive) = packet.upgrade()
-        {
-            return Some(alive);
-        }
-        let level_ref = &self.levels[level];
-        let Some(Slot::Loaded { entities, .. }) = level_ref.chunks.get(&(x, z)) else {
-            return None;
-        };
-        let encoded = crate::messages::SharedPacket::new(chunk_packet::encode(level_ref, x, z, entities, |dx, dz| {
-            match level_ref.chunks.get(&(x + dx, z + dz)) {
-                Some(Slot::Loaded { chunk, .. }) => Some(chunk.as_ref()),
-                _ => None,
-            }
-        }));
-        if let Some(crate::world::chunk_slots::Kept { packet, .. }) = self.levels[level].chunks.kept_mut(&(x, z)) {
-            *packet = Some(Arc::downgrade(&encoded));
-        }
-        Some(encoded)
     }
 }
 
