@@ -16,6 +16,7 @@ enum Input<'b> {
         volume: &'b Volume,
         buffers: &'b mut [Option<Buffer>; MAX_COORDINATES],
         index: usize,
+        used: u8,
     },
 }
 
@@ -34,13 +35,37 @@ impl Program {
     pub(crate) fn spline_volume(&self, ctx: &mut SamplerContext, spline: u32, out: &mut [f32], volume: &Volume) {
         let program = &self.splines[spline as usize];
         let mut buffers: [Option<Buffer>; MAX_COORDINATES] = Default::default();
-        for (index, value) in out.iter_mut().enumerate() {
-            let mut input = Input::Volume {
-                volume,
-                buffers: &mut buffers,
-                index,
-            };
-            *value = self.evaluate(ctx, program, &program.root, &mut input);
+        let height = volume.size_y as usize;
+        let mut paths = if height > 1 { vec![0u8; height] } else { Vec::new() };
+        for index in 0..out.len() {
+            if height > 1 {
+                let y = index % height;
+                let matches = |mut used: u8, previous: usize| {
+                    while used != 0 {
+                        let coordinate = used.trailing_zeros() as usize;
+                        let values = buffers[coordinate].as_ref().expect("read spline coordinates are filled");
+                        if values[index].to_bits() != values[previous].to_bits() {
+                            return false;
+                        }
+                        used &= used - 1;
+                    }
+                    true
+                };
+                if index >= height && matches(paths[y], index - height) {
+                    out[index] = out[index - height];
+                    continue;
+                }
+                if y != 0 && matches(paths[y - 1], index - 1) {
+                    paths[y] = paths[y - 1];
+                    out[index] = out[index - 1];
+                    continue;
+                }
+            }
+            let mut input = Input::Volume { volume, buffers: &mut buffers, index, used: 0 };
+            out[index] = self.evaluate(ctx, program, &program.root, &mut input);
+            if height > 1 && let Input::Volume { used, .. } = input {
+                paths[index % height] = used;
+            }
         }
         for buffer in buffers.into_iter().flatten() {
             ctx.give(buffer);
@@ -110,11 +135,8 @@ impl Program {
                 ctx.spline_values[*base + coordinate] = value;
                 value
             }
-            Input::Volume {
-                volume,
-                buffers,
-                index,
-            } => {
+            Input::Volume { volume, buffers, index, used } => {
+                *used |= 1 << coordinate;
                 if buffers[coordinate].is_none() {
                     let mut buffer = ctx.take(volume.len());
                     self.sample_volume(ctx, program.coordinates[coordinate], &mut buffer, volume);

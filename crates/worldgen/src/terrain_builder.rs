@@ -67,7 +67,7 @@ impl<'r, 'c> TerrainBuilder<'r, 'c> {
     pub(crate) fn new(state: &'r RandomState, samplers: &'r mut SamplerContext<'c>, expected: Volume, chunk: &ProtoChunk) -> TerrainBuilder<'r, 'c> {
         let mut possible = BiomeMask::empty();
         chunk.add_possible_biomes(&mut possible);
-        let context = Context::new(state.materials(), state, samplers, chunk.biome_view(), expected, Some(&possible));
+        let context = Context::new(state.materials(), state, samplers, chunk.biome_view(), expected, &possible);
         TerrainBuilder { state, context }
     }
 
@@ -97,7 +97,6 @@ impl<'r, 'c> TerrainBuilder<'r, 'c> {
 
     fn fill_column(&mut self, chunk: &mut ProtoChunk, column: &NoiseColumn, [block_x, block_z]: [i32; 2], carved: &Carved, terrain: &mut NoiseTerrain) {
         let known = known();
-        let root = self.context.system.root;
         let (min_y, max_y) = (chunk.generation_min_y(), chunk.generation_max_y());
         self.context.update_xz(block_x, block_z, column.gradient[0], column.gradient[1]);
         let mut solid_above = 0;
@@ -143,7 +142,7 @@ impl<'r, 'c> TerrainBuilder<'r, 'c> {
                         Some((low, block)) if block_y >= low => block,
                         _ => {
                             self.context.update_y((solid_above, solid_below), fluid_height, [block_y, bottom_y]);
-                            let (block, low) = self.context.apply_span(root);
+                            let (block, low) = self.context.apply_span();
                             span = Some((low, block));
                             block
                         }
@@ -169,7 +168,7 @@ impl<'r, 'c> TerrainBuilder<'r, 'c> {
                     if carved_top {
                         if block.is_some_and(|block| block.block() == known.dirt) {
                             self.context.update_y((1, solid_below), fluid_height, [block_y, bottom_y]);
-                            block = self.context.apply_span(root).0;
+                            block = self.context.apply_span().0;
                         }
                         carved_top = false;
                     }

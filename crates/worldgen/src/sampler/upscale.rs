@@ -162,7 +162,7 @@ fn plan_upsample(axis: UpscaleAxis, output_min_block: i32, output_size: i32, out
 
 #[derive(Debug)]
 pub struct Upscaler {
-    axes: [UpscaleAxis; 3],
+    pub(super) axes: [UpscaleAxis; 3],
     counts: [usize; 3],
     tables: [Box<[Coefficients]>; 3],
     inverse_y: f32,
@@ -398,6 +398,10 @@ impl Program {
             plans.map(|plan| plan.cell_sample_min_block),
             plans.map(|plan| plan.cell_sample_step),
         );
+        if let Some(corners) = &ctx.density_corners {
+            let (samples, grid) = corners.for_run(input, &cell_volume);
+            return upscaler.upscale_volume(plans, out, volume, samples, grid);
+        }
         let mut cells = ctx.take(cell_volume.len());
         self.sample_corners(ctx, input, &mut cells, &cell_volume);
         let wanted = plans.map(|plan| UpscaleAxis { mode: plan.mode, cell_size: plan.cell_size });

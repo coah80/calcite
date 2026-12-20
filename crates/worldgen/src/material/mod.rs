@@ -39,7 +39,7 @@ pub(crate) struct ExtensionNoises {
 
 pub struct MaterialSystem {
     pub(crate) sea_level: i32,
-    pub(crate) root: RuleId,
+    root: RuleId,
     preliminary_surface: Function,
     pub(crate) noise_random: Positional,
     clay_bands: [BlockState; bands::BAND_COUNT],

@@ -119,7 +119,3 @@ pub fn block_key_y(key: i64) -> i32 {
 pub fn block_key_z(key: i64) -> i32 {
     ((key << 26) >> 38) as i32
 }
-
-pub fn chunk_key(x: i32, z: i32) -> i64 {
-    i64::from(x as u32) | (i64::from(z as u32) << 32)
-}

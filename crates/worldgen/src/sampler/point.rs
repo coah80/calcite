@@ -4,8 +4,22 @@ use calcite_math::{java_clamp, java_max, java_min};
 use crate::sampler::islands::island_density;
 use crate::sampler::ops::distance;
 use crate::sampler::{Node, NodeId, Program};
+use crate::volume::Volume;
 
 impl Program {
+    pub(crate) fn can_sample_cached(&self, ctx: &mut SamplerContext, mut node: NodeId, volume: &Volume) -> bool {
+        loop {
+            node = match self.nodes[node as usize] {
+                Node::Cache { id, .. } => return ctx.caches_enabled() && ctx.holds_volume(id, volume) && !ctx.has_cached_point(id),
+                Node::Constant(_) => return true,
+                Node::Abs(input) | Node::Negate(input) | Node::Square(input) | Node::Squeeze(input)
+                | Node::ConstAdd(input, _) | Node::ConstSub(_, input) | Node::ConstMul(input, _)
+                | Node::Clamp(input, _, _) => input,
+                _ => return false,
+            };
+        }
+    }
+
     pub fn sample(&self, ctx: &mut SamplerContext, id: NodeId, x: i32, y: i32, z: i32) -> f32 {
         match &self.nodes[id as usize] {
             Node::Constant(value) => *value,

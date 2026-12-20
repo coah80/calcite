@@ -2,7 +2,7 @@ use std::ops::{Deref, DerefMut};
 
 use crate::mth::block_key;
 use crate::noise::NoiseScratch;
-use crate::sampler::SharedCorners;
+use crate::sampler::{CornerColumns, DensityCorners};
 use crate::volume::Volume;
 
 const REUSE_FACTOR: usize = 2;
@@ -91,7 +91,9 @@ impl BufferPool {
     }
 
     fn give(&mut self, buffer: Buffer) {
-        self.buffers.push(buffer.data);
+        if !buffer.data.is_empty() {
+            self.buffers.push(buffer.data);
+        }
     }
 }
 
@@ -114,6 +116,35 @@ impl Default for CacheCell {
 }
 
 #[derive(Default)]
+pub(crate) struct Window<T, const SIDE: usize = 128>(Vec<([i32; 2], T)>);
+
+impl<T: Copy + Default, const SIDE: usize> Window<T, SIDE> {
+    fn slot([x, z]: [i32; 2]) -> usize {
+        (x as usize % SIDE) * SIDE + z as usize % SIDE
+    }
+
+    pub(crate) fn get(&self, key: [i32; 2]) -> Option<T> {
+        let &(saved, value) = self.0.get(Self::slot(key))?;
+        (saved == key).then_some(value)
+    }
+
+    pub(crate) fn insert(&mut self, key: [i32; 2], value: T) {
+        if self.0.is_empty() {
+            self.0 = vec![([i32::MIN; 2], T::default()); SIDE * SIDE];
+        }
+        self.0[Self::slot(key)] = (key, value);
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct WorkerCache {
+    pub(crate) state: u64,
+    pub(crate) corners: CornerColumns,
+    pub(crate) surface: Window<i32>,
+    pub(crate) points: Window<i32>,
+}
+
+#[derive(Default)]
 pub struct SamplerContext<'a> {
     cells: Option<Vec<CacheCell>>,
     pool: BufferPool,
@@ -124,7 +155,8 @@ pub struct SamplerContext<'a> {
     blend_offset: Option<&'a dyn ContextSampler>,
     beardifier: Option<&'a dyn ContextSampler>,
     blender: Option<&'a dyn DensityBlender>,
-    corners: Option<SharedCorners>,
+    pub(crate) worker: WorkerCache,
+    pub(crate) density_corners: Option<DensityCorners>,
 }
 
 impl<'a> SamplerContext<'a> {
@@ -179,14 +211,6 @@ impl<'a> SamplerContext<'a> {
             Field::BlendOffset => self.blend_offset,
             Field::Beardifier => self.beardifier,
         }
-    }
-
-    pub(crate) fn share_corners(&mut self, corners: SharedCorners) {
-        self.corners = Some(corners);
-    }
-
-    pub(crate) fn shared_corners(&self) -> Option<SharedCorners> {
-        self.corners.clone()
     }
 
     pub(crate) fn blender(&self) -> Option<&'a dyn DensityBlender> {
@@ -247,6 +271,10 @@ impl<'a> SamplerContext<'a> {
         let cell = self.cell(id);
         cell.value_key = block_key(x, y, z);
         cell.value = value;
+    }
+
+    pub(crate) fn has_cached_point(&mut self, id: u32) -> bool {
+        !self.cell(id).value.is_nan()
     }
 
     pub(crate) fn holds_volume(&mut self, id: u32, volume: &Volume) -> bool {

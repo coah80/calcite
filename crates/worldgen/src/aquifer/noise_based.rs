@@ -1,10 +1,8 @@
-use std::collections::HashMap;
-
 use calcite_data::BlockState;
 use calcite_random::{PositionalRandomFactory, RandomSource};
 
 use crate::compile::Function;
-use crate::context::SamplerContext;
+use crate::context::{SamplerContext, Window};
 use crate::mth::{block_key, block_key_x, block_key_y, block_key_z};
 use crate::random_state::RandomState;
 use crate::seeding::Positional;
@@ -43,9 +41,18 @@ pub struct NoiseBasedAquifer {
     min_grid: [i32; 3],
     grid_size_x: i32,
     grid_size_z: i32,
-    surface_levels: HashMap<i64, i32>,
+    surface_levels: Window<i32, 32>,
     candidates_key: Option<[i32; 3]>,
     candidates: [Candidate; CANDIDATES],
+    bands: Vec<Band>,
+}
+
+#[derive(Clone, Copy)]
+enum Band {
+    Unseen,
+    Visited,
+    Mixed(i32),
+    Uniform(FluidStatus),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -86,9 +93,14 @@ impl NoiseBasedAquifer {
             min_grid,
             grid_size_x,
             grid_size_z,
-            surface_levels: HashMap::new(),
+            surface_levels: Window::default(),
             candidates_key: None,
             candidates: [Candidate::default(); CANDIDATES],
+            bands: if functions.iter().all(|&function| state.can_keep_levels(ctx, function)) {
+                vec![Band::Unseen; total]
+            } else {
+                Vec::new()
+            },
         };
         let max_surface = aquifer.max_surface_level(
             state,
@@ -106,6 +118,10 @@ impl NoiseBasedAquifer {
         let y = y - self.min_grid[1];
         let z = z - self.min_grid[2];
         ((y * self.grid_size_z + z) * self.grid_size_x + x) as usize
+    }
+
+    pub(super) fn global_picker(&self, min_y: i32) -> Option<&FluidPicker> {
+        (min_y > self.skip_sampling_above_y).then_some(&self.picker)
     }
 
     pub(super) fn should_schedule_fluid_update(&self) -> bool {
@@ -130,8 +146,7 @@ impl NoiseBasedAquifer {
         self.compute_near_aquifers(samplers, [x, y, z], density)
     }
 
-    fn prepare_candidates(&mut self, x: i32, y: i32, z: i32) {
-        let anchor = [grid_x(x + SAMPLE_OFFSET_X), grid_y(y + SAMPLE_OFFSET_Y), grid_x(z + SAMPLE_OFFSET_Z)];
+    fn prepare_candidates(&mut self, x: i32, z: i32, anchor: [i32; 3]) {
         let key = [x, anchor[1], z];
         if self.candidates_key == Some(key) {
             return;
@@ -157,45 +172,95 @@ impl NoiseBasedAquifer {
         self.candidates_key = Some(key);
     }
 
+    fn classify_band(&mut self, samplers: &mut Samplers) -> Band {
+        let first = self.status(samplers, self.candidates[0].index);
+        let mut max_level = first.level;
+        let mut uniform = true;
+        let mut bounded = first.level.unsigned_abs() < 1 << 30;
+        for i in 1..CANDIDATES {
+            let status = self.status(samplers, self.candidates[i].index);
+            max_level = max_level.max(status.level);
+            uniform &= status == first;
+            bounded &= status.level.unsigned_abs() < 1 << 30;
+        }
+        if uniform { Band::Uniform(first) } else { Band::Mixed(if bounded { max_level } else { i32::MAX }) }
+    }
+
     #[inline(never)]
     fn compute_near_aquifers(&mut self, samplers: &mut Samplers, [x, y, z]: [i32; 3], density: f64) -> Option<BlockState> {
-        self.prepare_candidates(x, y, z);
-        let mut keys = [i64::MAX; 4];
+        let anchor = [grid_x(x + SAMPLE_OFFSET_X), grid_y(y + SAMPLE_OFFSET_Y), grid_x(z + SAMPLE_OFFSET_Z)];
+        let picker = self.picker;
+        let above_lava = |fluid: BlockState| {
+            fluid.block() == picker.water && picker.compute_fluid(x, y - 1, z).at(y - 1).block() == picker.lava
+        };
+        if !self.bands.is_empty() {
+            let index = self.index(anchor[0], anchor[1], anchor[2]);
+            let band = match self.bands[index] {
+                Band::Unseen => Band::Visited,
+                Band::Visited => {
+                    self.prepare_candidates(x, z, anchor);
+                    self.classify_band(samplers)
+                }
+                known => known,
+            };
+            self.bands[index] = band;
+            match band {
+                Band::Uniform(status) if !above_lava(status.at(y)) => {
+                    self.should_schedule_fluid_update = false;
+                    return Some(status.at(y));
+                }
+                Band::Mixed(level) if i64::from(y) >= i64::from(level) + 5 => {
+                    self.should_schedule_fluid_update = false;
+                    return Some(BlockState::AIR);
+                }
+                _ => {}
+            }
+        }
+        self.prepare_candidates(x, z, anchor);
+        let mut keys = [0; CANDIDATES];
+        let mut first = i64::MAX;
+        let mut second = i64::MAX;
         for (order, candidate) in self.candidates.iter().enumerate() {
             let dy = candidate.y.wrapping_sub(y);
             let distance = candidate.horizontal.wrapping_add(dy.wrapping_mul(dy));
-            let mut key = i64::from(distance) * ORDER_SPAN + (ORDER_SPAN - 1 - order as i64);
-            for slot in &mut keys {
-                let lower = (*slot).min(key);
-                key = (*slot).max(key);
-                *slot = lower;
-            }
+            let key = i64::from(distance) * ORDER_SPAN + (ORDER_SPAN - 1 - order as i64);
+            keys[order] = key;
+            second = second.min(first.max(key));
+            first = first.min(key);
         }
-        let distances = keys.map(|key| key.div_euclid(ORDER_SPAN) as i32);
-        let closest = keys.map(|key| self.candidates[(ORDER_SPAN - 1 - key.rem_euclid(ORDER_SPAN)) as usize].index);
-        let status1 = self.status(samplers, closest[0]);
-        let similarity12 = similarity(distances[0], distances[1]);
+        let distance = |key: i64| key.div_euclid(ORDER_SPAN) as i32;
+        let order = |key: i64| (ORDER_SPAN - 1 - key.rem_euclid(ORDER_SPAN)) as usize;
+        let (d1, d2) = (distance(first), distance(second));
+        let similarity12 = similarity(d1, d2);
+        let status1 = self.status(samplers, self.candidates[order(first)].index);
         let fluid_state = status1.at(y);
         if similarity12 <= 0.0 {
             self.should_schedule_fluid_update = similarity12 >= FLOWING_UPDATE_SIMILARITY
-                && status1 != self.status(samplers, closest[1]);
+                && status1 != self.status(samplers, self.candidates[order(second)].index);
             return Some(fluid_state);
         }
-        if fluid_state.block() == self.picker.water
-            && self.picker.compute_fluid(x, y - 1, z).at(y - 1).block() == self.picker.lava
-        {
+        if above_lava(fluid_state) {
             self.should_schedule_fluid_update = true;
             return Some(fluid_state);
         }
         let mut barrier = f64::NAN;
-        let status2 = self.status(samplers, closest[1]);
+        let status2 = self.status(samplers, self.candidates[order(second)].index);
         let barrier12 = similarity12 * self.pressure(samplers, [x, y, z], &mut barrier, status1, status2);
         if density + barrier12 > 0.0 {
             self.should_schedule_fluid_update = false;
             return None;
         }
-        let status3 = self.status(samplers, closest[2]);
-        let similarity13 = similarity(distances[0], distances[2]);
+        let mut third = i64::MAX;
+        let mut fourth = i64::MAX;
+        for key in keys {
+            if key > second {
+                fourth = fourth.min(third.max(key));
+                third = third.min(key);
+            }
+        }
+        let status3 = self.status(samplers, self.candidates[order(third)].index);
+        let d3 = distance(third);
+        let similarity13 = similarity(d1, d3);
         if similarity13 > 0.0 {
             let barrier13 =
                 similarity12 * similarity13 * self.pressure(samplers, [x, y, z], &mut barrier, status1, status3);
@@ -204,7 +269,7 @@ impl NoiseBasedAquifer {
                 return None;
             }
         }
-        let similarity23 = similarity(distances[1], distances[2]);
+        let similarity23 = similarity(d2, d3);
         if similarity23 > 0.0 {
             let barrier23 =
                 similarity12 * similarity23 * self.pressure(samplers, [x, y, z], &mut barrier, status2, status3);
@@ -220,8 +285,8 @@ impl NoiseBasedAquifer {
             || may_flow23
             || may_flow13
             || (similarity13 >= FLOWING_UPDATE_SIMILARITY
-                && similarity(distances[0], distances[3]) >= FLOWING_UPDATE_SIMILARITY
-                && status1 != self.status(samplers, closest[3]));
+                && similarity(d1, distance(fourth)) >= FLOWING_UPDATE_SIMILARITY
+                && status1 != self.status(samplers, self.candidates[order(fourth)].index));
         Some(fluid_state)
     }
 

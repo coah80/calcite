@@ -24,6 +24,16 @@ impl Aquifer {
         }
     }
 
+    pub(crate) fn uniform_fluid(&self, cell: &Volume) -> Option<BlockState> {
+        let picker = match self {
+            Aquifer::Disabled(picker) => picker,
+            Aquifer::NoiseBased(aquifer) => aquifer.global_picker(cell.min_y)?,
+        };
+        let at = |y| picker.compute_fluid(cell.min_x, y, cell.min_z).at(y);
+        let bottom = at(cell.min_y);
+        (bottom == at(cell.max_y())).then_some(bottom)
+    }
+
     #[inline]
     pub fn compute_substance(
         &mut self,

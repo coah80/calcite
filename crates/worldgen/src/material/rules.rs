@@ -1,16 +1,105 @@
+use std::cell::Cell;
+
 use calcite_data::BlockState;
 use calcite_random::{PositionalRandomFactory, RandomSource};
 
+use crate::biome_manager::BiomeMask;
 use crate::definition::{ConditionDef, ConditionId, material_conditions, material_rules, RuleDef, RuleId};
-use crate::material::context::{BiomeAnswer, Context};
+use crate::material::{Context, MaterialSystem};
 use crate::mth::map_f64;
 use crate::temperature::warm_enough_to_rain;
 
+thread_local! {
+    static STEPS: Cell<Vec<Step>> = const { Cell::new(Vec::new()) };
+}
+
+#[derive(Clone, Copy)]
+enum Step {
+    Test { condition: ConditionId, fail: usize },
+    Block(BlockState),
+    Bandlands,
+    OreVein(usize),
+}
+
+pub(super) struct Plan(Vec<Step>);
+
+impl Drop for Plan {
+    fn drop(&mut self) {
+        self.0.clear();
+        STEPS.set(std::mem::take(&mut self.0));
+    }
+}
+
+impl Plan {
+    pub(super) fn new(system: &MaterialSystem, masks: &[BiomeMask], possible: &BiomeMask) -> Self {
+        let mut plan = Self(STEPS.take());
+        plan.append(system, masks, possible, system.root);
+        plan
+    }
+
+    fn append(&mut self, system: &MaterialSystem, masks: &[BiomeMask], possible: &BiomeMask, rule: RuleId) -> bool {
+        match &material_rules()[usize::from(rule)] {
+            RuleDef::Block(state) => {
+                self.0.push(Step::Block(*state));
+                true
+            }
+            RuleDef::Bandlands => {
+                self.0.push(Step::Bandlands);
+                true
+            }
+            RuleDef::Sequence(children) => children.iter().any(|&child| self.append(system, masks, possible, child)),
+            RuleDef::Condition { if_true, then_run } => {
+                let condition = *if_true;
+                match verdict(masks, possible, condition) {
+                    Verdict::Known(false) => false,
+                    Verdict::Known(true) => self.append(system, masks, possible, *then_run),
+                    verdict => {
+                        let at = self.0.len();
+                        self.0.push(Step::Test { condition, fail: 0 });
+                        self.append(system, masks, possible, *then_run);
+                        let fail = self.0.len();
+                        if fail == at + 1 && matches!(verdict, Verdict::Test) {
+                            self.0.pop();
+                        } else {
+                            self.0[at] = Step::Test { condition, fail };
+                        }
+                        false
+                    }
+                }
+            }
+            RuleDef::OreVein(def) => {
+                self.0.push(Step::OreVein(system.ore_vein(*def)));
+                false
+            }
+        }
+    }
+}
+
+enum Verdict {
+    Known(bool),
+    Test,
+    Required,
+}
+
+fn verdict(masks: &[BiomeMask], possible: &BiomeMask, condition: ConditionId) -> Verdict {
+    let index = usize::from(condition);
+    match &material_conditions()[index] {
+        ConditionDef::Biome(_) if !possible.intersects(&masks[index]) => Verdict::Known(false),
+        ConditionDef::Biome(_) if possible.is_within(&masks[index]) => Verdict::Known(true),
+        ConditionDef::Biome(_) | ConditionDef::Temperature | ConditionDef::AbovePreliminarySurface => Verdict::Required,
+        ConditionDef::Not(inner) => match verdict(masks, possible, *inner) {
+            Verdict::Known(value) => Verdict::Known(!value),
+            other => other,
+        },
+        _ => Verdict::Test,
+    }
+}
+
 impl Context<'_, '_> {
-    pub(crate) fn apply_span(&mut self, rule: RuleId) -> (Option<BlockState>, i32) {
+    pub(crate) fn apply_span(&mut self) -> (Option<BlockState>, i32) {
         self.pending_ores.clear();
         let mut low = self.bottom_y;
-        let block = self.apply(rule, &mut low);
+        let block = self.apply(&mut low);
         for at in 0..self.pending_ores.len() {
             let slot = self.pending_ores[at];
             if let Some(y) = self.highest_ore_in(slot, [low, self.block_y - 1]) {
@@ -20,30 +109,31 @@ impl Context<'_, '_> {
         (block, low)
     }
 
-    fn apply(&mut self, rule: RuleId, low: &mut i32) -> Option<BlockState> {
-        match &material_rules()[usize::from(rule)] {
-            RuleDef::Block(state) => Some(*state),
-            RuleDef::Bandlands => {
-                *low = self.block_y;
-                Some(self.system.band(self.block_x, self.block_y, self.block_z))
-            }
-            RuleDef::Sequence(children) => children.iter().find_map(|&child| self.apply(child, low)),
-            RuleDef::Condition { if_true, then_run } => {
-                if self.test(*if_true, low) {
-                    self.apply(*then_run, low)
-                } else {
-                    None
+    fn apply(&mut self, low: &mut i32) -> Option<BlockState> {
+        let mut at = 0;
+        while let Some(&step) = self.plan.0.get(at) {
+            match step {
+                Step::Test { condition, fail } => at = if self.test(condition, low) { at + 1 } else { fail },
+                Step::Block(state) => return Some(state),
+                Step::Bandlands => {
+                    *low = self.block_y;
+                    return Some(self.system.band(self.block_x, self.block_y, self.block_z));
+                }
+                Step::OreVein(slot) => {
+                    if let Some(state) = self.ore_vein(slot, low) {
+                        return Some(state);
+                    }
+                    at += 1;
                 }
             }
-            RuleDef::OreVein(def) => self.ore_vein(*def, low),
         }
+        None
     }
 
-    fn ore_vein(&mut self, def: u16, low: &mut i32) -> Option<BlockState> {
+    fn ore_vein(&mut self, slot: usize, low: &mut i32) -> Option<BlockState> {
         let system = self.system;
-        let slot = system.ore_vein(def);
         let vein = &system.ore_veins[slot];
-        let density = self.ore_density(slot, 0);
+        let density = self.ore_density_at(slot, self.block_y);
         if density <= 0.0 {
             self.pending_ores.push(slot);
             return None;
@@ -53,7 +143,7 @@ impl Context<'_, '_> {
         if random.next_float() > density {
             return None;
         }
-        let richness = self.ore_density(slot, 1);
+        let richness = self.ore_richness(slot);
         if random.next_float() < richness && self.sample(vein.filler_gap) < 0.0 {
             Some(if random.next_float() < vein.raw_ore_chance { vein.raw_ore } else { vein.ore })
         } else {
@@ -64,21 +154,18 @@ impl Context<'_, '_> {
     fn test(&mut self, condition: ConditionId, low: &mut i32) -> bool {
         let y = self.block_y;
         let (value, holds_down_to) = match &material_conditions()[usize::from(condition)] {
-            ConditionDef::Biome(_) => match self.biome_answers[usize::from(condition)] {
-                BiomeAnswer::Never => (false, i32::MIN),
-                BiomeAnswer::Always => (true, i32::MIN),
-                BiomeAnswer::Lookup => {
-                    let biome = self.biome();
-                    let value = self.biome_masks[usize::from(condition)].has(biome);
-                    let mut bottom = y;
-                    while bottom > *low && self.biome_masks[usize::from(condition)].has(self.biome_at(bottom - 1)) == value {
-                        bottom -= 1;
-                    }
-                    (value, bottom)
+            ConditionDef::Biome(_) => {
+                let biome = self.biome();
+                let mask = &self.biome_masks[usize::from(condition)];
+                let value = mask.has(biome);
+                let mut bottom = y;
+                while bottom > *low && mask.has(self.biome_at(bottom - 1)) == value {
+                    bottom -= 1;
                 }
-            },
+                (value, bottom)
+            }
             ConditionDef::NoiseThreshold { noise, min, max, is_3d } => {
-                let value = self.noise(*noise, *is_3d);
+                let value = self.noise(*noise, *is_3d, *low);
                 (value >= *min && value <= *max, if *is_3d { y } else { i32::MIN })
             }
             ConditionDef::VerticalGradient { true_at_and_below, false_at_and_above, .. } => {

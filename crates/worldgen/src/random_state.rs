@@ -1,16 +1,17 @@
-use std::collections::HashMap;
+use std::cell::Cell;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::aquifer::Aquifer;
 use crate::compile::{Compiler, Function};
-use crate::context::{BufferPool, SamplerContext};
+use crate::context::{BufferPool, SamplerContext, WorkerCache};
 use crate::definition::SettingsDef;
 use crate::material::MaterialSystem;
-use crate::mth::{chunk_key, floor_f32};
+use crate::mth::floor_f32;
 use crate::providers::Generation;
-use crate::sampler::{CornerColumns, NodeId, Program, SharedCorners};
+use crate::sampler::{Density, DensityPlan, Program, YGate};
 use crate::seeding::{Positional, Seeding};
-use crate::sampler::YGate;
 use crate::volume::Volume;
 
 pub struct SpawnBound {
@@ -22,20 +23,20 @@ pub struct SpawnBound {
 pub struct RandomState {
     seed: i64,
     program: Program,
+    density_plan: Option<DensityPlan>,
     router: [Function; 8],
     aquifers: Option<[Function; 6]>,
     aquifer_random: Positional,
     materials: MaterialSystem,
     spawn_target: Vec<Vec<SpawnBound>>,
     anchors: Generation,
-    buffer_pools: Mutex<Vec<BufferPool>>,
-    corners: SharedCorners,
-    column_levels: Mutex<HashMap<(NodeId, i64), i32>>,
-    usage: Mutex<Usage>,
+    cache_id: u64,
+    pools: Mutex<Pools>,
 }
 
 #[derive(Default)]
-struct Usage {
+struct Pools {
+    available: Vec<BufferPool>,
     contexts: usize,
     idle_since: Option<Instant>,
 }
@@ -44,8 +45,12 @@ const AQUIFER_RANDOM: &str = "minecraft:aquifer";
 const CHUNK_SURFACE_LEVEL: usize = 6;
 const FINAL_DENSITY: usize = 7;
 const MAX_BUFFER_POOLS: usize = 16;
-const KEPT_COLUMN_LEVELS: usize = 1 << 16;
 const IDLE_TRIM: Duration = Duration::from_secs(30);
+static NEXT_CACHE_ID: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    static WORKER: Cell<WorkerCache> = Cell::default();
+}
 
 impl RandomState {
     pub fn new(seed: i64, settings: &SettingsDef) -> RandomState {
@@ -65,61 +70,63 @@ impl RandomState {
             .iter()
             .map(|point| point.iter().map(|bound| SpawnBound { function: compiler.compile(bound.function), min: bound.min, max: bound.max }).collect())
             .collect();
+        let program = compiler.finish();
+        let density_plan = program.density_plan(router[FINAL_DENSITY].node);
         RandomState {
             seed,
-            program: compiler.finish(),
+            program,
+            density_plan,
             router,
             aquifers,
             aquifer_random: seeding.random_factory(AQUIFER_RANDOM),
             materials,
             spawn_target,
             anchors,
-            buffer_pools: Mutex::new(Vec::new()),
-            corners: SharedCorners::default(),
-            column_levels: Mutex::new(HashMap::new()),
-            usage: Mutex::new(Usage::default()),
+            cache_id: NEXT_CACHE_ID.fetch_add(1, Ordering::Relaxed),
+            pools: Mutex::default(),
         }
     }
 
     pub fn cached_context<'c>(&self) -> SamplerContext<'c> {
-        let mut usage = self.usage();
-        usage.contexts += 1;
-        usage.idle_since = None;
-        drop(usage);
-        let pool = self.buffer_pools.lock().expect("no thread panics holding the pools").pop();
-        let mut ctx = SamplerContext::cached_in(pool.unwrap_or_default());
-        ctx.share_corners(SharedCorners::clone(&self.corners));
+        let mut pools = self.pools();
+        pools.contexts += 1;
+        pools.idle_since = None;
+        let pool = pools.available.pop().unwrap_or_default();
+        drop(pools);
+        let mut ctx = SamplerContext::cached_in(pool);
+        let worker = WORKER.take();
+        if worker.state == self.cache_id {
+            ctx.worker = worker;
+        } else {
+            ctx.worker.state = self.cache_id;
+        }
         ctx
     }
 
-    pub fn release_context(&self, ctx: SamplerContext) {
+    pub fn release_context(&self, mut ctx: SamplerContext) {
+        WORKER.set(std::mem::take(&mut ctx.worker));
         let pool = ctx.into_pool();
-        let mut pools = self.buffer_pools.lock().expect("no thread panics holding the pools");
-        if pools.len() < MAX_BUFFER_POOLS {
-            pools.push(pool);
+        let mut pools = self.pools();
+        if pools.available.len() < MAX_BUFFER_POOLS {
+            pools.available.push(pool);
         }
-        drop(pools);
-        let mut usage = self.usage();
-        usage.contexts -= 1;
-        if usage.contexts == 0 {
-            usage.idle_since = Some(Instant::now());
+        pools.contexts -= 1;
+        if pools.contexts == 0 {
+            pools.idle_since = Some(Instant::now());
         }
     }
 
     pub fn trim_if_idle(&self) -> bool {
-        let mut usage = self.usage();
-        if usage.idle_since.is_none_or(|since| since.elapsed() < IDLE_TRIM) {
+        let mut pools = self.pools();
+        if pools.idle_since.is_none_or(|since| since.elapsed() < IDLE_TRIM) {
             return false;
         }
-        usage.idle_since = None;
-        *self.buffer_pools.lock().expect("no thread panics holding the pools") = Vec::new();
-        *self.corners.lock().expect("no thread panics holding the corners") = CornerColumns::default();
-        *self.kept_levels() = HashMap::new();
+        *pools = Pools::default();
         true
     }
 
-    fn usage(&self) -> std::sync::MutexGuard<'_, Usage> {
-        self.usage.lock().expect("no thread panics holding the generation usage")
+    fn pools(&self) -> std::sync::MutexGuard<'_, Pools> {
+        self.pools.lock().expect("no thread panics holding the buffer pools")
     }
 
     pub fn seed(&self) -> i64 {
@@ -162,26 +169,29 @@ impl RandomState {
         self.program.sample(ctx, function.node, x, y, z)
     }
 
-    pub(crate) fn column_level(&self, ctx: &mut SamplerContext, function: Function, [x, z]: [i32; 2]) -> i32 {
-        let point = Volume::blocks([1, 1, 1], [x, 0, z]);
-        let shared = !self.program.reads_context(ctx, function.node, &point) && !ctx.volumes_cover(x, z);
-        let key = (function.node, chunk_key(x, z));
-        if shared && let Some(&level) = self.kept_levels().get(&key) {
+    pub(crate) fn fill_density(&self, ctx: &mut SamplerContext, volume: &Volume, aquifer: &Aquifer) -> Density {
+        self.program.fill_density(ctx, self.final_density().node, self.density_plan.as_ref(), volume, aquifer)
+    }
+
+    pub(crate) fn can_keep_levels(&self, ctx: &SamplerContext, function: Function) -> bool {
+        ctx.worker.state == self.cache_id && !self.program.reads_context(ctx, function.node)
+    }
+
+    pub(crate) fn column_level(&self, ctx: &mut SamplerContext, function: Function, quart: [i32; 2]) -> i32 {
+        let [x, z] = quart.map(|coordinate| coordinate << 2);
+        let shared = self.can_keep_levels(ctx, function) && !ctx.volumes_cover(x, z);
+        if shared && let Some(level) = ctx.worker.points.get(quart) {
             return level;
         }
         let level = floor_f32(self.sample(ctx, function, x, 0, z));
         if shared {
-            let mut levels = self.kept_levels();
-            if levels.len() >= KEPT_COLUMN_LEVELS {
-                levels.clear();
-            }
-            levels.insert(key, level);
+            ctx.worker.points.insert(quart, level);
         }
         level
     }
 
-    fn kept_levels(&self) -> std::sync::MutexGuard<'_, HashMap<(NodeId, i64), i32>> {
-        self.column_levels.lock().expect("no thread panics holding the column levels")
+    pub(crate) fn can_sample_cached(&self, ctx: &mut SamplerContext, function: Function, volume: &Volume) -> bool {
+        self.program.can_sample_cached(ctx, function.node, volume)
     }
 
     pub(crate) fn y_gate(&self, function: Function, heights: [i32; 2]) -> Option<YGate> {

@@ -104,36 +104,80 @@ impl Beardifier {
     }
 
     fn sample_unchecked(&self, x: i32, y: i32, z: i32) -> f32 {
-        let kernel = kernel();
-        let mut value = 0.0f32;
-        for rigid in &self.rigids {
-            let bb = &rigid.bb;
-            let dx = 0.max(bb.min_x.wrapping_sub(x).max(x.wrapping_sub(bb.max_x)));
-            let dz = 0.max(bb.min_z.wrapping_sub(z).max(z.wrapping_sub(bb.max_z)));
-            let ground_y = bb.min_y.wrapping_add(rigid.ground_level_delta);
-            let dy_to_ground = y.wrapping_sub(ground_y);
-            value += match rigid.adjustment {
-                TerrainAdjustment::None => 0.0,
-                TerrainAdjustment::Bury => bury(dx as f32, dy_to_ground as f32 / 2.0, dz as f32),
-                TerrainAdjustment::BeardThin => beard(kernel, dx, dy_to_ground, dz, dy_to_ground) * RIGID_BEARD_WEIGHT,
-                TerrainAdjustment::BeardBox => {
-                    let dy = 0.max(ground_y.wrapping_sub(y).max(y.wrapping_sub(bb.max_y)));
-                    beard(kernel, dx, dy, dz, dy_to_ground) * RIGID_BEARD_WEIGHT
-                }
-                TerrainAdjustment::Encapsulate => {
-                    let dy = 0.max(bb.min_y.wrapping_sub(y).max(y.wrapping_sub(bb.max_y)));
-                    bury(dx as f32 / 2.0, dy as f32 / 2.0, dz as f32 / 2.0) * RIGID_BEARD_WEIGHT
-                }
-            };
-        }
-        for &[junction_x, ground_y, junction_z] in &self.junctions {
-            let dx = x.wrapping_sub(junction_x);
-            let dy = y.wrapping_sub(ground_y);
-            let dz = z.wrapping_sub(junction_z);
-            value += beard(kernel, dx, dy, dz, dy) * JUNCTION_BEARD_WEIGHT;
-        }
-        value
+        density(
+            kernel(),
+            self.rigids.iter().map(|rigid| (rigid, rigid.column_offset(x, z))),
+            self.junctions.iter().map(|junction| junction_column_offset(junction, x, z)),
+            y,
+        )
     }
+}
+
+impl Rigid {
+    fn column_offset(&self, x: i32, z: i32) -> [i32; 2] {
+        let bb = &self.bb;
+        [
+            0.max(bb.min_x.wrapping_sub(x).max(x.wrapping_sub(bb.max_x))),
+            0.max(bb.min_z.wrapping_sub(z).max(z.wrapping_sub(bb.max_z))),
+        ]
+    }
+
+    fn reaches_column(&self, [dx, dz]: [i32; 2]) -> bool {
+        match self.adjustment {
+            TerrainAdjustment::None => false,
+            TerrainAdjustment::Bury => within_bury_distance(dx as f32, dz as f32),
+            TerrainAdjustment::BeardThin | TerrainAdjustment::BeardBox => beard_reaches_column(dx, dz),
+            TerrainAdjustment::Encapsulate => within_bury_distance(dx as f32 / 2.0, dz as f32 / 2.0),
+        }
+    }
+
+    fn density(&self, kernel: &[f32; KERNEL_LEN], [dx, dz]: [i32; 2], y: i32) -> f32 {
+        let bb = &self.bb;
+        let ground_y = bb.min_y.wrapping_add(self.ground_level_delta);
+        let dy_to_ground = y.wrapping_sub(ground_y);
+        match self.adjustment {
+            TerrainAdjustment::None => 0.0,
+            TerrainAdjustment::Bury => bury(dx as f32, dy_to_ground as f32 / 2.0, dz as f32),
+            TerrainAdjustment::BeardThin => beard(kernel, dx, dy_to_ground, dz, dy_to_ground) * RIGID_BEARD_WEIGHT,
+            TerrainAdjustment::BeardBox => {
+                let dy = 0.max(ground_y.wrapping_sub(y).max(y.wrapping_sub(bb.max_y)));
+                beard(kernel, dx, dy, dz, dy_to_ground) * RIGID_BEARD_WEIGHT
+            }
+            TerrainAdjustment::Encapsulate => {
+                let dy = 0.max(bb.min_y.wrapping_sub(y).max(y.wrapping_sub(bb.max_y)));
+                bury(dx as f32 / 2.0, dy as f32 / 2.0, dz as f32 / 2.0) * RIGID_BEARD_WEIGHT
+            }
+        }
+    }
+}
+
+fn junction_column_offset(&[junction_x, ground_y, junction_z]: &[i32; 3], x: i32, z: i32) -> [i32; 3] {
+    [x.wrapping_sub(junction_x), ground_y, z.wrapping_sub(junction_z)]
+}
+
+fn junction_reaches_column(&[dx, _, dz]: &[i32; 3]) -> bool {
+    beard_reaches_column(dx, dz)
+}
+
+fn junction_density(kernel: &[f32; KERNEL_LEN], [dx, ground_y, dz]: [i32; 3], y: i32) -> f32 {
+    let dy = y.wrapping_sub(ground_y);
+    beard(kernel, dx, dy, dz, dy) * JUNCTION_BEARD_WEIGHT
+}
+
+fn density<'r>(
+    kernel: &[f32; KERNEL_LEN],
+    rigids: impl Iterator<Item = (&'r Rigid, [i32; 2])>,
+    junctions: impl Iterator<Item = [i32; 3]>,
+    y: i32,
+) -> f32 {
+    let mut value = 0.0f32;
+    for (rigid, offset) in rigids {
+        value += rigid.density(kernel, offset, y);
+    }
+    for offset in junctions {
+        value += junction_density(kernel, offset, y);
+    }
+    value
 }
 
 impl ContextSampler for Beardifier {
@@ -170,12 +214,33 @@ impl ContextSampler for Beardifier {
             first(affected.min_z, volume.min_z, volume.step_z),
             last(affected.max_z, volume.min_z, volume.step_z, volume.size_z),
         ];
+        let kernel = kernel();
+        let mut rigids = Vec::with_capacity(self.rigids.len());
+        let mut junctions = Vec::with_capacity(self.junctions.len());
         for z in min_z..=max_z {
             let block_z = volume.block_z(z);
             for x in min_x..=max_x {
                 let block_x = volume.block_x(x);
+                rigids.clear();
+                rigids.extend(
+                    self.rigids
+                        .iter()
+                        .map(|rigid| (rigid, rigid.column_offset(block_x, block_z)))
+                        .filter(|(rigid, offset)| rigid.reaches_column(*offset)),
+                );
+                junctions.clear();
+                junctions.extend(
+                    self.junctions
+                        .iter()
+                        .map(|junction| junction_column_offset(junction, block_x, block_z))
+                        .filter(junction_reaches_column),
+                );
+                if rigids.is_empty() && junctions.is_empty() {
+                    continue;
+                }
                 for y in min_y..=max_y {
-                    out[volume.index(x, y, z)] = self.sample_unchecked(block_x, volume.block_y(y), block_z);
+                    out[volume.index(x, y, z)] =
+                        density(kernel, rigids.iter().copied(), junctions.iter().copied(), volume.block_y(y));
                 }
             }
         }
@@ -204,6 +269,14 @@ fn beard(kernel: &[f32; KERNEL_LEN], dx: i32, dy: i32, dz: i32, y_to_ground: i32
     let distance_squared = dx as f32 * dx as f32 + dy_with_offset * dy_with_offset + dz as f32 * dz as f32;
     let value = -dy_with_offset * fast_inv_sqrt(f64::from(distance_squared / 2.0)) as f32 / 2.0;
     value * kernel[kernel_index(xi, yi, zi)]
+}
+
+fn within_bury_distance(dx: f32, dz: f32) -> bool {
+    dx * dx + dz * dz < MAX_BURY_DISTANCE_SQUARED
+}
+
+fn beard_reaches_column(dx: i32, dz: i32) -> bool {
+    in_kernel(dx.wrapping_add(KERNEL_RADIUS)) && in_kernel(dz.wrapping_add(KERNEL_RADIUS))
 }
 
 fn in_kernel(index: i32) -> bool {

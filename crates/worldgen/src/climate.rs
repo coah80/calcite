@@ -22,8 +22,9 @@ pub fn target(values: [f32; 6]) -> Target {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LastResult(Option<u32>);
 
+#[derive(Clone, Copy)]
 enum Kind {
-    Leaf(Biome),
+    Leaf { biome: Biome, entry: u32 },
     SubTree { start: u32, len: u32 },
 }
 
@@ -32,11 +33,21 @@ struct Node {
     kind: Kind,
 }
 
-pub struct ParameterList {
+#[derive(Default)]
+struct Builder {
     nodes: Vec<Node>,
     children: Vec<u32>,
-    child_spaces: Vec<Space>,
-    root: u32,
+}
+
+enum Boxes {
+    Compact(Box<[[[i32; 2]; DIMENSIONS]]>),
+    Wide(Box<[Space]>),
+}
+
+pub struct ParameterList {
+    nodes: Box<[Kind]>,
+    boxes: Boxes,
+    leaf_order: Box<[u32]>,
     possible: Vec<Biome>,
 }
 
@@ -51,24 +62,34 @@ impl ParameterList {
 
     pub fn new(entries: Vec<(Space, Biome)>) -> ParameterList {
         assert!(!entries.is_empty(), "Need at least one value to build the search tree.");
-        let mut list = ParameterList {
-            nodes: Vec::new(),
-            children: Vec::new(),
-            child_spaces: Vec::new(),
-            root: 0,
-            possible: Vec::new(),
-        };
-        let leaves = entries.iter().map(|&(space, biome)| list.push(Node { space, kind: Kind::Leaf(biome) })).collect();
-        list.root = list.build(leaves);
-        for &(_, biome) in &entries {
-            if !list.possible.contains(&biome) {
-                list.possible.push(biome);
+        let mut tree = Builder::default();
+        let mut possible = Vec::new();
+        let mut compact = true;
+        let mut leaves = Vec::with_capacity(entries.len());
+        let mut leaf_order = vec![0; entries.len()].into_boxed_slice();
+        for (entry, (space, biome)) in entries.into_iter().enumerate() {
+            if !possible.contains(&biome) {
+                possible.push(biome);
             }
+            compact &= space.iter().flatten().all(|&bound| i32::try_from(bound).is_ok());
+            leaves.push(tree.push(Node { space, kind: Kind::Leaf { biome, entry: entry as u32 } }));
         }
-        list.nodes.shrink_to_fit();
-        list.children.shrink_to_fit();
-        list.child_spaces.shrink_to_fit();
-        list
+        let root = tree.build(leaves);
+        tree.children.push(root);
+        let nodes = tree.children.iter().enumerate().map(|(position, &index)| {
+            let kind = tree.nodes[index as usize].kind;
+            if let Kind::Leaf { entry, .. } = kind {
+                leaf_order[entry as usize] = position as u32;
+            }
+            kind
+        }).collect();
+        let spaces = tree.children.iter().map(|&index| tree.space(index));
+        let boxes = if compact {
+            Boxes::Compact(spaces.map(|space| space.map(|pair| pair.map(|value| value as i32))).collect())
+        } else {
+            Boxes::Wide(spaces.copied().collect())
+        };
+        ParameterList { nodes, boxes, leaf_order, possible }
     }
 
     pub fn possible_biomes(&self) -> &[Biome] {
@@ -76,16 +97,58 @@ impl ParameterList {
     }
 
     pub fn find(&self, target: &Target, last: &mut LastResult) -> Biome {
-        let leaf = self
-            .search(self.root, target, last.0)
-            .expect("the search tree always has a closest leaf");
-        last.0 = Some(leaf);
-        match self.nodes[leaf as usize].kind {
-            Kind::Leaf(biome) => biome,
+        let leaf = match &self.boxes {
+            Boxes::Compact(boxes) => self.closest(boxes, target, last.0),
+            Boxes::Wide(boxes) => self.closest(boxes, target, last.0),
+        };
+        match self.nodes[leaf as usize] {
+            Kind::Leaf { biome, entry } => {
+                last.0 = Some(entry);
+                biome
+            }
             Kind::SubTree { .. } => unreachable!("searches end on leaves"),
         }
     }
 
+    fn closest<T: Copy + Into<i64>>(&self, boxes: &[[[T; 2]; DIMENSIONS]], target: &Target, last: Option<u32>) -> u32 {
+        let root = self.nodes.len() as u32 - 1;
+        if root == 0 {
+            return root;
+        }
+        let best = last
+            .and_then(|entry| self.leaf_order.get(entry as usize))
+            .map(|&leaf| (leaf, distance(&boxes[leaf as usize], target)));
+        self.search(root, boxes, target, best).expect("the search tree always has a closest leaf").0
+    }
+
+    fn search<T: Copy + Into<i64>>(
+        &self,
+        node: u32,
+        boxes: &[[[T; 2]; DIMENSIONS]],
+        target: &Target,
+        mut best: Option<(u32, i64)>,
+    ) -> Option<(u32, i64)> {
+        let Kind::SubTree { start, len } = self.nodes[node as usize] else {
+            unreachable!("only branches need searching")
+        };
+        let mut distances = [0i64; CHILDREN_PER_NODE];
+        let children = start..start + len;
+        for (slot, space) in distances.iter_mut().zip(&boxes[start as usize..(start + len) as usize]) {
+            *slot = distance(space, target);
+        }
+        for (child, &lower_bound) in children.zip(&distances) {
+            if lower_bound < best.map_or(i64::MAX, |(_, distance)| distance) {
+                best = match self.nodes[child as usize] {
+                    Kind::Leaf { .. } => Some((child, lower_bound)),
+                    Kind::SubTree { .. } => self.search(child, boxes, target, best),
+                };
+            }
+        }
+        best
+    }
+}
+
+impl Builder {
     fn push(&mut self, node: Node) -> u32 {
         self.nodes.push(node);
         (self.nodes.len() - 1) as u32
@@ -135,9 +198,6 @@ impl ParameterList {
         let space = self.bounds(children);
         let start = self.children.len() as u32;
         self.children.extend_from_slice(children);
-        for &child in children {
-            self.child_spaces.push(*self.space(child));
-        }
         self.push(Node {
             space,
             kind: Kind::SubTree {
@@ -156,36 +216,6 @@ impl ParameterList {
             }
         }
         bounds
-    }
-
-    fn search(&self, node: u32, target: &Target, candidate: Option<u32>) -> Option<u32> {
-        let Kind::SubTree { start, len } = self.nodes[node as usize].kind else {
-            return Some(node);
-        };
-        let mut min_distance = candidate.map_or(i64::MAX, |leaf| distance(self.space(leaf), target));
-        let mut closest = candidate;
-        let range = start as usize..(start + len) as usize;
-        let mut distances = [0i64; CHILDREN_PER_NODE];
-        for (child_distance, space) in distances.iter_mut().zip(&self.child_spaces[range.clone()]) {
-            *child_distance = distance(space, target);
-        }
-        for (&child, &child_distance) in self.children[range].iter().zip(&distances) {
-            if min_distance > child_distance {
-                let leaf = self
-                    .search(child, target, closest)
-                    .expect("a subtree closer than the best leaf has a leaf");
-                let leaf_distance = if leaf == child {
-                    child_distance
-                } else {
-                    distance(self.space(leaf), target)
-                };
-                if min_distance > leaf_distance {
-                    min_distance = leaf_distance;
-                    closest = Some(leaf);
-                }
-            }
-        }
-        closest
     }
 }
 
@@ -237,9 +267,9 @@ pub(crate) fn parameter_distance(parameter: &[i64; 2], target: i64) -> i64 {
     if above > 0 { above } else { below.max(0) }
 }
 
-fn distance(space: &Space, target: &Target) -> i64 {
+fn distance<T: Copy + Into<i64>>(space: &[[T; 2]; DIMENSIONS], target: &Target) -> i64 {
     space.iter().zip(target).fold(0i64, |total, (parameter, &value)| {
-        let distance = parameter_distance(parameter, value);
+        let distance = parameter_distance(&parameter.map(Into::into), value);
         total.wrapping_add(distance.wrapping_mul(distance))
     })
 }

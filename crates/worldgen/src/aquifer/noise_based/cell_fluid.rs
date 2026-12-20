@@ -1,7 +1,7 @@
 use calcite_data::BlockState;
 
 use crate::context::SamplerContext;
-use crate::mth::{chunk_key, clamped_map_f64, floor_f32, map_f64, quantize};
+use crate::mth::{clamped_map_f64, floor_f32, map_f64, quantize};
 use calcite_math::java_clamp;
 use crate::random_state::RandomState;
 use crate::volume::Volume;
@@ -30,35 +30,61 @@ const SURFACE_SAMPLING_OFFSETS_IN_CHUNKS: [[i32; 2]; 13] = [
 
 impl NoiseBasedAquifer {
     pub(super) fn max_surface_level(&mut self, state: &RandomState, ctx: &mut SamplerContext, min: [i32; 2], max: [i32; 2]) -> i32 {
-        let [min_quart_x, min_quart_z] = min.map(|block| block >> 2);
-        let [max_quart_x, max_quart_z] = max.map(|block| block >> 2);
+        let [x0, z0] = min.map(|block| block >> 2);
+        let [x1, z1] = max.map(|block| block >> 2);
+        let function = self.functions[SURFACE_LEVEL];
+        let keep = state.can_keep_levels(ctx, function)
+            && min.into_iter().chain(max).all(|block| block.unsigned_abs() < 1 << 25);
+        let (mut left, mut front, mut right, mut back) = (x0, z0, x1, z1);
+        let mut max_y = i32::MIN;
+        if keep {
+            (left, front, right, back) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+            for x in x0..=x1 {
+                for z in z0..=z1 {
+                    if let Some(level) = ctx.worker.surface.get([x, z]) {
+                        self.surface_levels.insert([x, z], level);
+                        max_y = max_y.max(level);
+                    } else {
+                        left = left.min(x);
+                        front = front.min(z);
+                        right = right.max(x);
+                        back = back.max(z);
+                    }
+                }
+            }
+            if left > right {
+                return max_y;
+            }
+        }
         let volume = Volume::stepped(
-            [max_quart_x - min_quart_x + 1, 1, max_quart_z - min_quart_z + 1],
-            [min_quart_x << 2, 0, min_quart_z << 2],
+            [right - left + 1, 1, back - front + 1],
+            [left << 2, 0, front << 2],
             [4, 1, 4],
         );
-        let mut buffer = vec![0.0; volume.len()];
-        state.sample_volume(ctx, self.functions[SURFACE_LEVEL], &mut buffer, &volume);
-        let mut max_y = i32::MIN;
-        for z in 0..volume.size_z {
-            for x in 0..volume.size_x {
+        let mut buffer = ctx.take(volume.len());
+        state.sample_volume(ctx, function, &mut buffer, &volume);
+        for x in 0..volume.size_x {
+            for z in 0..volume.size_z {
+                let key = [left + x, front + z];
                 let level = floor_f32(buffer[volume.index(x, 0, z)]);
-                self.surface_levels
-                    .insert(chunk_key(volume.block_x(x), volume.block_z(z)), level);
+                self.surface_levels.insert(key, level);
+                if keep {
+                    ctx.worker.surface.insert(key, level);
+                }
                 max_y = max_y.max(level);
             }
         }
+        ctx.give(buffer);
         max_y
     }
 
     fn surface_level(&mut self, samplers: &mut Samplers, x: i32, z: i32) -> i32 {
-        let quantized_x = (x >> 2) << 2;
-        let quantized_z = (z >> 2) << 2;
-        let function = self.functions[SURFACE_LEVEL];
-        *self
-            .surface_levels
-            .entry(chunk_key(quantized_x, quantized_z))
-            .or_insert_with(|| samplers.state.column_level(samplers.ctx, function, [quantized_x, quantized_z]))
+        let key = [x >> 2, z >> 2];
+        self.surface_levels.get(key).unwrap_or_else(|| {
+            let level = samplers.state.column_level(samplers.ctx, self.functions[SURFACE_LEVEL], key);
+            self.surface_levels.insert(key, level);
+            level
+        })
     }
 
     pub(super) fn compute_fluid(&mut self, samplers: &mut Samplers, [x, y, z]: [i32; 3]) -> FluidStatus {

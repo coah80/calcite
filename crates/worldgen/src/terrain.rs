@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use calcite_data::BlockState;
 
 use crate::aquifer::{Aquifer, FluidPicker};
@@ -9,11 +7,12 @@ use crate::blending::{BlendOutput, Blender};
 use crate::carver::{self, CarvingMask};
 use crate::chunk::{ChunkStatus, HeightmapKind, ProtoChunk};
 use crate::climate::LastResult;
-use crate::context::{Buffer, ContextSampler, SamplerContext};
+use crate::context::{ContextSampler, SamplerContext, Window};
 use crate::definition::SettingsDef;
 use crate::providers::GeneratorShape;
 use crate::random_state::RandomState;
 use crate::retrogen::finish_terrain;
+use crate::sampler::{Density, Layer};
 use crate::terrain_builder::TerrainBuilder;
 use crate::volume::Volume;
 
@@ -31,13 +30,13 @@ pub struct NoiseChunk<'c> {
 pub(crate) struct NoiseTerrain {
     pub(crate) volume: Volume,
     pub(crate) aquifer: Aquifer,
-    density: Buffer,
+    density: Density,
     column_max_ys: Vec<i32>,
 }
 
 impl Drop for NoiseChunk<'_> {
     fn drop(&mut self) {
-        self.samplers.give(std::mem::take(&mut self.terrain.density));
+        self.samplers.give(std::mem::take(&mut self.terrain.density.samples));
         self.state.release_context(std::mem::take(&mut self.samplers));
     }
 }
@@ -64,19 +63,29 @@ impl NoiseTerrain {
         Volume::blocks([volume.size_x, (max_block_y - volume.min_y + 1).max(1), volume.size_z], [volume.min_x, volume.min_y, volume.min_z])
     }
 
-    fn substance(&mut self, state: &RandomState, samplers: &mut SamplerContext, [x, y, z]: [i32; 3]) -> Option<BlockState> {
-        let density = f64::from(self.density[self.volume.index(x, y, z)]);
-        let position = [self.volume.block_x(x), self.volume.block_y(y), self.volume.block_z(z)];
-        self.aquifer.compute_substance(state, samplers, position, density)
-    }
-
     fn find_column_max_y(&mut self, state: &RandomState, samplers: &mut SamplerContext, x: i32, z: i32) -> i32 {
-        (0..self.volume.size_y).rev().find(|&y| self.substance(state, samplers, [x, y, z]) != Some(BlockState::AIR)).unwrap_or(-1)
+        let (bx, bz) = (self.volume.block_x(x), self.volume.block_z(z));
+        for (heights, layer) in self.density.column(x, z).rev() {
+            match layer {
+                Layer::Uniform(Some(BlockState::AIR)) => continue,
+                Layer::Uniform(_) => return heights.end as i32 - 1,
+                Layer::Sampled(values) => {
+                    for (y, &density) in heights.zip(values).rev() {
+                        let pos = [bx, self.volume.block_y(y as i32), bz];
+                        if self.aquifer.compute_substance(state, samplers, pos, density.into()) != Some(BlockState::AIR) {
+                            return y as i32;
+                        }
+                    }
+                }
+            }
+        }
+        -1
     }
 
     pub(crate) fn prepare_column(&mut self, state: &RandomState, samplers: &mut SamplerContext, x: i32, z: i32, column: &mut NoiseColumn) {
         let max_index = self.column_max_y(x, z);
-        column.blocks.fill(Some(BlockState::AIR));
+        let top = (max_index + 1) as usize;
+        column.blocks[top..].fill(Some(BlockState::AIR));
         column.fluid_updates.fill(false);
         column.top_index = max_index;
         let (size_x, size_z) = (self.volume.size_x, self.volume.size_z);
@@ -84,12 +93,23 @@ impl NoiseTerrain {
             self.column_max_y((x + 1).min(size_x - 1), z) - self.column_max_y((x - 1).max(0), z),
             self.column_max_y(x, (z + 1).min(size_z - 1)) - self.column_max_y(x, (z - 1).max(0)),
         ];
-        for y in 0..=max_index {
-            let block = self.substance(state, samplers, [x, y, z]);
-            if block != Some(BlockState::AIR) {
-                column.blocks[y as usize] = block;
-                if block.is_some() && self.aquifer.should_schedule_fluid_update() {
-                    column.fluid_updates[y as usize] = true;
+        let (bx, bz) = (self.volume.block_x(x), self.volume.block_z(z));
+        for (mut heights, layer) in self.density.column(x, z) {
+            if heights.start >= top {
+                break;
+            }
+            heights.end = heights.end.min(top);
+            match layer {
+                Layer::Uniform(block) => column.blocks[heights].fill(block),
+                Layer::Sampled(values) => {
+                    for (y, &density) in heights.zip(values) {
+                        let pos = [bx, self.volume.block_y(y as i32), bz];
+                        let block = self.aquifer.compute_substance(state, samplers, pos, density.into());
+                        column.blocks[y] = block;
+                        if block.is_some() && block != Some(BlockState::AIR) && self.aquifer.should_schedule_fluid_update() {
+                            column.fluid_updates[y] = true;
+                        }
+                    }
                 }
             }
         }
@@ -129,8 +149,7 @@ impl NoiseGenerator {
             samplers.set_blending(blending.blender, &blending.alpha, &blending.offset);
         }
         let aquifer = Aquifer::new(state, &mut samplers, self.fluid_picker, &volume);
-        let mut density = samplers.take(volume.len());
-        state.sample_volume(&mut samplers, state.final_density(), &mut density, &volume);
+        let density = state.fill_density(&mut samplers, &volume, &aquifer);
         let mut terrain = NoiseTerrain { volume, aquifer, density, column_max_ys: vec![0; (volume.size_x * volume.size_z) as usize] };
         for z in 0..volume.size_z {
             for x in 0..volume.size_x {
@@ -174,7 +193,12 @@ impl NoiseGenerator {
         let min_y = anchors.min_y.max(chunk.generation_min_y()) + 1;
         let max_y = (anchors.min_y + anchors.depth - 1).min(chunk.generation_max_y()) - protected;
         let mut carver_biome = |quart: [i32; 3]| {
-            *carver_biomes.0.entry([quart[0] >> 2, quart[2] >> 2]).or_insert_with(|| source.noise_biome(state, quart, last))
+            let key = [quart[0] >> 2, quart[2] >> 2];
+            carver_biomes.0.get(key).unwrap_or_else(|| {
+                let biome = source.noise_biome(state, quart, last);
+                carver_biomes.0.insert(key, biome);
+                biome
+            })
         };
         let mut mask = carver::carve(state.seed(), &anchors, [min_y, max_y], &mut carver_biome, [chunk.x(), chunk.z()]);
         if let Some(filter) = blender.and_then(Blender::carving_filter) {
@@ -194,4 +218,4 @@ impl NoiseGenerator {
 }
 
 #[derive(Default)]
-pub struct CarverBiomes(HashMap<[i32; 2], Biome>);
+pub struct CarverBiomes(Window<Biome>);

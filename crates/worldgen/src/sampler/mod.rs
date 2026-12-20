@@ -1,5 +1,6 @@
 mod combine;
 mod corners;
+mod density;
 mod islands;
 mod ops;
 mod point;
@@ -14,11 +15,11 @@ pub(crate) use spline::MAX_COORDINATES;
 pub(crate) use point::{leaky_relu, squeeze};
 pub(crate) use ops::{GradientNode, MapOp, ZipOp, round};
 pub(crate) use upscale::{Upscaler, modify_range};
-pub(crate) use corners::{CornerColumns, SharedCorners};
+pub(crate) use corners::CornerColumns;
+pub(crate) use density::{Density, DensityCorners, DensityPlan, Layer};
 
 use crate::context::{Field, SamplerContext};
 use crate::definition::{Axis, Metric};
-use crate::volume::Volume;
 use crate::noise::{NoiseStack, SimplexNoise};
 
 pub type NodeId = u32;
@@ -303,12 +304,12 @@ impl Program {
         }
     }
 
-    pub(crate) fn reads_context(&self, ctx: &SamplerContext, id: NodeId, volume: &Volume) -> bool {
+    pub(crate) fn reads_context(&self, ctx: &SamplerContext, id: NodeId) -> bool {
         let context = self.context[id as usize];
         let reads = |bit: u8, set: bool| context & bit != 0 && set;
         reads(READS_ALPHA, ctx.field(Field::BlendAlpha).is_some())
             || reads(READS_OFFSET, ctx.field(Field::BlendOffset).is_some())
-            || reads(READS_BEARDIFIER, ctx.field(Field::Beardifier).is_some_and(|field| !field.is_zero_in(volume)))
+            || reads(READS_BEARDIFIER, ctx.field(Field::Beardifier).is_some())
             || reads(READS_BLENDER, ctx.blender().is_some())
     }
 

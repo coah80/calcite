@@ -1,7 +1,13 @@
+use std::cell::Cell;
+
 use crate::mth::floor;
 
 const COLUMNS: usize = 256;
 const WORD_BITS: usize = 64;
+
+thread_local! {
+    static WORDS: Cell<Vec<u64>> = const { Cell::new(Vec::new()) };
+}
 
 pub struct CarvingMask {
     min_y: i32,
@@ -10,15 +16,19 @@ pub struct CarvingMask {
     words: Vec<u64>,
 }
 
+impl Drop for CarvingMask {
+    fn drop(&mut self) {
+        WORDS.set(std::mem::take(&mut self.words));
+    }
+}
+
 impl CarvingMask {
     pub fn new(min_y: i32, max_y: i32) -> CarvingMask {
         let height = (max_y - min_y + 1).max(0) as usize;
-        CarvingMask {
-            min_y,
-            max_y,
-            height,
-            words: vec![0; (COLUMNS * height).div_ceil(WORD_BITS)],
-        }
+        let mut words = WORDS.take();
+        words.clear();
+        words.resize((COLUMNS * height).div_ceil(WORD_BITS), 0);
+        CarvingMask { min_y, max_y, height, words }
     }
 
     pub fn min_y(&self) -> i32 {
@@ -43,18 +53,17 @@ impl CarvingMask {
     }
 
     pub fn apply_filter(&mut self, test: impl Fn(i32, i32, i32) -> bool) {
-        if self.is_empty() {
-            return;
-        }
-        let mut index = 0;
-        for x in 0..16 {
-            for z in 0..16 {
-                for y in 0..self.height {
-                    if self.is_set(index) && !test(x, y as i32 + self.min_y, z) {
-                        self.words[index / WORD_BITS] &= !(1 << (index % WORD_BITS));
-                    }
-                    index += 1;
+        for (slot, word) in self.words.iter_mut().enumerate() {
+            let mut bits = *word;
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                let index = slot * WORD_BITS + bit;
+                let column = index / self.height;
+                let y = self.min_y + (index % self.height) as i32;
+                if !test((column >> 4) as i32, y, (column & 15) as i32) {
+                    *word &= !(1 << bit);
                 }
+                bits &= bits - 1;
             }
         }
     }

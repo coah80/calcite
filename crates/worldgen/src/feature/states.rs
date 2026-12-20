@@ -56,7 +56,8 @@ impl ProviderDef {
                     let [x, y, z] = at.map(|value| f64::from(value as f32 * slow_scale));
                     slow_noise.stack().get(x, y, z)
                 };
-                let factor = (f64::from(slow(position)) + 1.0) / 2.0;
+                let first = slow(position);
+                let factor = (f64::from(first) + 1.0) / 2.0;
                 let (min, max) = (f64::from(variety[0]), f64::from(variety[1] + 1));
                 let count = if factor < 0.0 {
                     min
@@ -65,14 +66,11 @@ impl ProviderDef {
                 } else {
                     min + factor * (max - min)
                 } as i32;
-                let possible: Vec<StateId> = (0..count)
-                    .map(|index| {
-                        let [x, y, z] = position;
-                        let value = slow([x + index * 54545, y, z + index * 34234]);
-                        states[state_index(states.len(), value)]
-                    })
-                    .collect();
-                Some(by_noise(&possible, noise_at(noise, position, f64::from(*scale))))
+                assert!(count > 0, "dual noise providers need at least one variety");
+                let index = state_index(count as usize, noise_at(noise, position, f64::from(*scale))) as i32;
+                let [x, y, z] = position;
+                let value = if index == 0 { first } else { slow([x + index * 54545, y, z + index * 34234]) };
+                Some(by_noise(states, value))
             }
             ProviderDef::NoiseThreshold { noise, scale, threshold, high_chance, default, low, high } => {
                 let value = noise_at(noise, position, f64::from(*scale));

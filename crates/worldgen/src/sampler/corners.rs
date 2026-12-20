@@ -1,117 +1,133 @@
-use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
-
 use crate::context::SamplerContext;
 use crate::sampler::{NodeId, Program};
 use crate::volume::Volume;
 
-const KEPT_COLUMNS: usize = 1 << 15;
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct ColumnKey {
-    input: NodeId,
-    x: i32,
-    z: i32,
-    heights: [i32; 3],
-}
+const SIDE: usize = 8;
+const SLOTS: usize = SIDE * SIDE;
+const MAX_INPUTS: usize = 8;
 
 #[derive(Default)]
-pub(crate) struct CornerColumns {
-    columns: HashMap<ColumnKey, Box<[f32]>>,
-    order: VecDeque<ColumnKey>,
+pub(crate) struct CornerColumns(Vec<ChunkFaces>);
+
+struct ChunkFaces {
+    input: NodeId,
+    heights: [i32; 3],
+    steps: [i32; 2],
+    x: Faces,
+    z: Faces,
 }
 
-pub(crate) type SharedCorners = Arc<Mutex<CornerColumns>>;
+struct Faces {
+    keys: Box<[[i32; 2]]>,
+    values: Box<[f32]>,
+    len: usize,
+}
+
+impl Faces {
+    fn new(len: usize) -> Self {
+        Self {
+            keys: vec![[i32::MIN; 2]; SLOTS].into_boxed_slice(),
+            values: vec![0.0; SLOTS * len].into_boxed_slice(),
+            len,
+        }
+    }
+
+    fn slot([x, z]: [i32; 2]) -> usize {
+        (x as usize % SIDE) * SIDE + z as usize % SIDE
+    }
+
+    fn get(&self, key: [i32; 2]) -> Option<&[f32]> {
+        let slot = Self::slot(key);
+        (self.keys[slot] == key).then(|| &self.values[slot * self.len..(slot + 1) * self.len])
+    }
+
+    fn insert(&mut self, key: [i32; 2]) -> &mut [f32] {
+        let slot = Self::slot(key);
+        self.keys[slot] = key;
+        &mut self.values[slot * self.len..(slot + 1) * self.len]
+    }
+}
 
 impl CornerColumns {
-    fn take_into(&self, key: ColumnKey, out: &mut [f32]) -> bool {
-        match self.columns.get(&key) {
-            Some(values) => {
-                out.copy_from_slice(values);
-                true
-            }
-            None => false,
+    fn table(&mut self, input: NodeId, volume: &Volume) -> Option<usize> {
+        let heights = [volume.min_y, volume.size_y, volume.step_y];
+        let steps = [volume.step_x, volume.step_z];
+        if let Some(index) = self.0.iter().position(|f| f.input == input && f.heights == heights && f.steps == steps) {
+            return Some(index);
         }
-    }
-
-    fn keep(&mut self, key: ColumnKey, values: &[f32]) {
-        if self.columns.insert(key, values.into()).is_none() {
-            self.order.push_back(key);
+        if self.0.len() == MAX_INPUTS {
+            return None;
         }
-        while self.order.len() > KEPT_COLUMNS {
-            if let Some(oldest) = self.order.pop_front() {
-                self.columns.remove(&oldest);
-            }
-        }
-    }
-}
-
-struct Columns<'v> {
-    input: NodeId,
-    volume: &'v Volume,
-}
-
-impl Columns<'_> {
-    fn key(&self, x: i32, z: i32) -> ColumnKey {
-        let volume = self.volume;
-        ColumnKey { input: self.input, x: volume.block_x(x), z: volume.block_z(z), heights: [volume.min_y, volume.size_y, volume.step_y] }
-    }
-
-    fn slice<'b>(&self, values: &'b mut [f32], x: i32, z: i32) -> &'b mut [f32] {
-        let start = self.volume.index(x, 0, z);
-        &mut values[start..start + self.volume.size_y as usize]
-    }
-
-    fn take_line(&self, kept: &CornerColumns, values: &mut [f32], line: impl Iterator<Item = (i32, i32)> + Clone) -> bool {
-        if !line.clone().all(|(x, z)| kept.columns.contains_key(&self.key(x, z))) {
-            return false;
-        }
-        line.for_each(|(x, z)| {
-            kept.take_into(self.key(x, z), self.slice(values, x, z));
+        self.0.push(ChunkFaces {
+            input,
+            heights,
+            steps,
+            x: Faces::new(volume.stride_x()),
+            z: Faces::new((volume.size_x * volume.size_y) as usize),
         });
-        true
+        Some(self.0.len() - 1)
     }
 }
 
 impl Program {
-    pub(crate) fn sample_corners(&self, ctx: &mut SamplerContext, input: NodeId, out: &mut [f32], volume: &Volume) {
-        let shared = ctx.shared_corners().filter(|_| volume.size_x > 1 && volume.size_z > 1 && !self.reads_context(ctx, input, volume));
-        let Some(shared) = shared else {
+    pub(super) fn sample_corners(&self, ctx: &mut SamplerContext, input: NodeId, out: &mut [f32], volume: &Volume) {
+        let (nx, nz) = (volume.size_x, volume.size_z);
+        if ctx.worker.state == 0 || volume.size_y > 128 || volume.min_x & 15 != 0 || volume.min_z & 15 != 0
+            || volume.min_x.unsigned_abs() >= 1 << 25 || volume.min_z.unsigned_abs() >= 1 << 25
+            || (nx - 1).checked_mul(volume.step_x) != Some(16) || (nz - 1).checked_mul(volume.step_z) != Some(16)
+            || self.reads_context(ctx, input)
+        {
+            return self.sample_volume(ctx, input, out, volume);
+        }
+        let Some(index) = ctx.worker.corners.table(input, volume) else {
             return self.sample_volume(ctx, input, out, volume);
         };
-        let columns = Columns { input, volume };
-        let (size_x, size_z) = (volume.size_x, volume.size_z);
-        let (west, north) = {
-            let kept = shared.lock().expect("no thread panics holding the corners");
-            let west = columns.take_line(&kept, out, (0..size_z).map(|z| (0, z)));
-            let north = columns.take_line(&kept, out, (0..size_x).map(|x| (x, 0)));
-            (i32::from(west), i32::from(north))
-        };
-        if west == 0 && north == 0 {
+        let faces = &ctx.worker.corners.0[index];
+        let (cx, cz) = (volume.min_x >> 4, volume.min_z >> 4);
+        let (row, height) = (volume.stride_x(), volume.stride_z());
+        let [west, east] = [0, 1].map(|side| {
+            let Some(face) = faces.x.get([cx + side, cz]) else { return 0 };
+            let start = volume.index(side * (nx - 1), 0, 0);
+            out[start..start + row].copy_from_slice(face);
+            1
+        });
+        let [north, south] = [0, 1].map(|side| {
+            let Some(face) = faces.z.get([cx, cz + side]) else { return 0 };
+            let start = volume.index(0, 0, side * (nz - 1));
+            for (column, values) in out[start..].chunks_mut(row).zip(face.chunks_exact(height)) {
+                column[..height].copy_from_slice(values);
+            }
+            1
+        });
+        if west + east + north + south == 0 {
             self.sample_volume(ctx, input, out, volume);
-        } else {
+        } else if nx > west + east && nz > north + south {
             let rest = Volume::stepped(
-                [size_x - west, volume.size_y, size_z - north],
+                [nx - west - east, volume.size_y, nz - north - south],
                 [volume.block_x(west), volume.min_y, volume.block_z(north)],
                 [volume.step_x, volume.step_y, volume.step_z],
             );
             let mut values = ctx.take(rest.len());
             self.sample_volume(ctx, input, &mut values, &rest);
-            let height = volume.size_y as usize;
-            for x in 0..rest.size_x {
-                for z in 0..rest.size_z {
-                    let from = rest.index(x, 0, z);
-                    columns.slice(out, x + west, z + north).copy_from_slice(&values[from..from + height]);
-                }
+            for (x, values) in values.chunks_exact(rest.stride_x()).enumerate() {
+                let start = volume.index(x as i32 + west, 0, north);
+                out[start..start + values.len()].copy_from_slice(values);
             }
             ctx.give(values);
         }
-        let mut kept = shared.lock().expect("no thread panics holding the corners");
-        for z in 0..size_z {
-            kept.keep(columns.key(size_x - 1, z), columns.slice(out, size_x - 1, z));
-        }
-        for x in 0..size_x - 1 {
-            kept.keep(columns.key(x, size_z - 1), columns.slice(out, x, size_z - 1));
+        let faces = &mut ctx.worker.corners.0[index];
+        for side in [0, 1] {
+            if [west, east][side] == 0 {
+                let start = volume.index(side as i32 * (nx - 1), 0, 0);
+                faces.x.insert([cx + side as i32, cz]).copy_from_slice(&out[start..start + row]);
+            }
+            if [north, south][side] == 0 {
+                let start = volume.index(0, 0, side as i32 * (nz - 1));
+                let face = faces.z.insert([cx, cz + side as i32]);
+                for (values, column) in face.chunks_exact_mut(height).zip(out[start..].chunks(row)) {
+                    values.copy_from_slice(&column[..height]);
+                }
+            }
         }
     }
 }
