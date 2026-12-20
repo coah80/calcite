@@ -11,7 +11,7 @@ use super::panda;
 use crate::game::entities::entity::Entity;
 use crate::game::entities::tick::Effect;
 
-const LOVE_TICKS: i32 = 600;
+
 const LOVE_EVENT: u8 = 18;
 const GOLDEN_DANDELION: &str = "minecraft:golden_dandelion";
 
@@ -53,8 +53,7 @@ pub fn panda_interact(entity: &mut Entity, player: &Interactor) -> Interacted {
         return Interacted::pass();
     }
     if age == 0 && animal.in_love <= 0 {
-        animal.in_love = LOVE_TICKS;
-        animal.love_cause = Some(player.uuid);
+        player.fall_in_love(animal);
         return fed(vec![Effect::ToTrackers(play::entity_event(entity.id, LOVE_EVENT))]);
     }
     if panda::has(&entity.data, PANDA_SITTING) || entity.in_water() {

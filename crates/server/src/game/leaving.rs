@@ -104,6 +104,7 @@ impl Game {
     }
 
     pub(super) fn finish_closing(&mut self, id: ConnectionId) {
+        self.cancel_bed_leave(id, true);
         let left = self.player(id).map(|player| (player.uuid(), player.left_message(&self.scoreboard)))
             .and_then(|(uuid, message)| self.plugin_notice(uuid, false, message));
         let Some(peer) = self.peers.remove(&id) else {

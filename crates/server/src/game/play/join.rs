@@ -284,6 +284,7 @@ pub fn place_new_player(
         attributes,
         abilities,
         entity_data,
+        reported_level: vitals.experience_level(),
         vitals,
         inventory,
         menus,

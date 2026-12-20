@@ -71,6 +71,8 @@ pub struct Interactor<'a> {
     pub thundering: bool,
     pub tnt_explodes: bool,
     pub targeting: bool,
+    pub tame_event: bool,
+    pub breed_event: bool,
 }
 
 impl Interactor<'_> {
@@ -293,7 +295,7 @@ fn feed(entity: &mut Entity, player: &Interactor) -> Interacted {
         return Interacted::pass();
     };
     let swing = if age == 0 && animal.in_love <= 0 && loves {
-        fall_in_love(animal, player.uuid);
+        player.fall_in_love(animal);
         Swing::Server
     } else if age < 0 && animal.ageable.grows() && !Ageable::age_locked(&entity.data) {
         let seconds = feeding_seconds(-age);
@@ -318,9 +320,12 @@ fn feed(entity: &mut Entity, player: &Interactor) -> Interacted {
     Interacted { swing: Some(swing), held, effects }
 }
 
-fn fall_in_love(animal: &mut Animal, cause: u128) {
-    animal.in_love = LOVE_TICKS;
-    animal.love_cause = Some(cause);
+impl Interactor<'_> {
+    pub fn fall_in_love(&self, animal: &mut Animal) {
+        animal.in_love = LOVE_TICKS;
+        animal.love_cause = Some(self.uuid);
+        animal.bred_with = self.breed_event.then(|| Box::new(self.held.clone()));
+    }
 }
 
 pub fn egg_offspring(entity: &mut Entity, player: &Interactor, egg_type: Option<usize>) -> Option<Interacted> {

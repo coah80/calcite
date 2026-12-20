@@ -84,6 +84,7 @@ impl Game {
                 self.peers.insert(
                     id,
                     Peer {
+                        approved_full: false,
                         address,
                         transferred,
                         hostname,

@@ -62,6 +62,7 @@ impl PlayListener {
             blockers: &around.room.blockers,
             dragon_breath: around.room.dragon_breath,
             book: around.book,
+            bucket_result: around.bucket_result,
         };
         if let UseResult::Success { swing, .. } = self.use_item_in_hand(slot, &mut origin)
             && swing != Swing::None

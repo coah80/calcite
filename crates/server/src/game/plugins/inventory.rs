@@ -27,11 +27,14 @@ fn decode_slots(slots:&[MenuSlot])->Option<Vec<PluginSlot>>{
 
 impl Game{
     pub(in crate::game) fn before_menu_packet(&mut self,id:ConnectionId,packet:&Serverbound)->MenuAction{
-        if self.plugins.is_none()||!matches!(packet,Serverbound::ContainerClick(_)|Serverbound::ContainerClose(_)){return MenuAction::Vanilla;}
+        if self.plugins.is_none()||!matches!(packet,Serverbound::ContainerClick(_)|Serverbound::ContainerClose(_)|Serverbound::ContainerButtonClick{..}){return MenuAction::Vanilla;}
         if self.peers.get(&id).is_none_or(|peer|peer.closing.is_some()){return MenuAction::Vanilla;}
         let Some(player)=self.player(id)else{return MenuAction::Vanilla;};
         let uuid = player.profile.id;
         let active = player.active_menu_id();
+        if let Serverbound::ContainerButtonClick { container, button } = packet {
+            return if self.cancel_menu_button(id, *container, *button) { MenuAction::Cancel } else { MenuAction::Vanilla };
+        }
         let Serverbound::ContainerClick(click) = packet else {
             if !matches!(packet, Serverbound::ContainerClose(menu) if *menu == active) {
                 return MenuAction::Cancel;
@@ -59,6 +62,8 @@ impl Game{
             ClickInput::PickupAll=>InventoryInput::Collect,
         };
         let click=InventoryClick{id:click.container,raw:i32::from(click.slot),button:i32::from(click.button),input};
+        if click.raw==0 && click.input!=InventoryInput::Drag && self.listens_for(calcite_plugins::smp_events::CRAFT)
+            && let Some(cancel)=self.craft_event(id,Some(click)) { return if cancel{MenuAction::Cancel}else{MenuAction::Vanilla}; }
         let action=self.with_plugins(|vm,game|vm.begin_click(game,uuid,click));
         if matches!(action, MenuAction::Cancel) {
             self.with_player(id, |player, commands, shared| player.reject_click(commands, shared));

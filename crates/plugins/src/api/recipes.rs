@@ -43,7 +43,7 @@ impl Execution<'_> {
         self.allocate(MATERIAL_CHOICE, Data::Values(values))
     }
 
-    fn crafting_recipe(&mut self, name: &str, rule: &CraftingRule, item: Option<u32>) -> Result<Value> {
+    pub(super) fn crafting_recipe(&mut self, name: &str, rule: &CraftingRule, item: Option<u32>) -> Result<Value> {
         let (class, result) = match rule {
             CraftingRule::Shaped { result, .. } => (SHAPED, result),
             CraftingRule::Shapeless { result, .. } => (SHAPELESS, result),

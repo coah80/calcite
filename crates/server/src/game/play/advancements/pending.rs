@@ -7,6 +7,8 @@ use super::{Broadcast, PlayerAdvancements, Rewards};
 
 pub struct PendingReward {
     pub before: Vec<Broadcast>,
+    pub experience: i32,
+    pub announcement: Option<Option<calcite_nbt::Tag>>,
     set: Arc<AdvancementSet>,
     advancement: u16,
 }
@@ -36,7 +38,8 @@ impl PlayerAdvancements {
         let set = self.set.clone();
         let definition = set.get(advancement);
         let given = &definition.rewards;
-        if self.pending.is_empty() && given.loot.is_empty() && (given.function.is_none() || rewards.executing) {
+        let hooks = &rewards.here.plugin_events.smp;
+        if !hooks.done && !(hooks.xp && given.experience != 0) && self.pending.is_empty() && given.loot.is_empty() && (given.function.is_none() || rewards.executing) {
             rewards.give_experience(given.experience);
             let data = recipes();
             let rewarded: Vec<u16> = given.recipes.iter().filter_map(|name| data.id_of(name)).collect();
@@ -46,7 +49,9 @@ impl PlayerAdvancements {
             return;
         }
         let before = std::mem::take(rewards.announcer.to_others);
-        self.pending.push(PendingReward { before, set, advancement });
+        let experience = given.experience;
+        let announcement = hooks.done.then(|| definition.display.as_ref().and_then(|d| rewards.announcer.message(d)));
+        self.pending.push(PendingReward { before, set, advancement, experience, announcement });
     }
 
     pub fn take_pending_rewards(&mut self) -> (Vec<Box<str>>, Vec<PendingReward>) {

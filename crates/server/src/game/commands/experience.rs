@@ -77,6 +77,7 @@ fn add(game: &mut Game, context: &Ctx, kind: Kind) -> Result<i32, CommandError> 
     let amount = integer(context, AMOUNT);
     let targets = game.get_players(entity(context, TARGET), &context.source)?;
     for &target in &targets {
+        let amount = if matches!(kind, Kind::Points) { game.experience_event(target, amount) } else { amount };
         let given = with_player(game, target, |player| {
             let level_up = match kind {
                 Kind::Points => player.give_experience_points(amount),
@@ -84,6 +85,7 @@ fn add(game: &mut Game, context: &Ctx, kind: Kind) -> Result<i32, CommandError> 
             };
             (level_up, player.level_index(), player.position())
         });
+        game.level_event(target);
         if let Some((Some(volume), level, position)) = given {
             game.play_sound(level, &LEVEL_UP, position, volume, LEVEL_UP_PITCH);
         }
@@ -104,6 +106,7 @@ fn set(game: &mut Game, context: &Ctx, kind: Kind) -> Result<i32, CommandError> 
             }
         });
         if done == Some(true) {
+        game.level_event(target);
             changed.push(target);
         }
     }

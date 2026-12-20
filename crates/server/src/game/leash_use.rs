@@ -27,6 +27,7 @@ const ATTACH_EVENT: &str = "minecraft:block_attach";
 pub struct Leasher<'a> {
     pub id: i32,
     pub held: &'a ItemStack,
+    pub off: bool,
     pub secondary: bool,
     pub infinite: bool,
 }
@@ -42,14 +43,14 @@ impl Game {
     }
 
     pub(super) fn leash_cut(&mut self, level: usize, target: i32, leasher: &Leasher) -> Option<LeashUse> {
-        if leasher.secondary && self.transfers_leashes(level, target) && self.pass_leashes(level, target, leasher.id) {
+        if leasher.secondary && self.transfers_leashes(level, target) && self.pass_leashes(level, target, leasher.id, leasher.off) {
             if let Some(block) = self.entities[level].get(target).map(|entity| entity.body.block_position()) {
                 self.leash_event(level, ACTION_EVENT, block.map(|axis| f64::from(axis) + 0.5), Some(leasher.id));
             }
             self.entity_sound(level, target, TIED_SOUND);
             return Some(LeashUse { swing: Swing::Server, held: Held::Free });
         }
-        if held_is(leasher.held, SHEARS) && self.shear_off_leashes(level, target, Some(leasher.id)) {
+        if held_is(leasher.held, SHEARS) && self.shear_off_leashes(level, target, Some((leasher.id, leasher.off))) {
             return Some(LeashUse { swing: Swing::Predicted, held: Held::Worn });
         }
         None
@@ -62,6 +63,7 @@ impl Game {
         }
         let entity_position = entity.body.position;
         if leash::leashed_to(entity, leasher.id) {
+            if self.cancel_leash(level, leasher.id, target, None, leasher.off) { return Some(LeashUse { swing: Swing::Silent, held: Held::Kept }); }
             self.drop_leash(level, target, true, !leasher.infinite);
             let position = entity_position;
             self.leash_event(level, INTERACT_EVENT, position, Some(leasher.id));
@@ -76,6 +78,7 @@ impl Game {
         if !within_snap(entity, center) || !can_be_leashed(entity, &self.entities[level], self.shared.world.levels[level].game_time()) {
             return None;
         }
+        if self.cancel_leash(level, leasher.id, target, Some(leasher.id), leasher.off) { return Some(LeashUse { swing: Swing::Silent, held: Held::Kept }); }
         self.drop_leash(level, target, true, true);
         self.leash_to(level, target, leasher.id);
         self.entity_sound(level, target, TIED_SOUND);
@@ -83,7 +86,7 @@ impl Game {
     }
 
     pub(super) fn knot_interact(&mut self, level: usize, knot: i32, leasher: &Leasher) -> Option<LeashUse> {
-        if held_is(leasher.held, SHEARS) && self.shear_off_leashes(level, knot, Some(leasher.id)) {
+        if held_is(leasher.held, SHEARS) && self.shear_off_leashes(level, knot, Some((leasher.id, leasher.off))) {
             return Some(LeashUse { swing: Swing::Predicted, held: Held::Worn });
         }
         let knot_entity = self.entities[level].get(knot)?;
@@ -94,6 +97,7 @@ impl Game {
         let mut attached = false;
         for id in self.leashed_to(level, leasher.id, player_center) {
             if self.may_attach(level, id, knot, knot_center) {
+                if self.cancel_leash(level, leasher.id, id, Some(knot), leasher.off) { continue; }
                 self.leash_to(level, id, knot);
                 attached = true;
             }
@@ -102,6 +106,7 @@ impl Game {
         if !attached && !leasher.secondary {
             for id in self.leashed_to(level, knot, knot_center) {
                 if self.may_attach(level, id, leasher.id, player_center) {
+                    if self.cancel_leash(level, leasher.id, id, Some(leasher.id), leasher.off) { continue; }
                     self.leash_to(level, id, leasher.id);
                     taken = true;
                 }
@@ -115,17 +120,16 @@ impl Game {
         Some(LeashUse { swing: Swing::Predicted, held: Held::Kept })
     }
 
-    pub(super) fn shear_off_leashes(&mut self, level: usize, holder: i32, shearer: Option<i32>) -> bool {
+    pub(super) fn shear_off_leashes(&mut self, level: usize, holder: i32, actor: Option<(i32, bool)>) -> bool {
+        let shearer = actor.map(|(id, _)| id);
         let Some((center, block, source)) = self.shear_spot(level, holder, shearer.is_some()) else {
             return false;
         };
         let leashed = self.leashed_to(level, holder, center);
-        let mut dropped = !leashed.is_empty();
-        if self.drop_leash(level, holder, true, true) {
-            dropped = true;
-        }
-        for id in leashed {
-            self.drop_leash(level, id, true, true);
+        let mut dropped = false;
+        for id in std::iter::once(holder).chain(leashed) {
+            if let Some((actor, off)) = actor && self.entities[level].get(id).is_some_and(|e| e.leash.is_some()) && self.cancel_leash(level, actor, id, None, off) { continue; }
+            dropped |= self.drop_leash(level, id, true, true);
         }
         if dropped {
             if let Some(at) = self.position_of(level, holder) {
@@ -227,7 +231,7 @@ impl Game {
         LeashBind { binds, discards_knot: !binds && !leashed.is_empty() && existing.is_none(), bound: None, tail: None }
     }
 
-    pub(super) fn bind_to_fence(&mut self, level: usize, origin: ConnectionId, pos: [i32; 3]) {
+    pub(super) fn bind_to_fence(&mut self, level: usize, origin: ConnectionId, pos: [i32; 3], off: bool) {
         let Some(player) = self.player(origin).map(|player| player.entity_id()) else {
             return;
         };
@@ -242,6 +246,7 @@ impl Game {
         let mut bound = false;
         for id in leashed {
             if self.may_attach(level, id, knot, knot_center) {
+                if self.cancel_leash(level, player, id, Some(knot), off) { continue; }
                 self.leash_to(level, id, knot);
                 bound = true;
             }
@@ -273,13 +278,14 @@ impl Game {
             .is_some_and(|entity| can_be_leashed(entity, &self.entities[level], game_time) && alive(entity) && !mob::state(entity).is_some_and(|mob| mob.baby()))
     }
 
-    fn pass_leashes(&mut self, level: usize, target: i32, player: i32) -> bool {
+    fn pass_leashes(&mut self, level: usize, target: i32, player: i32, off: bool) -> bool {
         let Some(center) = self.entities[level].get(target).map(|entity| entity.bounding_box().center()) else {
             return false;
         };
         let mut any = false;
         for id in self.leashed_to(level, player, center) {
             if self.may_attach(level, id, target, center) {
+                if self.cancel_leash(level, player, id, Some(target), off) { continue; }
                 self.leash_to(level, id, target);
                 any = true;
             }

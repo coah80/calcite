@@ -21,7 +21,7 @@ pub enum Verification {
     Unchanged,
     Refused(Component),
     Failed(&'static str),
-    Accepted(u128),
+    Accepted(u128, bool),
 }
 
 #[derive(Default)]
@@ -66,14 +66,13 @@ impl LoginListener {
         match shared.players.can_login(
             address,
             profile,
-            players_in_game,
             shared.properties.white_list,
         ) {
             Ok(Some(reason)) => return Verification::Refused(reason),
             Ok(None) => {}
             Err(exception) => return Verification::Failed(exception),
         }
-        Verification::Accepted(profile.id)
+        Verification::Accepted(profile.id, shared.players.full_for(profile.id, players_in_game))
     }
 
     pub fn wait_for_duplicates(&mut self) {

@@ -44,6 +44,7 @@ fn recompute(menu: &mut Menu, recipe_book: &RecipeBook, shared: &Shared, command
     let packet = encoded(result.as_ref());
     menu.force_remote(RESULT_SLOT, result.as_ref());
     menu.contents.result = result;
+    menu.contents.prepare = shared.world.levels.first().is_some_and(|level| level.plugin_events.smp.prepare);
     let state = next_state(&mut menu.state_id);
     send(commands, play::container_set_slot(menu.id, state, RESULT_SLOT as i16, &packet));
 }

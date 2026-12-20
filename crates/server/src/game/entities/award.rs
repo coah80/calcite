@@ -8,6 +8,11 @@ use crate::messages::ConnectionId;
 
 impl Game {
     pub(in crate::game) fn pop_recipe_experience(&mut self, level: usize, position: [f64; 3], count: i32, experience: f32) {
+        let reward = self.recipe_reward(level, count, experience);
+        self.award_experience(level, (position, [0.0; 3]), reward);
+    }
+
+    pub(in crate::game) fn recipe_reward(&mut self, level: usize, count: i32, experience: f32) -> i32 {
         let product = count as f32 * experience;
         let floored = product.floor() as i32;
         let fraction = product - floored as f32;
@@ -15,7 +20,7 @@ impl Game {
         if fraction != 0.0 && self.shared.world.levels[level].random.next_float() < fraction {
             reward += 1;
         }
-        self.award_experience(level, (position, [0.0; 3]), reward);
+        reward
     }
 
     pub(in crate::game) fn award_death_orbs(&mut self, level: usize, dying: ConnectionId, orbs: DeathOrbs) {

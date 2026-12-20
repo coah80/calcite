@@ -86,6 +86,15 @@ impl PlayListener {
         if !self.may_break_with(stack, &shared.world.levels[self.level], pos) {
             return BlockUse::Used(Outcome::default());
         }
+        if shared.world.levels[self.level].plugin_events.smp.prime {
+            let held = stack.clone();
+            self.smp_action(move |game, id, level| game.prime_by_player(id, level, pos, slot, held));
+            return BlockUse::Used(Outcome::default());
+        }
+        self.finish_tnt(stack, pos, slot, commands, shared, scores)
+    }
+
+    pub(in crate::game) fn finish_tnt(&mut self, stack: &mut ItemStack, pos: Pos, slot: EquipmentSlot, commands: &Outbox, shared: &mut Shared, scores: &mut Scores) -> BlockUse {
         self.prime_tnt(pos, commands, shared);
         let level = &mut shared.world.levels[self.level];
         let mut effects = Vec::new();

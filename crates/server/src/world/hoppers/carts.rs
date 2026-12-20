@@ -13,13 +13,15 @@ pub enum CartPull {
 }
 
 impl Level {
-    pub fn hopper_cart_pull(&mut self, cart: i32, [x, y, z]: [f64; 3]) -> CartPull {
+    pub(crate) fn cart_move(&mut self, cart: i32, [x, y, z]: [f64; 3]) -> Option<super::Move> {
         let center = [x, y + ABOVE, z];
         let above = center.map(|axis| axis.floor() as i32);
-        let Some(source) = self.container_at(above, center) else {
-            return CartPull::NoContainer;
-        };
-        if self.pull_from(source, cart_inventory(cart, above)) { CartPull::Taken } else { CartPull::Refused }
+        Some(super::Move::pull(self.container_at(above, center)?, cart_inventory(cart, above)))
+    }
+
+    pub fn hopper_cart_pull(&mut self, cart: i32, position: [f64; 3]) -> CartPull {
+        let Some(movement) = self.cart_move(cart, position) else { return CartPull::NoContainer };
+        if self.pull_from(movement.source, movement.destination) { CartPull::Taken } else { CartPull::Refused }
     }
 
     pub fn insert_into_entity_chest(&mut self, id: i32, stack: ItemStack) -> Option<ItemStack> {

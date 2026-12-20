@@ -165,7 +165,7 @@ impl Execution<'_>{
             (PLAYER,"getOpenInventory")=>self.current_view(this)?,
             (PLAYER,"getItemOnCursor")=>self.read_slot(self.id(this)?,499,true)?,
             (PLAYER,"setItemOnCursor")=>{self.write_slot(self.id(this)?,499,first()?)?;Null}
-            (CRAFT_GRID,"getType")=>self.enum_value(TYPE,if self.field(this,"menu")==Int(0){"CRAFTING"}else{"WORKBENCH"})?,
+            (CRAFT_GRID,"getType") if self.field(this,"type")==Null=>self.enum_value(TYPE,if self.field(this,"menu")==Int(0){"CRAFTING"}else{"WORKBENCH"})?,
             (PLAYER_INVENTORY,"getType")=>self.enum_value(TYPE,"PLAYER")?,
             (INVENTORY,"getType") if self.field(this,"base")==Int(200)=>self.enum_value(TYPE,"ENDER_CHEST")?,
             (CRAFT_VIEW,"getTopInventory")=>self.field(this,"top"),

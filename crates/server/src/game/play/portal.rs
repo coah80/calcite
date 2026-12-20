@@ -75,6 +75,19 @@ impl PlayListener {
         if !self.can_use_portal() {
             return;
         }
+        if shared.world.levels[self.level].plugin_events.smp.enter && let Some(kind) = portal_kind(state) {
+            let uuid = self.uuid();
+            self.smp_action(move |game, id, level| {
+                if !game.cancel_portal_enter(level, uuid, kind, pos) {
+                    game.with_player(id, |p, _, shared| { if p.level_index() == level { p.enter_portal(pos, cursor, state, shared); } });
+                }
+            });
+            return;
+        }
+        self.enter_portal(pos, cursor, state, shared);
+    }
+
+    fn enter_portal(&mut self, pos: Pos, cursor: Pos, state: BlockState, shared: &Shared) {
         let level = &shared.world.levels[self.level];
         match portal_kind(state) {
             Some(kind @ PortalKind::Nether) => self.set_as_inside_portal(kind, pos),

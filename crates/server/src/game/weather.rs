@@ -36,7 +36,7 @@ pub(super) fn send_weather(commands:&crate::outbox::Outbox,world:&crate::world::
     send(commands,play::game_event(THUNDER_LEVEL_CHANGE,thunder));
 }
 
-fn advance_timers(weather: &mut Weather, random: &mut LegacyRandom) {
+fn advance_timers(weather: &Weather, random: &mut LegacyRandom) -> calcite_plugins::Weather {
     let mut clear_weather_time = weather.clear_weather_time();
     let mut thunder_time = weather.thunder_time();
     let mut rain_time = weather.rain_time();
@@ -66,19 +66,20 @@ fn advance_timers(weather: &mut Weather, random: &mut LegacyRandom) {
             rain_time = sample(random, if raining { RAIN_DURATION } else { RAIN_DELAY });
         }
     }
-    weather.set(clear_weather_time, rain_time, thunder_time, raining, thundering);
+    calcite_plugins::Weather { clear_ticks: clear_weather_time, rain_ticks: rain_time, thunder_ticks: thunder_time, raining, thundering }
 }
 
 impl Game {
     pub(super) fn advance_weather_cycle(&mut self, index: usize) {
         let world = &mut self.shared.world;
-        let advance = world.rules.boolean(ADVANCE_WEATHER);
+        if world.rules.boolean(ADVANCE_WEATHER) && world.levels[index].weather.can_have_weather {
+            let next = advance_timers(&world.weather, &mut world.levels[index].random);
+            self.change_weather(index, "NATURAL", next);
+        }
+        let world = &mut self.shared.world;
         let level = &mut world.levels[index];
         let was_raining = level.weather.is_raining();
         if level.weather.can_have_weather {
-            if advance {
-                advance_timers(&mut world.weather, &mut level.random);
-            }
             let sky = &mut level.weather;
             sky.old_thunder = sky.thunder;
             sky.thunder = step(sky.thunder, world.weather.thundering());

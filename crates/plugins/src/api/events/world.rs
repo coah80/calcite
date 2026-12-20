@@ -289,7 +289,7 @@ impl Plugins {
 }
 
 impl Execution<'_> {
-    fn state_snapshot(&mut self, block: Value, state: BlockState) -> Result<Value> {
+    pub(super) fn state_snapshot(&mut self, block: Value, state: BlockState) -> Result<Value> {
         let snapshot = self.copy_object(block, crate::api::worlds::SNAPSHOT)?;
         let data = self.block_data(state)?;
         self.put(snapshot, "snapshot", data)?;

@@ -106,6 +106,10 @@ fn swallow(entity: &mut Entity, player: &Interactor) -> Interacted {
     Interacted { swing: Some(Swing::Server), held: Held::Consumed, effects }
 }
 
+pub fn can_shear(entity: &Entity) -> bool {
+    interactive(entity) && swallowed(entity) && !primed(entity) && state(entity).is_some_and(|mob| !mob.baby())
+}
+
 pub fn sheared_by_dispenser(entity: &mut Entity) -> Option<Vec<Effect>> {
     if !interactive(entity) || !swallowed(entity) || primed(entity) {
         return None;

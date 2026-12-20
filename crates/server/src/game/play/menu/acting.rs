@@ -31,6 +31,7 @@ pub enum Outgoing {
     PlayerDrop(super::PlayerDrop),
     Drop(Drop),
     Experience(Experience),
+    Extract(Box<crate::game::plugins::smp_events::Extraction>),
 }
 
 pub struct Acting<'a, 'b> {
@@ -93,6 +94,11 @@ impl<'a, 'b> Acting<'a, 'b> {
 
     pub fn drop_item(&mut self, drop: Drop) {
         self.defer(Outgoing::Drop(drop));
+    }
+
+    pub fn extract(&mut self, extraction: crate::game::plugins::smp_events::Extraction) {
+        self.drain();
+        self.outgoing.push(Outgoing::Extract(Box::new(extraction)));
     }
 
     pub fn pop_experience(&mut self, experience: Experience) {

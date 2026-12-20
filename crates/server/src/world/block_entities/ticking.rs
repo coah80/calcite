@@ -118,6 +118,7 @@ pub struct Tickers {
 }
 
 pub enum BlockEntityStep {
+    Hopper(Pos, calcite_data::BlockState),
     Piston(PistonStep),
     Shulker(ShulkerPush),
     Hive(super::hive_ticking::HiveRelease),
@@ -316,7 +317,7 @@ impl Level {
     }
 
     fn tick_bound(&mut self, id: u64, pos: Pos, ticker: Ticker, kind: u16) -> Option<BlockEntityStep> {
-        if ticker == Ticker::Hopper && self.tick_hopper_quickly(id, pos, kind) {
+        if ticker == Ticker::Hopper && !self.plugin_events.smp.moves && self.tick_hopper_quickly(id, pos, kind) {
             return None;
         }
         let state = self.block(pos);
@@ -339,7 +340,7 @@ impl Level {
         }
         match ticker {
             Ticker::MovingPiston => return self.tick_moving_piston(pos).map(BlockEntityStep::Piston),
-            Ticker::Hopper => self.tick_hopper(pos, state),
+            Ticker::Hopper => return self.tick_hopper(pos, state),
             Ticker::ShulkerBox => return self.tick_shulker_box(pos).map(BlockEntityStep::Shulker),
             Ticker::Furnace => self.tick_furnace(pos),
             Ticker::Brewing => self.tick_brewing(pos),

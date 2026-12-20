@@ -277,6 +277,7 @@ impl Execution<'_> {
                     "setThunderDuration"=>weather.thunder_ticks=first()?.int()?,
                     _=>weather.clear_ticks=first()?.int()?,
                 }
+                if self.cancel_plugin_weather(index,world.weather,weather)?{return Ok(Some(Null));}
                 self.server_mut()?.set_weather(weather);
                 Null
             }
@@ -388,8 +389,9 @@ impl Execution<'_> {
     }
 
     pub(super) fn visible_block(&mut self,level:usize,pos:[i32;3])->Result<Option<crate::BlockState>>{
-        if let Some(placement)=&self.vm.bindings.placement && placement.world==level && placement.pos==pos{
-            return Ok(Some(placement.block.clone()));
+        if let Some(placement)=&self.vm.bindings.placement && placement.world==level{
+            if placement.pos==pos{return Ok(Some(placement.block.clone()));}
+            if let Some((at,data))=&placement.partner && *at==pos{return Ok(Some(data.clone()));}
         }
         Ok(self.server_mut()?.block(level,pos))
     }

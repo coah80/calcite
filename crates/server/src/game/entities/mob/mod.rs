@@ -182,7 +182,7 @@ use crate::game::play::Located;
 pub use hurt::{Place, brain_hurt_by, dead_or_dying, hurt, in_entity_tag, hurt_with_clean_water, invulnerable_to, knock_back};
 pub use mooshroom::struck_by_lightning;
 pub use interact::{EggBaby, EggOffspring, Held, egg_wasted, Interacted, Interactor, Swing, egg_offspring, held_is, interact, interactive, name_tag, sheared_by_dispenser, stack_of};
-pub use gear_shearing::shear_equipment;
+pub use gear_shearing::{can_shear, shear_equipment};
 pub use wear::{equipment_broken, hurt_and_break};
 pub use wearing::{can_equip_with_dispenser, equip_with_dispenser, pick_up_banner, set_item_slot, slot_for_item, worn_value_enchantments};
 pub(super) use wearing::{pick_up_item, pickup_remaining};

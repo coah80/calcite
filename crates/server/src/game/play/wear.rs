@@ -6,7 +6,7 @@ use super::PlayListener;
 use super::breaking::item_name;
 use super::scores::Scores;
 use super::sight::Signal;
-use crate::game::enchanted_conditions::tool_checks;
+
 use crate::game::send;
 use crate::game::Shared;
 use super::combat::Arena;
@@ -33,11 +33,7 @@ pub fn break_event(slot: EquipmentSlot) -> u8 {
 }
 
 impl PlayListener {
-    pub(in crate::game) fn wear_stack(&mut self, stack: &mut ItemStack, amount: i32, arena: &mut Arena) -> Option<ItemStack> {
-        if !stack.is_damageable() || self.has_infinite_materials() {
-            return None;
-        }
-        let amount = if amount > 0 { stack.durability_change(amount, &mut tool_checks(&arena.shared.world.levels[self.level], stack)) } else { amount };
+    pub(in crate::game) fn apply_wear(&mut self, stack: &mut ItemStack, amount: i32, arena: &mut Arena) -> Option<ItemStack> {
         if amount == 0 {
             return None;
         }
@@ -55,7 +51,8 @@ impl PlayListener {
         Some(broken)
     }
 
-    pub(super) fn hurt_and_break(&mut self, stack: &mut ItemStack, amount: i32, slot: EquipmentSlot, wear: &mut Wear) {
+    pub(super) fn hurt_and_break(&mut self, stack: &mut ItemStack, amount: impl Into<super::plugin_state::Durability>, slot: EquipmentSlot, wear: &mut Wear) {
+        let Some(amount) = self.equipment_wear(stack, amount, slot, wear.shared) else { return };
         let mut arena = Arena { commands: wear.commands, shared: wear.shared, scores: &mut *wear.scores };
         if let Some(broken) = self.wear_stack(stack, amount, &mut arena) {
             self.equipment_broken(&broken, slot, wear.commands, wear.scores);

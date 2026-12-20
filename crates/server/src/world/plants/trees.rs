@@ -23,6 +23,43 @@ const TWO_BY_TWO: [[i32; 2]; 4] = [[0, 0], [1, 0], [0, 1], [1, 1]];
 
 type Saplings = Vec<(BlockState, Pos)>;
 
+const TREE_TYPES: &[(&str, &str)] = &[
+    ("TREE", "oak"),
+    ("BIG_TREE", "fancy_oak"),
+    ("REDWOOD", "spruce"),
+    ("TALL_REDWOOD", "pine"),
+    ("BIRCH", "birch"),
+    ("JUNGLE", "mega_jungle_tree"),
+    ("SMALL_JUNGLE", "jungle_tree_no_vine"),
+    ("COCOA_TREE", "jungle_tree"),
+    ("JUNGLE_BUSH", "jungle_bush"),
+    ("SWAMP", "swamp_oak"),
+    ("RED_MUSHROOM", "huge_red_mushroom"),
+    ("BROWN_MUSHROOM", "huge_brown_mushroom"),
+    ("ACACIA", "acacia"),
+    ("DARK_OAK", "dark_oak"),
+    ("MEGA_REDWOOD", "mega_spruce"),
+    ("MEGA_PINE", "mega_pine"),
+    ("TALL_BIRCH", "super_birch_bees_0002"),
+    ("CHORUS_PLANT", "chorus_plant"),
+    ("CRIMSON_FUNGUS", "crimson_fungus_planted"),
+    ("WARPED_FUNGUS", "warped_fungus_planted"),
+    ("AZALEA", "azalea_tree"),
+    ("MANGROVE", "mangrove"),
+    ("TALL_MANGROVE", "tall_mangrove"),
+    ("CHERRY", "cherry"),
+    ("PALE_OAK", "pale_oak"),
+    ("PALE_OAK_CREAKING", "pale_oak_creaking"),
+    ("RED_POPLAR", "red_poplar"),
+    ("ORANGE_POPLAR", "orange_poplar"),
+    ("YELLOW_POPLAR", "yellow_poplar"),
+];
+
+fn tree_type(feature: &str) -> &'static str {
+    let feature = feature.trim_start_matches("minecraft:").split("_bees").next().unwrap_or(feature);
+    TREE_TYPES.iter().filter(|(_, name)| feature.starts_with(name)).max_by_key(|(_, name)| name.len()).map_or("TREE", |(kind, _)| *kind)
+}
+
 fn offset([x, y, z]: Pos, dx: i32, dz: i32) -> Pos {
     [x + dx, y, z + dz]
 }
@@ -85,6 +122,7 @@ impl Level {
         if let Some(mega) = pick(grower.mega_trees, &mut self.random)
             && let Some(((dx, dz), saplings)) = self.two_by_two_saplings(state, pos)
         {
+            if self.plugin_events.smp.tree { return self.preview_tree(mega, offset(pos, dx, dz), &saplings); }
             for &(_, at) in &saplings {
                 self.remove_sapling(at);
             }
@@ -98,6 +136,7 @@ impl Level {
         let Some(feature) = pick(features, &mut self.random) else {
             return false;
         };
+        if self.plugin_events.smp.tree { return self.preview_tree(feature, pos, &[(state, pos)]); }
         self.remove_sapling(pos);
         if self.place_tree(feature, pos) {
             return true;
@@ -108,23 +147,15 @@ impl Level {
 
     pub(crate) fn generate_tree(&mut self,kind:&str,pos:Pos)->bool {
         use calcite_worldgen::feature::{named_feature,place_on_any_level};
-        let feature=match kind {
-            "TREE"=>"oak", "BIG_TREE"=>"fancy_oak", "REDWOOD"=>"spruce", "TALL_REDWOOD"=>"pine",
-            "BIRCH"=>"birch", "JUNGLE"=>"mega_jungle_tree", "SMALL_JUNGLE"=>"jungle_tree_no_vine",
-            "COCOA_TREE"=>"jungle_tree", "JUNGLE_BUSH"=>"jungle_bush", "SWAMP"=>"swamp_oak",
-            "RED_MUSHROOM"=>"huge_red_mushroom", "BROWN_MUSHROOM"=>"huge_brown_mushroom",
-            "ACACIA"=>"acacia", "DARK_OAK"=>"dark_oak", "MEGA_REDWOOD"=>"mega_spruce",
-            "MEGA_PINE"=>"mega_pine", "TALL_BIRCH"=>"super_birch_bees_0002",
-            "CHORUS_PLANT"=>"chorus_plant", "CRIMSON_FUNGUS"=>"crimson_fungus_planted",
-            "WARPED_FUNGUS"=>"warped_fungus_planted", "AZALEA"=>"azalea_tree",
-            "MANGROVE"=>"mangrove", "TALL_MANGROVE"=>"tall_mangrove", "CHERRY"=>"cherry",
-            "PALE_OAK"=>"pale_oak", "PALE_OAK_CREAKING"=>"pale_oak_creaking",
-            "RED_POPLAR"=>"red_poplar", "ORANGE_POPLAR"=>"orange_poplar", "YELLOW_POPLAR"=>"yellow_poplar",
-            _=>return false,
-        };
+        let Some(&(_, feature)) = TREE_TYPES.iter().find(|(name, _)| *name == kind) else { return false };
         let Some(id)=named_feature(&format!("minecraft:{feature}"))else{return false};
         self.grow_feature(|level,random|place_on_any_level(id,level,random,pos))
     }
+    fn preview_tree(&mut self, feature: &str, origin: Pos, saplings: &[(BlockState, Pos)]) -> bool {
+        let def = tree_def(feature);
+        self.capture_growth(tree_type(feature), origin, saplings, |level, random| tree::place(def, level, random, origin))
+    }
+
     fn place_tree(&mut self, feature: &str, origin: Pos) -> bool {
         let def = tree_def(feature);
         self.grow_feature(|level, random| tree::place(def, level, random, origin))

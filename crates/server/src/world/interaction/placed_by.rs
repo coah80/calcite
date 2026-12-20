@@ -33,8 +33,10 @@ pub fn set_placed_by(level: &mut Level, pos: Pos, state: BlockState, placer: &Pl
     let stack = placer.stack;
     match state.block().placed_by_rule() {
         PlacedByRule::Nothing | PlacedByRule::Sign => {}
-        PlacedByRule::Door => place_partner(level, Direction::Up.relative(pos), with(state, HALF, "upper"), effects),
-        PlacedByRule::Bed => place_partner(level, facing(state).ok_or(NotPorted)?.relative(pos), with(state, PART, "head"), effects),
+        PlacedByRule::Door | PlacedByRule::Bed | PlacedByRule::DoublePlant | PlacedByRule::SmallDripleaf => {
+            let (other, next) = placement_partner(level, pos, state).ok_or(NotPorted)?;
+            place_partner(level, other, next, effects);
+        }
         PlacedByRule::Crafter => {
             if is_true(state, "triggered") {
                 level.schedule_tick(pos, state.block(), CRAFTER_DELAY);
@@ -51,10 +53,7 @@ pub fn set_placed_by(level: &mut Level, pos: Pos, state: BlockState, placer: &Pl
             level.play_sound(sound, pos, 1.0, 1.0);
             level.drain_events(effects);
         }
-        PlacedByRule::DoublePlant | PlacedByRule::SmallDripleaf => {
-            let above = Direction::Up.relative(pos);
-            place_partner(level, above, upper_half(level, above, state), effects);
-        }
+
         PlacedByRule::Piston => {
             level.check_if_extend(state, pos);
             level.drain_events(effects);
@@ -85,6 +84,16 @@ pub fn set_placed_by(level: &mut Level, pos: Pos, state: BlockState, placer: &Pl
         PlacedByRule::StructureBlock => level.structure_block_placed(pos, placer.name),
     }
     Ok(())
+}
+
+pub(crate) fn placement_partner(level: &Level, pos: Pos, state: BlockState) -> Option<(Pos, BlockState)> {
+    let above = Direction::Up.relative(pos);
+    match state.block().placed_by_rule() {
+        PlacedByRule::Door => Some((above, with(state, HALF, "upper"))),
+        PlacedByRule::Bed => Some((facing(state)?.relative(pos), with(state, PART, "head"))),
+        PlacedByRule::DoublePlant | PlacedByRule::SmallDripleaf => Some((above, upper_half(level, above, state))),
+        _ => None,
+    }
 }
 
 fn place_partner(level: &mut Level, partner: Pos, partner_state: BlockState, effects: &mut Vec<Effect>) {

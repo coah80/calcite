@@ -79,7 +79,7 @@ impl PlayerLists {
         &mut self,
         address: SocketAddr,
         profile: &Profile,
-        players_in_game: usize,
+
         white_list: bool,
     ) -> Result<Option<Component>, &'static str> {
         let now = JavaDate::now();
@@ -109,14 +109,12 @@ impl PlayerLists {
                 &ban.details,
             )));
         }
-        let bypasses = self
-            .ops
-            .get(&key)
-            .is_some_and(|op| op.bypasses_player_limit);
-        let full =
-            i64::try_from(players_in_game).unwrap_or(i64::MAX) >= i64::from(self.max_players);
-        Ok((full && !bypasses)
-            .then(|| Component::translatable("multiplayer.disconnect.server_full", Vec::new())))
+        Ok(None)
+    }
+
+    pub fn full_for(&self, id: u128, online: usize) -> bool {
+        i64::try_from(online).unwrap_or(i64::MAX) >= i64::from(self.max_players)
+            && !self.ops.get(&uuid_to_string(id)).is_some_and(|op| op.bypasses_player_limit)
     }
 }
 

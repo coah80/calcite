@@ -146,9 +146,11 @@ impl Level {
     fn apply_spread(&mut self, kind: FluidType, pos: Pos, state: BlockState, direction: Direction, target: FluidState) {
         if direction == Direction::Down && kind == *LAVA && self.fluid(pos).kind().is_water() {
             if state.is_liquid_block() {
-                self.set_block(pos, STONE.default_state(), UPDATE_ALL);
-            }
-            self.fizz(pos);
+                self.form_with(pos, STONE.default_state(), move |level, next| {
+                    level.set_block(pos, next, UPDATE_ALL);
+                    level.fizz(pos);
+                });
+            } else { self.fizz(pos); }
             return;
         }
         if state.block().liquid_container() != LiquidContainer::None {

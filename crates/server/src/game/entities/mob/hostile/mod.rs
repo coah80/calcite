@@ -128,6 +128,10 @@ pub fn fluid_jump_threshold(kind: usize, size: crate::physics::Dimensions) -> f6
     crate::game::entities::wetness::fluid_jump_threshold(size.eye_height)
 }
 
+pub fn can_shear(entity: &Entity) -> bool {
+    bogged::ready_for_shearing(entity) || (sulfur_life::is_sulfur_cube(entity) && sulfur_interact::can_shear(entity))
+}
+
 pub fn sheared_by_dispenser(entity: &mut Entity, tool: &ItemStack) -> Option<Vec<Effect>> {
     if sulfur_life::is_sulfur_cube(entity) {
         return sulfur_interact::sheared_by_dispenser(entity);

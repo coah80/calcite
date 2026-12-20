@@ -53,6 +53,7 @@ pub use slots::selectable_slot;
 pub use scaffolding::{Extended, extend_scaffolding};
 pub use sign_placement::{can_hang, data_2d, degrees_of_segment, segment_of_direction};
 pub use placed_by::{Placer, set_placed_by};
+pub(crate) use placed_by::placement_partner;
 pub use redstone_use::light_ore;
 pub use two_part::{Breaker, will_destroy};
 pub use using::{BlockUse, FillRule, Hand, Outcome, attack, use_item_on, use_without_item};

@@ -296,6 +296,7 @@ pub struct PlayListener {
     dimension_scale: f32,
     abilities: Abilities,
     entity_data: EntityData,
+    pub(in crate::game) reported_level: i32,
     vitals: Vitals,
     inventory: Inventory,
     menus: Menus,
@@ -487,7 +488,7 @@ impl PlayListener {
                 Ok(Moved::Stayed)
             }
             Serverbound::PlayerCommand(action, data) => {
-                self.player_command(action, data, now, &shared.settings.play);
+                self.player_command(action, data, now, shared);
                 Ok(Moved::Stayed)
             }
             Serverbound::SetCarriedItem(slot) => {
@@ -775,7 +776,8 @@ impl PlayListener {
         }
     }
 
-    fn player_command(&mut self, action: PlayerAction, data: i32, now: u64, settings: &Play) {
+    fn player_command(&mut self, action: PlayerAction, data: i32, now: u64, shared: &Shared) {
+        let settings = &shared.settings.play;
         if !self.movement.client_loaded() {
             return;
         }
@@ -783,7 +785,7 @@ impl PlayListener {
         match action {
             PlayerAction::StartSprinting => self.set_sprinting(true, settings),
             PlayerAction::StopSprinting => self.set_sprinting(false, settings),
-            PlayerAction::StartFallFlying => self.try_to_start_fall_flying(),
+            PlayerAction::StartFallFlying => self.try_to_start_fall_flying(shared),
             PlayerAction::StopSleeping => {
                 if self.is_sleeping() {
                     self.signal(Signal::WakeUp { forceful: false, risen: false });

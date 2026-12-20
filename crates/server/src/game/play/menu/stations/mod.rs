@@ -52,6 +52,7 @@ pub(super) struct StationState {
     pub recipe_error: i32,
     pub last_sound: Option<u64>,
     offers: enchanting::Offers,
+    approved: Option<Box<crate::game::plugins::smp_events::EnchantOffer>>,
 }
 
 impl StationState {

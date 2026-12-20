@@ -56,7 +56,7 @@ impl Game {
                     self.play_footstep(level, &Footstep { sound, volume, pitch, position }, NEUTRAL, None);
                 }
                 let spawned = projectile.entity.id;
-                self.launch_projectile(level, projectile, &shot, (position, DOWN), &stack);
+                self.launch_projectile(level, projectile, &shot, (position, DOWN), &stack, None);
                 if let Some(projectile) = self.entities[level].get_mut(spawned) {
                     own(projectile, (uuid, id));
                 }

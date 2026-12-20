@@ -43,6 +43,37 @@ impl PlayListener{
         self.menus.active_mut().reset_quick_craft();
         self.resync_menu(commands, shared);
     }
+
+    pub(in crate::game) fn craft_snapshot(&mut self, click: Option<i32>, shared: &mut Shared) -> Option<(i32, Option<u16>, Vec<Option<ItemStack>>)> {
+        let menu = self.menus.active();
+        if !menu.kind.crafts() { return None; }
+        if let Some(id) = click {
+            if id != menu.id || menu.contents.result.is_none() || self.is_spectator() || !self.is_alive() || !self.menu_still_valid(shared) { return None; }
+        } else if !menu.contents.prepare { return None; }
+        let menu = self.menus.active_mut();
+        menu.contents.prepare = false;
+        let recipe = menu.contents.result.as_ref().and(menu.contents.recipe_used).and_then(|id| {
+            let data = menu.contents.recipe_set.as_ref()?;
+            calcite_data::recipes().id_of(&data.recipe(id).name)
+        });
+        let slots = std::iter::once(menu.contents.result.clone()).chain(menu.contents.craft.iter().cloned()).collect();
+        Some((menu.id, recipe, slots))
+    }
+
+    pub(in crate::game) fn apply_crafting(&mut self, id: i32, before: &[Option<ItemStack>], slots: Vec<calcite_plugins::Item>, commands: &Outbox, shared: &Shared) -> bool {
+        let menu = self.menus.active_mut();
+        if menu.id != id || !menu.kind.crafts() || slots.len() != before.len() || menu.contents.result != before[0] || menu.contents.craft != before[1..] { return false; }
+        let mut changed = false;
+        for (i, slot) in slots.into_iter().enumerate() {
+            let stack = slot.stack();
+            if stack == before[i] { continue; }
+            if i == 0 { menu.contents.result = stack; } else { menu.contents.craft[i - 1] = stack; }
+            changed = true;
+        }
+        let exists = menu.contents.result.is_some();
+        if changed { self.resync_menu(commands, shared); }
+        exists
+    }
     pub fn reserve_inventory(&mut self)->i32{
         self.menus.next_counter()
     }

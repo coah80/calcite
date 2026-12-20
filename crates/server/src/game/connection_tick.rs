@@ -238,7 +238,10 @@ impl Game {
                 self.fail_packet_handling(id, exception);
                 return None;
             }
-            Verification::Accepted(profile_id) => {
+            Verification::Accepted(profile_id, full) => {
+                let name = login.profile()?.name.clone();
+                if let Some(denial) = self.capacity_event(profile_id, &name, full) { return Some(denial); }
+                self.peers.get_mut(&id)?.approved_full = full;
                 self.setup_login_compression(id);
                 if self.disconnect_players_with_profile(profile_id) {
                     if let Listener::Login(login) = &mut self.peers.get_mut(&id)?.listener {

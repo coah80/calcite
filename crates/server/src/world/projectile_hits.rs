@@ -87,8 +87,11 @@ impl Level {
             }
             ProjectileHitRule::Target => return Struck::Target(self.target_hit(state, pos, (strike.face, strike.location), strike.arrow)),
             ProjectileHitRule::Tnt => {
-                if strike.on_fire && strike.may_interact && strike.may_prime && self.prime_by_projectile(pos, strike.owner) {
-                    self.remove_block(pos);
+                if strike.on_fire && strike.may_interact && strike.may_prime {
+                    let owner = strike.owner;
+                    self.with_prime(pos, "PROJECTILE", None, Some(strike.projectile.uuid), move |level| {
+                        if level.prime_by_projectile(pos, owner) { level.remove_block(pos); }
+                    });
                 }
             }
         }

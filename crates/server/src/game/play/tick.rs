@@ -283,7 +283,7 @@ impl PlayListener {
             climbed_off
         });
         if climbed_off {
-            self.entity_data.stop_fall_flying();
+            self.request_glide(false, shared);
         }
         self.hit_wall(&mut Arena { commands, shared, scores });
         self.count_fall_flying();

@@ -50,7 +50,8 @@ impl Game {
         if mount!=Mount::Restore&&self.plugins.is_some(){
             let uuid=player.uuid();
             let target=carrier.uuid;
-            if self.with_plugins(|plugins,game|plugins.cancel_ride(game,uuid,target,true,true))
+            if self.cancel_vehicle_ride(level, vehicle, uuid, true, true)
+                || self.with_plugins(|plugins,game|plugins.cancel_ride(game,uuid,target,true,true))
                 || self.player(origin).is_none_or(|p|p.level_index()!=level||p.vehicle()!=previous)
                 || self.entities[level].member_or_limb(vehicle).is_none_or(|entity|entity.uuid!=target){
                 return false;
@@ -153,7 +154,8 @@ impl Game {
             &&let Some(vehicle)=player.vehicle()
             &&let Some(carrier)=self.entities[player.level_index()].member_or_limb(vehicle){
             let (level,id,target)=(player.level_index(),player.uuid(),carrier.uuid);
-            if self.with_plugins(|plugins,game|plugins.cancel_ride(game,id,target,false,cancellable))
+            if self.cancel_vehicle_ride(level, vehicle, id, false, cancellable)
+                || self.with_plugins(|plugins,game|plugins.cancel_ride(game,id,target,false,cancellable))
                 ||self.player(origin).is_none_or(|p|p.level_index()!=level||p.vehicle()!=Some(vehicle)){
                 return;
             }
@@ -199,6 +201,7 @@ impl Game {
         if !self.entities[level].get(rider).is_some_and(can_ride) {
             return;
         }
+        if self.cancel_mob_ride(level, rider, vehicle, true) { return; }
         self.entities[level].start_riding(rider, vehicle);
         self.started_riding(level, rider, vehicle, at);
     }
@@ -235,6 +238,7 @@ impl Game {
 
     pub(in crate::game) fn dismount_entity(&mut self, level: usize, rider: i32, vehicle: i32) {
         self.got_up(level, vehicle);
+        if self.cancel_mob_ride(level, rider, vehicle, false) { return; }
         self.entities[level].stop_riding(rider);
         self.ghast_riders_changed(level, vehicle, None);
         if let Some(uuid) = self.entities[level].member_or_limb(rider).map(|entity| entity.uuid) {

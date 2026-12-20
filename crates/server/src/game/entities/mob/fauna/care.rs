@@ -76,20 +76,28 @@ fn wild(entity: &mut Entity, player: &Interactor) -> Interacted {
     animal_interact(entity, player)
 }
 
+fn apply_taming(entity: &mut Entity, owner: u128) {
+    let Entity { data, behavior, .. } = entity;
+    let mob = mob_mut(behavior);
+    wolf::set_tame(data, &mut mob.living, true);
+    set_owner(data, Some(owner));
+    mob.navigation.path.stop();
+    mob.target = None;
+    if let MobKind::Fauna(Fauna::Wolf(wolf)) = &mut mob.kind {
+        wolf.pet.ordered_to_sit = true;
+    }
+}
+
 fn try_to_tame(entity: &mut Entity, player: &Interactor) -> Vec<Effect> {
     let tamed = entity.random.next_int_bounded(TAMING_ODDS) == 0;
     let mut effects = Vec::new();
+    if tamed && player.tame_event {
+        effects.push(Effect::tame(player.uuid, apply_taming));
+        return effects;
+    }
     if tamed {
+        apply_taming(entity, player.uuid);
         effects.push(Effect::Tamed(player.uuid));
-        let Entity { data, behavior, .. } = entity;
-        let mob = mob_mut(behavior);
-        wolf::set_tame(data, &mut mob.living, true);
-        set_owner(data, Some(player.uuid));
-        mob.navigation.path.stop();
-        mob.target = None;
-        if let MobKind::Fauna(Fauna::Wolf(wolf)) = &mut mob.kind {
-            wolf.pet.ordered_to_sit = true;
-        }
     }
     effects.push(Effect::ToTrackers(play::entity_event(entity.id, pet::taming_event(tamed))));
     effects

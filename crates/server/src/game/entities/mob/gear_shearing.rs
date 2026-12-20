@@ -21,6 +21,19 @@ struct Shearable {
     sound: Option<HeldSound>,
 }
 
+pub fn can_shear(entity: &Entity, player: &Interactor) -> bool {
+    if !held_is(player.held, SHEARS) { return false; }
+    let Some(mob) = super::state(entity) else { return false };
+    if !player.secondary && can_shear_equipment(entity, mob, player) && shearable(mob, player.creative).is_some() { return true; }
+    match &mob.kind {
+        MobKind::Sheep(_) => !mob.baby() && !super::sheep::sheared(&entity.data),
+        MobKind::Mooshroom(_) => !mob.baby(),
+        MobKind::Golem(_) => super::golem::ready_for_shearing(entity) || super::golem::copper_shearable(entity),
+        MobKind::Hostile(_) => super::hostile::can_shear(entity),
+        _ => false,
+    }
+}
+
 pub fn shear_equipment(entity: &mut Entity, player: &Interactor) -> Option<Interacted> {
     if !held_is(player.held, SHEARS) || player.secondary {
         return None;

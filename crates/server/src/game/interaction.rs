@@ -58,6 +58,10 @@ impl Game {
             return;
         };
         let held = self.player(id).map(|player| player.held_in(request.hand)).filter(|stack| !stack.is_empty());
+        if self.shared.world.levels[level].plugin_events.smp.bed_enter && !self.bed_enter(id, level, &rest) {
+            self.flush_signals(id);
+            return self.continue_use_item_on(id, request, now, Used::Consume, held);
+        }
         self.stop_player_riding(id);
         let roommates = self.roommates(id, level);
         let mut dormitory = Dormitory::new(&mut self.sleep_status[level], roommates);
@@ -168,7 +172,7 @@ impl Game {
             self.finish_placement(id,level,request,now,plan);
         }
         if let (Some(pos), Some(tail)) = (bound, tail) {
-            self.bind_to_fence(level, id, pos);
+            self.bind_to_fence(level, id, pos, request.hand != 0);
             if let Some(peer) = self.peers.get_mut(&id)
                 && let Listener::Play(player) = &mut peer.listener
             {
@@ -211,14 +215,17 @@ impl Game {
         let Some(player)=self.player(id)else{return};
         let uuid=player.uuid();
         let item=player.held_in(request.hand);
+        let partner=crate::world::interaction::placement_partner(&self.shared.world.levels[level],plan.pos,plan.state);
+        let previous=partner.map(|(p,_)|(p,self.shared.world.levels[level].block(p)));
         let placement=calcite_plugins::Placement{
             world:level,pos:plan.pos,against:request.hit.pos,offhand:request.hand==1,
             block:super::plugins::describe_block(plan.state),
+            partner:partner.map(|(p,s)|(p,super::plugins::describe_block(s))),
         };
         let cancel=self.with_plugins(|plugins,game|plugins.cancel_placement(game,uuid,placement));
         let Some(player)=self.player(id).filter(|p|p.level_index()==level)else{return};
-        let cancel=cancel||player.held_in(request.hand)!=item;
-        if cancel{calcite_plugins::Inventory::sync_inventory(self,uuid);}
+        let cancel=cancel||player.held_in(request.hand)!=item||previous.is_some_and(|(p,s)|self.shared.world.levels[level].block(p)!=s);
+        if cancel{self.resync_action(id,level,&[plan.pos,partner.map_or(request.hit.pos,|(pos,_)|pos)]);}
         let used=if cancel{Used::Fail}else{Used::Pass};
         self.use_item_on_staged(id,request,now,Some((used,Some(item))),(!cancel).then_some(plan));
     }
@@ -239,6 +246,7 @@ impl Game {
                 return;
             }
         }
+        let Some(bucket_result) = self.review_bucket(id, request) else { return };
         self.forget_lost_hook(id);
         let steered = self.controlled_vehicle(id);
         let mut vehicle = steered.and_then(|(level, vehicle)| self.entities[level].take(vehicle));
@@ -254,7 +262,7 @@ impl Game {
                 board: &mut self.scoreboard,
                 to_others: &mut others,
             };
-            let around = UseAround { steered: vehicle.as_deref_mut(), room: &room, book };
+            let around = UseAround { steered: vehicle.as_deref_mut(), room: &room, book, bucket_result };
             player.handle_use_item(request, now, &peer.commands, &mut self.shared, &mut scores, &mut announcements, &mut followups, around);
         }
         if let (Some((level, _)), Some(vehicle)) = (steered, vehicle) {

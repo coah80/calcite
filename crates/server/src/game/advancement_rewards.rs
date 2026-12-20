@@ -19,14 +19,14 @@ impl Game {
         let Some(player) = self.player_mut(id) else {
             return;
         };
-        let (functions, pending) = player.take_pending_rewards();
+        let (functions, mut pending) = player.take_pending_rewards();
         for function in &functions {
             self.run_reward_function(id, function);
         }
         if pending.is_empty() {
             return;
         }
-        for reward in &pending {
+        for reward in &mut pending {
             self.grant_reward(id, reward);
         }
         if let Some(peer) = self.peers.get_mut(&id)
@@ -36,8 +36,9 @@ impl Game {
         }
     }
 
-    fn grant_reward(&mut self, id: ConnectionId, reward: &PendingReward) {
+    fn grant_reward(&mut self, id: ConnectionId, reward: &mut PendingReward) {
         self.announce(id, &reward.before);
+        self.advancement_events(id, reward);
         self.reward_step(id, reward, PlayListener::reward_experience);
         self.give_reward_loot(id, &reward.definition().rewards.loot);
         self.reward_step(id, reward, reward_recipes);

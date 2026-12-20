@@ -73,7 +73,7 @@ pub struct DispenseRequest {
     pub behaviors: Cow<'static, [DispenseBehavior]>,
 }
 
-fn behaviors_of(stack: &ItemStack, dropper: bool) -> Cow<'static, [DispenseBehavior]> {
+pub(crate) fn behaviors_of(stack: &ItemStack, dropper: bool) -> Cow<'static, [DispenseBehavior]> {
     if dropper {
         let id = entry_id(DISPENSE_BEHAVIOR_REGISTRY, DROPPER).expect("the dropper's dispense behavior is a required registry entry");
         return Cow::Borrowed(dispense_behaviors(id));
@@ -157,15 +157,23 @@ impl Level {
     }
 
     pub(in crate::world) fn spawn_item_from(&mut self, mut position: [f64; 3], facing: Direction, accuracy: f64, stack: ItemStack) {
-        let step = facing.offset().map(f64::from);
+        let delta = self.item_velocity(facing, accuracy);
         position[1] -= if facing.is_horizontal() { HORIZONTAL_DROP } else { VERTICAL_DROP };
+        self.throw_item(position, delta, stack);
+    }
+
+    pub(crate) fn dispense_velocity(&mut self, facing: Direction) -> [f64; 3] {
+        self.item_velocity(facing, ACCURACY)
+    }
+
+    fn item_velocity(&mut self, facing: Direction, accuracy: f64) -> [f64; 3] {
+        let step = facing.offset().map(f64::from);
         let speed = self.random.next_double() * SPEED_SPREAD + SPEED_BASE;
         let spread = DEVIATION * accuracy;
-        let delta = [
+        [
             self.random.triangle(step[0] * speed, spread),
             self.random.triangle(LIFT, spread),
             self.random.triangle(step[2] * speed, spread),
-        ];
-        self.throw_item(position, delta, stack);
+        ]
     }
 }

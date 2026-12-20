@@ -50,6 +50,7 @@ impl Game {
         }
         let level = player.level_index();
         let unplaced = player.take_unplaced().then(|| (player.entity_id(), player.position()));
+        self.flush_world_actions(level);
         self.spawn_block_drops(level);
         if let Some((entity, position)) = unplaced
             && let Some(store) = self.entities.get_mut(level)
@@ -70,10 +71,13 @@ impl Game {
     }
 
     pub(in crate::game) fn flush_signals(&mut self, id: ConnectionId) {
+        if self.shared.world.levels.first().is_some_and(|l| l.plugin_events.smp.prepare) { self.craft_event(id, None); }
         if let Some(player) = self.player_mut(id)
             && player.settle_if_quiet()
         {
             let level = player.level_index();
+            self.level_event(id);
+            self.flush_world_actions(level);
             self.spawn_block_drops(level);
             return;
         }
@@ -86,6 +90,7 @@ impl Game {
         let mut unspawned_bees = 0;
         for signal in signals {
             match signal {
+                Signal::Smp(action) => action(self, id, level),
                 Signal::Moved(position) => self.waypoint_moved(level, id, position),
                 Signal::Pushed(target, impulse) => self.push_member(level, target, impulse),
                 Signal::ToTrackers(packet) => self.send_to_trackers(level, id, packet),
@@ -264,6 +269,7 @@ impl Game {
                 Signal::RaidOmen { origin, amplifier, packets } => self.create_or_extend_raid(id, (origin, amplifier), packets),
             }
         }
+        self.level_event(id);
         self.flush_world_actions(level);
         self.spawn_block_drops(level);
     }

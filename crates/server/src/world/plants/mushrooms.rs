@@ -24,7 +24,7 @@ impl Level {
             target = self.mushroom_hop(origin);
         }
         if mushroom_can_spread_to(&*self, target) {
-            self.set_block(target, state, UPDATE_CLIENTS);
+            self.spread_block(pos, target, state, UPDATE_CLIENTS);
         }
     }
 

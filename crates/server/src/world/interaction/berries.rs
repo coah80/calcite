@@ -28,27 +28,38 @@ fn age(state: BlockState) -> i32 {
     value(state, AGE).and_then(|age| age.parse().ok()).unwrap_or(0)
 }
 
-fn harvest(level: &mut Level, table: &str, state: BlockState, pos: Pos) {
+fn harvest(level: &mut Level, table: &str, state: BlockState, pos: Pos, source: Option<Source>, main: Option<bool>) {
     let tool = ItemStack::new(NO_ITEM, 0, Patch::default());
-    for drop in level.interact_loot(table, state, pos, &tool) {
-        level.pop_resource(pos, drop);
+    let drops = level.interact_loot(table, state, pos, &tool);
+    let cave = table == CAVE_VINE;
+    if level.plugin_events.smp.harvest && let (Some(main), Some(actor)) = (main, source) {
+        return level.harvest_with(actor.uuid, pos, state, main, drops, move |level, drops| finish_harvest(level, state, pos, source, cave, drops));
     }
+    finish_harvest(level, state, pos, source, cave, drops);
+}
+
+fn finish_harvest(level: &mut Level, state: BlockState, pos: Pos, source: Option<Source>, cave: bool, drops: Vec<ItemStack>) {
+    for drop in drops { level.pop_resource(pos, drop); }
+    let (sound, range, picked) = if cave {
+        (*CAVE_VINES_PICK, 1.2 - LOW_PITCH, with(state, BERRIES, "false"))
+    } else {
+        (*BUSH_PICK, PITCH_SPREAD, with(state, AGE, PICKED_AGE))
+    };
+    let pitch = LOW_PITCH + level.random.next_float() * range;
+    level.play_sound(sound, pos, 1.0, pitch);
+    level.set_block(pos, picked, UPDATE_CLIENTS);
+    level.block_game_event(BLOCK_CHANGE, pos, Context::of(source, Some(picked)));
 }
 
 pub fn use_cave_vines(level: &mut Level, state: BlockState, pos: Pos, source: Option<Source>) {
-    harvest(level, CAVE_VINE, state, pos);
-    let pitch = level.random.next_float() * (1.2 - LOW_PITCH) + LOW_PITCH;
-    level.play_sound(*CAVE_VINES_PICK, pos, 1.0, pitch);
-    let picked = with(state, BERRIES, "false");
-    level.set_block(pos, picked, UPDATE_CLIENTS);
-    level.block_game_event(BLOCK_CHANGE, pos, Context::of(source, Some(picked)));
+    harvest(level, CAVE_VINE, state, pos, source, None);
 }
 
 pub fn pick_glow_berries(level: &mut Level, state: BlockState, pos: Pos, hand: &Hand, effects: &mut Vec<Effect>) -> BlockUse {
     if !is_true(state, BERRIES) {
         return BlockUse::Pass;
     }
-    use_cave_vines(level, state, pos, hand.source);
+    harvest(level, CAVE_VINE, state, pos, hand.source, Some(hand.main));
     level.drain_events(effects);
     BlockUse::Used(Outcome::default())
 }
@@ -61,12 +72,7 @@ pub fn pick_sweet_berries(level: &mut Level, state: BlockState, pos: Pos, hand: 
     if age(state) <= 1 {
         return BlockUse::Pass;
     }
-    harvest(level, SWEET_BERRY_BUSH, state, pos);
-    let pitch = LOW_PITCH + level.random.next_float() * PITCH_SPREAD;
-    level.play_sound(*BUSH_PICK, pos, 1.0, pitch);
-    let picked = with(state, AGE, PICKED_AGE);
-    level.set_block(pos, picked, UPDATE_CLIENTS);
-    level.block_game_event(BLOCK_CHANGE, pos, Context::of(hand.source, Some(picked)));
+    harvest(level, SWEET_BERRY_BUSH, state, pos, hand.source, Some(hand.main));
     level.drain_events(effects);
     BlockUse::Used(Outcome::default())
 }

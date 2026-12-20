@@ -27,6 +27,10 @@ impl PlayListener {
     pub(super) fn repair_with_experience(&mut self, amount: i32, shared: &Shared) -> i32 {
         let slots = self.mending_slots();
         if slots.is_empty() {
+            if shared.world.levels[self.level].plugin_events.smp.xp {
+                self.smp_action(move |game, id, _| game.give_orb_experience(id, amount));
+                return 0;
+            }
             return amount;
         }
         let slot = slots[self.random.next_int_bounded(slots.len() as i32) as usize];

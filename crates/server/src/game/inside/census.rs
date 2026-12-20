@@ -38,6 +38,7 @@ impl Game {
         match state.block().inside_rule() {
             InsideRule::PressurePlate if current == state && plate_signal(state) == 0 => {
                 if self.cancelled_physical(source.uuid, level, pos, state) { return; }
+                if self.cancel_entity_interact(level, source.uuid, pos) { return; }
                 let occupants = self.occupants(level);
                 let source = self.online_source(source);
                 self.shared.world.levels[level].step_on_plate(pos, state, &occupants, source);

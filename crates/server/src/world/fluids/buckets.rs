@@ -43,21 +43,23 @@ pub enum Poured {
 }
 
 impl Level {
-    pub fn empty_bucket(&mut self, emptying: &Emptying, pos: Pos, hit: Option<(Pos, Direction)>, effects: &mut Vec<Effect>) -> Option<Poured> {
+    pub(crate) fn bucket_target(&self, emptying: &Emptying, pos: Pos, hit: Option<(Pos, Direction)>) -> Option<Pos> {
         let fluid = emptying.fluid;
-        if fluid.is_empty() {
-            return None;
-        }
+        if fluid.is_empty() { return None; }
+        let state = self.block(pos);
+        let place = state.can_be_replaced_by_fluid() || state.block().liquid_container() != LiquidContainer::None
+            && can_place_liquid(state, fluid.source_state(), emptying.creative);
+        if state.is_air() || place && (!emptying.shift || hit.is_none()) { return Some(pos); }
+        let (clicked, direction) = hit?;
+        self.bucket_target(emptying, direction.relative(clicked), None)
+    }
+
+    pub fn empty_bucket(&mut self, emptying: &Emptying, pos: Pos, hit: Option<(Pos, Direction)>, effects: &mut Vec<Effect>) -> Option<Poured> {
+        let pos = self.bucket_target(emptying, pos, hit)?;
+        let fluid = emptying.fluid;
         let state = self.block(pos);
         let container = state.block().liquid_container();
         let may_replace = state.can_be_replaced_by_fluid();
-        let place = may_replace || container != LiquidContainer::None && can_place_liquid(state, fluid.source_state(), emptying.creative);
-        if !(state.is_air() || place && (!emptying.shift || hit.is_none())) {
-            return match hit {
-                Some((hit, direction)) => self.empty_bucket(emptying, direction.relative(hit), None, effects),
-                None => None,
-            };
-        }
         if self.block_flag(calcite_data::env_ids::WATER_EVAPORATES, pos) && fluid == *WATER {
             if !self.is_in_valid_bounds(pos) {
                 self.drain_events(effects);
@@ -91,30 +93,36 @@ impl Level {
         Some(Poured::Placed)
     }
 
-    pub fn pickup_block(&mut self, pos: Pos, state: BlockState, creative: bool) -> Option<u32> {
+    pub(crate) fn bucket_contents(state: BlockState, creative: bool) -> Option<u32> {
         let pickup = state.block().bucket_pickup()?;
         match pickup.rule {
             PickupRule::None => None,
             PickupRule::Liquid if !state.fluid_state().is_source() => None,
+            PickupRule::Barrier if !creative => None,
+            PickupRule::Waterlogged | PickupRule::Barrier if !is_true(state, WATERLOGGED) => None,
+            _ => Some(pickup.item),
+        }
+    }
+
+    pub fn pickup_block(&mut self, pos: Pos, state: BlockState, creative: bool) -> Option<u32> {
+        let item = Self::bucket_contents(state, creative)?;
+        match state.block().bucket_pickup()?.rule {
+            PickupRule::None => None,
             PickupRule::Liquid | PickupRule::BubbleColumn => {
                 self.set_block(pos, BlockState::AIR, UPDATE_ALL_IMMEDIATE);
-                Some(pickup.item)
+                Some(item)
             }
-            PickupRule::Barrier if !creative => None,
             PickupRule::Waterlogged | PickupRule::Barrier => {
-                if !is_true(state, WATERLOGGED) {
-                    return None;
-                }
                 self.set_block(pos, with_bool(state, WATERLOGGED, false), UPDATE_ALL);
                 if !can_survive(self, state, pos).unwrap_or(true) {
                     self.destroy_block(pos, true, UPDATE_LIMIT);
                 }
-                Some(pickup.item)
+                Some(item)
             }
             PickupRule::PowderSnow => {
                 self.set_block(pos, BlockState::AIR, UPDATE_ALL_IMMEDIATE);
                 self.level_event(DESTROY_BLOCK, pos, i32::from(state.id()));
-                Some(pickup.item)
+                Some(item)
             }
         }
     }

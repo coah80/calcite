@@ -90,16 +90,24 @@ fn owner_interact(entity: &mut Entity, player: &Interactor) -> Interacted {
     Interacted { swing: Some(Swing::Predicted), held: Held::Free, effects: parent.effects }
 }
 
+fn apply_taming(entity: &mut Entity, owner: u128) {
+    cat::set_tame(entity, true);
+    set_owner(&mut entity.data, Some(owner));
+    if let MobKind::Fauna(Fauna::Cat(cat)) = &mut mob_mut(&mut entity.behavior).kind {
+        cat.pet.ordered_to_sit = true;
+    }
+}
+
 fn try_to_tame(entity: &mut Entity, player: &Interactor) -> Vec<Effect> {
     let tamed = entity.random.next_int_bounded(TAMING_ODDS) == 0;
     let mut effects = Vec::new();
+    if tamed && player.tame_event {
+        effects.push(Effect::tame(player.uuid, apply_taming));
+        return effects;
+    }
     if tamed {
-        cat::set_tame(entity, true);
-        set_owner(&mut entity.data, Some(player.uuid));
+        apply_taming(entity, player.uuid);
         effects.push(Effect::Tamed(player.uuid));
-        if let MobKind::Fauna(Fauna::Cat(cat)) = &mut mob_mut(&mut entity.behavior).kind {
-            cat.pet.ordered_to_sit = true;
-        }
     }
     effects.push(Effect::ToTrackers(play::entity_event(entity.id, pet::taming_event(tamed))));
     effects

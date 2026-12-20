@@ -186,18 +186,8 @@ impl Execution<'_>{
         let local = local_slot(click.raw, size, click.id == 0);
         let stack = self.server()?.menu_slot(id, click.id, click.raw).unwrap_or_else(Item::empty);
         let cursor = self.server()?.item(id, 499).unwrap_or_else(Item::empty);
-        let action = click.action(&stack, &cursor, cursor.max_stack_size());
-        let kind = self.enum_value(CLICK_TYPE, click.click_type())?;
-        let action = self.enum_value(ACTION, action)?;
-        let category = slot_type(click.raw, size, self.text(self.field(top, "type")).unwrap_or("CHEST"));
-        let category = self.enum_value(SLOT_TYPE, category)?;
-        self.put(event,"raw",Int(click.raw))?;
-        self.put(event,"local",Int(local))?;
-        self.put(event,"button",Int(if click.input==InventoryInput::Swap{click.button}else{-1}))?;
-        self.put(event,"click",kind)?;
-        self.put(event,"action",action)?;
-        self.put(event,"slotType",category)?;
-        self.put(event,"clicked",clicked)?;
+        let slot = slot_type(click.raw, size, self.text(self.field(top, "type")).unwrap_or("CHEST"));
+        self.populate_click(event, click, &stack, &cursor, clicked, local, slot)?;
         Ok(self.fire_checked(event)? && !self.cancelled(event))
     }
 
@@ -224,10 +214,26 @@ impl Execution<'_>{
         Ok(MenuAction::Apply(Edit{player:id,menu:window.id,before,inventory}))
     }
 
+    pub(in crate::api) fn populate_click(&mut self,event:Value,click:InventoryClick,stack:&Item,cursor:&Item,clicked:Value,local:i32,slot:&str)->Result<()>{
+        use Value::Int;
+        let action=click.action(stack,cursor,cursor.max_stack_size());
+        let kind=self.enum_value(CLICK_TYPE,click.click_type())?;
+        let action=self.enum_value(ACTION,action)?;
+        let category=self.enum_value(SLOT_TYPE,slot)?;
+        self.put(event,"raw",Int(click.raw))?;
+        self.put(event,"local",Int(local))?;
+        self.put(event,"button",Int(if click.input==InventoryInput::Swap{click.button}else{-1}))?;
+        self.put(event,"click",kind)?;
+        self.put(event,"action",action)?;
+        self.put(event,"slotType",category)?;
+        self.put(event,"clicked",clicked)
+    }
+
     pub(super) fn click_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::Null;
         let first=||arg(args,0);
         let class=self.vm.heap.class(this).unwrap_or(m.class);
+        let class=if class==crate::smp_events::CRAFT{CLICK}else{class};
         if class==CLICK_TYPE||class==CLICK&&matches!(m.name,"isLeftClick"|"isRightClick"|"isShiftClick"){
             let kind=self.text(if class==CLICK{self.field(this,"click")}else{this})?;
             return Ok(Some(match m.name{

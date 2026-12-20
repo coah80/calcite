@@ -314,6 +314,7 @@ impl Game {
             }
             return Some(blow);
         }
+        let damage = self.vehicle_damage(level, target, source, damage)?;
         let mut entity = self.take_related(level, target)?;
         let controlled = self.controlled(level, &entity);
         let living_health = |entity: &super::entities::Entity| if living { health(&entity.data) } else { 0.0 };

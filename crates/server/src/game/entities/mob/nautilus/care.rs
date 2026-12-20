@@ -55,14 +55,23 @@ pub fn interact(entity: &mut Entity, player: &Interactor) -> Option<Interacted> 
     None
 }
 
+fn apply_taming(entity: &mut Entity, owner: u128) {
+    set_tame_flag(&mut entity.data, true);
+    set_pet_owner(&mut entity.data, Some(owner));
+    mob_mut(&mut entity.behavior).navigation.path.stop();
+}
+
 fn try_to_tame(entity: &mut Entity, player: &Interactor) -> Vec<Effect> {
     let tamed = entity.random.next_int_bounded(TAMING_ODDS) == 0;
     let mut effects = Vec::new();
+    if tamed && player.tame_event {
+        effects.push(Effect::tame(player.uuid, apply_taming));
+        effects.extend(eating_sound(entity));
+        return effects;
+    }
     if tamed {
-        set_tame_flag(&mut entity.data, true);
-        set_pet_owner(&mut entity.data, Some(player.uuid));
+        apply_taming(entity, player.uuid);
         effects.push(Effect::Tamed(player.uuid));
-        mob_mut(&mut entity.behavior).navigation.path.stop();
     }
     effects.push(Effect::ToTrackers(play::entity_event(entity.id, taming_event(tamed))));
     effects.extend(eating_sound(entity));

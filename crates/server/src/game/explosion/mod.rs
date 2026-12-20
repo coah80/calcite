@@ -305,6 +305,8 @@ impl Game {
                 }
                 continue;
             }
+            if rules.tnt_explodes && place.plugin_events.smp.prime && blast.interaction != BlockInteraction::TriggerBlock
+                && crate::world::tnt::is_tnt(state.block()) && self.cancel_prime(level, pos, "EXPLOSION", Some(blast.center.map(|v| v.floor() as i32)), blast.cause.map(Cause::uuid)) { continue; }
             let Game { entities, shared, .. } = self;
             let (world, ids) = shared.world_and_ids();
             let mut spawns = Spawns { awards: OrbAwards { store: &mut entities[level], ids, spawned: Vec::new() } };

@@ -57,12 +57,16 @@ impl PlayListener {
 
     pub fn reward_experience(&mut self, commands: &Outbox, shared: &Shared, board: &Scoreboard, reward: &PendingReward, announcements: &mut Vec<Broadcast>) {
         let (_, mut rewards) = self.rewards(commands, shared, board, announcements);
-        rewards.give_experience(reward.definition().rewards.experience);
+        rewards.give_experience(reward.experience);
     }
 
     pub fn announce_reward(&mut self, commands: &Outbox, shared: &Shared, board: &Scoreboard, reward: &PendingReward, announcements: &mut Vec<Broadcast>) {
         let (_, mut rewards) = self.rewards(commands, shared, board, announcements);
-        rewards.announce(reward.definition());
+        match &reward.announcement {
+            Some(Some(message)) => rewards.announcer.send(message, commands),
+            Some(None) => {}
+            None => rewards.announce(reward.definition()),
+        }
     }
 
     pub fn flush_deferred_advancements(&mut self, commands: &Outbox) {

@@ -33,6 +33,7 @@ impl Game {
 
     pub(in crate::game) fn trample_farmland(&mut self, level: usize, trampled: Trampled) {
         let pos = trampled.pos;
+        if self.cancel_entity_interact(level, trampled.trampler, pos) { return; }
         let state = self.shared.world.levels[level].block(pos);
         let Some(base) = state.block().base_block().map(|block| block.default_state()) else {
             return;

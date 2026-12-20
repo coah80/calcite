@@ -51,7 +51,9 @@ impl Level {
             return Ok(false);
         }
         if self.bonemeal_success(rule, state) {
+            let cause = self.plugin_events.bonemeal.replace(self.plugin_events.bonemeal.flatten());
             self.perform_bonemeal(rule, state, pos);
+            self.plugin_events.bonemeal = cause;
         }
         Ok(true)
     }
@@ -143,10 +145,10 @@ impl Level {
             }
             BonemealRule::Stem => {
                 let grown = with_number(state, AGE, STEM_MAX_AGE.min(age + between(&mut self.random, AGE_INCREASE)));
-                self.set_block(pos, grown, UPDATE_CLIENTS);
-                if number(grown, AGE) == STEM_MAX_AGE {
-                    self.stem_random_tick(grown, pos);
-                }
+                self.grow_with(pos, grown, move |level, next| {
+                    level.set_block(pos, next, UPDATE_CLIENTS);
+                    if next.block() == block && number(next, AGE) == STEM_MAX_AGE { level.stem_random_tick(next, pos); }
+                });
                 None
             }
             BonemealRule::SweetBerry => Some(with_number(state, AGE, BERRY_MAX_AGE.min(age + 1))),
@@ -205,7 +207,7 @@ impl Level {
             }
         };
         if let Some(grown) = grown {
-            self.set_block(pos, grown, UPDATE_CLIENTS);
+            self.grow_block(pos, grown, UPDATE_CLIENTS);
         }
     }
 

@@ -5,7 +5,7 @@ use calcite_nbt::{Compound, Tag};
 use super::super::ageable::Ageable;
 use super::super::hostile::{is_sulfur_cube, set_sulfur_from_bucket, sulfur_content_component, sulfur_of_mut};
 use super::super::interact::{Held, Interacted, Interactor, Swing, held_is};
-use crate::game::entities::leash::drop_leash;
+
 use super::super::living::{health, no_ai, set_health, set_no_ai};
 use super::super::voice::sound_id;
 use super::super::{MobKind, mob_mut, state};
@@ -120,7 +120,7 @@ pub fn bucket_pickup(entity: &mut Entity, player: &Interactor) -> Option<Interac
         result.set_component(super::super::axolotl::VARIANT_COMPONENT, super::super::axolotl::variant_value(&entity.data));
     }
     effects.push(Effect::Bucketed(player.uuid, player.main_hand, Box::new(result)));
-    effects.extend(drop_leash(entity, true, true).map(Effect::Unleashed));
+
     effects.push(Effect::Discard);
     Some(Interacted { swing: Some(Swing::Predicted), held: Held::Kept, effects })
 }

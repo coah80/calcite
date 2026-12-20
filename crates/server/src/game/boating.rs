@@ -61,6 +61,7 @@ impl Game {
     }
 
     pub(in crate::game) fn hurt_vehicle(&mut self, level: usize, id: i32, source: &DamageSource, amount: f32) -> Option<bool> {
+        let Some(amount) = self.vehicle_damage(level, id, source, amount) else { return Some(false) };
         let rules = self.vehicle_hurt();
         let mut entity = self.entities[level].take(id)?;
         if !matches!(entity.behavior, Behavior::Boat(_) | Behavior::Minecart(_)) {

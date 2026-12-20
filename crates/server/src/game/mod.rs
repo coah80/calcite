@@ -229,6 +229,7 @@ enum Listener {
 }
 
 struct Peer {
+    approved_full: bool,
     address: SocketAddr,
     transferred: bool,
     hostname: Box<str>,
@@ -507,7 +508,7 @@ impl Game {
             return;
         }
         let Peer { address, transferred, .. } = self.peers[&id];
-        match self.shared.players.can_login(address, &joining.profile, in_game.len(), self.shared.properties.white_list) {
+        match self.shared.players.can_login(address, &joining.profile, self.shared.properties.white_list) {
             Ok(None) => {}
             Ok(Some(reason)) => {
                 self.disconnect(id, reason);
@@ -519,6 +520,11 @@ impl Game {
                 self.disconnect(id, translatable("multiplayer.disconnect.invalid_player_data"));
                 return;
             }
+        }
+        if !self.peers[&id].approved_full && self.shared.players.full_for(joining.profile.id, in_game.len())
+            && let Some(reason) = self.capacity_event(joining.profile.id, &joining.profile.name, true) {
+            self.disconnect(id, reason);
+            return;
         }
         if self.plugins.is_some() && let Some(reason) = self.plugin_login(id, &mut joining) {
             self.disconnect(id, reason);

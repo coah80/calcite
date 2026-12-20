@@ -304,6 +304,7 @@ impl Execution<'_>{
             }
             "getHolder"=>match storage{
                 Storage::Player{uuid,..}=>self.sender(Sender::Player(uuid))?,
+                Storage::Block(container) if container.vehicle.is_some()=>self.field(this,"holder"),
                 Storage::Block(container)=>{
                     let world=self.world_value(container.world)?;
                     let block=self.block_object(world,container.first)?;

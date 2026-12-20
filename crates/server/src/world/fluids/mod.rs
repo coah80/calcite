@@ -144,13 +144,17 @@ impl Level {
             let neighbour = direction.opposite().relative(pos);
             if self.fluid(neighbour).kind().is_water() {
                 let convert = if self.fluid(pos).is_source() { *OBSIDIAN } else { *COBBLESTONE };
-                self.set_block(pos, convert.default_state(), UPDATE_ALL);
-                self.fizz(pos);
+                self.form_with(pos, convert.default_state(), move |level, next| {
+                    level.set_block(pos, next, UPDATE_ALL);
+                    level.fizz(pos);
+                });
                 return false;
             }
             if over_soul_soil && self.block(neighbour).block() == *BLUE_ICE {
-                self.set_block(pos, BASALT.default_state(), UPDATE_ALL);
-                self.fizz(pos);
+                self.form_with(pos, BASALT.default_state(), move |level, next| {
+                    level.set_block(pos, next, UPDATE_ALL);
+                    level.fizz(pos);
+                });
                 return false;
             }
         }
@@ -159,7 +163,7 @@ impl Level {
 
     fn water_stays_liquid(&mut self, pos: Pos) -> bool {
         if HORIZONTAL.iter().any(|direction| self.block(direction.opposite().relative(pos)).block() == *BLUE_ICE) {
-            self.set_block(pos, BRITTLE_ICE.default_state(), UPDATE_ALL);
+            self.form_block(pos, BRITTLE_ICE.default_state(), UPDATE_ALL);
             return false;
         }
         true

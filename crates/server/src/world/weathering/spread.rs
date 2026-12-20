@@ -38,7 +38,7 @@ impl Level {
             ];
             if self.block(target).block() == base && self.can_propagate(spread, target) {
                 let snowy = self.block([target[0], target[1] + 1, target[2]]).in_snow();
-                self.set_block(target, with_bool(spread, SNOWY, snowy), UPDATE_ALL);
+                self.spread_block([x, y, z], target, with_bool(spread, SNOWY, snowy), UPDATE_ALL);
             }
         }
     }

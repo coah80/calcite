@@ -28,7 +28,7 @@ impl Level {
         };
         let known = known();
         if self.should_freeze(biome, below) {
-            self.set_block(below, known.ice, UPDATE_ALL);
+            self.form_block(below, known.ice, UPDATE_ALL);
         }
         if !self.weather.is_raining() {
             return;
@@ -39,11 +39,13 @@ impl Level {
                 let layers = value(state, LAYERS).and_then(|layers| layers.parse::<i32>().ok()).unwrap_or(1);
                 if layers < rules.max_snow_height.min(MAX_LAYERS) {
                     let grown = state.with_named(LAYERS, &(layers + 1).to_string()).unwrap_or(state);
-                    self.push_entities_up(state, grown, top);
-                    self.set_block(top, grown, UPDATE_ALL);
+                    self.form_with(top, grown, move |level, next| {
+                        level.push_entities_up(state, next, top);
+                        level.set_block(top, next, UPDATE_ALL);
+                    });
                 }
             } else {
-                self.set_block(top, known.snow, UPDATE_ALL);
+                self.form_block(top, known.snow, UPDATE_ALL);
             }
         }
         let precipitation = self.precipitation(biome, below);

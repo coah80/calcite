@@ -40,10 +40,12 @@ impl Level {
             return;
         }
         let grown = with_number(lower_state, AGE, age);
-        self.set_block([x, y, z], grown, UPDATE_CLIENTS);
-        if age >= DOUBLE_FROM {
-            self.set_block([x, y + 1, z], with(grown, HALF, UPPER), UPDATE_ALL);
-        }
+        self.grow_with([x, y, z], grown, move |level, grown| {
+            level.set_block([x, y, z], grown, UPDATE_CLIENTS);
+            if age >= DOUBLE_FROM && grown.block() == lower_state.block() {
+                level.set_block([x, y + 1, z], with(grown, HALF, UPPER), UPDATE_ALL);
+            }
+        });
     }
 
     fn pitcher_room(&self, [x, y, z]: Pos, lower_state: BlockState, age: usize) -> bool {

@@ -2,6 +2,7 @@ pub(super) mod chat;
 mod movement;
 pub mod player_inventory;
 pub mod world;
+pub mod smp;
 mod entity_use;
 use entity_use::{ATTACK,MANIPULATE};
 pub(super) use entity_use::{INTERACT,AT};
@@ -96,6 +97,7 @@ const CHUNK_UNLOAD:&str="org/bukkit/event/world/ChunkUnloadEvent";
 #[derive(Default)]
 pub(super) struct Events {
     handlers: HashMap<String, Vec<Listener>>,
+    revision: u64,
     positions:HashMap<u128,crate::Location>,
     departures:HashMap<u128,Departure>,
     kicking:HashSet<u128>,
@@ -111,15 +113,18 @@ pub(super) struct Events {
 impl Events {
     fn add(&mut self, class: &str, listener: Listener) {
         let handlers = self.handlers.entry(class.into()).or_default();
+        if handlers.is_empty() { self.revision += 1; }
         let index = handlers.partition_point(|h| h.priority <= listener.priority);
         handlers.insert(index, listener);
     }
 
     fn retain(&mut self, f: impl Fn(&Listener) -> bool) {
+        let previous = self.handlers.len();
         self.handlers.retain(|_, handlers| {
             handlers.retain(&f);
             !handlers.is_empty()
         });
+        if self.handlers.len() != previous { self.revision += 1; }
     }
 
     pub fn remove(&mut self, owner: usize) {
@@ -152,6 +157,8 @@ pub(crate) fn base_event_field(m:Member<'_>)->Option<&'static str>{
 fn event_key(class:&str)->&str{
     match class{
         super::ping::BUKKIT=>super::ping::PAPER,
+        smp::MULTI => super::block_events::PLACE,
+        smp::CRAFT => smp::CLICK,
         BY_ENTITY|BY_BLOCK=>DAMAGE,
         PLAYER_DEATH=>DEATH,
         AT=>INTERACT,
@@ -168,6 +175,7 @@ fn priority(name: &str) -> i32 {
 }
 
 pub(super) fn assignable(name: &str, target: &str) -> bool {
+    if smp::inherits(name, target) { return true; }
     match target {
         "org/bukkit/event/Cancellable" if player_inventory::cancellable(name) => true,
         "org/bukkit/event/Cancellable" if name == player_inventory::BREAK => false,
@@ -211,6 +219,8 @@ impl Plugins {
     pub(super) fn forget_dead_entities(&mut self,server:&dyn Server){
         self.bindings.events.last_damage.retain(|&id,_|server.entity(id).is_some());
     }
+
+    pub fn listener_revision(&self) -> u64 { self.bindings.events.revision }
 
     pub fn listens(&self, class: &str) -> bool {
         self.bindings.events.handlers.contains_key(event_key(class))
@@ -622,6 +632,7 @@ impl Execution<'_> {
         if let Some(value) = self.player_inventory_api(m, this, args)? {
             return Ok(Some(value));
         }
+        if smp::native(m.class) && let Some(value) = self.smp_event_api(m, this, args)? { return Ok(Some(value)); }
         if world::cancellable(m.class) && let Some(value) = self.world_event_api(m, this, args)? {
             return Ok(Some(value));
         }
@@ -735,7 +746,10 @@ impl Execution<'_> {
                 let owner = self.is_plugin(value).then(|| self.module(value));
                 if let Some(entries) = self.vm.bindings.events.handlers.get_mut(&class) {
                     entries.retain(|h| h.listener != value && h.registration!=value && Some(h.owner) != owner);
-                    if entries.is_empty() { self.vm.bindings.events.handlers.remove(&class); }
+                    if entries.is_empty() {
+                        self.vm.bindings.events.handlers.remove(&class);
+                        self.vm.bindings.events.revision += 1;
+                    }
                 }
                 Null
             }
@@ -748,6 +762,7 @@ impl Execution<'_> {
                     }
                 } else {
                     self.vm.bindings.events.handlers.clear();
+                    self.vm.bindings.events.revision += 1;
                 }
                 Null
             }

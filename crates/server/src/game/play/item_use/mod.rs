@@ -113,6 +113,7 @@ pub struct UseOrigin<'a, 'b> {
     pub blockers: &'a [Aabb],
     pub dragon_breath: Option<i32>,
     pub book: Option<ResolvedBook>,
+    pub bucket_result: Option<ItemStack>,
 }
 
 #[derive(Default)]
@@ -126,6 +127,7 @@ pub struct UseAround<'a, 'b> {
     pub steered: Option<&'a mut Entity>,
     pub room: &'b EntityRoom,
     pub book: Option<ResolvedBook>,
+    pub bucket_result: Option<ItemStack>,
 }
 
 impl<'b> UseOrigin<'_, 'b> {
@@ -402,7 +404,7 @@ impl PlayListener {
             return UseResult::Pass;
         };
         let used = stack.clone();
-        let filled = self.use_bucket(bucket, used, origin.commands, origin.shared, origin.scores, origin.followups);
+        let filled = self.use_bucket(bucket, origin.bucket_result.take(), used, origin.commands, origin.shared, origin.scores, origin.followups);
         filled_use(filled, stack)
     }
 

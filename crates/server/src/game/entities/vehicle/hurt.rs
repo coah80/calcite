@@ -23,6 +23,20 @@ impl VehicleHurt {
     }
 }
 
+pub fn breaks(entity: &Entity, source: &DamageSource, amount: f32) -> bool {
+    source.is_creative_player() || damage(&entity.data) + amount * HURT_DAMAGE > BREAKING_DAMAGE || minecart::ignites_tnt(entity, source)
+}
+
+pub fn environmental_hit(entity: &mut Entity, source: &DamageSource, amount: f32, world: &crate::world::World, level: usize, effects: &mut Vec<Effect>) -> bool {
+    let hooks = &world.levels[level].plugin_events.smp;
+    if hooks.damage || hooks.destroy {
+        let source = source.clone();
+        effects.push(Effect::Smp(Box::new(move |game, level, id| { game.hurt_vehicle(level, id, &source, amount); })));
+        return false;
+    }
+    hurt(entity, source, amount, &VehicleHurt::of(&world.rules), effects)
+}
+
 pub fn hurt(entity: &mut Entity, source: &DamageSource, amount: f32, rules: &VehicleHurt, effects: &mut Vec<Effect>) -> bool {
     minecart::ignite_by_arrow(entity, source, rules, effects);
     if entity.removed {

@@ -41,12 +41,19 @@ impl PlayListener {
         !self.abilities.flying() && !self.movement.body.on_ground && self.vehicle.is_none() && !self.effects.has(LEVITATION) && !self.gliders().is_empty()
     }
 
-    pub(super) fn try_to_start_fall_flying(&mut self) {
-        if !self.entity_data.fall_flying() && self.can_glide() && !self.in_water() && !self.in_lava() {
-            self.entity_data.set_fall_flying(true);
-        } else {
-            self.entity_data.stop_fall_flying();
-        }
+    pub(super) fn try_to_start_fall_flying(&mut self, shared: &Shared) {
+        let glide = !self.entity_data.fall_flying() && self.can_glide() && !self.in_water() && !self.in_lava();
+        self.request_glide(glide, shared);
+    }
+
+    pub(super) fn request_glide(&mut self, glide: bool, shared: &Shared) {
+        if shared.world.levels[self.level].plugin_events.smp.glide && self.entity_data.fall_flying() != glide {
+            self.smp_action(move |game, id, _| game.toggle_glide(id, glide));
+        } else { self.commit_glide(glide); }
+    }
+
+    pub(in crate::game) fn commit_glide(&mut self, glide: bool) {
+        if glide { self.entity_data.set_fall_flying(true); } else { self.entity_data.stop_fall_flying(); }
     }
 
     pub(super) fn update_fall_flying(&mut self, commands: &Outbox, shared: &mut Shared, scores: &mut Scores) {
@@ -55,7 +62,7 @@ impl PlayListener {
         }
         self.movement.body.cap_gliding_fall();
         if !self.can_glide() {
-            self.entity_data.set_fall_flying(false);
+            self.request_glide(false, shared);
             return;
         }
         let ticks = self.timers.fall_fly_ticks + 1;

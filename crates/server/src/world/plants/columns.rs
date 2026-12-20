@@ -26,8 +26,10 @@ impl Level {
         }
         let age = number(state, AGE);
         if age == MAX_AGE {
-            self.set_block(above, state.block().default_state(), UPDATE_ALL);
-            self.set_block([x, y, z], with_number(state, AGE, 0), QUIET);
+            self.grow_with(above, state.block().default_state(), move |level, next| {
+                level.set_block(above, next, UPDATE_ALL);
+                level.set_block([x, y, z], with_number(state, AGE, 0), QUIET);
+            });
         } else {
             self.set_block([x, y, z], with_number(state, AGE, age + 1), QUIET);
         }
@@ -47,13 +49,15 @@ impl Level {
         if age == FLOWER_AGE && can_survive(block.default_state(), self, above) {
             let chance = if height >= MAX_HEIGHT { TALL_FLOWER_CHANCE } else { FLOWER_CHANCE };
             if self.random.next_double() <= chance {
-                self.set_block(above, known().cactus_flower, UPDATE_ALL);
+                self.grow_block(above, known().cactus_flower, UPDATE_ALL);
             }
         } else if age == MAX_AGE && height < MAX_HEIGHT {
-            self.set_block(above, block.default_state(), UPDATE_ALL);
-            let young = with_number(state, AGE, 0);
-            self.set_block([x, y, z], young, QUIET);
-            self.neighbor_changed(young, above, block);
+            self.grow_with(above, block.default_state(), move |level, next| {
+                level.set_block(above, next, UPDATE_ALL);
+                let young = with_number(state, AGE, 0);
+                level.set_block([x, y, z], young, QUIET);
+                level.neighbor_changed(young, above, block);
+            });
         }
         if age < MAX_AGE {
             self.set_block([x, y, z], with_number(state, AGE, age + 1), QUIET);

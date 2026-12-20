@@ -123,6 +123,7 @@ mod sky;
 pub use command_block::{CommandBlockRules, CommandEdit, CommandOutcome, CommandRequest};
 pub use sky::LightReader;
 pub use hoppers::{CartPull, LooseItems, suck_area};
+pub(crate) use hoppers::{Inventory as TransferInventory, InventoryKind, Move};
 pub use pistons::{PistonStep, Stuck};
 mod tags;
 pub mod spawn;

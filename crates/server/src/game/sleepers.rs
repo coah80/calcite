@@ -193,7 +193,7 @@ impl Game {
         let world = &mut self.shared.world;
         if world.rules.boolean(ADVANCE_WEATHER) && world.levels[level].weather.is_raining() {
             let clear = world.weather.clear_weather_time();
-            world.weather.set(clear, 0, 0, false, false);
+            self.change_weather(level, "SLEEP", calcite_plugins::Weather { clear_ticks: clear, ..Default::default() });
         }
     }
 
@@ -205,6 +205,7 @@ impl Game {
             .map(|(id, _)| id)
             .collect();
         for id in sleepers {
+            if self.cancel_bed_leave(id, false) { self.sleep_status[level].sleeping += 1; continue; }
             if let Some(peer) = self.peers.get_mut(&id)
                 && let Listener::Play(player) = &mut peer.listener
             {
@@ -219,6 +220,7 @@ impl Game {
     }
 
     pub(super) fn end_sleep(&mut self, id: ConnectionId, forceful: bool, risen: bool) {
+        if self.cancel_bed_leave(id, forceful) { return; }
         let Some(level) = self.player(id).map(PlayListener::level_index) else {
             return;
         };

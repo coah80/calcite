@@ -125,7 +125,7 @@ pub fn resume(entity: &mut Entity, world: &World, level: usize, resume: Resume, 
 pub fn finish_tick(entity: &mut Entity, world: &World, level: usize, effects: &mut Vec<Effect>) {
     entity.update_fluid_interaction(&world.levels[level], effects);
     if entity.in_lava() {
-        burn_in_lava(entity, world, effects);
+        burn_in_lava(entity, world, level, effects);
     }
     entity.first_tick = false;
     burn_fuel(entity);
@@ -300,7 +300,7 @@ fn turn(entity: &mut Entity, old_position: [f64; 3], old_y_rot: f32) {
     entity.body.rotation[0] %= FULL_TURN;
 }
 
-fn burn_in_lava(entity: &mut Entity, world: &World, effects: &mut Vec<Effect>) {
+fn burn_in_lava(entity: &mut Entity, world: &World, level: usize, effects: &mut Vec<Effect>) {
     if entity.fire_immune() {
         entity.body.fall_distance *= LAVA_FALL_DAMPING;
         return;
@@ -309,7 +309,7 @@ fn burn_in_lava(entity: &mut Entity, world: &World, effects: &mut Vec<Effect>) {
         entity.fire_ticks = LAVA_IGNITE_TICKS;
     }
     entity.data.set(crate::game::entities::data::TICKS_FROZEN, calcite_protocol::play::EntityValue::Int(0));
-    let hurt = vehicle::hurt(entity, &DamageSource::of(LAVA.get()), LAVA_DAMAGE, &vehicle::VehicleHurt::of(&world.rules), effects);
+    let hurt = vehicle::environmental_hit(entity, &DamageSource::of(LAVA.get()), LAVA_DAMAGE, world, level, effects);
     if hurt && !entity.silent() {
         let pitch = BURN_PITCH + entity.random.next_float() * BURN_SPREAD;
         let sound = Footstep { sound: sound_id(BURN_SOUND).into(), volume: BURN_VOLUME, pitch, position: entity.body.position };

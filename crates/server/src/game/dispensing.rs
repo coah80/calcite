@@ -40,10 +40,11 @@ pub(super) struct Projectile {
 }
 
 impl Game {
-    pub(super) fn dispense_from(&mut self, level: usize, request: DispenseRequest) {
+    pub(super) fn dispense_from(&mut self, level: usize, mut request: DispenseRequest) {
+        let Some((replaced, velocity)) = self.review_dispense(level, &mut request) else { return };
         let DispenseRequest { source, mut stack, behaviors } = request;
         for &behavior in behaviors.iter() {
-            let (remaining, success) = match self.dispense_with(level, source, &mut stack, behavior) {
+            let (remaining, success) = match self.dispense_with(level, source, &mut stack, behavior, velocity) {
                 Outcome::Failure => continue,
                 Outcome::Success => (stack, true),
                 Outcome::Replaced(remaining) => (remaining, true),
@@ -51,24 +52,24 @@ impl Game {
             };
             let world = &mut self.shared.world.levels[level];
             world.dispense_stopped(source, behavior, success);
-            world.store_dispensed(source, remaining);
+            if !replaced { world.store_dispensed(source, remaining); }
             self.send_level_events(level);
             return;
         }
         let world = &mut self.shared.world.levels[level];
         world.dispense_exhausted(source);
-        world.store_dispensed(source, stack);
+        if !replaced { world.store_dispensed(source, stack); }
         self.send_level_events(level);
     }
 
-    fn dispense_with(&mut self, level: usize, source: Source, stack: &mut ItemStack, behavior: DispenseBehavior) -> Outcome {
+    fn dispense_with(&mut self, level: usize, source: Source, stack: &mut ItemStack, behavior: DispenseBehavior, velocity: Option<[f64; 3]>) -> Outcome {
         let peaceful = self.shared.difficulty() == PEACEFUL;
         let world = &mut self.shared.world.levels[level];
         match behavior {
             DispenseBehavior::BrushArmadillo => self.brush_from_dispenser(level, source, stack),
             DispenseBehavior::ChargeRespawnAnchor => world.charge_anchor_from_dispenser(source, stack),
             DispenseBehavior::ConvertToMud => world.convert_to_mud(source, stack),
-            DispenseBehavior::DropItem => world.drop_dispensed(source, stack),
+            DispenseBehavior::DropItem => world.drop_dispensed(source, stack, velocity),
             DispenseBehavior::EmptyBucket => match pouring(stack) {
                 Pouring::Mob => self.dispense_mob_bucket(level, source, stack),
                 Pouring::Fluid(_) | Pouring::Solid | Pouring::Not => world.pour_bucket(source, stack),
@@ -89,7 +90,7 @@ impl Game {
                 self.shared.world.levels[level].dispense_block(source, stack, &obstacles)
             }
             DispenseBehavior::Shear => self.shear_from_dispenser(level, source, stack),
-            DispenseBehavior::ShootProjectile(shot) => self.shoot_from_dispenser(level, source, stack, &shot),
+            DispenseBehavior::ShootProjectile(shot) => self.shoot_from_dispenser(level, source, stack, &shot, velocity),
             DispenseBehavior::SpawnGolemFromCarvedPumpkin => world.place_golem_head(source, stack),
             DispenseBehavior::SpawnMob => self.dispense_spawn_egg(level, source, stack),
             DispenseBehavior::SpawnTnt => world.spawn_tnt_from_dispenser(source, stack),
@@ -117,19 +118,19 @@ impl Game {
         blockers
     }
 
-    fn shoot_from_dispenser(&mut self, level: usize, source: Source, stack: &mut ItemStack, shot: &ShootProjectile) -> Outcome {
+    fn shoot_from_dispenser(&mut self, level: usize, source: Source, stack: &mut ItemStack, shot: &ShootProjectile, velocity: Option<[f64; 3]>) -> Outcome {
         let Some(projectile) = self.dispensed_projectile(stack) else {
             return Outcome::Failure;
         };
         let step = source.facing.offset().map(f64::from);
         let center = source.center();
         let position = std::array::from_fn(|axis| center[axis] + (shot.scale * step[axis] + shot.offset[axis]));
-        if !self.launch_projectile(level, projectile, shot, (position, step), stack) { return Outcome::Failure; }
+        if !self.launch_projectile(level, projectile, shot, (position, step), stack, velocity) { return Outcome::Failure; }
         stack.count -= 1;
         Outcome::Success
     }
 
-    pub(super) fn launch_projectile(&mut self, level: usize, projectile: Projectile, shot: &ShootProjectile, (position, step): ([f64; 3], [f64; 3]), stack: &ItemStack) -> bool {
+    pub(super) fn launch_projectile(&mut self, level: usize, projectile: Projectile, shot: &ShootProjectile, (position, step): ([f64; 3], [f64; 3]), stack: &ItemStack, velocity: Option<[f64; 3]>) -> bool {
         let Projectile { mut entity, spread } = projectile;
         entity.body.position = position;
         super::entities::arrow::settle_loyalty(&mut entity, &self.shared.world.levels[level]);
@@ -140,6 +141,7 @@ impl Game {
             }
         }
         shoot(&mut entity, step, shot.power, shot.uncertainty);
+        if let Some(delta) = velocity { entity.body.delta = delta; }
         self.launch_entity(level, entity, stack)
     }
 
@@ -245,6 +247,8 @@ impl Game {
         let area = block_area(source.target());
         let cube = self.sulfur_cubes_in(level, &area).into_iter().find(|id| self.entities[level].get(*id).is_some_and(mob::sulfur_can_explode));
         let primed = cube.is_some_and(|id| self.affect_mob(level, id, |entity, _, effects| mob::prime_sulfur(entity, false, tnt_explodes, effects)) == Some(true));
+        if !primed && tnt_explodes && crate::world::tnt::is_tnt(self.shared.world.levels[level].block(source.target()).block())
+            && self.cancel_prime(level, source.target(), "DISPENSER", Some(source.pos), None) { return Outcome::Stopped; }
         if !primed && (self.cancel_block_action(level, source.target(), calcite_plugins::world_events::BlockAction::Ignite("FLINT_AND_STEEL", Some(source.pos), None))
             || !self.shared.world.levels[level].ignite_block(source)) {
             return Outcome::Failure;

@@ -14,6 +14,10 @@ impl Game {
     pub(super) fn run_block_entity_pass(&mut self, level: usize, runs: bool, lent: &mut Vec<i32>) {
         while let Some(step) = self.shared.world.tick_block_entities(level, runs, self.entities[level].entities_loaded()) {
             let moved = match step {
+                BlockEntityStep::Hopper(pos, state) => {
+                    self.monitored_hopper(level, pos, state, None);
+                    false
+                }
                 BlockEntityStep::Settle => {
                     let reached = self.settle_level_effects(level, lent);
                     self.settle_loose_items(level);

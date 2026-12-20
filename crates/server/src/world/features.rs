@@ -151,7 +151,25 @@ impl ShapeLevel for Level {
     }
 }
 
+#[derive(Default)]
+struct Growth {
+    blocks: Vec<(Pos, BlockState, u32)>,
+    indices: std::collections::HashMap<Pos, usize>,
+    bees: Vec<(Pos, i32)>,
+    ticks: Vec<(Pos, Block, i32)>,
+    fluids: Vec<(Pos, FluidType, i32)>,
+}
+
+impl Growth {
+    fn put(&mut self, pos: Pos, state: BlockState, flags: u32) {
+        let index = *self.indices.entry(pos).or_insert(self.blocks.len());
+        if index == self.blocks.len() { self.blocks.push((pos, state, flags)); }
+        else { self.blocks[index] = (pos, state, flags); }
+    }
+}
+
 pub struct Growing<'l> {
+    growth: Option<Box<Growth>>,
     level: &'l mut Level,
     level_random: bool,
     template_entities: Vec<Compound>,
@@ -159,19 +177,36 @@ pub struct Growing<'l> {
 }
 
 impl Level {
+    pub(in crate::world) fn capture_growth(&mut self, species: &'static str, origin: Pos, saplings: &[(BlockState, Pos)], grow: impl FnOnce(&mut Growing, &mut LegacyRandom) -> bool) -> bool {
+        let Some(plan) = self.grow_feature(|level, random| {
+            let mut plan = Box::<Growth>::default();
+            for &(state, pos) in saplings { plan.put(pos, state.fluid_block(), super::blocks::UPDATE_CLIENTS); }
+            level.growth = Some(plan);
+            if !grow(level, random) { return None; }
+            level.growth.take()
+        }) else { return false };
+        let Growth { blocks, bees, ticks, fluids, .. } = *plan;
+        self.structure_event(species, origin, blocks, move |level| {
+            for (pos, ticks) in bees { level.store_bee(pos, ticks); }
+            for (pos, block, delay) in ticks { level.schedule_tick(pos, block, delay); }
+            for (pos, fluid, delay) in fluids { level.schedule_fluid_tick(pos, fluid, delay); }
+        });
+        true
+    }
+
     pub fn grow_feature<T>(&mut self, grow: impl FnOnce(&mut Growing, &mut LegacyRandom) -> T) -> T {
         self.grow_among(&Nobody, grow)
     }
 
     pub fn grow_among<T>(&mut self, bystanders: &dyn Bystanders, grow: impl FnOnce(&mut Growing, &mut LegacyRandom) -> T) -> T {
         let mut random = mem::replace(&mut *self.random, LegacyRandom::new(0));
-        let grown = grow(&mut Growing { level: self, level_random: true, template_entities: Vec::new(), bystanders }, &mut random);
+        let grown = grow(&mut Growing { level: self, growth: None, level_random: true, template_entities: Vec::new(), bystanders }, &mut random);
         *self.random = random;
         grown
     }
 
     pub(in crate::world) fn with_own_random<T>(&mut self, random: &mut LegacyRandom, place: impl FnOnce(&mut Growing, &mut LegacyRandom) -> T) -> T {
-        place(&mut Growing { level: self, level_random: false, template_entities: Vec::new(), bystanders: &Nobody }, random)
+        place(&mut Growing { level: self, growth: None, level_random: false, template_entities: Vec::new(), bystanders: &Nobody }, random)
     }
 }
 
@@ -225,6 +260,7 @@ impl LevelReader for Growing<'_> {
     }
 
     fn block(&self, pos: Pos) -> BlockState {
+        if let Some(plan) = &self.growth && let Some(&i) = plan.indices.get(&pos) { return plan.blocks[i].1; }
         Level::block(self.level, pos)
     }
 
@@ -246,7 +282,7 @@ impl LevelReader for Growing<'_> {
 
     fn loading_block(&mut self, pos: Pos) -> BlockState {
         self.level.load_chunk_at(pos);
-        Level::block(self.level, pos)
+        self.block(pos)
     }
 
     fn loading_height(&mut self, kind: HeightmapKind, x: i32, z: i32) -> i32 {
@@ -283,6 +319,11 @@ impl FeatureLevel for Growing<'_> {
 
     fn set_block(&mut self, random: &mut LegacyRandom, pos: Pos, state: BlockState, flags: u32) -> bool {
         self.level.load_chunk_at(pos);
+        if self.growth.is_some() {
+            if self.block(pos) == state || !self.level.is_inside_build_height(pos[1]) { return false; }
+            self.growth.as_mut().unwrap().put(pos, state, flags);
+            return true;
+        }
         self.with_random(random, |level| level.set_block(pos, state, flags))
     }
 
@@ -298,14 +339,17 @@ impl FeatureLevel for Growing<'_> {
     }
 
     fn is_beehive(&mut self, pos: Pos) -> bool {
+        if self.growth.is_some() { return matches!(self.block(pos).block().name(), "minecraft:bee_nest" | "minecraft:beehive"); }
         self.level.is_beehive(pos)
     }
 
     fn store_bee(&mut self, pos: Pos, ticks_in_hive: i32) {
+        if let Some(plan) = &mut self.growth { return plan.bees.push((pos, ticks_in_hive)); }
         self.level.store_bee(pos, ticks_in_hive);
     }
 
     fn schedule_tick(&mut self, pos: Pos, block: Block, delay: i32) {
+        if let Some(plan) = &mut self.growth { return plan.ticks.push((pos, block, delay)); }
         self.level.schedule_tick(pos, block, delay);
     }
 
@@ -334,11 +378,13 @@ impl FeatureLevel for Growing<'_> {
     }
 
     fn set_section_block(&mut self, pos: Pos, state: BlockState) {
+        if let Some(plan) = &mut self.growth { return plan.put(pos, state, super::blocks::UPDATE_CLIENTS); }
         self.level.set_section_block(pos, state);
     }
 
     fn schedule_fluid_tick(&mut self, pos: Pos, fluid: FluidKind, delay: i32) {
         let kind = FluidType::from_id(fluid as u32).expect("a fluid kind is a registered fluid");
+        if let Some(plan) = &mut self.growth { return plan.fluids.push((pos, kind, delay)); }
         Level::schedule_fluid_tick(self.level, pos, kind, delay);
     }
 

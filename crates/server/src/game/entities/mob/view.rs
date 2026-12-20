@@ -686,7 +686,7 @@ impl AnimalView for MobCtx<'_> {
         };
         let sound = super::fauna::breed_sound(self.kind, self.random);
         let love_cause = self.animal.as_deref().and_then(|animal| animal.love_cause);
-        if let Some(animal) = self.animal.as_deref_mut() {
+        if !self.me.world.levels[self.me.level].plugin_events.smp.breed && let Some(animal) = self.animal.as_deref_mut() {
             animal.ageable.age = PARENT_AGE_AFTER_BREEDING;
             animal.in_love = 0;
         }

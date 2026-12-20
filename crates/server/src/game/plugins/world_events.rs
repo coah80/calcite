@@ -10,6 +10,9 @@ type Action = Box<dyn FnOnce(&mut Game, usize) + Send + Sync>;
 
 #[derive(Default)]
 pub(crate) struct WorldEvents {
+    pub smp: super::smp_events::Hooks,
+    revision: Option<u64>,
+    pub bonemeal: Option<Option<u128>>,
     pub burn: bool,
     pub ignite: bool,
     pub fade: bool,
@@ -24,12 +27,16 @@ pub(crate) struct WorldEvents {
     pub load: bool,
     pub unloaded: bool,
     pub(super) exploded: Option<([f64; 3], BlockState)>,
-    pending: VecDeque<Action>,
+    pub(super) pending: VecDeque<Action>,
     loads: VecDeque<((i32, i32), bool)>,
 }
 
 impl WorldEvents {
     pub fn watch(&mut self, vm: &Plugins) {
+        let revision = vm.listener_revision();
+        if self.revision == Some(revision) { return; }
+        self.revision = Some(revision);
+        self.smp.watch(vm);
         self.burn = vm.listens(events::BURN);
         self.ignite = vm.listens(events::IGNITE);
         self.fade = vm.listens(events::FADE);
@@ -42,6 +49,11 @@ impl WorldEvents {
         self.shoot = vm.listens(events::SHOOT);
         self.fish = vm.listens(events::FISH);
         self.load = vm.listens("org/bukkit/event/world/ChunkLoadEvent");
+    }
+
+    pub(super) fn unwatch(&mut self) {
+        self.revision = None;
+        self.smp = Default::default();
     }
 
     pub fn loaded(&mut self, pos: (i32, i32), new: bool) {
@@ -79,7 +91,10 @@ impl Level {
     }
 
     pub(crate) fn ignite_block_from(&mut self, pos: Pos, state: BlockState, cause: &'static str, from: Option<Pos>, entity: Option<u128>) {
-        let place = move |level: &mut Level| { level.set_block(pos, state, crate::world::blocks::UPDATE_ALL); };
+        let place = move |level: &mut Level| {
+            if cause == "SPREAD" && let Some(from) = from { level.spread_block(from, pos, state, crate::world::blocks::UPDATE_ALL); }
+            else { level.set_block(pos, state, crate::world::blocks::UPDATE_ALL); }
+        };
         if self.plugin_events.ignite {
             self.protected_change(pos, BlockAction::Ignite(cause, from, entity), place);
         } else { place(self); }

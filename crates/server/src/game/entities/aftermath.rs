@@ -226,6 +226,7 @@ impl Game {
                     }
                 }
                 Effect::Board(vehicle) => self.start_riding_entity(level, id, vehicle),
+                Effect::Smp(action) => action(self, level, id),
                 Effect::Carried(rider, at) => self.started_riding(level, rider, id, at),
                 Effect::Outgrew => self.outgrow_boat(level, id),
                 Effect::Alight => {
@@ -258,7 +259,10 @@ impl Game {
                 Effect::Afflict(target, instance) => self.afflict(level, id, target, *instance),
                 Effect::Breathe(rider, refresh) => self.breathe_nautilus(level, rider, refresh),
                 Effect::Support(player) => self.support_player(level, id, player),
-                Effect::Bucketed(player, main_hand, bucket) => self.bucketed_mob(player, main_hand, *bucket),
+                Effect::Bucketed(player, main_hand, bucket) => {
+                    self.bucketed_mob(player, main_hand, *bucket);
+                    self.drop_leash(level, id, true, true);
+                }
                 Effect::WearHeld(player, slot) => self.wear_held_by(level, player, slot),
                 Effect::Overlay(player, key) => self.overlay_to(player, key),
                 Effect::Throw(thrown) => self.throw_item(level, *thrown),

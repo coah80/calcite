@@ -41,7 +41,7 @@ pub(in crate::api) fn is_container(class:&str)->bool{
 pub(in crate::api) fn container_class(kind:&str)->&'static str{container_type(kind).0}
 
 impl Execution<'_>{
-    pub(super) fn block_inventory_object(&mut self,state:Value,kind:&str,double:bool,data:Data)->Result<Value>{
+    pub(in crate::api) fn block_inventory_object(&mut self,state:Value,kind:&str,double:bool,data:Data)->Result<Value>{
         let title=if double{"Large Chest"}else{view::inventory_type(kind).1};
         let inventory=self.allocate(view::CUSTOM,data)?;
         let label=self.string(title)?;

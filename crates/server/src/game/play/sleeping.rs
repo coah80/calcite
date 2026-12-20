@@ -45,16 +45,14 @@ const BLAST_CENTER: f64 = 0.5;
 pub const SLEEP_LONG_ENOUGH: i32 = 100;
 
 pub struct BedRest {
-    pos: Pos,
+    pub(in crate::game) pos: Pos,
+    pub(in crate::game) state: BlockState,
+    pub(in crate::game) result: &'static str,
+    pub(in crate::game) behavior: BedBehavior,
+    pub(in crate::game) dark: bool,
+    pub(in crate::game) message: Option<Tag>,
     kind: BedRule,
     sets_spawn: bool,
-}
-
-struct Bed {
-    state: BlockState,
-    pos: Pos,
-    kind: BedRule,
-    behavior: BedBehavior,
 }
 
 pub fn rest_area([x, y, z]: Pos) -> Aabb {
@@ -102,7 +100,47 @@ impl PlayListener {
             return Used::Consume;
         };
         let behavior = level.bed_behavior(kind, pos);
-        if behavior.destroy_on_use {
+        if !behavior.destroy_on_use && is_occupied(state) {
+            match nearby.bed_villagers.iter().find(|(_, area)| area.intersects(&Aabb::of_block(pos))) {
+                Some(&(villager, _)) => nearby.kicked = Some(villager),
+                None => overlay(commands, &translated(OCCUPIED)),
+            }
+            return Used::Success { to_self: true };
+        }
+        let dark = level.is_dark_outside();
+        let foot = bed_facing(state).opposite().relative(pos);
+        let above = |[x, y, z]: Pos| level.suffocating(level.block([x, y + 1, z]), [x, y + 1, z]);
+        let (result, message) = if behavior.destroy_on_use {
+            ("EXPLOSION", behavior.error_message.cloned())
+        } else if self.is_sleeping() || !self.is_alive() {
+            ("OTHER_PROBLEM", None)
+        } else if !self.reaches_bed(pos) && !self.reaches_bed(foot) {
+            ("TOO_FAR_AWAY", Some(translated(TOO_FAR_AWAY)))
+        } else if above(pos) || above(foot) {
+            ("OBSTRUCTED", Some(translated(OBSTRUCTED)))
+        } else if !behavior.can_sleep.holds(dark) {
+            let result = if behavior.can_sleep == calcite_data::BedTime::Never { "NOT_POSSIBLE_HERE" } else { "NOT_POSSIBLE_NOW" };
+            (result, behavior.error_message.cloned())
+        } else if self.game_mode != CREATIVE && nearby.monsters.iter().any(|monster| monster.intersects(&rest_area(pos))) {
+            ("NOT_SAFE", Some(translated(NOT_SAFE)))
+        } else { ("OK", None) };
+        let sets_spawn = behavior.can_set_spawn.holds(dark) && !matches!(result, "TOO_FAR_AWAY" | "OBSTRUCTED" | "OTHER_PROBLEM" | "EXPLOSION");
+        let rest = BedRest { pos, kind, state, behavior, dark, result, message, sets_spawn };
+        if level.plugin_events.smp.bed_enter {
+            nearby.bed_rest = Some(rest);
+        } else if self.apply_bed(&rest, calcite_plugins::Use::Default, commands, shared) {
+            let level = &shared.world.levels[self.level];
+            if self.vehicle().is_some() && level.sleep_height(level.block(pos), pos).is_some() {
+                nearby.bed_rest = Some(rest);
+            } else { self.fall_asleep(rest, &mut nearby.dormitory, commands, shared, scores); }
+        }
+        Used::Success { to_self: true }
+    }
+
+    pub(in crate::game) fn apply_bed(&mut self, rest: &BedRest, decision: calcite_plugins::Use, commands: &Outbox, shared: &mut Shared) -> bool {
+        let (pos, state, kind, behavior) = (rest.pos, rest.state, rest.kind, rest.behavior);
+        if decision == calcite_plugins::Use::Deny || shared.world.levels[self.level].block(pos) != state { return false; }
+        if rest.result == "EXPLOSION" && decision != calcite_plugins::Use::Allow {
             if let Some(message) = behavior.error_message {
                 overlay(commands, message);
             }
@@ -130,47 +168,10 @@ impl PlayListener {
                 })));
                 self.defer_own_packets();
             }
-            return Used::Success { to_self: true };
+            return false;
         }
-        if is_occupied(state) {
-            match nearby.bed_villagers.iter().find(|(_, area)| area.intersects(&Aabb::of_block(pos))) {
-                Some(&(villager, _)) => nearby.kicked = Some(villager),
-                None => overlay(commands, &translated(OCCUPIED)),
-            }
-            return Used::Success { to_self: true };
-        }
-        let bed = Bed { state, pos, kind, behavior };
-        if let Err(Some(message)) = self.try_sleep(&bed, nearby, commands, shared, scores) {
-            overlay(commands, &message);
-        }
-        Used::Success { to_self: true }
-    }
-
-    fn try_sleep(
-        &mut self,
-        bed: &Bed,
-        nearby: &mut Nearby,
-        commands: &Outbox,
-        shared: &mut Shared,
-        scores: &mut Scores,
-    ) -> Result<(), Option<Tag>> {
-        if self.is_sleeping() || !self.is_alive() {
-            return Err(None);
-        }
-        let pos = bed.pos;
         let level = &shared.world.levels[self.level];
-        let dark = level.is_dark_outside();
-        let can_sleep = bed.behavior.can_sleep.holds(dark);
-        let can_set_spawn = bed.behavior.can_set_spawn.holds(dark);
-        let foot = bed_facing(bed.state).opposite().relative(pos);
-        if !self.reaches_bed(pos) && !self.reaches_bed(foot) {
-            return Err(Some(translated(TOO_FAR_AWAY)));
-        }
-        let above = |[x, y, z]: Pos| level.suffocating(level.block([x, y + 1, z]), [x, y + 1, z]);
-        if above(pos) || above(foot) {
-            return Err(Some(translated(OBSTRUCTED)));
-        }
-        if can_set_spawn {
+        if rest.sets_spawn {
             let spawn = respawn_data(level.name.clone(), pos, self.rotation());
             let moved = self.respawn_config().is_none_or(|config| config.dimension != spawn.dimension || config.position != pos);
             if moved && self.accepts_system_chat() {
@@ -178,22 +179,12 @@ impl PlayListener {
             }
             self.set_respawn(&spawn, false);
         }
-        if !can_sleep {
-            return Err(bed.behavior.error_message.cloned());
-        }
-        let area = rest_area(pos);
-        if self.game_mode != CREATIVE && nearby.monsters.iter().any(|monster| monster.intersects(&area)) {
-            return Err(Some(translated(NOT_SAFE)));
-        }
-        let rest = BedRest { pos, kind: bed.kind, sets_spawn: can_set_spawn };
-        let level = &shared.world.levels[self.level];
-        if self.vehicle().is_some() && level.sleep_height(level.block(pos), pos).is_some() {
-            nearby.bed_rest = Some(rest);
-            return Ok(());
-        }
-        self.fall_asleep(rest, &mut nearby.dormitory, commands, shared, scores);
-        Ok(())
+        if rest.result == "OK" || decision == calcite_plugins::Use::Allow && self.is_alive() && !self.is_sleeping() { return true; }
+        if let Some(message) = &rest.message { overlay(commands, message); }
+        false
     }
+
+    pub(in crate::game) fn sleeping_block(&self) -> Option<Pos> { self.entity_data.sleeping_pos() }
 
     pub fn fall_asleep(&mut self, rest: BedRest, dormitory: &mut Dormitory, commands: &Outbox, shared: &mut Shared, scores: &mut Scores) {
         if self.start_sleeping(rest.pos, commands, shared, scores) {
@@ -327,7 +318,8 @@ impl PlayListener {
         let inside = level.block(feet);
         let dark = level.is_dark_outside();
         if bed_kind(inside).is_some_and(|kind| !level.bed_behavior(kind, feet).can_sleep.holds(dark)) {
-            self.stop_sleep_in_bed(false, dormitory, commands, shared);
+            if level.plugin_events.smp.bed_leave { self.signal(Signal::WakeUp { forceful: false, risen: false }); }
+            else { self.stop_sleep_in_bed(false, dormitory, commands, shared); }
         }
     }
 

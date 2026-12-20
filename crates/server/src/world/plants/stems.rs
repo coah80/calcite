@@ -21,7 +21,7 @@ impl Level {
         }
         let age = number(state, AGE);
         if age < MAX_AGE {
-            self.set_block(pos, with_number(state, AGE, age + 1), UPDATE_CLIENTS);
+            self.grow_block(pos, with_number(state, AGE, age + 1), UPDATE_CLIENTS);
             return;
         }
         let direction = HORIZONTAL[self.random.next_int_bounded(HORIZONTAL.len() as i32) as usize];
@@ -31,8 +31,10 @@ impl Level {
             return;
         };
         if self.block(beside).is_air() && block_tag(block.random_tick_name()).contains(below) {
-            self.set_block(beside, fruit.default_state(), UPDATE_ALL);
-            self.set_block(pos, with(attached.default_state(), FACING, direction.name()), UPDATE_ALL);
+            self.grow_with(beside, fruit.default_state(), move |level, next| {
+                level.set_block(beside, next, UPDATE_ALL);
+                level.set_block(pos, with(attached.default_state(), FACING, direction.name()), UPDATE_ALL);
+            });
         }
     }
 }

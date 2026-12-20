@@ -612,6 +612,10 @@ impl Game {
         self.settle_admitted(level, &mut entity);
         let (id, name) = (entity.id, entity.definition().name);
         self.entities[level].insert(entity);
+        self.finish_admission(level, id, name, reason)
+    }
+
+    pub(super) fn finish_admission(&mut self, level: usize, id: i32, name: &str, reason: Option<&'static str>) -> Option<i32> {
         if let Some(reason) = reason && !self.accept_fresh(level, id, reason) { return None; }
         self.resolve_arrived_display_text(level, id);
         self.confirm_admitted(level, id, name).then_some(id)

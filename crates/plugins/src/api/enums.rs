@@ -227,6 +227,12 @@ fn listed_variants(ty: &str) -> Option<&'static [&'static str]> {
         "org/bukkit/inventory/ItemFlag"=>&["HIDE_ENCHANTS","HIDE_ATTRIBUTES","HIDE_UNBREAKABLE","HIDE_DESTROYS","HIDE_PLACED_ON","HIDE_ADDITIONAL_TOOLTIP","HIDE_DYE","HIDE_ARMOR_TRIM","HIDE_STORED_ENCHANTS"],
         SLOT => &["HAND","OFF_HAND","FEET","LEGS","CHEST","HEAD","BODY","SADDLE"],
         "org/bukkit/World$Environment" => &["NORMAL","NETHER","THE_END","CUSTOM"],
+        "org/bukkit/event/block/TNTPrimeEvent$PrimeCause" => &["FIRE","REDSTONE","PLAYER","EXPLOSION","PROJECTILE","BLOCK_BREAK","DISPENSER"],
+        "org/bukkit/event/world/PortalCreateEvent$CreateReason" => &["FIRE","NETHER_PAIR","END_PLATFORM"],
+        "org/bukkit/event/weather/WeatherChangeEvent$Cause"|"org/bukkit/event/weather/ThunderChangeEvent$Cause" => &["COMMAND","NATURAL","SLEEP","PLUGIN","UNKNOWN"],
+        "io/papermc/paper/block/bed/BedRuleResult" => &["ALLOWED","TOO_MUCH_LIGHT","NEVER"],
+        "io/papermc/paper/block/bed/BedEnterProblem" => &["TOO_FAR_AWAY","OBSTRUCTED","NOT_SAFE","EXPLOSION","OTHER"],
+        "org/bukkit/event/player/PlayerBedEnterEvent$BedEnterResult" => &["OK","NOT_POSSIBLE_HERE","NOT_POSSIBLE_NOW","TOO_FAR_AWAY","OBSTRUCTED","NOT_SAFE","OTHER_PROBLEM","EXPLOSION"],
         "org/bukkit/TreeType"=>&[
             "TREE","BIG_TREE","REDWOOD","TALL_REDWOOD","BIRCH","JUNGLE","SMALL_JUNGLE","COCOA_TREE","JUNGLE_BUSH",
             "RED_MUSHROOM","BROWN_MUSHROOM","SWAMP","ACACIA","DARK_OAK","MEGA_REDWOOD","MEGA_PINE","TALL_BIRCH",

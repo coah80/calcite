@@ -116,11 +116,30 @@ impl Game {
         }
     }
 
+    fn fired_tool(&self, level: usize, fired: Fired) -> Option<&calcite_items::ItemStack> {
+        match fired.stack {
+            FiredStack::Spawn => self.spawning_item.as_ref(),
+            FiredStack::Weapon => match self.entities[level].get(fired.projectile).map(|entity| &entity.behavior) {
+                Some(Behavior::Arrow(arrow)) if arrow.kind == ArrowKind::Trident => Some(&arrow.item),
+                Some(Behavior::Arrow(arrow)) => arrow.weapon.as_ref(),
+                _ => None,
+            },
+        }
+    }
     fn wear_fired(&mut self, level: usize, fired: Fired, owner: Option<&Culprit>, amount: i32) {
         let shooter = owner
             .filter(|owner| owner.player)
             .and_then(|owner| self.in_game().find(|(_, player)| player.entity_id() == owner.entity_id))
             .map(|(id, _)| id);
+        let approved = if let Some(id) = shooter.filter(|_| self.shared.world.levels[level].plugin_events.smp.wear) {
+            let Some(tool) = self.fired_tool(level, fired).cloned() else { return };
+            let Some(player) = self.player(id) else { return };
+            let rolled = player.wear_amount(&tool, amount, &self.shared);
+            if rolled == 0 { return; }
+            let Some(changed) = self.item_damage_event(player.uuid(), &tool, amount, rolled) else { return };
+            if self.fired_tool(level, fired) != Some(&tool) { return; }
+            Some(changed)
+        } else { None };
         let Game { peers, entities, shared, spawning_item, scoreboard, .. } = self;
         let mut others = Vec::new();
         let place = &shared.world.levels[level];
@@ -143,7 +162,11 @@ impl Game {
         let broken = match player {
             Some((player, commands)) => {
                 let mut scores = Scores { board: scoreboard, to_others: &mut others };
-                player.wear_stack(stack, amount, &mut Arena { commands, shared, scores: &mut scores }).is_some()
+                let mut arena = Arena { commands, shared, scores: &mut scores };
+                match approved {
+                    Some(damage) => player.apply_wear(stack, damage, &mut arena).is_some(),
+                    None => player.wear_stack(stack, amount, &mut arena).is_some(),
+                }
             }
             None => stack.hurt_and_break_unowned(amount, &mut tool_checks(place, &tool)),
         };

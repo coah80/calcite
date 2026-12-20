@@ -3,7 +3,7 @@ use crate::java::arg;
 use crate::vm::{Execution,Member,Result,Value};
 use crate::{Plugins,Sender,Server};
 
-const PLACE:&str="org/bukkit/event/block/BlockPlaceEvent";
+pub(super) const PLACE:&str="org/bukkit/event/block/BlockPlaceEvent";
 pub(super) const EXP:&str="org/bukkit/event/block/BlockExpEvent";
 pub(super) const BREAK:&str="org/bukkit/event/block/BlockBreakEvent";
 
@@ -18,6 +18,7 @@ pub struct Placement{
     pub world:usize,
     pub pos:[i32;3],
     pub against:[i32;3],
+    pub partner:Option<([i32;3],crate::BlockState)>,
     pub block:crate::BlockState,
     pub offhand:bool,
 }
@@ -34,10 +35,12 @@ impl Plugins{
     }
     pub fn cancel_placement(&mut self,server:&mut dyn Server,id:u128,placement:Placement)->bool{
         if !self.listens(PLACE){return false;}
-        let allow=self.event(server,PLACE,|exec,event|{
+        let class=if placement.partner.is_some(){super::events::smp::MULTI}else{PLACE};
+        let allow=self.event(server,class,|exec,event|{
             exec.set_block_event(event,id,placement.world,placement.pos)?;
             let block=exec.field(event,"block");
             let replaced=exec.snapshot(block,super::worlds::SNAPSHOT)?;
+            if let Some((pos,_))=&placement.partner{exec.multi_states(event,block,replaced,*pos)?;}
             let against=exec.block_object(exec.field(block,"world"),placement.against)?;
             let (hand,item)=exec.held_item(id,placement.offhand)?;
             if item==Value::Null{return Ok(false);}

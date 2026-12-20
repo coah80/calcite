@@ -40,6 +40,11 @@ pub fn parrot_interact(entity: &mut Entity, player: &Interactor) -> Interacted {
     success(Held::Free, Vec::new())
 }
 
+fn apply_taming(entity: &mut Entity, owner: u128) {
+    set_tame_flag(&mut entity.data, true);
+    set_owner(&mut entity.data, Some(owner));
+}
+
 fn try_to_tame(entity: &mut Entity, player: &Interactor) -> Vec<Effect> {
     let mut effects = Vec::new();
     if !entity.data.boolean(SILENT) {
@@ -48,9 +53,12 @@ fn try_to_tame(entity: &mut Entity, player: &Interactor) -> Vec<Effect> {
         effects.push(Effect::Sound(Footstep { sound: sound.into(), volume: EAT_VOLUME, pitch, position: entity.body.position }, NEUTRAL));
     }
     let tamed = entity.random.next_int_bounded(TAMING_ODDS) == 0;
+    if tamed && player.tame_event {
+        effects.push(Effect::tame(player.uuid, apply_taming));
+        return effects;
+    }
     if tamed {
-        set_tame_flag(&mut entity.data, true);
-        set_owner(&mut entity.data, Some(player.uuid));
+        apply_taming(entity, player.uuid);
         effects.push(Effect::Tamed(player.uuid));
     }
     effects.push(Effect::ToTrackers(play::entity_event(entity.id, pet::taming_event(tamed))));

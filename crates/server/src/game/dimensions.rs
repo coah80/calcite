@@ -57,7 +57,8 @@ impl Game {
             PortalKind::Gateway => self.gateway_destination(id, used),
         };
         self.add_all_worldgen_entities();
-        travel
+        let travel = travel?;
+        if used.kind == PortalKind::Nether { Some(travel) } else { self.review_player_exit(id, used.kind, travel) }
     }
 
     pub(super) fn teleport_to_portal_destination(&mut self, id: ConnectionId, travel: &PortalTravel) {
@@ -78,9 +79,12 @@ impl Game {
             spectator: player.is_spectator(),
             centers_forward: true,
         };
-        let exit = self.shared.world.nether_exit(from, &traveler)?;
+        let origin = calcite_plugins::Location { world: from, position: traveler.position, rotation: player.rotation() };
+        let (exit, rotation) = self.resolve_nether(player.uuid(), true, origin, &traveler)?;
+        let mut transition = portal_transition(exit.level, exit.position, exit.y_turn);
+        if let Some(rotation) = rotation { transition.rotation = rotation; transition.relatives = Relatives::DELTA; }
         Some(PortalTravel {
-            transition: portal_transition(exit.level, exit.position, exit.y_turn),
+            transition,
             ticket: Some(PortalTicket { level: exit.level, at: exit.ticket }),
         })
     }

@@ -888,10 +888,16 @@ impl Worlds for Game {
                 ChestHalves::Single(a)=>(a,None)
             }
         }else{(pos,None)};
-        Some(BlockInventory{world,block,first,second,slots})
+        Some(BlockInventory{world,block,first,second,slots,vehicle:None})
     }
 
     fn container_item(&mut self,inventory:BlockInventory,slot:usize,unpack:bool)->Option<Item>{
+        if let Some(uuid)=inventory.vehicle{
+            let id=self.entities.get(inventory.world)?.entity_with_uuid(uuid)?;
+            let level=self.shared.world.levels.get_mut(inventory.world)?;
+            if unpack{level.unpack_entity_chest(id);}
+            return Item::from_stack(level.entity_chest(id)?.items.get(slot)?.as_ref()?);
+        }
         let (level,pos,index)=self.plugin_container_slot(inventory,slot,unpack)?;
         Item::from_stack(level.container_items(pos)?.get(index)?.as_ref()?)
     }
@@ -899,6 +905,14 @@ impl Worlds for Game {
     fn set_container_item(&mut self,inventory:BlockInventory,slot:usize,item:&Item)->bool{
         let stack=item.stack();
         if !item.is_empty()&&stack.is_none(){return false;}
+        if let Some(uuid)=inventory.vehicle{
+            let Some(id)=self.entities.get(inventory.world).and_then(|s|s.entity_with_uuid(uuid)) else{return false};
+            let level=&mut self.shared.world.levels[inventory.world];
+            level.unpack_entity_chest(id);
+            let Some(target)=level.entity_chest_mut(id).and_then(|c|c.items.get_mut(slot)) else{return false};
+            *target=stack;
+            return true;
+        }
         let Some((level,pos,index))=self.plugin_container_slot(inventory,slot,true)else{return false;};
         level.set_container_item(pos,index,stack);
         level.send_block_updated(pos);

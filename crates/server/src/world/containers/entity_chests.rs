@@ -73,7 +73,7 @@ impl Level {
         Some(found[pick].1)
     }
 
-    pub(in crate::world) fn unpack_entity_chest(&mut self, id: i32) {
+    pub(crate) fn unpack_entity_chest(&mut self, id: i32) {
         if let Some(loot) = self.containers.entity_chests.get_mut(&id).and_then(|chest| chest.loot.take()) {
             self.fill_entity_chest(id, &loot, None);
         }

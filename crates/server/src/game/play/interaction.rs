@@ -252,7 +252,7 @@ impl PlayListener {
         self.signal(Signal::Nearby { position, range, packet });
     }
 
-    pub(super) fn resend_block(&mut self, commands: &Outbox, level: &Level, pos: Pos) {
+    pub(in crate::game) fn resend_block(&mut self, commands: &Outbox, level: &Level, pos: Pos) {
         self.send_in_order(commands, play::block_update(play::pack_position(pos), i32::from(level.block(pos).id())));
     }
 

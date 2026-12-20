@@ -13,6 +13,12 @@ pub(super) fn lectern_data(holders: &Holders, pos: Pos) -> Vec<i32> {
 }
 
 impl PlayListener {
+    pub(in crate::game) fn lectern_take(&self, container: i32, button: i32, shared: &mut crate::game::Shared) -> Option<(Pos, calcite_items::ItemStack)> {
+        let Kind::Lectern(pos) = self.menus.active().kind else { return None };
+        if button != TAKE_BOOK || container != self.menus.active().id || self.is_spectator() || !self.abilities.may_build() || !self.menu_still_valid(shared) { return None; }
+        Some((pos, shared.world.levels[self.level].lectern(pos)?.book.clone()?))
+    }
+
     pub(super) fn lectern_button(&mut self, button: i32, acting: &mut Acting) -> bool {
         let Kind::Lectern(pos) = self.menus.active().kind else {
             return false;

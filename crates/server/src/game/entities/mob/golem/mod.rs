@@ -25,7 +25,7 @@ use crate::game::entities::data::SynchedData;
 use crate::game::play::body::StepSound;
 pub use copper::{COPPER_GOLEM, WEATHER_STATES as COPPER_WEATHER_STATES, CopperAct, CopperGolem, container_user as copper_container_user, set_weather_state as set_copper_weather};
 pub use copper_brain::{after_brain as copper_after_brain, make_brain as make_copper_brain};
-pub use copper_interact::{interact as copper_interact, sheared_by_dispenser as copper_sheared_by_dispenser};
+pub use copper_interact::{interact as copper_interact, ready_for_shearing as copper_shearable, sheared_by_dispenser as copper_sheared_by_dispenser};
 pub use copper_life::{
     become_statue_sound, drop_equipment as copper_drop_equipment, drop_preserved_equipment, hurt as copper_hurt, receive_flower, spawn_sound as copper_spawn_sound, statue_of,
     thunder_hit as copper_thunder_hit, tick_end as copper_tick_end, update_weathering,

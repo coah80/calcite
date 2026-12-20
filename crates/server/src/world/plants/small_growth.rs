@@ -72,7 +72,7 @@ impl Level {
         let mut directions = HORIZONTAL;
         shuffle(&mut directions, &mut self.random);
         if let Some(target) = directions.iter().map(|direction| direction.relative(pos)).find(|&at| self.can_spread_to(survivor, at)) {
-            self.set_block(target, placed, UPDATE_ALL);
+            self.spread_block(pos, target, placed, UPDATE_ALL);
         }
     }
 
@@ -84,7 +84,7 @@ impl Level {
     pub(super) fn grow_hanging_moss(&mut self, state: BlockState, pos: Pos) {
         let grow = self.hanging_moss_growth(state, pos);
         if self.block(grow).is_air() {
-            self.set_block(grow, with_bool(state, TIP, true), UPDATE_ALL);
+            self.spread_block(pos, grow, with_bool(state, TIP, true), UPDATE_ALL);
         }
     }
 

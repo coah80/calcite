@@ -26,6 +26,7 @@ mod menu;
 pub(super) use menu::{MENU_TYPE,SLOT,ABSTRACT};
 pub(crate) use native::CRAFT_STACK;
 pub(super) use native::CRAFT as CRAFT_INVENTORY;
+pub(super) use native::CRAFT_GRID;
 pub(super) use native::{COMPONENT as NATIVE_COMPONENT,NMS_STACK,NMS_PLAYER,HUMAN,MAIN};
 mod meta;
 mod meta_extra;

@@ -8,6 +8,7 @@ mod profiles;
 mod resource_packs;
 pub(super) use resource_packs::ResourcePacks;
 mod smp_api;
+pub(crate) mod smp_events;
 mod visibility;
 pub(in crate::game) use visibility::HiddenEntities;
 mod players;
@@ -107,6 +108,7 @@ impl Game {
     }
 
     pub(super) fn disable_plugins(&mut self) {
+        for level in &mut self.shared.world.levels { level.plugin_events.unwatch(); }
         self.shared.combat_hooks=Default::default();
         self.shared.world.plugin_deaths=false;
         self.shared.world.plugin_pickups = false;

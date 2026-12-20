@@ -80,6 +80,7 @@ struct Contents {
     result: Option<ItemStack>,
     carried: Option<ItemStack>,
     recipe_used: Option<u16>,
+    prepare: bool,
     recipe_set: Option<Arc<RecipeData>>,
     remove_count: i32,
     placing: bool,

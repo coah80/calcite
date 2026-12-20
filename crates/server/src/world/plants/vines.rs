@@ -36,7 +36,7 @@ impl Level {
         let above = [x, y + 1, z];
         if direction == Direction::Up && y < self.max_y() {
             if self.vine_can_attach(above, Direction::Up) {
-                self.set_block(pos, with_bool(state, UP, true), UPDATE_CLIENTS);
+                self.spread_block(pos, pos, with_bool(state, UP, true), UPDATE_CLIENTS);
                 return;
             }
             if self.is_empty_block(above) {
@@ -50,7 +50,7 @@ impl Level {
                     }
                 }
                 if has_horizontal_connection(grown) {
-                    self.set_block(above, grown, UPDATE_CLIENTS);
+                    self.spread_block(pos, above, grown, UPDATE_CLIENTS);
                 }
                 return;
             }
@@ -67,7 +67,7 @@ impl Level {
                     }
                 }
                 if before != after && has_horizontal_connection(after) {
-                    self.set_block(below, after, UPDATE_CLIENTS);
+                    self.spread_block(pos, below, after, UPDATE_CLIENTS);
                 }
             }
         }
@@ -77,7 +77,7 @@ impl Level {
         let target = direction.relative(pos);
         if !self.block(target).is_air() {
             if self.vine_can_attach(target, direction) {
-                self.set_block(pos, with_bool(state, face(direction), true), UPDATE_CLIENTS);
+                self.spread_block(pos, pos, with_bool(state, face(direction), true), UPDATE_CLIENTS);
             }
             return;
         }
@@ -88,15 +88,15 @@ impl Level {
         let (clockwise_target, counter_target) = (clockwise.relative(target), counter.relative(target));
         let opposite = direction.opposite();
         if clockwise_faces && self.vine_can_attach(clockwise_target, clockwise) {
-            self.set_block(target, with_bool(default, face(clockwise), true), UPDATE_CLIENTS);
+            self.spread_block(pos, target, with_bool(default, face(clockwise), true), UPDATE_CLIENTS);
         } else if counter_faces && self.vine_can_attach(counter_target, counter) {
-            self.set_block(target, with_bool(default, face(counter), true), UPDATE_CLIENTS);
+            self.spread_block(pos, target, with_bool(default, face(counter), true), UPDATE_CLIENTS);
         } else if clockwise_faces && self.is_empty_block(clockwise_target) && self.vine_can_attach(clockwise.relative(pos), opposite) {
-            self.set_block(clockwise_target, with_bool(default, face(opposite), true), UPDATE_CLIENTS);
+            self.spread_block(pos, clockwise_target, with_bool(default, face(opposite), true), UPDATE_CLIENTS);
         } else if counter_faces && self.is_empty_block(counter_target) && self.vine_can_attach(counter.relative(pos), opposite) {
-            self.set_block(counter_target, with_bool(default, face(opposite), true), UPDATE_CLIENTS);
+            self.spread_block(pos, counter_target, with_bool(default, face(opposite), true), UPDATE_CLIENTS);
         } else if self.random.next_float() < UP_CHANCE && self.vine_can_attach(Direction::Up.relative(target), Direction::Up) {
-            self.set_block(target, with_bool(default, UP, true), UPDATE_CLIENTS);
+            self.spread_block(pos, target, with_bool(default, UP, true), UPDATE_CLIENTS);
         }
     }
 

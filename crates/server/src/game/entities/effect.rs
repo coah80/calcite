@@ -14,6 +14,7 @@ pub enum DeathNotice {
 }
 
 pub enum Effect {
+    Smp(crate::game::plugins::smp_events::EntityAction),
     Enchanted(&'static calcite_data::EntityEffect, i32, calcite_items::EquipmentSlot),
     EventOf(i32, u8),
     DestroyBlock([i32; 3]),

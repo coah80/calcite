@@ -60,7 +60,7 @@ impl Execution<'_>{
         loaded.iter().find(|(known,_)|known==id).map(|(_,json)|json.clone()).or_else(||vanilla_definition(id))
     }
 
-    fn advancement_value(&mut self,id:&str)->Result<Value>{
+    pub(super) fn advancement_value(&mut self,id:&str)->Result<Value>{
         if self.advancement_definition(id).is_none(){return Ok(Value::Null);}
         self.named(ADVANCEMENT,id)
     }

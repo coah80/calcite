@@ -44,11 +44,11 @@ fn set(game: &mut Game, context: &Ctx, kind: Kind) -> Result<i32, CommandError> 
     };
     let world = &mut game.shared.world;
     let duration = given.unwrap_or_else(|| sample(&mut world.levels[context.source.level].random, default));
-    match kind {
-        Kind::Clear => world.weather.set(duration, 0, 0, false, false),
-        Kind::Rain => world.weather.set(0, duration, duration, true, false),
-        Kind::Thunder => world.weather.set(0, duration, duration, true, true),
-    }
+    let next = match kind {
+        Kind::Clear => calcite_plugins::Weather { clear_ticks: duration, ..Default::default() },
+        Kind::Rain | Kind::Thunder => calcite_plugins::Weather { rain_ticks: duration, thunder_ticks: duration, raining: true, thundering: matches!(kind, Kind::Thunder), clear_ticks: 0 },
+    };
+    game.change_weather(context.source.level, "COMMAND", next);
     game.send_success(&context.source, || Text::translatable(key, Vec::new()).into_tag(), true);
     Ok(given.unwrap_or(NO_DURATION))
 }

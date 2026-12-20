@@ -31,7 +31,7 @@ impl Level {
             if state.block().property(BERRIES).is_some() {
                 grown = with_bool(grown, BERRIES, self.random.next_float() < BERRY_CHANCE);
             }
-            self.set_block(growth, grown, UPDATE_ALL);
+            self.spread_block(pos, growth, grown, UPDATE_ALL);
         }
     }
 
@@ -53,7 +53,7 @@ impl Level {
         let count = self.blocks_to_grow(block);
         let mut grown = 0;
         while grown < count && can_grow_into(block, self.block(forward)) && self.is_inside_build_height(forward[1]) {
-            self.set_block(forward, with_number(state, AGE, age), UPDATE_ALL);
+            self.spread_block(pos, forward, with_number(state, AGE, age), UPDATE_ALL);
             forward = direction.relative(forward);
             age = (age + 1).min(MAX_AGE);
             grown += 1;

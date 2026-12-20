@@ -41,6 +41,17 @@ impl Entity {
         if !self.can_use_portal() {
             return;
         }
+        if level.plugin_events.smp.enter && let Some(kind) = portal_kind(state) {
+            let uuid = self.uuid;
+            effects.push(Effect::Smp(Box::new(move |game, level, id| {
+                if game.cancel_portal_enter(level, uuid, kind, pos) { return; }
+                if let Some(entity) = game.entities[level].get_mut(id).filter(|e| !e.removed && e.uuid == uuid) {
+                    entity.set_as_inside_portal(kind, pos);
+                    if kind == PortalKind::Gateway { game.shared.world.levels[level].trigger_gateway_cooldown(pos, cursor); }
+                }
+            })));
+            return;
+        }
         match portal_kind(state) {
             Some(kind @ (PortalKind::Nether | PortalKind::End)) => self.set_as_inside_portal(kind, pos),
             Some(kind @ PortalKind::Gateway) if level.gateway_open(pos) => {
@@ -79,13 +90,23 @@ impl Entity {
         let allowed = self.can_use_portal();
         let used = advance(&mut self.portal, allowed, |_| 0)?;
         self.portal_cooldown = self.dimension_changing_delay();
-        self.use_portal(world, level, used, effects)
+        let hooks = &world.levels[level].plugin_events.smp;
+        if hooks.portal || hooks.create {
+            effects.push(Effect::Portaled(Box::new(Portaled::Pending(used))));
+            return None;
+        }
+        let (traveler, pearl) = self.portal_traveler(used);
+        let destination = destination(world, level, &traveler, used, pearl)?;
+        self.complete_portal(world, level, destination, effects)
     }
 
-    fn use_portal(&mut self, world: &mut World, level: usize, used: PortalUse, effects: &mut Vec<Effect>) -> Option<usize> {
+    pub(in crate::game) fn portal_traveler(&self, used: PortalUse) -> (Traveler, bool) {
         let centers_forward = matches!(self.behavior, Behavior::Mob(_) | Behavior::Boat(_) | Behavior::Minecart(_));
         let traveler = Traveler { position: self.body.position, entry: used.entry, size: self.size(), spectator: false, centers_forward };
-        let destination = destination(world, level, &traveler, used, super::pearls::is_pearl(self))?;
+        (traveler, super::pearls::is_pearl(self))
+    }
+
+    pub(in crate::game) fn complete_portal(&mut self, world: &World, level: usize, destination: crate::game::entity_portals::Destination, effects: &mut Vec<Effect>) -> Option<usize> {
         let crossing = destination.crossing;
         if crossing.level != level && !self.riders.can_teleport(&world.levels[level].name, &world.levels[crossing.level].name) {
             return None;

@@ -13,7 +13,10 @@ use crate::game::Shared;
 impl PlayListener {
     pub(super) fn use_bone_meal(&mut self, stack: &mut ItemStack, hit: BlockHit, commands: &Outbox, shared: &mut Shared) -> Used {
         let level = &mut shared.world.levels[self.level];
-        let grew = match level.fertilize(hit.pos) {
+        level.plugin_events.bonemeal = Some(Some(self.uuid()));
+        let result = level.fertilize(hit.pos);
+        level.plugin_events.bonemeal = None;
+        let grew = match result {
             Ok(grew) => grew,
             Err(_) => return Used::Fail,
         };

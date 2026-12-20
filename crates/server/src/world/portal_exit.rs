@@ -1,6 +1,7 @@
 use calcite_math::JavaFloat;
 use calcite_physics::{Aabb, CollisionContext};
 
+use calcite_plugins::{Location, smp_events::Portal};
 use super::World;
 use super::blocks::Pos;
 use super::interaction::clamp_to_bounds;
@@ -23,6 +24,13 @@ pub struct Traveler {
     pub centers_forward: bool,
 }
 
+pub(crate) struct Site {
+    pub level: usize,
+    pub changes: Vec<(Pos, calcite_data::BlockState, u32)>,
+    exit: FoundRectangle,
+    ticket: Option<Pos>,
+}
+
 pub struct Exit {
     pub level: usize,
     pub position: [f64; 3],
@@ -31,15 +39,29 @@ pub struct Exit {
 }
 
 impl World {
+    pub(crate) fn nether_target(&self, from: Location, spectator: bool) -> Option<Portal> {
+        let destination = if self.levels[from.world].name == NETHER { OVERWORLD } else { NETHER };
+        let world = self.level_index(destination)?;
+        let scale = self.levels[from.world].dimension_type.teleportation_scale(self.levels[world].dimension_type);
+        let [x, y, z] = from.position;
+        let position = clamp_to_bounds(&self.levels[world].border, [x * scale, y, z * scale]);
+        let to = Location { world, position, rotation: from.rotation };
+        Some(Portal { from, to, search: if destination == NETHER { 16 } else { 128 }, creation: 16, create: !spectator })
+    }
+
     pub fn nether_exit(&mut self, from: usize, traveler: &Traveler) -> Option<Exit> {
-        let destination = if self.levels[from].name == NETHER { OVERWORLD } else { NETHER };
-        let to = self.level_index(destination)?;
-        let to_nether = destination == NETHER;
-        let scale = self.levels[from].dimension_type.teleportation_scale(self.levels[to].dimension_type);
-        let [x, y, z] = traveler.position;
-        let approximate = clamp_to_bounds(&self.levels[to].border, [x * scale, y, z * scale]).map(|value| value.floor() as i32);
-        self.load_portal_search(to, approximate, to_nether);
-        let (exit, ticket) = match self.find_closest_portal_position(to, approximate, to_nether) {
+        let origin = Location { world: from, position: traveler.position, rotation: [0.0; 2] };
+        let target = self.nether_target(origin, traveler.spectator)?;
+        let site = self.portal_site(from, traveler, &target, false)?;
+        Some(self.finish_portal_exit(from, traveler, site))
+    }
+
+    pub(crate) fn portal_site(&mut self, from: usize, traveler: &Traveler, target: &Portal, capture: bool) -> Option<Site> {
+        let to = target.to.world;
+        let approximate = clamp_to_bounds(&self.levels.get(to)?.border, target.to.position).map(|value| value.floor() as i32);
+        self.load_portal_search(to, approximate, target.search);
+        let mut changes = Vec::new();
+        let (exit, ticket) = match self.find_closest_portal_position(to, approximate, target.search) {
             Some(found) => {
                 let state = self.levels[to].block(found);
                 let axis = portal_axis(state).unwrap_or(X);
@@ -49,17 +71,24 @@ impl World {
                 });
                 (rectangle, Some(found))
             }
-            None if traveler.spectator => return None,
+            None if !target.create => return None,
             None => {
                 let source_axis = portal_axis(self.levels[from].block(traveler.entry)).unwrap_or(X);
-                let created = self.create_portal(to, approximate, source_axis)?;
-                self.levels[to].update_light();
+                let created = self.create_portal(to, approximate, source_axis, target.creation, |level, pos, state, flags| {
+                    if capture { changes.push((pos, state, flags)); } else { level.set_block(pos, state, flags); }
+                })?;
                 (created, None)
             }
         };
+        Some(Site { level: to, exit, ticket, changes })
+    }
+
+    pub(crate) fn finish_portal_exit(&mut self, from: usize, traveler: &Traveler, site: Site) -> Exit {
+        let Site { level: to, exit, ticket, .. } = site;
+        if ticket.is_none() { self.levels[to].update_light(); }
         let (axis, offset) = self.relative_portal_position(from, traveler);
         let (position, y_turn) = self.exit_position(to, &exit, axis, offset, traveler.size);
-        Some(Exit { level: to, position, y_turn, ticket })
+        Exit { level: to, position, y_turn, ticket }
     }
 
     fn relative_portal_position(&mut self, from: usize, traveler: &Traveler) -> (usize, [f64; 3]) {

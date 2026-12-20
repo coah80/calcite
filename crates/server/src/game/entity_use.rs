@@ -68,8 +68,10 @@ impl Game {
         let held = player.held_in(request.hand);
         let other_held = player.held_in(1 - request.hand);
         let targeting = mob::checked_target(entity, (&self.entities[level], &self.player_glimpses(level)), self.shared.world.difficulty).is_some();
-        let leasher = Leasher { id: player.entity_id(), held: &held, secondary: player.shift_key_down(), infinite: player.has_infinite_materials() };
+        let leasher = Leasher { id: player.entity_id(), off: request.hand != 0, held: &held, secondary: player.shift_key_down(), infinite: player.has_infinite_materials() };
         let interactor = Interactor {
+            tame_event: self.shared.world.levels[level].plugin_events.smp.tame,
+            breed_event: self.shared.world.levels[level].plugin_events.smp.breed,
             uuid: player.profile.id,
             position: player.position(),
             held: &held,
@@ -187,6 +189,7 @@ impl Game {
         if let Some(used) = self.leash_cut(level, id, leasher) {
             return Some(Interacted { swing: Some(used.swing), held: used.held, effects: Vec::new() });
         }
+        if self.cancel_shear(level, origin, id, interactor) { return None; }
         if let Some(shorn) = self.affect_mob(level, id, |entity, _, _| mob::shear_equipment(entity, interactor)).flatten() {
             return Some(shorn);
         }
@@ -198,10 +201,11 @@ impl Game {
         }
         let mut entity = self.entities[level].take(id)?;
         let old = entity.size();
-        let interacted = mob::interact(&mut entity, interactor);
+        let mut interacted = mob::interact(&mut entity, interactor);
         super::entities::resize::refit(&mut entity, &self.shared.world.levels[level], old);
         let position = entity.body.position;
         self.entities[level].restore(entity);
+        if self.listens_for(calcite_plugins::smp_events::BUCKET_ENTITY) && !self.review_mob_bucket(level, id, interactor, &mut interacted) { return None; }
         Some(interacted_with(interacted, position, interactor))
     }
 }
@@ -234,7 +238,7 @@ impl Game {
         let held = player.held_in(request.hand);
         let (shearer, holder) = (player.entity_id(), other.entity_id());
         let slot = if request.hand == crate::game::play::MAIN_HAND { EquipmentSlot::MainHand } else { EquipmentSlot::OffHand };
-        if held_is(&held, SHEARS) && self.shear_off_leashes(level, holder, Some(shearer)) {
+        if held_is(&held, SHEARS) && self.shear_off_leashes(level, holder, Some((shearer, request.hand != 0))) {
             self.wear_wielded(level, Wielded { owner: Member::Player(origin), slot }, 1);
         } else if !self.equip_on_player(origin, target, request.hand, &held) {
             return;

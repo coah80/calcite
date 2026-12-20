@@ -283,8 +283,14 @@ impl Level {
         } else { None };
         let consume = move |level: &mut Level| {
             let apply = move |level: &mut Level| {
-                if let Some(fire) = fire { level.set_block(pos, fire, UPDATE_ALL); } else { level.remove_block(pos); }
-                if is_tnt(burnt) { level.prime_tnt(pos); }
+                let finish = move |level: &mut Level, next: BlockState| {
+                    let burn = move |level: &mut Level| {
+                        if fire.is_some() { level.set_block(pos, next, UPDATE_ALL); } else { level.remove_block(pos); }
+                        if is_tnt(burnt) { level.prime_tnt(pos); }
+                    };
+                    if is_tnt(burnt) { level.with_prime(pos, "FIRE", Some(from), None, burn); } else { burn(level); }
+                };
+                if let Some(fire) = fire { level.spread_with(from, pos, fire, finish); } else { finish(level, BlockState::AIR); }
             };
             if fire.is_some() && level.plugin_events.ignite {
                 level.protected_change(pos, calcite_plugins::world_events::BlockAction::Ignite("SPREAD", Some(from), None), apply);

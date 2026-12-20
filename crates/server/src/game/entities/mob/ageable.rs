@@ -194,6 +194,7 @@ pub struct Animal {
     pub ageable: Ageable,
     pub in_love: i32,
     pub love_cause: Option<u128>,
+    pub bred_with: Option<Box<calcite_items::ItemStack>>,
 }
 
 impl Animal {

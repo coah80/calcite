@@ -77,6 +77,7 @@ impl Game {
                             };
                             self.drop_from_player(origin, drop.stack, thrown);
                         }
+                        Outgoing::Extract(extraction) => self.extract_furnace(origin, *extraction),
                         Outgoing::Experience(experience) => {
                             if let Some(level) = self.player(origin).map(|player| player.level_index()) {
                                 self.pop_recipe_experience(level, experience.position, experience.count, experience.experience);

@@ -12,21 +12,18 @@ const PLAYER_DROP: f64 = 1.0;
 
 impl Game {
     pub(super) fn end_portal_destination(&mut self, id: ConnectionId) -> Option<PortalTravel> {
-        let (from, spectator) = self.player(id).map(|player| (player.level_index(), player.is_spectator()))?;
+        let from = self.player(id)?.level_index();
         if self.shared.world.levels[from].name == END {
             self.end_exit(id)
         } else {
-            self.end_entrance(spectator)
+            self.end_entrance()
         }
     }
 
-    fn end_entrance(&mut self, spectator: bool) -> Option<PortalTravel> {
+    fn end_entrance(&mut self) -> Option<PortalTravel> {
         let to = self.shared.world.level_index(END)?;
         let [x, y, z] = END_SPAWN_POINT;
-        if !spectator {
-            self.shared.world.create_end_platform(to, [x, y - 1, z]);
-            self.send_level_events(to);
-        }
+
         let position = [f64::from(x) + 0.5, f64::from(y) - PLAYER_DROP, f64::from(z) + 0.5];
         let mut transition = portal_transition(to, position, 0.0);
         transition.rotation = [WEST, 0.0];

@@ -98,15 +98,21 @@ impl Level {
             changed |= transfer.pull(self, own);
         }
         if changed {
-            if let Some(hopper) = self.hopper_mut(pos) {
-                hopper.cooldown = MOVE_ITEM_SPEED;
-            }
-            self.block_entity_changed(pos);
+            self.complete_hopper(pos);
         }
         changed
     }
 
-    pub(super) fn suck_loose_items(&mut self, own: Inventory) -> bool {
+    pub(crate) fn complete_hopper(&mut self, pos: Pos) {
+        if let Some(hopper) = self.hopper_mut(pos) { hopper.cooldown = MOVE_ITEM_SPEED; }
+        self.block_entity_changed(pos);
+    }
+
+    pub(crate) fn catch_stack(&mut self, mut own: Inventory, stack: &ItemStack) -> ItemStack {
+        self.add_item(None, &mut own, stack.clone(), None).unwrap_or_else(|| stack.copy_with_count(0))
+    }
+
+    pub(crate) fn suck_loose_items(&mut self, own: Inventory) -> bool {
         let above = Direction::Up.relative(own.first);
         let state = self.block(above);
         if self.collision_shape_full_block(state, above) && !state.is_in_tag(DOES_NOT_BLOCK_HOPPERS) {

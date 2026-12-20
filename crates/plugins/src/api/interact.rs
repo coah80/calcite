@@ -86,7 +86,7 @@ impl Execution<'_>{
         self.put(event,"itemUse",item)
     }
 
-    pub(super) fn event_use(&self,event:Value,key:&str)->Result<Use>{
+    pub(in crate::api) fn event_use(&self,event:Value,key:&str)->Result<Use>{
         match self.text(self.field(event,key))?{
             "ALLOW"=>Ok(Use::Allow),
             "DEFAULT"=>Ok(Use::Default),

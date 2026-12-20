@@ -20,13 +20,16 @@ pub fn create_portal_blocks(shape: &PortalShape, level: &mut Level) {
     let far = step(step(shape.bottom_left, Direction::Up, shape.height - 1), shape.right, shape.width - 1);
     let low = [0, 1, 2].map(|axis| shape.bottom_left[axis].min(far[axis]));
     let high = [0, 1, 2].map(|axis| shape.bottom_left[axis].max(far[axis]));
+    let mut changes = Vec::new();
     for z in low[2]..=high[2] {
         for y in low[1]..=high[1] {
             for x in low[0]..=high[0] {
-                level.set_block([x, y, z], state, PORTAL_FLAGS);
+                if level.plugin_events.smp.create { changes.push(([x, y, z], state, PORTAL_FLAGS)); }
+                else { level.set_block([x, y, z], state, PORTAL_FLAGS); }
             }
         }
     }
+    if !changes.is_empty() { level.fire_portal_event(changes); }
 }
 
 pub fn axis_name(axis: usize) -> &'static str {

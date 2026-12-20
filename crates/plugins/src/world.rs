@@ -140,6 +140,7 @@ pub struct EntitySpawn {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockInventory {
+    pub vehicle:Option<u128>,
     pub world:usize,
     pub block:&'static str,
     pub first:[i32;3],

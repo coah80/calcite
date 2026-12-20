@@ -64,7 +64,7 @@ pub fn tick(entity: &mut Entity, around: &Around, effects: &mut Vec<Effect>) {
     vehicle::heal(entity);
     let burning = entity.start_burning(&world.levels[level], effects);
     if burning == Some(true) {
-        vehicle::hurt(entity, &DamageSource::of(ON_FIRE.get()), BURN_DAMAGE, &vehicle::VehicleHurt::of(&world.rules), effects);
+        vehicle::environmental_hit(entity, &DamageSource::of(ON_FIRE.get()), BURN_DAMAGE, world, level, effects);
     }
     entity.end_base_tick(&world.levels[level], burning);
     tick_held(entity, around, effects);

@@ -41,6 +41,7 @@ static SWIM_SOUND: LazyLock<u32> = LazyLock::new(|| {
 });
 
 pub enum Signal {
+    Smp(crate::game::plugins::smp_events::PlayerAction),
     BlockedMob(i32),
     Enchanted(&'static calcite_data::EntityEffect, i32, calcite_items::EquipmentSlot),
     Moved([f64; 3]),
@@ -413,6 +414,10 @@ impl PlayListener {
 
     pub fn awaits_enchanted(&self) -> bool {
         self.sight.signals.iter().any(|signal| matches!(signal, Signal::Enchanted(..)))
+    }
+
+    pub(in crate::game) fn smp_action(&mut self, action: impl FnOnce(&mut crate::game::Game, crate::messages::ConnectionId, usize) + Send + Sync + 'static) {
+        self.signal(Signal::Smp(Box::new(action)));
     }
 
     pub(super) fn signal(&mut self, signal: Signal) {

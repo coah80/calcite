@@ -62,7 +62,7 @@ pub fn will_destroy(
         WillDestroyRule::Beehive => level.beehive_will_destroy(pos, state, breaker)?,
         WillDestroyRule::ShulkerBox => level.shulker_box_will_destroy(pos, state, breaker),
         WillDestroyRule::CreakingHeart => level.creaking_heart_will_destroy(state, pos, breaker.source.as_ref().map(|source| source.uuid), breaker.prevents_drops, breaker.block_drops),
-        WillDestroyRule::Tnt => level.tnt_will_destroy(state, pos, breaker.prevents_drops),
+        WillDestroyRule::Tnt => level.tnt_will_destroy(state, pos, breaker.prevents_drops, breaker.source.map(|s| s.uuid)),
         WillDestroyRule::DoublePlant => {
             if breaker.prevents_drops {
                 remove_lower_half(level, pos, state, effects);

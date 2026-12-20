@@ -148,30 +148,56 @@ impl PlayListener {
         }
     }
 
-    pub(super) fn enchant(&mut self, button: i32, acting: &mut Acting) -> bool {
+    fn enchant_offer(&mut self, button: i32) -> Option<crate::game::plugins::smp_events::EnchantOffer> {
         let Some((pos, _)) = self.station() else {
-            return false;
+            return None;
         };
         let Some(offer) = usize::try_from(button).ok().filter(|&offer| offer < OFFERS) else {
             log::error(&format!("{} pressed invalid button id: {button}", self.profile.name));
-            return false;
+            return None;
         };
         let cost = self.state().offers.costs[offer];
         let levels = button + 1;
         let infinite = self.has_infinite_materials();
         let lapis = self.input(LAPIS_SLOT).map_or(0, |stack| stack.count);
         if lapis < levels && !infinite {
-            return false;
+            return None;
         }
         let experience = self.vitals.experience_level();
         let Some(item) = self.input(ITEM_SLOT).cloned() else {
-            return false;
+            return None;
         };
         if cost <= 0 || (experience < levels || experience < cost) && !infinite {
-            return false;
+            return None;
         }
         let seed = self.state().offers.seed;
         let chosen = enchantment_list(&mut LegacyRandom::new(0), seed, &item, button, cost);
+        let offers = self.state().offers;
+        Some(crate::game::plugins::smp_events::EnchantOffer {
+            pos, button, cost, item, chosen, clue: offers.enchantment_clues[offer], hint: offers.level_clues[offer],
+        })
+    }
+
+    pub(in crate::game) fn menu_enchantment(&mut self, menu: i32, button: i32, shared: &mut crate::game::Shared) -> Option<(crate::game::plugins::smp_events::EnchantOffer, Vec<Option<ItemStack>>)> {
+        if self.menus.active().id != menu || self.is_spectator() || !matches!(self.station(), Some((_, super::Station::Enchanting))) || !self.menu_still_valid(shared) { return None; }
+        let offer = self.enchant_offer(button)?;
+        if offer.chosen.is_empty() { return None; }
+        Some((offer, self.menus.active().contents.craft.clone()))
+    }
+
+    pub(in crate::game) fn approve_enchantment(&mut self, menu: i32, offer: crate::game::plugins::smp_events::EnchantOffer, before: &[Option<ItemStack>]) -> bool {
+        if self.menus.active().id != menu || self.menus.active().contents.craft != before || !matches!(self.station(), Some((_, super::Station::Enchanting))) { return false; }
+        if offer.chosen.is_empty() || (!self.has_infinite_materials() && self.experience_level() < offer.cost) { return false; }
+        self.state().approved = Some(Box::new(offer));
+        true
+    }
+
+    pub(super) fn enchant(&mut self, button: i32, acting: &mut Acting) -> bool {
+        let approved = self.state().approved.take().filter(|o| o.button == button);
+        let Some(offer) = approved.map(|o| *o).or_else(|| self.enchant_offer(button)) else { return false };
+        let crate::game::plugins::smp_events::EnchantOffer { pos, item, chosen, .. } = offer;
+        let levels = button + 1;
+        let infinite = self.has_infinite_materials();
         if chosen.is_empty() {
             return true;
         }

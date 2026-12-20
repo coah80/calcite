@@ -28,6 +28,7 @@ pub struct Departure {
 }
 
 pub enum Portaled {
+    Pending(PortalUse),
     Within(Option<Vec<u8>>),
     Across(Departure),
 }
@@ -47,18 +48,24 @@ pub fn destination(world: &mut World, level: usize, traveler: &Traveler, used: P
 }
 
 fn nether_exit(world: &mut World, level: usize, traveler: &Traveler) -> Option<Destination> {
-    let exit = world.nether_exit(level, traveler)?;
+    Some(nether_destination(world.nether_exit(level, traveler)?))
+}
+
+pub(in crate::game) fn nether_destination(exit: crate::world::portal_exit::Exit) -> Destination {
     let relatives = Relatives::DELTA.union(Relatives::ROTATION);
     let arriving = Arriving::Portal { ticket: exit.ticket };
     let crossing = Crossing { level: exit.level, position: exit.position, rotation: [exit.y_turn, 0.0], relatives, arriving };
-    Some(Destination { crossing, ticket: exit.ticket, built_platform: false })
+    Destination { crossing, ticket: exit.ticket, built_platform: false }
 }
 
 fn end_exit(world: &mut World, level: usize) -> Option<Destination> {
     if world.levels[level].name != END {
         let to = world.level_index(END)?;
-        let [x, y, z] = END_SPAWN_POINT;
-        world.create_end_platform(to, [x, y - 1, z]);
+        let hooks = &world.levels[level].plugin_events.smp;
+        if !hooks.portal && !hooks.create {
+            let [x, y, z] = END_SPAWN_POINT;
+            world.create_end_platform(to, [x, y - 1, z]);
+        }
         let relatives = Relatives::DELTA.union(Relatives::rotation(false, true));
         let arriving = Arriving::Portal { ticket: None };
         let crossing = Crossing { level: to, position: bottom_center(END_SPAWN_POINT), rotation: [WEST, 0.0], relatives, arriving };
@@ -88,6 +95,7 @@ impl Game {
     pub(in crate::game) fn finish_portal_use(&mut self, level: usize, id: i32, portaled: Portaled) -> bool {
         self.add_all_worldgen_entities();
         match portaled {
+            Portaled::Pending(used) => self.review_entity_exit(level, id, used),
             Portaled::Within(packet) => {
                 self.entities[level].stop_riding(id);
                 self.release_trading_player(level, id);

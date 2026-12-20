@@ -40,7 +40,7 @@ impl Level {
     }
 
     pub(super) fn grow_bamboo_sapling(&mut self, [x, y, z]: Pos) {
-        self.set_block([x, y + 1, z], with(known().bamboo, LEAVES, SMALL), UPDATE_ALL);
+        self.spread_block([x, y, z], [x, y + 1, z], with(known().bamboo, LEAVES, SMALL), UPDATE_ALL);
     }
 
     pub(super) fn bamboo_can_grow(&self, [x, y, z]: Pos) -> bool {
@@ -98,15 +98,18 @@ impl Level {
                 leaves = SMALL;
             } else {
                 leaves = LARGE;
-                if two_below.block() == bamboo.block() {
-                    self.set_block([x, y - 1, z], with(below, LEAVES, SMALL), UPDATE_ALL);
-                    self.set_block(two_below_pos, with(two_below, LEAVES, NONE), UPDATE_ALL);
-                }
+
             }
         }
         let age = if number(state, AGE) != 1 && two_below.block() != bamboo.block() { 0 } else { 1 };
         let stage = if (height < FINAL_FROM || self.random.next_float() >= FINAL_CHANCE) && height != LAST_HEIGHT { 0 } else { 1 };
         let grown = with_number(with_number(with(bamboo, LEAVES, leaves), AGE, age), STAGE, stage);
-        self.set_block([x, y + 1, z], grown, UPDATE_ALL);
+        self.spread_with([x, y, z], [x, y + 1, z], grown, move |level, grown| {
+            if leaves == LARGE && two_below.block() == bamboo.block() {
+                level.set_block([x, y - 1, z], with(below, LEAVES, SMALL), UPDATE_ALL);
+                level.set_block(two_below_pos, with(two_below, LEAVES, NONE), UPDATE_ALL);
+            }
+            level.set_block([x, y + 1, z], grown, UPDATE_ALL);
+        });
     }
 }

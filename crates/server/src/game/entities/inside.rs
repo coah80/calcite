@@ -322,7 +322,7 @@ impl Insider for EntityInsider<'_> {
     fn hurt(&mut self, source: &DamageSource, amount: f32) -> bool {
         match self.entity.behavior {
             Behavior::Mob(_) => mob::hurt(self.entity, source, amount, &self.place, self.effects),
-            Behavior::Boat(_) | Behavior::Minecart(_) => super::vehicle::hurt(self.entity, source, amount, &super::vehicle::VehicleHurt::of(&self.place.world.rules), self.effects),
+            Behavior::Boat(_) | Behavior::Minecart(_) => super::vehicle::environmental_hit(self.entity, source, amount, self.place.world, self.place.level, self.effects),
             _ => {
                 let hurt = self.entity.hurt_object_noting(source, amount, self.effects);
                 if hurt && self.entity.removed {

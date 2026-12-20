@@ -1,8 +1,18 @@
 use calcite_data::damage_type_ids::GENERIC_KILL;
 use calcite_plugins::{PlayerState,PlayerUpdate};
 use calcite_world::StatKey;
+use calcite_items::{EquipmentSlot, ItemStack};
 
 use super::{Arena,DamageSource,PlayListener};
+
+pub(in crate::game) enum Durability {
+    Requested(i32),
+    Rolled(i32),
+}
+
+impl From<i32> for Durability {
+    fn from(amount: i32) -> Self { Self::Requested(amount) }
+}
 
 impl super::EffectInstance{
     pub(in crate::game) fn as_plugin_effect(&self)->calcite_plugins::PotionEffect{
@@ -132,6 +142,39 @@ impl PlayListener {
         }
     }
 
+    pub(in crate::game) fn wear_amount(&self, stack: &ItemStack, amount: i32, shared: &crate::game::Shared) -> i32 {
+        if !stack.is_damageable() || self.has_infinite_materials() { return 0; }
+        if amount <= 0 { return amount; }
+        stack.durability_change(amount, &mut crate::game::enchanted_conditions::tool_checks(&shared.world.levels[self.level], stack))
+    }
+
+    pub(in crate::game) fn wear_stack(&mut self, stack: &mut ItemStack, amount: impl Into<Durability>, arena: &mut Arena) -> Option<ItemStack> {
+        let amount = match amount.into() {
+            Durability::Rolled(amount) => amount,
+            Durability::Requested(amount) => self.wear_amount(stack, amount, arena.shared),
+        };
+        self.apply_wear(stack, amount, arena)
+    }
+
+    pub(super) fn equipment_wear(&mut self, stack: &ItemStack, amount: impl Into<Durability>, slot: EquipmentSlot, shared: &crate::game::Shared) -> Option<Durability> {
+        let amount = amount.into();
+        let Durability::Requested(original) = amount else { return Some(amount) };
+        if !shared.world.levels[self.level].plugin_events.smp.wear { return Some(amount); }
+        let rolled = self.wear_amount(stack, original, shared);
+        if rolled != 0 {
+            let item = stack.clone();
+            self.smp_action(move |game, id, level| game.wear_equipment(id, level, slot, item, original, rolled));
+        }
+        None
+    }
+
+    pub(in crate::game) fn commit_wear(&mut self, slot: EquipmentSlot, expected: &ItemStack, amount: i32, arena: &mut Arena) {
+        let Some(mut stack) = self.inventory.item_by_slot(slot).filter(|s| s.item == expected.item).cloned() else { return };
+        let mut wear = super::Wear { shared: arena.shared, commands: arena.commands, scores: arena.scores };
+        self.hurt_and_break(&mut stack, Durability::Rolled(amount), slot, &mut wear);
+        self.inventory.set_item_by_slot(slot, Some(stack));
+    }
+
     pub(in crate::game) fn plugin_update(&mut self,update:PlayerUpdate,arena:&mut Arena)->bool{
         use PlayerUpdate::*;
         match update{
@@ -212,7 +255,7 @@ impl PlayListener {
             GiveLevels(n)=>{self.give_experience_levels(n);}
             GivePoints(n)=>{self.give_experience_points(n);}
             Sprinting(value)=>self.set_sprinting(value,&arena.shared.settings.play),
-            Gliding(value)=>self.entity_data.set_fall_flying(value),
+            Gliding(value)=>self.request_glide(value,arena.shared),
             Swimming(value)=>self.set_swimming(value),
             Sneaking(value)=>self.entity_data.set_shift_key_down(value),
             _=>{

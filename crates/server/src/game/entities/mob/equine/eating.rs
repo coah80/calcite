@@ -16,7 +16,7 @@ use crate::game::entities::vibration_source;
 use crate::game::play::body::Footstep;
 use crate::world::game_events::Context;
 
-const LOVE_TICKS: i32 = 600;
+
 const LOVE_EVENT: u8 = 18;
 const EAT_EVENT: &str = "minecraft:eat";
 const EAT_VOLUME: f32 = 1.0;
@@ -61,8 +61,7 @@ fn fall_in_love(entity: &mut Entity, player: &Interactor, effects: &mut Vec<Effe
     if animal.ageable.age != 0 || animal.in_love > 0 {
         return false;
     }
-    animal.in_love = LOVE_TICKS;
-    animal.love_cause = Some(player.uuid);
+    player.fall_in_love(animal);
     effects.push(Effect::ToTrackers(play::entity_event(id, LOVE_EVENT)));
     true
 }

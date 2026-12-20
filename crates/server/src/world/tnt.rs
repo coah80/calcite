@@ -56,14 +56,16 @@ impl Level {
     }
 
     pub(in crate::world) fn prime_powered_tnt(&mut self, pos: Pos) {
-        if self.has_neighbor_signal(pos) && self.prime_tnt(pos) {
-            self.remove_block(pos);
+        if self.has_neighbor_signal(pos) {
+            self.with_prime(pos, "REDSTONE", None, None, move |level| {
+                if level.prime_tnt(pos) { level.remove_block(pos); }
+            });
         }
     }
 
-    pub(in crate::world) fn tnt_will_destroy(&mut self, state: BlockState, pos: Pos, instabuild: bool) {
+    pub(in crate::world) fn tnt_will_destroy(&mut self, state: BlockState, pos: Pos, instabuild: bool, actor: Option<u128>) {
         if !instabuild && is_true(state, UNSTABLE) {
-            self.prime_tnt(pos);
+            self.with_prime(pos, "BLOCK_BREAK", None, actor, move |level| { level.prime_tnt(pos); });
         }
     }
 

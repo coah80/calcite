@@ -62,19 +62,23 @@ fn pick_up(cart: &mut Entity, contacts: &mut Contacts, (world, level): (&World, 
         crowd.pushable_by(&crowd.pusher(cart), &area)
     };
     for other in found {
-        if boards_on_contact(other.kind) && cart.passengers.is_empty() && !other.passenger && board(cart, contacts.store, other.id, effects) {
+        if boards_on_contact(other.kind) && cart.passengers.is_empty() && !other.passenger && board(cart, contacts.store, other.id, effects, world.levels[level].plugin_events.smp.board) {
             return true;
         }
     }
     false
 }
 
-fn board(cart: &mut Entity, store: &mut Entities, rider: i32, effects: &mut Vec<Effect>) -> bool {
+fn board(cart: &mut Entity, store: &mut Entities, rider: i32, effects: &mut Vec<Effect>, watched: bool) -> bool {
     let Some(entity) = store.get_mut(rider) else {
         return false;
     };
     if !can_ride(entity) || !can_add_passenger(cart) {
         return false;
+    }
+    if watched {
+        effects.push(Effect::Smp(Box::new(move |game, level, cart| game.start_riding_entity(level, rider, cart))));
+        return true;
     }
     mount(entity, cart);
     effects.push(Effect::Carried(rider, cart.body.position));

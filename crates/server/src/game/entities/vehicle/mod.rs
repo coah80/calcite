@@ -5,7 +5,7 @@ use calcite_data::entity_data_ids::{VEHICLE_ENTITY_DATA_ID_DAMAGE, VEHICLE_ENTIT
 use calcite_protocol::play::EntityValue;
 
 pub use cargo::Cargo;
-pub use hurt::{VehicleHurt, hurt};
+pub use hurt::{VehicleHurt, breaks, environmental_hit, hurt};
 
 use super::data::SynchedData;
 use super::entity::{Behavior, Entity};

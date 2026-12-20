@@ -49,7 +49,7 @@ impl Game {
     }
 
     fn hopper_cart_suck(&mut self, level: usize, id: i32, level_position: [f64; 3], area: &Aabb) -> bool {
-        let pulled = self.shared.world.levels[level].hopper_cart_pull(id, level_position);
+        let pulled = self.pull_cart_items(level, id, level_position);
         if pulled == CartPull::Taken {
             return true;
         }
@@ -152,7 +152,12 @@ impl Game {
             return;
         };
         let lent = self.lend_container_entities(level);
-        let left = self.shared.world.levels[level].hopper_catch(pos, &stack);
+        let world = &mut self.shared.world.levels[level];
+        let left = if world.plugin_events.smp.moves {
+            let state = world.block(pos);
+            self.monitored_hopper(level, pos, state, Some(&stack))
+        }
+            else { world.hopper_catch(pos, &stack) };
         self.return_container_entities(level, lent);
         self.send_level_events(level);
         let Some(left) = left else {

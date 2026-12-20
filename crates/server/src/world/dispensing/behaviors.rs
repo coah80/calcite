@@ -4,9 +4,13 @@ use super::super::Level;
 use super::{Outcome, Source};
 
 impl Level {
-    pub fn drop_dispensed(&mut self, source: Source, stack: &mut ItemStack) -> Outcome {
+    pub fn drop_dispensed(&mut self, source: Source, stack: &mut ItemStack, velocity: Option<[f64; 3]>) -> Outcome {
         let thrown = stack.split(1);
-        self.spawn_item(source.pos, source.facing, thrown);
+        if let Some(delta) = velocity {
+            let mut position = source.toward_facing(super::REACH);
+            position[1] -= if source.facing.is_horizontal() { super::HORIZONTAL_DROP } else { super::VERTICAL_DROP };
+            self.throw_item(position, delta, thrown);
+        } else { self.spawn_item(source.pos, source.facing, thrown); }
         Outcome::Success
     }
 

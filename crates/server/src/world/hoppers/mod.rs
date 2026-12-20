@@ -8,7 +8,7 @@ use calcite_data::{BlockState, Direction};
 use calcite_items::ItemStack;
 
 use super::Level;
-use super::block_entities::{Data, Hopper, Ticker};
+use super::block_entities::{BlockEntityStep, Data, Hopper, Ticker};
 use super::blocks::{Pos, UPDATE_CLIENTS};
 use super::chunk_slots::Kept;
 use super::interaction::{facing, is_true, with_bool};
@@ -23,6 +23,19 @@ const ENABLED: &str = "enabled";
 const MOVE_ITEM_SPEED: i32 = 8;
 const BLOCK_CENTER: f64 = 0.5;
 
+#[derive(Clone, Copy)]
+pub(crate) struct Move {
+    pub source: Inventory,
+    pub destination: Inventory,
+    pub face: Option<Direction>,
+}
+
+impl Move {
+    pub(super) fn pull(source: Inventory, destination: Inventory) -> Self {
+        Self { source, destination, face: None }
+    }
+}
+
 impl Level {
     pub(in crate::world) fn hopper_power_changed(&mut self, state: BlockState, pos: Pos) {
         let enabled = !self.has_neighbor_signal(pos);
@@ -31,20 +44,68 @@ impl Level {
         }
     }
 
-    pub(in crate::world) fn tick_hopper(&mut self, pos: Pos, state: BlockState) {
+    pub(in crate::world) fn tick_hopper(&mut self, pos: Pos, state: BlockState) -> Option<BlockEntityStep> {
         let game_time = self.game_time();
-        let Some(hopper) = self.hopper_mut(pos) else {
-            return;
-        };
+        let hopper = self.hopper_mut(pos)?;
         hopper.cooldown -= 1;
         hopper.ticked = game_time;
-        if hopper.cooldown > 0 {
-            return;
-        }
+        if hopper.cooldown > 0 { return None; }
         hopper.cooldown = 0;
         if is_true(state, ENABLED) {
+            if self.plugin_events.smp.moves { return Some(BlockEntityStep::Hopper(pos, state)); }
             self.move_items(pos, Inventory { first: pos, second: None, kind: Kind::Hopper }, state, Through(Level::suck_in_items));
         }
+        None
+    }
+
+    pub(crate) fn active_hopper(&self, pos: Pos, state: BlockState) -> Option<Inventory> {
+        if self.hopper_at(pos)?.cooldown > 0 || !is_true(state, ENABLED) || self.block(pos) != state { return None; }
+        self.inventory_at(pos)
+    }
+
+    pub(crate) fn hopper_push(&mut self, own: Inventory, state: BlockState) -> Option<Move> {
+        if self.inventory_empty(own) { return None; }
+        let facing = facing(state)?;
+        let destination = self.container_at_block(facing.relative(own.first))?;
+        let face = facing.opposite();
+        (!self.inventory_full(destination, face)).then_some(Move { source: own, destination, face: Some(face) })
+    }
+
+    pub(crate) fn hopper_pull(&mut self, own: Inventory) -> Option<Move> {
+        self.container_at_block(Direction::Up.relative(own.first)).map(|source| Move::pull(source, own))
+    }
+
+    pub(crate) fn move_slots(&self, movement: Move) -> &'static [usize] {
+        self.face_slots(movement.source, movement.face.is_none().then_some(Direction::Down))
+    }
+
+    pub(crate) fn move_candidate(&mut self, movement: Move, slot: usize) -> Option<ItemStack> {
+        let stack = self.inventory_item(movement.source, slot)?;
+        (movement.face.is_some() || self.can_take_from(movement.source, movement.destination, slot, &stack, Direction::Down)).then_some(stack)
+    }
+
+    pub(crate) fn commit_move(&mut self, movement: Move, slot: usize, stack: ItemStack, item: ItemStack) -> bool {
+        let Move { mut source, mut destination, face } = movement;
+        let valid = |inv: Inventory| match inv.kind {
+            Kind::Entity(id) => self.entity_chest(id).is_some_and(|c| !c.removed),
+            _ => self.inventory_at(inv.first) == Some(inv),
+        };
+        if !valid(source) || !valid(destination) || self.move_candidate(movement, slot).as_ref() != Some(&stack) { return false; }
+        if item.count != 1 || !item.same_item_same_components(&stack) {
+            let count = item.count;
+            return self.add_item(Some(source), &mut destination, item, face).is_none_or(|left| left.count != count);
+        }
+        self.transfer_one(&mut source, &mut destination, face, slot, stack)
+    }
+
+    fn transfer_one(&mut self, source: &mut Inventory, destination: &mut Inventory, face: Option<Direction>, slot: usize, stack: ItemStack) -> bool {
+        let one = self.take_one(source, slot, &stack);
+        if self.add_item(Some(*source), destination, one, face).is_none() {
+            self.inventory_changed(if face.is_some() { *destination } else { *source });
+            return true;
+        }
+        self.restore(*source, slot, stack);
+        false
     }
 
     pub(in crate::world) fn tick_hopper_quickly(&mut self, id: u64, pos: Pos, kind: u16) -> bool {
@@ -111,7 +172,7 @@ impl Level {
         }
     }
 
-    fn hopper_full(&mut self, own: Inventory) -> bool {
+    pub(crate) fn hopper_full(&mut self, own: Inventory) -> bool {
         if let Some(items) = self.settled_items(own) {
             return items_full(items);
         }
@@ -140,12 +201,7 @@ impl Level {
             let Some(stack) = self.inventory_item(own, slot) else {
                 continue;
             };
-            let one = self.take_one(&mut own, slot, &stack);
-            if self.add_item(Some(own), &mut target, one, Some(face)).is_none() {
-                self.inventory_changed(target);
-                return true;
-            }
-            self.restore(own, slot, stack);
+            if self.transfer_one(&mut own, &mut target, Some(face), slot, stack) { return true; }
         }
         false
     }
@@ -172,12 +228,7 @@ impl Level {
             if !self.can_take_from(source, own, slot, &stack, Direction::Down) {
                 continue;
             }
-            let one = self.take_one(&mut source, slot, &stack);
-            if self.add_item(Some(source), &mut own, one, None).is_none() {
-                self.inventory_changed(source);
-                return true;
-            }
-            self.restore(source, slot, stack);
+            if self.transfer_one(&mut source, &mut own, None, slot, stack) { return true; }
         }
         false
     }

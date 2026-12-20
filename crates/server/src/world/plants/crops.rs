@@ -37,7 +37,7 @@ impl Level {
         if self.grows_now(block, pos)
             && let Some(grown) = block.crop_age_state(age + 1)
         {
-            self.set_block(pos, grown, UPDATE_CLIENTS);
+            self.grow_block(pos, grown, UPDATE_CLIENTS);
         }
     }
 
@@ -74,7 +74,7 @@ impl Level {
     pub(in crate::world) fn nether_wart_random_tick(&mut self, state: BlockState, pos: Pos) {
         let age = number(state, AGE);
         if age < WART_MAX_AGE && self.random.next_int_bounded(WART_ODDS) == 0 {
-            self.set_block(pos, with_number(state, AGE, age + 1), UPDATE_CLIENTS);
+            self.grow_block(pos, with_number(state, AGE, age + 1), UPDATE_CLIENTS);
         }
     }
 
@@ -85,8 +85,10 @@ impl Level {
             && self.raw_brightness([x, y + 1, z], 0) >= GROWTH_LIGHT
         {
             let grown = with_number(state, AGE, age + 1);
-            self.set_block([x, y, z], grown, UPDATE_CLIENTS);
-            self.block_game_event(BLOCK_CHANGE, [x, y, z], Context::of(None, Some(grown)));
+            self.grow_with([x, y, z], grown, move |level, next| {
+                level.set_block([x, y, z], next, UPDATE_CLIENTS);
+                level.block_game_event(BLOCK_CHANGE, [x, y, z], Context::of(None, Some(next)));
+            });
         }
     }
 
@@ -94,7 +96,7 @@ impl Level {
         if self.random.next_int_bounded(COCOA_ODDS) == 0 {
             let age = number(state, AGE);
             if age < COCOA_MAX_AGE {
-                self.set_block(pos, with_number(state, AGE, age + 1), UPDATE_CLIENTS);
+                self.grow_block(pos, with_number(state, AGE, age + 1), UPDATE_CLIENTS);
             }
         }
     }

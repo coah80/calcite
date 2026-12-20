@@ -99,6 +99,13 @@ impl HorseView for MobCtx<'_> {
         let Some(owner) = self.players.iter().find(|glimpse| glimpse.glimpse.id == player).map(|glimpse| glimpse.uuid) else {
             return;
         };
+        if self.me.world.levels[self.me.level].plugin_events.smp.tame {
+            self.effects.push(Effect::tame(owner, |entity, owner| {
+                super::steed_of(&mut entity.behavior).owner = Some(owner);
+                super::steed::set_flag(&mut entity.data, TAME, true);
+            }));
+            return;
+        }
         let horse = self.horse_mut();
         horse.steed.owner = Some(owner);
         horse.set(TAME, true);

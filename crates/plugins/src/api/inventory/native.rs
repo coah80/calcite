@@ -15,7 +15,7 @@ pub(in crate::api) const NMS_STACK: &str="net/minecraft/world/item/ItemStack";
 const CONTENTS: &str="net/minecraft/core/NonNullList";
 pub(crate) const CRAFT_STACK: &str="org/bukkit/craftbukkit/inventory/CraftItemStack";
 pub(in crate::api) const CRAFT: &str="org/bukkit/craftbukkit/inventory/CraftInventory";
-pub(super) const CRAFT_GRID: &str="org/bukkit/craftbukkit/inventory/CraftInventoryCrafting";
+pub(in crate::api) const CRAFT_GRID: &str="org/bukkit/craftbukkit/inventory/CraftInventoryCrafting";
 const CHAT: &str="org/bukkit/craftbukkit/util/CraftChatMessage";
 pub(in crate::api) const COMPONENT: &str="net/minecraft/network/chat/Component";
 
@@ -253,6 +253,24 @@ impl Execution<'_>{
         let class=self.vm.heap.class(this).unwrap_or(m.class);
         let first=||arg(args,0);
         if let Some(range)=slots(class){return self.container_method(m,this,args,range);}
+        if class==CRAFT_GRID && matches!(self.object(this)?.data,Data::Values(_)){
+            return Ok(Some(match m.name{
+                "getRecipe"=>self.field(this,"recipe"),
+                "getResult"=>self.vm.heap.values(this)?[0],
+                "setResult"=>{self.vm.heap.values_mut(this)?[0]=first()?;Null}
+                "getMatrix"=>self.allocate(STACKS,Data::Values(self.vm.heap.values(this)?[1..].to_vec()))?,
+                "setMatrix"=>{
+                    let matrix=self.vm.heap.values(first()?)?.to_vec();
+                    let slots=&mut self.vm.heap.values_mut(this)?[1..];
+                    if matrix.len()>slots.len(){return Err(invalid_slot());}
+                    slots[..matrix.len()].copy_from_slice(&matrix);
+                    slots[matrix.len()..].fill(Null);
+                    Null
+                }
+                "getViewers"=>self.list(vec![self.field(this,"holder")])?,
+                _=>return self.storage_api(m,this,args),
+            }));
+        }
         let result=match (class,m.name){
             (PLAYER,"getHandle")=>self.native_player(this)?,
             (NMS_PLAYER,"nextContainerCounter")=>{let id=self.id(this)?;Int(self.server_mut()?.next_menu_id(id))}

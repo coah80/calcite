@@ -32,9 +32,29 @@ pub enum Filled {
 }
 
 impl PlayListener {
+    pub(in crate::game) fn bucket_intent(&self, shared: &Shared, request: &play::UseItemRequest, stack: &ItemStack) -> Option<(BlockHitResult, [i32; 3], u32)> {
+        let bucket = calcite_data::bucket(stack.item)?;
+        if self.is_spectator() || self.is_item_on_cooldown(stack) || stack.is_empty() { return None; }
+        let fill = bucket.fluid.is_empty() && matches!(bucket.kind, BucketKind::Plain);
+        let fluid = if fill { ClipFluid::SourceOnly } else { ClipFluid::None };
+        let rotation = [request.yaw, request.pitch].map(calcite_java::mth::wrap_degrees);
+        let hit = self.clip_at(shared, self.attributes.value(BLOCK_INTERACTION_RANGE), fluid, rotation);
+        let level = &shared.world.levels[self.level];
+        if hit.miss || !self.may_interact(shared, hit.pos) || !self.may_place_on(stack, level, hit.pos) { return None; }
+        let state = level.block(hit.pos);
+        let creative = self.has_infinite_materials();
+        if fill { return Some((hit, hit.pos, crate::world::Level::bucket_contents(state, creative)?)); }
+        let container = state.block().liquid_container() != LiquidContainer::None && bucket.fluid == water();
+        let pos = if container { hit.pos } else { hit.direction.relative(hit.pos) };
+        let emptying = Emptying { fluid: bucket.fluid, shift: self.entity_data.shift_key_down(), creative, source: None, quiet: true };
+        let pos = if bucket.fluid.is_empty() { pos } else { level.bucket_target(&emptying, pos, Some((hit.pos, hit.direction)))? };
+        Some((hit, pos, empty_bucket()))
+    }
+
     pub(super) fn use_bucket(
         &mut self,
         bucket: Bucket,
+        replacement: Option<ItemStack>,
         stack: ItemStack,
         commands: &Outbox,
         shared: &mut Shared,
@@ -86,7 +106,7 @@ impl PlayListener {
             } else {
                 ItemStack::new(empty_bucket(), 1, Patch::default())
             };
-            return self.filled_result(stack, empty, commands, followups);
+            return self.filled_result(stack, replacement.unwrap_or(empty), commands, followups);
         }
         if !bucket.fluid.is_empty() {
             return Filled::Fail;
@@ -106,7 +126,7 @@ impl PlayListener {
         }
         let source = Some(self.vibration_source());
         shared.world.levels[self.level].block_game_event(FLUID_PICKUP, pos, Context::of(source, None));
-        let taken = ItemStack::new(taken, 1, Patch::default());
+        let taken = replacement.unwrap_or_else(|| ItemStack::new(taken, 1, Patch::default()));
         let (filled, seen) = self.filled_result_with(stack, taken, FillRule::Limited, commands, followups);
         self.trigger(&mut Arena { commands, shared, scores }, |advancements, rewards| advancements.filled_bucket(&seen, rewards));
         filled
@@ -121,8 +141,11 @@ impl PlayListener {
     }
 
     fn clip_view(&self, shared: &Shared, distance: f64, fluid: ClipFluid) -> BlockHitResult {
+        self.clip_at(shared, distance, fluid, self.rotation())
+    }
+
+    fn clip_at(&self, shared: &Shared, distance: f64, fluid: ClipFluid, [y_rot, x_rot]: [f32; 2]) -> BlockHitResult {
         let from = self.eye_position(shared, true);
-        let [y_rot, x_rot] = self.rotation();
         let view = view_vector(x_rot, y_rot);
         let to = std::array::from_fn(|axis| from[axis] + view[axis] * distance);
         let collision = self.collision_context();

@@ -68,17 +68,20 @@ impl PlayListener {
         };
         self.award_named_stat(CRAFTED, item, count, acting.commands, acting.scores);
         if let Kind::Furnace { pos, .. } = self.menus.active().kind {
-            self.award_used_recipes(pos, acting);
+            self.award_used_recipes(pos, taken.item, count, acting);
         }
         self.menus.active_mut().contents.remove_count = 0;
     }
 
-    fn award_used_recipes(&mut self, pos: Pos, acting: &mut Acting) {
+    fn award_used_recipes(&mut self, pos: Pos, item: u32, amount: i32, acting: &mut Acting) {
         let Some(Data::Furnace(furnace)) = acting.world_level_mut().block_entity_mut(pos).map(|entity| &mut entity.data) else {
             return;
         };
         let ingredients = super::crafting::used_items(&furnace.items);
         let used = std::mem::take(&mut furnace.recipes_used);
+        let mut extraction = (amount > 0 && acting.world_level().plugin_events.smp.extract).then(|| crate::game::plugins::smp_events::Extraction {
+            pos, item, amount, position: self.position(), rewards: Vec::with_capacity(used.len()),
+        });
         let data = recipes();
         let mut recipes = Vec::new();
         for (name, count) in used {
@@ -86,12 +89,14 @@ impl PlayListener {
                 continue;
             };
             recipes.push(recipe.recipe);
+            if let Some(extraction) = &mut extraction { extraction.rewards.push((count, recipe.experience)); continue; }
             acting.pop_experience(Experience {
                 position: self.position(),
                 count,
                 experience: recipe.experience,
             });
         }
+        if let Some(extraction) = extraction { acting.extract(extraction); }
         let board = &*acting.scores.board;
         let mut announcements = Vec::new();
         self.award_recipes(acting.commands, acting.shared, board, &recipes, &mut announcements);

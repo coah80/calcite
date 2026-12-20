@@ -122,8 +122,16 @@ impl Game {
                 }
             }
         }
-        if let Some(cause) = causes[0].or(causes[1]) {
-            let young = crate::game::commands::View::Entity(level, &child).loot_facts(&self.shared);
+        let cause = causes[0].or(causes[1]);
+        let child_id = child.id;
+        let (fresh, experience) = if self.shared.world.levels[level].plugin_events.smp.breed {
+            let Some(xp) = self.review_birth(level, [parent, breeding.partner], child, cause, breeding.experience) else { return };
+            self.age_partner(level, parent);
+            (None, xp)
+        } else { (Some(child), breeding.experience) };
+        if let Some(cause) = cause {
+            let Some(child) = fresh.as_ref().or_else(|| self.entities[level].get(child_id)) else { return };
+            let young = crate::game::commands::View::Entity(level, child).loot_facts(&self.shared);
             self.award_animal_bred(cause, (level, [parent, breeding.partner]), Some(&young));
         }
         self.age_partner(level, breeding.partner);
@@ -132,13 +140,12 @@ impl Game {
                 mob::spend_panda_gene_pick(entity);
             }
         }
-        if fox {
+        if !fox { self.send_to_entity_trackers(level, parent, &play::entity_event(parent, LOVE_EVENT)); }
+        if let Some(child) = fresh {
             if !self.spawn_with_reason(level, child, "BREEDING") { return; }
-            self.send_to_entity_trackers(level, parent, &play::entity_event(parent, LOVE_EVENT));
-            return self.spawn_breeding_experience(level, position, breeding.experience);
-        }
-        self.send_to_entity_trackers(level, parent, &play::entity_event(parent, LOVE_EVENT));
-        if self.spawn_with_reason(level, child, "BREEDING") { self.spawn_breeding_experience(level, position, breeding.experience); }
+        } else if !self.admit_birth(level, child_id) { return; }
+        if fox { self.send_to_entity_trackers(level, parent, &play::entity_event(parent, LOVE_EVENT)); }
+        self.spawn_breeding_experience(level, position, experience);
     }
 
     pub(super) fn villager_birth(&mut self, level: usize, parent: i32, birth: &mob::VillagerBirth) {
@@ -160,13 +167,20 @@ impl Game {
         child.body.rotation = [0.0; 2];
         let dimension = self.shared.world.levels[level].name.clone();
         mob::remember_home(&mut child, dimension, birth.bed);
+        let child_id = child.id;
+        let fresh = if self.shared.world.levels[level].plugin_events.smp.breed {
+            if self.review_birth(level, [parent, birth.partner], child, None, None).is_none() {
+                self.shared.world.levels[level].poi.borrow_mut().release(birth.bed);
+                return;
+            }
+            None
+        } else { Some(child) };
         for adult in [parent, birth.partner] {
             if let Some(entity) = self.entities[level].get_mut(adult) {
                 mob::set_villager_age(entity, PARENT_AGE);
             }
         }
-        let child_id = child.id;
-        self.spawn_entity(level, child);
+        if let Some(child) = fresh { self.spawn_entity(level, child); } else if !self.admit_birth(level, child_id) { return; }
         self.send_to_entity_trackers(level, child_id, &play::entity_event(child_id, HAPPY_EVENT));
     }
 }
