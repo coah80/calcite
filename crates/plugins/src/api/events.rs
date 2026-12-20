@@ -292,6 +292,7 @@ impl Plugins {
         self.bindings.events.last_damage.remove(&id);
         self.bindings.permissions.disconnect(id);
         self.bindings.bars.disconnect(id);
+        self.bindings.pack_callbacks.retain(|&(player, _), _| player != id);
         self.bindings.messaging.disconnect(id);
         self.bindings.channels.disconnect(id);
         if let Some(&player)=self.bindings.senders.get(&id){

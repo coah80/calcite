@@ -311,6 +311,7 @@ pub struct PlayListener {
     chatting: Chatting,
     suggestions: SuggestionRequests,
     pub(super) hidden_entities: super::plugins::HiddenEntities,
+    pub(super) resource_packs: super::plugins::ResourcePacks,
     pub(super) plugin_commands: calcite_protocol::play::CommandChanges,
     debug_subscriptions: Vec<i32>,
     swinging: Swinging,
@@ -677,10 +678,15 @@ impl PlayListener {
                     Ok(Moved::Stayed)
                 }
             }
-            Serverbound::ResourcePack { id, action } => match super::configuration::rejected_pack(&self.profile.name, id, action, shared) {
-                Some(reason) => Err(reason),
-                None => Ok(Moved::Stayed),
-            },
+            Serverbound::ResourcePack { id, action } => {
+                if self.resource_packs.contains(id) {
+                    followups.push(Followup::ResourcePack { id, action });
+                }
+                match self.resource_packs.response(&self.profile.name, id, action) {
+                    Some(reason) => Err(reason),
+                    None => Ok(Moved::Stayed),
+                }
+            }
             Serverbound::CustomPayload(payload) => {
                 if let Err(failure) = self.debug.receive(&payload) {
                     self.fail_packet(&failure.packet, &failure.exception);

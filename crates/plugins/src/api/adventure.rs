@@ -43,9 +43,9 @@ const PLACEHOLDER: &str = "net/kyori/adventure/text/minimessage/tag/resolver/Pla
 pub(super) const LEGACY: &str = "net/kyori/adventure/text/serializer/legacy/LegacyComponentSerializer";
 const LEGACY_BUILDER: &str = "net/kyori/adventure/text/serializer/legacy/LegacyComponentSerializer$Builder";
 pub(super) const PACK_INFO:&str="net/kyori/adventure/resource/ResourcePackInfo";
-const PACK_BUILDER:&str="net/kyori/adventure/resource/ResourcePackInfo$Builder";
+pub(super) const PACK_BUILDER:&str="net/kyori/adventure/resource/ResourcePackInfo$Builder";
 pub(super) const PACK_REQUEST:&str="net/kyori/adventure/resource/ResourcePackRequest";
-const REQUEST_BUILDER:&str="net/kyori/adventure/resource/ResourcePackRequest$Builder";
+pub(super) const REQUEST_BUILDER:&str="net/kyori/adventure/resource/ResourcePackRequest$Builder";
 pub(super) const ANSI:&str="net/kyori/adventure/text/serializer/ansi/ANSIComponentSerializer";
 pub(super) const PLAIN_BUILDER:&str="net/kyori/adventure/text/serializer/plain/PlainTextComponentSerializer$Builder";
 pub(super) const PLAIN: &str = "net/kyori/adventure/text/serializer/plain/PlainTextComponentSerializer";
@@ -209,23 +209,7 @@ impl Execution<'_> {
     }
 
     fn pack_infos(&mut self,args:&[Value])->Result<Value>{
-        let mut inputs=Vec::new();
-        match args{
-            [iterable]=>inputs=self.iterable_items(*iterable)?,
-            [first,rest]=>{
-                inputs.push(*first);
-                inputs.extend(self.vm.heap.values(*rest).unwrap_or_default().iter().copied());
-            }
-            _=>{}
-        }
-        let mut packs=Vec::with_capacity(inputs.len());
-        for input in inputs{
-            if input==Value::Null{return Err(Fault::null());}
-            let pack=if self.vm.heap.class(input)?==PACK_INFO{input}else{
-                self.virtual_call(input,"asResourcePackInfo","()Lnet/kyori/adventure/resource/ResourcePackInfo;",&[])?
-            };
-            packs.push(pack);
-        }
+        let packs = self.pack_values(args)?;
         self.list(packs)
     }
 
@@ -586,7 +570,7 @@ impl Execution<'_> {
                 self.put(this,m.name,first()?)?;
                 this
             }
-            (PACK_BUILDER,"build")=>{
+            (PACK_BUILDER,"build"|"asResourcePackInfo")=>{
                 let uri=self.field(this,"uri");
                 if uri==Null{return Err(Fault::null());}
                 if self.field(this,"id")==Null{
@@ -633,7 +617,7 @@ impl Execution<'_> {
                 self.put(this,m.name,first()?)?;
                 this
             }
-            (REQUEST_BUILDER,"build")=>self.copy_object(this,PACK_REQUEST)?,
+            (REQUEST_BUILDER,"build"|"asResourcePackRequest")=>self.copy_object(this,PACK_REQUEST)?,
             (PACK_REQUEST,"packs"|"callback"|"prompt") if args.is_empty()=>self.field(this,m.name),
             (PACK_REQUEST,"replace"|"required") if args.is_empty()=>self.field(this,m.name).truth().into(),
             (PACK_REQUEST,"packs"|"callback"|"replace")=>{

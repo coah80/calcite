@@ -282,8 +282,12 @@ pub fn code_of_conduct(text: &str) -> Result<Vec<u8>, EncodeError> {
 }
 
 pub fn resource_pack_push(push: &ResourcePackPush) -> Result<Vec<u8>, EncodeError> {
-    let mut out = Vec::new();
-    write_varint(&mut out, clientbound::RESOURCE_PACK_PUSH);
+    encode_resource_pack_push(clientbound::RESOURCE_PACK_PUSH, push)
+}
+
+pub(crate) fn encode_resource_pack_push(packet: i32, push: &ResourcePackPush) -> Result<Vec<u8>, EncodeError> {
+    let mut out = Vec::with_capacity(24 + push.url.len() + push.hash.len());
+    write_varint(&mut out, packet);
     out.extend_from_slice(&push.id.to_be_bytes());
     write_utf(&mut out, push.url, MAX_STRING)?;
     write_utf(&mut out, push.hash, MAX_PACK_HASH)?;

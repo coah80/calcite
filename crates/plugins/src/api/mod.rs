@@ -40,6 +40,7 @@ mod statics;
 mod serialization;
 mod adventure;
 mod audience;
+mod resource_packs;
 mod dialogs;
 mod events;
 pub use events::world as world_events;
@@ -117,6 +118,7 @@ const COMPONENT: &str = "net/kyori/adventure/text/Component";
 #[derive(Default)]
 pub(crate) struct Bindings {
     bars: bossbars::Bars,
+    pack_callbacks: HashMap<(u128, u128), (usize, Value)>,
     advancements: advancements::Advancements,
     material_ordinals: HashMap<&'static str,usize>,
     placement: Option<block_events::Placement>,
@@ -155,6 +157,7 @@ impl Bindings {
         self.serializers.retain(|_,(id,_)|*id!=owner);
         self.services.retain(|s| s.owner != owner);
         self.bars.remove(owner);
+        self.pack_callbacks.retain(|_, (plugin, _)| *plugin != owner);
         self.permissions.remove(owner);
         self.messaging.remove(owner);
         self.channels.remove(owner);
@@ -171,6 +174,7 @@ impl Bindings {
     pub fn roots(&self, roots: &mut Vec<Value>) {
         roots.extend(self.services.iter().map(|s| s.object));
         self.bars.roots(roots);
+        roots.extend(self.pack_callbacks.values().map(|&(_, callback)| callback));
         self.permissions.roots(roots);
         self.messaging.roots(roots);
         self.channels.roots(roots);
@@ -249,8 +253,8 @@ pub(crate) fn assignable(name: &str, target: &str) -> bool {
         "org/bukkit/command/PluginIdentifiableCommand"=>name==commands::PLUGIN_COMMAND,
         adventure::OBJECT_CONTENTS=>name==adventure::SPRITE,
         adventure::CLICK_PAYLOAD=>name==adventure::CLICK_TEXT,
-        "net/kyori/adventure/resource/ResourcePackInfoLike"=>name==adventure::PACK_INFO,
-        "net/kyori/adventure/resource/ResourcePackRequestLike"=>name==adventure::PACK_REQUEST,
+        resource_packs::INFO_LIKE=>matches!(name,adventure::PACK_INFO|adventure::PACK_BUILDER),
+        resource_packs::REQUEST_LIKE=>matches!(name,adventure::PACK_REQUEST|adventure::REQUEST_BUILDER),
         "net/kyori/adventure/text/ComponentBuilder"=>name.starts_with("net/kyori/adventure/text/")&&name.ends_with("Component$Builder"),
         "net/kyori/adventure/text/ComponentLike" if name=="net/kyori/adventure/text/TranslationArgument"=>true,
         "net/kyori/adventure/text/ComponentLike"|"net/kyori/adventure/text/ComponentBuilderApplicable" if name.starts_with("net/kyori/adventure/text/")&&name.ends_with("Component$Builder")=>true,
@@ -282,6 +286,9 @@ impl Execution<'_> {
             | "io/papermc/paper/configuration/PaperConfigurations" | "io/papermc/paper/configuration/Configuration"
             | "io/papermc/paper/threadedregions/scheduler/RegionScheduler"
             | adventure::MINI | adventure::PLAIN | adventure::PLAIN_BUILDER | adventure::PACK_INFO
+            | adventure::PACK_REQUEST | adventure::PACK_BUILDER | adventure::REQUEST_BUILDER
+            | resource_packs::INFO_LIKE | resource_packs::REQUEST_LIKE | resource_packs::CALLBACK
+            | resource_packs::EVENT | resource_packs::SERVER_PACK
             | "org/bukkit/generator/ChunkGenerator" | "org/bukkit/generator/BlockPopulator" | "org/bukkit/generator/BiomeProvider" | mth::CONVERSIONS
             | "org/bukkit/plugin/PluginLoader" | structures::MANAGER | structures::STRUCTURE | structures::LEGACY
             | CONFIGURATION | keys::BUILD_INFO | PAPER_META | messaging::MESSENGER | messaging::STANDARD | "org/bukkit/command/CommandMap" | "co/aikar/timings/TimingsManager"
@@ -568,6 +575,9 @@ impl Execution<'_> {
         if m.class==mth::CONVERSIONS{return self.number_conversions(m,args);}
         if matches!(m.class,color::COLOR|color::DYE|color::AWT)||matches!(ty.as_str(),color::COLOR|color::AWT){
             if let Some(value)=self.color_api(m,this,args)?{return Ok(Some(value));}
+        }
+        if resource_packs::applies(m, &ty) && let Some(value) = self.resource_pack_api(m, this, args, server)? {
+            return Ok(Some(value));
         }
         if audience::applies(m)&&let Some(value)=self.audience_api(m,this,args,server)?{return Ok(Some(value));}
         if matches!(m.name,"createBlockData"|"sendBlockChange"|"sendMultiBlockChange")||block_data::native(&ty)||block_data::native(m.class)&&this==Null||ty==inventory::MATERIAL{

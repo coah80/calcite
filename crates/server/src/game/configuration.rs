@@ -16,7 +16,7 @@ use crate::code_of_conduct;
 use crate::log;
 use crate::messages::{Profile, internal_exception, packet_error};
 
-const DECLINED: i32 = 1;
+use super::plugins::ResourcePacks;
 const ACCEPTED: i32 = 3;
 const PACK_ACTIONS: [&str; 8] = [
     "SUCCESSFULLY_LOADED",
@@ -31,14 +31,6 @@ const PACK_ACTIONS: [&str; 8] = [
 const CODE_OF_CONDUCT_PACKET: &str = "ServerboundAcceptCodeOfConductPacket[]";
 const FINISH_PACKET: &str = "net.minecraft.network.protocol.configuration.ServerboundFinishConfigurationPacket@0";
 const DOWNLOADED: i32 = 4;
-
-pub(super) fn rejected_pack(name: &str, id: u128, action: i32, shared: &Shared) -> Option<Component> {
-    if action != DECLINED || !shared.properties.server_pack.as_ref().is_some_and(|pack| pack.required) {
-        return None;
-    }
-    log::info(&format!("Disconnecting {name} due to resource pack {} rejection", uuid_to_string(id)));
-    Some(translatable("multiplayer.requiredTexturePrompt.disconnect"))
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Task {
@@ -67,6 +59,7 @@ pub struct Joining {
     pub information: ClientInformation,
     pub latency: i32,
     pub debug: ClientDebugInfo,
+    pub(super) resource_packs: ResourcePacks,
 }
 
 pub enum Reply {
@@ -83,6 +76,7 @@ pub struct ConfigurationListener {
     queue: VecDeque<Task>,
     prepare: Option<PrepareSpawn>,
     debug: ClientDebugInfo,
+    resource_packs: ResourcePacks,
 }
 
 impl ConfigurationListener {
@@ -107,6 +101,7 @@ impl ConfigurationListener {
             queue,
             prepare: None,
             debug: ClientDebugInfo::default(),
+            resource_packs: ResourcePacks::default(),
         }
     }
 
@@ -184,12 +179,15 @@ impl ConfigurationListener {
                 return self.join();
             }
             Serverbound::ResourcePack { id, action } => {
-                let rejected = rejected_pack(&self.profile.name, id, action, shared);
-                let failed = action != ACCEPTED && action != DOWNLOADED && !self.finish_resource_pack(&resource_pack_packet(id, action), now, commands, shared);
-                if let Some(reason) = rejected {
+                if !self.resource_packs.contains(id) {
+                    return Reply::Disconnect(packet_error());
+                }
+                if let Some(reason) = self.resource_packs.response(&self.profile.name, id, action) {
                     return Reply::Disconnect(reason);
                 }
-                if failed {
+                if !matches!(action, ACCEPTED | DOWNLOADED)
+                    && !self.finish_resource_pack(&resource_pack_packet(id, action), now, commands, shared)
+                {
                     return Reply::Disconnect(packet_error());
                 }
             }
@@ -211,6 +209,7 @@ impl ConfigurationListener {
             information: self.information.clone(),
             latency: self.keep_alive.latency,
             debug: std::mem::take(&mut self.debug),
+            resource_packs: std::mem::take(&mut self.resource_packs),
         }))
     }
 
@@ -242,6 +241,7 @@ impl ConfigurationListener {
                 if let Some(pack) = &shared.properties.server_pack {
                     let push = ResourcePackPush { id: pack.id, url: &pack.url, hash: &pack.hash, required: pack.required, prompt: pack.prompt.as_ref() };
                     if let Ok(packet) = configuration::resource_pack_push(&push) {
+                        self.resource_packs.track(&push);
                         send(commands, packet);
                     }
                 }

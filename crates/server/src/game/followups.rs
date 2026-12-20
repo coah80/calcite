@@ -95,6 +95,7 @@ impl Game {
             Followup::EditCommandCart { entity, command, track_output } => self.edit_command_cart(origin, entity, &command, track_output),
             Followup::EditStructureBlock(edit) => self.edit_structure_block(origin, &edit),
             Followup::TestInstanceAction(action) => self.handle_test_instance_action(origin, &action),
+            Followup::ResourcePack { id, action } => self.pack_response(origin, id, action),
         }
     }
 

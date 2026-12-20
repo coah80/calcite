@@ -84,6 +84,7 @@ pub fn place_new_player(
         information,
         latency,
         debug,
+        resource_packs,
     } = joining;
     let Newcomer { connection, address, entity_id, transferred } = newcomer;
     let uuid = uuid_to_string(profile.id);
@@ -247,6 +248,7 @@ pub fn place_new_player(
     let mut body = Body::load(spawn.position, [spawn.yaw, spawn.pitch], spawn.saved.as_ref());
     body.delta = [0.0; 3];
     let listener = PlayListener {
+        resource_packs,
         played_before: saved.is_some(),
         sleeping_ignored: false,
         max_air: super::entity_data::MAX_AIR,

@@ -373,7 +373,7 @@ impl Message {
         result
     }
 
-    pub(crate) fn serialize_legacy(&self, prefix: char, hex: bool, repeated: bool) -> String {
+    pub fn serialize_legacy(&self, prefix: char, hex: bool, repeated: bool) -> String {
         self.legacy_string(prefix,'#',hex,repeated)
     }
     pub(crate) fn legacy_string(&self,prefix:char,marker:char,hex:bool,repeated:bool)->String{

@@ -30,7 +30,7 @@ impl Execution<'_>{
         Ok(group)
     }
 
-    fn audience_members(&mut self,this:Value,server:bool)->Result<Option<Vec<Sender>>>{
+    pub(super) fn audience_members(&mut self,this:Value,server:bool)->Result<Option<Vec<Sender>>>{
         let mut result=Vec::new();
         if self.collect_audience_members(this,server,0,&mut result)?{
             Ok(Some(result))
@@ -72,8 +72,8 @@ impl Execution<'_>{
         match mode.as_str(){
             "empty"=>return Ok(true),
             "group"=>{
-                for &value in self.vm.heap.values(filter)?.iter(){
-                    if let Some(sender)=self.as_sender(value)&&!result.contains(&sender){result.push(sender);}
+                for value in self.iterable_items(filter)? {
+                    self.collect_audience_members(value,false,depth+1,result)?;
                 }
                 return Ok(true);
             }

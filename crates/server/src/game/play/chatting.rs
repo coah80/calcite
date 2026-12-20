@@ -55,6 +55,7 @@ pub enum Followup {
     EditCommandCart { entity: i32, command: String, track_output: bool },
     EditStructureBlock(Box<calcite_protocol::play::StructureBlockEdit>),
     TestInstanceAction(Box<calcite_protocol::play::TestInstanceAction>),
+    ResourcePack { id: u128, action: i32 },
     ChangeGameMode(u8),
     ChangeDifficulty(u8),
     LockDifficulty(bool),

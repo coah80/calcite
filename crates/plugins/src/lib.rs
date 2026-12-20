@@ -178,6 +178,11 @@ pub trait Server: Combat + Attributes + Inventory + Worlds + Profiles + Players 
     fn send_title(&self,to:u128,title:&Title);
     fn show_dialog(&self, to: u128, dialog: &calcite_nbt::Tag);
     fn clear_dialog(&self, to: u128);
+    fn send_resource_pack(&mut self, player: u128, id: u128, url: &str, hash: &str,
+                          required: bool, prompt: Option<&Message>);
+    fn remove_resource_pack(&mut self, player: u128, id: Option<u128>);
+    fn server_resource_pack(&self) -> Option<(u128, String, String, bool, Option<String>)>;
+    fn player_resource_pack_status(&self, player: u128) -> Option<(i32, Option<String>)>;
     fn ping(&self, id: u128) -> i32;
     fn default_game_mode(&self) -> &'static str;
     fn max_players(&self) -> i32;

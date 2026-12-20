@@ -5,6 +5,8 @@ pub(super) use scoreboards::PlayerBoards;
 mod packets;
 mod metadata;
 mod profiles;
+mod resource_packs;
+pub(super) use resource_packs::ResourcePacks;
 mod visibility;
 pub(in crate::game) use visibility::HiddenEntities;
 mod players;
@@ -308,6 +310,25 @@ impl Server for Game {
         if let Some(peer) = self.player_by_uuid(to).and_then(|id| self.peers.get(&id)) {
             send(&peer.commands, calcite_protocol::play::clear_dialog());
         }
+    }
+
+    fn send_resource_pack(&mut self, player: u128, id: u128, url: &str, hash: &str,
+                          required: bool, prompt: Option<&Message>) {
+        self.push_pack(player, id, url, hash, required, prompt);
+    }
+
+    fn remove_resource_pack(&mut self, player: u128, id: Option<u128>) {
+        self.pop_pack(player, id);
+    }
+
+    fn server_resource_pack(&self) -> Option<(u128, String, String, bool, Option<String>)> {
+        let pack = self.shared.properties.server_pack.as_ref()?;
+        let prompt = pack.prompt.as_ref().map(|tag| Message::from_tag(tag).serialize_legacy('§', true, true));
+        Some((pack.id, pack.url.clone(), pack.hash.clone(), pack.required, prompt))
+    }
+
+    fn player_resource_pack_status(&self, player: u128) -> Option<(i32, Option<String>)> {
+        self.player(self.player_by_uuid(player)?)?.resource_packs.status()
     }
 
     fn ping(&self, uuid: u128) -> i32 {
