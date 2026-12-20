@@ -239,7 +239,7 @@ pub(super) fn can_replace(mob: &MobState, stack: &ItemStack, slot: EquipmentSlot
     !mob.kind.keeps_held(mob.equipment.get(slot)) && mob.equipment.can_replace(&mob.living.attributes, stack, slot, mob.kind.preferred_weapons())
 }
 
-pub(super) fn equip_item_if_possible(entity: &mut Entity, stack: &ItemStack, effects: &mut Vec<Effect>) -> Option<ItemStack> {
+fn pickup_slot(entity: &Entity, stack: &ItemStack) -> Option<EquipmentSlot> {
     let mut slot = slot_for_item(entity, stack);
     if !equippable_in_slot(entity, stack, slot) {
         return None;
@@ -250,9 +250,11 @@ pub(super) fn equip_item_if_possible(entity: &mut Entity, stack: &ItemStack, eff
         slot = EquipmentSlot::MainHand;
         replace = mob.equipment.get(slot).is_none();
     }
-    if !replace {
-        return None;
-    }
+    replace.then_some(slot)
+}
+
+pub(super) fn equip_item_if_possible(entity: &mut Entity, stack: &ItemStack, effects: &mut Vec<Effect>) -> Option<ItemStack> {
+    let slot = pickup_slot(entity, stack)?;
     let Entity { random, behavior, .. } = entity;
     let mob = mob_mut(behavior);
     if let Some(current) = mob.equipment.get(slot).cloned()
@@ -344,40 +346,61 @@ pub fn pick_up_loot(entity: &mut Entity, store: &Entities, (world, level): (&Wor
         if item.removed || state.stack.is_empty() || state.pickup_delay > 0 || !wants_to_pick_up(entity, &state.stack, world) || super::raider::refuses_pickup(entity, &state.stack) {
             continue;
         }
-        if super::raider::take_raid_banner(entity, id, &state.stack, &world.levels[level], effects) {
-            continue;
+        if world.plugin_pickups {
+            effects.push(Effect::TryPickup(id));
+        } else {
+            pick_up_item(entity, id, &state.stack, world, level, effects);
         }
-        if super::allay::is_allay(entity) {
-            if let Some(count) = super::allay::pick_up(entity, &state.stack, world.rules.boolean(MOB_GRIEFING)) {
-                effects.extend([Effect::ThrownPickup(id), Effect::PickedUp(id, count)]);
+    }
+}
+
+pub(in crate::game::entities) fn pickup_remaining(entity: &Entity, stack: &ItemStack, world: &World) -> Option<i32> {
+    let mob = super::state(entity)?;
+    if !can_pick_up_loot(mob) || !alive(entity) || !wants_to_pick_up(entity, stack, world) { return None; }
+    let limit = match &mob.kind {
+        MobKind::Allay(allay) => allay.inventory.as_ref().map(|held| held.max_stack_size() - held.count),
+        MobKind::Villager(villager) => {
+            let mut space = 0;
+            for slot in villager.inventory.stacks() {
+                let Some(held) = slot else { return Some(0) };
+                if held.same_item_same_components(stack) { space += (held.max_stack_size() - held.count).max(0); }
             }
-            continue;
+            Some(space)
         }
-        if let Some(villager) = super::villager_of_mut(entity) {
-            let count = state.stack.count;
-            let left = villager.inventory.add(&state.stack).map_or(0, |left| left.count);
-            effects.extend([Effect::ThrownPickup(id), Effect::PickedUp(id, count - left)]);
-            continue;
+        MobKind::Fauna(_) if super::fauna::is_fox(entity) => Some(1),
+        MobKind::Nether(super::nether::Nether::Piglin(_)) => Some(super::nether::piglin_pickup_count(stack)),
+        _ if super::hostile::is_sulfur(mob) => Some(1),
+        MobKind::Aquatic(_) | MobKind::Fauna(_) | MobKind::Raider(_) => None,
+        _ => count_limit(pickup_slot(entity, stack)?),
+    };
+    let taken = limit.unwrap_or(stack.count).min(stack.count);
+    (taken > 0).then_some(stack.count - taken)
+}
+
+pub(in crate::game::entities) fn pick_up_item(entity: &mut Entity, id: i32, stack: &ItemStack, world: &World, level: usize, effects: &mut Vec<Effect>) {
+    if super::raider::take_raid_banner(entity, id, stack, &world.levels[level], effects) { return; }
+    if super::allay::is_allay(entity) {
+        if let Some(count) = super::allay::pick_up(entity, stack, world.rules.boolean(MOB_GRIEFING)) {
+            effects.extend([Effect::ThrownPickup(id), Effect::PickedUp(id, count)]);
         }
-        if super::fauna::fox_pick_up(entity, id, &state.stack, effects).is_some() {
-            continue;
-        }
-        if super::fauna::panda_pick_up(entity, id, &state.stack, effects).is_some() {
-            continue;
-        }
-        if super::nether::piglin_pick_up(entity, id, &state.stack, effects) {
-            continue;
-        }
-        if super::hostile::sulfur_pick_up(entity, id, &state.stack, effects) {
-            continue;
-        }
-        if let Some(taken) = super::aquatic::dolphin_pick_up(entity, id, &state.stack, effects) {
-            effects.extend(taken.map(|count| Effect::PickedUp(id, count)));
-            continue;
-        }
-        if let Some(equipped) = equip_item_if_possible(entity, &state.stack, effects) {
-            effects.extend([Effect::ThrownPickup(id), Effect::PickedUp(id, equipped.count)]);
-        }
+        return;
+    }
+    if let Some(villager) = super::villager_of_mut(entity) {
+        let left = villager.inventory.add(stack).map_or(0, |left| left.count);
+        effects.extend([Effect::ThrownPickup(id), Effect::PickedUp(id, stack.count - left)]);
+        return;
+    }
+    if super::fauna::fox_pick_up(entity, id, stack, effects).is_some()
+        || super::fauna::panda_pick_up(entity, id, stack, effects).is_some()
+        || super::nether::piglin_pick_up(entity, id, stack, effects)
+        || super::hostile::sulfur_pick_up(entity, id, stack, effects)
+    {
+        return;
+    }
+    if let Some(taken) = super::aquatic::dolphin_pick_up(entity, id, stack, effects) {
+        effects.extend(taken.map(|count| Effect::PickedUp(id, count)));
+    } else if let Some(equipped) = equip_item_if_possible(entity, stack, effects) {
+        effects.extend([Effect::ThrownPickup(id), Effect::PickedUp(id, equipped.count)]);
     }
 }
 

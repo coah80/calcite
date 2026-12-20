@@ -254,7 +254,7 @@ impl PlayListener {
                 let exhaustion = HUNGER_EXHAUSTION * (amplifier + 1) as f32;
                 self.food.cause_exhaustion(exhaustion, self.abilities.invulnerable());
             }
-            EffectKind::Saturation => self.food.eat(amplifier + 1, SATURATION_MODIFIER),
+            EffectKind::Saturation => self.eat(amplifier + 1, SATURATION_MODIFIER, arena.shared),
             EffectKind::Absorption => return self.entity_data.absorption() > 0.0,
             EffectKind::BadOmen => return !self.bad_omen_turns(amplifier, arena),
             EffectKind::RaidOmen => return !self.raid_omen_ends(amplifier, arena.commands),

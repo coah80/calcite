@@ -12,11 +12,11 @@ mod potion;
 mod native;
 mod magic;
 pub(super) mod vanilla;
-mod view;
+pub(super) mod view;
 pub(super) use view::{CUSTOM,MINECRAFT_INVENTORY};
 mod storage;
 pub(super) mod containers;
-mod click;
+pub(super) mod click;
 pub use click::{InventoryClick,InventoryInput,MenuAction};
 mod windows;
 pub(super) mod stations;
@@ -290,6 +290,11 @@ impl Execution<'_> {
         if let Some(value)=self.click_api(m,this,args)?{return Ok(Some(value));}
         if let Some(value)=self.view_api(m,this,args)?{return Ok(Some(value));}
         if let Some(value)=self.menu_api(m,this,args)?{return Ok(Some(value));}
+        if matches!(self.vm.heap.class(this).ok(), Some(CRAFT_INVENTORY | native::CRAFT_GRID))
+            && self.field(this, "menuId") != Value::Null && !matches!(m.name, "getInventory" | "getViewers" | "getHolder")
+        {
+            return self.storage_api(m, this, args);
+        }
         if let Some(value)=self.native_inventory(m,this,args)?{return Ok(Some(value));}
         let class = self.vm.heap.class(this).unwrap_or(m.class);
         match class {

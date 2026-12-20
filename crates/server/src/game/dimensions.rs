@@ -138,6 +138,7 @@ impl Game {
     }
 
     pub(super) fn remove_menus(&mut self, id: ConnectionId, dropping: bool) {
+        self.notify_menu_close(id, if dropping { "DEATH" } else { "TELEPORT" });
         let trader = self.open_trader(id);
         let mut others = Vec::new();
         let mut followups = Vec::new();

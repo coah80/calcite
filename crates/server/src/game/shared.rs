@@ -68,6 +68,7 @@ pub struct Startup {
 pub struct Shared {
     pub combat_hooks: calcite_plugins::CombatHooks,
     pub block_hooks: calcite_plugins::BlockHooks,
+    pub inventory_hooks: calcite_plugins::player_inventory::Hooks,
     pub tick_clock: Arc<TickClock>,
     pub status: Arc<StatusBoard>,
     pub code_of_conduct: Vec<(String, String)>,
@@ -108,6 +109,7 @@ impl Shared {
         let mut shared = Shared {
             combat_hooks: Default::default(),
             block_hooks: calcite_plugins::BlockHooks::default(),
+            inventory_hooks: Default::default(),
             tick_clock: startup.tick_clock,
             status: startup.status,
             code_of_conduct: startup.code_of_conduct,

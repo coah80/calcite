@@ -140,6 +140,20 @@ impl Inventory {
             .any(|stack| !stack.is_empty() && stack.same_item_same_components(wanted))
     }
 
+    pub(super) fn pickup_remaining(&self, stack: &ItemStack) -> i32 {
+        if stack.is_damaged() { return if self.free_slot().is_some() { 0 } else { stack.count }; }
+        let mut remaining = stack.count;
+        for slot in (0..MAIN_SLOTS).chain([OFFHAND_SLOT]) {
+            match self.get(slot) {
+                None if slot != OFFHAND_SLOT => remaining -= max_stack_size(stack),
+                Some(current) if self.has_room_for(slot, stack) => remaining -= max_stack_size(current) - current.count,
+                _ => {}
+            }
+            if remaining <= 0 { return 0; }
+        }
+        remaining
+    }
+
     pub fn add(&mut self, stack: &mut ItemStack, infinite: bool) -> bool {
         if stack.count <= 0 {
             return false;

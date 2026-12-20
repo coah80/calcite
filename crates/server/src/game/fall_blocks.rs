@@ -25,12 +25,19 @@ pub struct Trampled {
 }
 
 impl Game {
+    pub(in crate::game) fn cancelled_physical(&mut self, uuid: u128, level: usize, pos: [i32; 3], state: BlockState) -> bool {
+        if !self.shared.block_hooks.interacting || self.player_by_uuid(uuid).is_none() { return false; }
+        self.with_plugins(|vm, game| vm.cancel_physical(game, uuid, level, pos))
+            || self.shared.world.levels[level].block(pos) != state
+    }
+
     pub(in crate::game) fn trample_farmland(&mut self, level: usize, trampled: Trampled) {
         let pos = trampled.pos;
         let state = self.shared.world.levels[level].block(pos);
         let Some(base) = state.block().base_block().map(|block| block.default_state()) else {
             return;
         };
+        if self.cancelled_physical(trampled.trampler, level, pos, state) { return; }
         if let Some(grown) = self.shared.world.levels[level].grown_shape(state, base, pos) {
             let lifted = trampled.lifted.then(|| self.player_by_uuid(trampled.trampler)).flatten();
             self.push_entities_up_except(level, &grown, lifted);

@@ -9,6 +9,11 @@ use super::sleepers::Dormitory;
 use super::{Game, Listener, Peer, translatable};
 use crate::messages::ConnectionId;
 
+enum Visit<T> {
+    Tick(T),
+    Pickup(i32),
+}
+
 impl Game {
     pub(super) fn tick_connections(&mut self, now: u64) {
         let ids: Vec<ConnectionId> = self.peers.keys().copied().collect();
@@ -85,6 +90,7 @@ impl Game {
                             hearers: &hearers,
                             carriers: &carriers,
                             online: &online,
+                            pickups: None,
                         };
                         player.tick_stage(stage, commands, &mut self.shared, &mut packets, &mut scores, &mut reach)
                     };
@@ -145,25 +151,40 @@ impl Game {
                     player.set_colliders(colliders);
                 }
                 let trader = self.refresh_viewed_trader(id);
-                let mut scores = Scores {
-                    board: &mut self.scoreboard,
-                    to_others: &mut others,
+                let mut visit = |game: &mut Game, stage| {
+                    let mut scores = Scores { board: &mut game.scoreboard, to_others: &mut others };
+                    let Some(Peer { listener: Listener::Play(player), commands, .. }) = game.peers.get_mut(&id) else {
+                        return (None, None);
+                    };
+                    let mut reach = Reach {
+                        obstacles: &obstacles,
+                        rivals: &rivals,
+                        pushees: &pushees,
+                        entities: &mut game.entities[level],
+                        sight: &mut game.sights[level],
+                        outlets: &outlets,
+                        hearers: &hearers,
+                        carriers: &carriers,
+                        online: &online,
+                        pickups: None,
+                    };
+                    match stage {
+                        Visit::Tick(halfway) => {
+                            reach.pickups = game.shared.inventory_hooks.pickup.then(Vec::new);
+                            let reason = player.tick_connection((now, halfway), commands, &mut game.shared, (&mut packets, &mut followups), &mut scores, &mut reach);
+                            (reason, reach.pickups)
+                        }
+                        Visit::Pickup(item) => {
+                            player.resume_pickup(item, commands, &game.shared, &mut scores, &mut packets, &mut reach);
+                            (None, None)
+                        }
+                    }
                 };
-                let Some(Peer { listener: Listener::Play(player), commands, .. }) = self.peers.get_mut(&id) else {
-                    continue;
-                };
-                let mut reach = Reach {
-                    obstacles: &obstacles,
-                    rivals: &rivals,
-                    pushees: &pushees,
-                    entities: &mut self.entities[level],
-                    sight: &mut self.sights[level],
-                    outlets: &outlets,
-                    hearers: &hearers,
-                    carriers: &carriers,
-                    online: &online,
-                };
-                let reason = player.tick_connection((now, halfway), commands, &mut self.shared, (&mut packets, &mut followups), &mut scores, &mut reach);
+                let (reason, pickups) = visit(self, Visit::Tick(halfway));
+                for item in pickups.into_iter().flatten() {
+                    if self.allow_player_pickup(id, level, item) { visit(self, Visit::Pickup(item)); }
+                }
+                let Some(player) = self.player_mut(id) else { continue };
                 player.set_colliders(Vec::new());
                 carriers.retain(|carrier| carrier.entity_id() != player.entity_id());
                 carriers.extend(reason.is_none().then(|| player.map_carrier()));

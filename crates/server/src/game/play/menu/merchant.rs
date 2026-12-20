@@ -77,11 +77,7 @@ pub fn offers_packet(container: i32, trader: &Trader) -> Vec<u8> {
 impl PlayListener {
     pub fn open_merchant_menu(&mut self, villager: i32, title: &Tag, commands: &Outbox, shared: &mut Shared, scores: &mut Scores, followups: &mut Vec<Followup>) {
         let mut acting = Acting::new(commands, false, shared, scores, self.level);
-        self.open_menu(Kind::Merchant(villager), title, &mut acting);
-        let container = self.menus.active().id;
-        if let Some(trader) = acting.world_level().trader(villager).filter(|trader| !trader.offers.is_empty()) {
-            send(acting.commands, offers_packet(container, trader));
-        }
+        self.open_menu(Kind::Merchant(villager), title, None, &mut acting);
         acting.finish(followups);
     }
 

@@ -332,6 +332,7 @@ impl PlayListener {
             _ => self.item_use(stack, slot, &mut origin.context()),
         };
         match result {
+            UseResult::Success { held: Held::Hand, .. } if origin.shared.inventory_hooks.consume && stack.consumable().is_some() => result,
             UseResult::Success { swing, held } if instantly => UseResult::Success {
                 swing,
                 held: self.after_use(held, stack, &before, origin.commands),
@@ -358,11 +359,15 @@ impl PlayListener {
                 held = Held::To(remainder);
             }
         }
+        self.start_item_cooldown(before, commands);
+        held
+    }
+
+    fn start_item_cooldown(&mut self, before: &ItemStack, commands: &Outbox) {
         if let Some(cooldown) = before.use_cooldown() {
             let packet = self.item_use.cooldowns.add(cooldown_group(before), cooldown.ticks());
             send(commands, packet);
         }
-        held
     }
 
     pub(in crate::game::play) fn convert_into_remainder(&mut self, used: &ItemStack, count_before: i32, remainder: ItemStack, commands: &Outbox) -> Option<ItemStack> {

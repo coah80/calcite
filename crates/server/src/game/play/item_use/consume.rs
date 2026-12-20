@@ -13,7 +13,9 @@ use super::sounds::registered;
 use super::super::scores::Scores;
 use super::super::sight::Signal;
 use super::{Held, Stage, Swing, UseContext, UseResult};
-use crate::game::Shared;
+use crate::game::{Game, Shared, send};
+use crate::messages::ConnectionId;
+use calcite_plugins::{Change, Item};
 use crate::outbox::Outbox;
 use crate::game::sounds::PLAYERS;
 
@@ -44,6 +46,52 @@ pub(in crate::game) fn food_pitch(random: &mut impl RandomSource) -> f32 {
     random.triangle_f32(1.0, FOOD_PITCH_SPREAD)
 }
 
+impl Game {
+    pub(in crate::game) fn consume_player_item(&mut self, id: ConnectionId, hand: EquipmentSlot, original: ItemStack, timed: bool) {
+        let Some(uuid) = self.player(id).map(PlayListener::uuid) else { return };
+        let change = Item::from_stack(&original).map_or(Change::Keep, |item| {
+            self.with_plugins(|vm, game| vm.consume_item(game, uuid, item, hand == EquipmentSlot::OffHand))
+        });
+        let mut others = Vec::new();
+        let mut announcements = Vec::new();
+        self.with_scored_player(id, &mut others, |player, commands, shared, scores| {
+            let mut context = UseContext { commands, shared, scores, announcements: &mut announcements, hearing: None, entities: None };
+            let unchanged = player.inventory.item_by_slot(hand).is_some_and(|stack| {
+                stack.count == original.count && stack.same_item_same_components(&original)
+            });
+            if unchanged && !matches!(change, Change::Cancel) {
+                let (item, replacement) = match change {
+                    Change::Replace((item, replacement)) => (item.stack(), replacement),
+                    _ => (Some(original.clone()), None),
+                };
+                if timed { send(commands, calcite_protocol::play::entity_event(player.entity_id, super::using::USE_COMPLETE_EVENT)); }
+                if let Some(mut used) = item {
+                    let same = used.count == original.count && used.same_item_same_components(&original);
+                    player.on_consume(&mut used, &mut context);
+                    if same && replacement.is_none() {
+                        let held = player.after_use(Held::Same, &used, &original, commands);
+                        let left = if let Held::To(remainder) = held { remainder } else { used };
+                        player.set_item_slot(hand, (!left.is_empty()).then_some(left), &mut context);
+                    } else {
+                        player.start_item_cooldown(&original, commands);
+                    }
+                }
+                if let Some(replacement) = replacement {
+                    player.set_item_slot(hand, replacement.stack(), &mut context);
+                }
+            }
+            if timed { player.stop_using_item(); }
+            player.send_all_inventory_data(commands, context.shared);
+            if player.active_menu_id() != 0 { player.resync_menu(commands, context.shared); }
+            player.vitals.resend_health();
+            player.send_health(commands);
+            for announcement in announcements.drain(..) { player.signal(Signal::Announce(announcement)); }
+        });
+        self.broadcast_from(id, &others);
+        self.flush_signals(id);
+    }
+}
+
 impl PlayListener {
     pub(super) fn start_consuming(&mut self, stack: &mut ItemStack, slot: EquipmentSlot, context: &mut UseContext) -> UseResult {
         let Some(consumable) = stack.consumable() else {
@@ -54,6 +102,10 @@ impl PlayListener {
         }
         if consumable.consume_ticks() > 0 {
             self.start_using_item(slot, stack);
+            return UseResult::CONSUME;
+        }
+        if context.shared.inventory_hooks.consume {
+            self.signal(Signal::Consume(slot, Box::new(stack.clone()), false));
             return UseResult::CONSUME;
         }
         self.on_consume(stack, context);
@@ -72,6 +124,10 @@ impl PlayListener {
         }
         if consumable.consume_ticks() > 0 {
             self.start_using_item(slot, stack);
+            return Used::Consume;
+        }
+        if shared.inventory_hooks.consume {
+            self.signal(Signal::Consume(slot, Box::new(stack.clone()), false));
             return Used::Consume;
         }
         let mut announcements = Vec::new();
@@ -125,7 +181,7 @@ impl PlayListener {
             let pitch = food_pitch(&mut self.random);
             self.sound_for_others(sound, PLAYERS, 1.0, pitch, context);
         }
-        self.food.add(food.nutrition, food.saturation);
+        self.add_food(food.nutrition, Some(food.saturation), Some(used), context.shared);
         let pitch = self.random.next_float() * (1.0 - DRINK_PITCH_MIN) + DRINK_PITCH_MIN;
         self.sound_for_others(registered(BURP), PLAYERS, BURP_VOLUME, pitch, context);
     }

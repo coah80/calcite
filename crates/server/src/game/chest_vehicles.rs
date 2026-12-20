@@ -35,14 +35,14 @@ impl Game {
             player.open_chest_vehicle(&vehicle, &peer.commands, &mut self.shared, &mut scores, &mut followups);
             source = Some(player.vibration_source());
         }
-        if let Some(source) = source.filter(|_| !hopper && !spectator) {
-            self.shared.world.levels[level].entity_chest_opened(id, source);
-        }
         self.broadcast_from(origin, &others);
         for followup in followups {
             self.follow_up(origin, followup);
         }
-        if !hopper && !spectator {
+        if let Some(source) = source.filter(|_| !hopper && !spectator)
+            && self.player(origin).is_some_and(|p| p.open_chest_vehicle_id() == Some(id))
+        {
+            self.shared.world.levels[level].entity_chest_opened(id, source);
             self.anger_nearby_piglins(origin, true);
         }
     }

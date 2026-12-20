@@ -148,14 +148,17 @@ pub fn wants_to_pick_up(entity: &Entity, stack: &ItemStack) -> bool {
     piglin.wants_to_pick_up(stack, memories, mob.equipment.get(EquipmentSlot::OffHand), replaces)
 }
 
+pub fn pickup_count(stack: &ItemStack) -> i32 {
+    if held_is(stack, GOLD_NUGGET) { stack.count } else { 1 }
+}
+
 pub fn pick_up(entity: &mut Entity, item: i32, stack: &ItemStack, effects: &mut Vec<Effect>) -> bool {
     if !is_piglin(entity) {
         return false;
     }
     effects.push(Effect::ThrownPickup(item));
     stop_walking(mob_mut(&mut entity.behavior));
-    let nuggets = held_is(stack, GOLD_NUGGET);
-    let taken = if nuggets { stack.clone() } else { stack.copy_with_count(1) };
+    let taken = stack.copy_with_count(pickup_count(stack));
     effects.push(Effect::PickedUp(item, taken.count));
     if is_loved(&taken) {
         let mob = mob_mut(&mut entity.behavior);

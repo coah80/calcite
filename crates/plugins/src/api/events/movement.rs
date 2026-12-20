@@ -137,6 +137,9 @@ impl Execution<'_>{
             Motion::Cancel(_)|Motion::Handled=>return Ok(false),
             Motion::Redirect(loc)=>{flags=0;(loc,true)}
         };
+        if from.world != to.world && self.vm.bindings.windows.contains_key(&id) {
+            self.close_window(id, "TELEPORT", true)?;
+        }
         let moved=self.server_mut()?.teleport(id,to,flags);
         if moved&&from.world!=to.world&&self.vm.listens(CHANGED){
             let event=self.allocate(CHANGED,Data::Empty)?;
@@ -147,7 +150,7 @@ impl Execution<'_>{
 
     pub(super) fn event_location(&mut self,value:Value)->Result<Location>{
         if value==Value::Null{return Err(illegal());}
-        let location=self.location(value)?;
+        let location=self.location(value).map_err(|_|illegal())?;
         if !location.position.into_iter().all(f64::is_finite)||!location.rotation.into_iter().all(f32::is_finite){
             return Err(illegal());
         }
@@ -157,6 +160,10 @@ impl Execution<'_>{
     pub(super) fn move_event_api(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         use Value::Null;
         let result=match (m.class,m.name){
+            (MOVE|TELEPORT,"validateLocation")=>{
+                self.event_location(arg(args,0)?)?;
+                Null
+            }
             (MOVE|TELEPORT,"<init>")=>{
                 self.put(this,"player",arg(args,0)?)?;
                 self.put(this,"from",arg(args,1)?)?;
@@ -187,8 +194,9 @@ impl Execution<'_>{
             (MOVE|TELEPORT,"getTo")=>self.field(this,"to"),
             (MOVE|TELEPORT,"setFrom"|"setTo")=>{
                 let value=arg(args,0)?;
-                self.event_location(value)?;
-                self.put(this,if m.name=="setFrom"{"from"}else{"to"},value)?;
+                let location = self.event_location(value)?;
+                let copy = self.location_object(location, None)?;
+                self.put(this,if m.name=="setFrom"{"from"}else{"to"},copy)?;
                 Null
             }
             (TELEPORT,"getCause")=>self.field(this,"cause"),

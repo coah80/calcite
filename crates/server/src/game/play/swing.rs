@@ -82,15 +82,22 @@ impl PlayListener {
         }
     }
 
-    pub(super) fn punch(&mut self, now: u64) {
+    pub(super) fn punch(&mut self, now: u64, shared: &crate::game::Shared) {
         self.last_action = now;
+        if shared.block_hooks.interacting {
+            self.signal(Signal::Punch);
+        } else if let Some(packet) = self.finish_punch() {
+            self.signal(Signal::ToTrackers(packet));
+        }
+    }
+
+    pub(in crate::game) fn finish_punch(&mut self) -> Option<Vec<u8>> {
         let animation = self
             .inventory
             .item_by_slot(EquipmentSlot::MainHand)
             .map_or(SwingAnimation::DEFAULT, |stack| animation_of(stack, ATTACK_ANIMATION));
-        if let Some(packet) = self.start_swing(MAIN_HAND, animation) {
-            self.signal(Signal::ToTrackers(packet));
-        }
+        self.reset_attack_strength();
+        self.start_swing(MAIN_HAND, animation)
     }
 
     pub(super) fn swing_with(&mut self, commands: &Outbox, hand: i32, animation: SwingAnimation, to_self: bool) {

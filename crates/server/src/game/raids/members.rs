@@ -1,5 +1,5 @@
 use super::super::Game;
-use super::super::entities::{Behavior, Entity};
+use super::super::entities::Entity;
 use super::super::entities::mob;
 use super::super::spawning::is_village;
 use crate::world::raids::{Member, RAID_REMOVAL_THRESHOLD_SQR, Viewer, dist_sqr};
@@ -228,22 +228,6 @@ impl Game {
         };
         self.resolve_loaded_raid(level, &mut entity);
         self.entities[level].restore(entity);
-    }
-
-    pub(in crate::game) fn pick_up_raid_banner(&mut self, level: usize, raider: i32, item: i32) {
-        let Some(stack) = self.entities[level].get(item).and_then(|entity| match &entity.behavior {
-            Behavior::Item(state) if !entity.removed => Some(state.stack.clone()),
-            _ => None,
-        }) else {
-            return;
-        };
-        let Some(entity) = self.entities[level].get_mut(raider) else {
-            return;
-        };
-        let mut effects = Vec::new();
-        mob::pick_up_banner(entity, item, &stack, &self.shared.world.levels[level], &mut effects);
-        let position = entity.body.position;
-        self.apply_entity_effects(level, raider, position, effects);
     }
 
     pub(super) fn forget_raid(&mut self, level: usize, id: i32) {

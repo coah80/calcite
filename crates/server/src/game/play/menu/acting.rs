@@ -23,6 +23,12 @@ pub enum GearChange {
 
 pub enum Outgoing {
     Command(Command),
+    OpenMenu(super::Kind, calcite_nbt::Tag, Option<&'static str>),
+    CloseMenu(i32, &'static str),
+    Drag(super::Drag),
+    SwapHands,
+    PrepareAnvil(i32),
+    PlayerDrop(super::PlayerDrop),
     Drop(Drop),
     Experience(Experience),
 }
@@ -35,6 +41,7 @@ pub struct Acting<'a, 'b> {
     pub level: usize,
     pub gear: Vec<GearChange>,
     pub named: Vec<String>,
+    pub(super) anvil: Option<i32>,
     captures: bool,
     outgoing: Vec<Outgoing>,
 }
@@ -55,6 +62,7 @@ impl<'a, 'b> Acting<'a, 'b> {
             level,
             gear: Vec::new(),
             named: Vec::new(),
+            anvil: None,
             captures,
             outgoing: Vec::new(),
         }
@@ -74,18 +82,26 @@ impl<'a, 'b> Acting<'a, 'b> {
         }
     }
 
-    pub fn drop_item(&mut self, drop: Drop) {
+    pub(super) fn defer(&mut self, action: Outgoing) {
         self.drain();
-        self.outgoing.push(Outgoing::Drop(drop));
+        self.outgoing.push(action);
+    }
+
+    pub(super) fn pending_click(&self) -> bool {
+        matches!(self.outgoing.last(), Some(Outgoing::Drag(_) | Outgoing::PlayerDrop(_)))
+    }
+
+    pub fn drop_item(&mut self, drop: Drop) {
+        self.defer(Outgoing::Drop(drop));
     }
 
     pub fn pop_experience(&mut self, experience: Experience) {
-        self.drain();
-        self.outgoing.push(Outgoing::Experience(experience));
+        self.defer(Outgoing::Experience(experience));
     }
 
     pub fn finish(mut self, followups: &mut Vec<Followup>) {
         self.drain();
+        if let Some(id) = self.anvil { self.outgoing.push(Outgoing::PrepareAnvil(id)); }
         if !self.outgoing.is_empty() {
             followups.push(Followup::Replay(self.outgoing));
         }

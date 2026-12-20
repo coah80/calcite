@@ -107,6 +107,24 @@ impl Game {
                     self.with_waypoints(level, Lens::Current, |waypoints, lookout| waypoints.add_player(lookout, id));
                 }
                 Signal::Nearby { position, range, packet } => self.send_nearby(level, id, position, range, &packet),
+                Signal::Punch => {
+                    let Some(uuid) = self.player(id).map(PlayListener::uuid) else { continue };
+                    let input = calcite_plugins::Interact { left: true, offhand: false, hit: None };
+                    if self.with_plugins(|vm, game| vm.interact(game, uuid, input)).item != calcite_plugins::Use::Deny
+                        && let Some(packet) = self.player_mut(id).and_then(PlayListener::finish_punch)
+                    {
+                        self.send_to_trackers(level, id, packet);
+                    }
+                }
+                Signal::Consume(hand, stack, timed) => self.consume_player_item(id, hand, *stack, timed),
+                Signal::Food(delta, saturation, item) => self.change_player_food(id, delta, saturation, item.map(|i| *i)),
+                Signal::BrokenItem(stack) => {
+                    if let Some(uuid) = self.player(id).map(PlayListener::uuid)
+                        && let Some(item) = calcite_plugins::Item::from_stack(&stack)
+                    {
+                        self.with_plugins(|vm, game| vm.item_broken(game, uuid, item));
+                    }
+                }
                 Signal::BreakBlock(pos,state,xp)=>self.finish_block_break(id,level,pos,state,xp),
                 Signal::DropResources(drop) => self.drop_resources(level, *drop),
                 Signal::Beacon(event) => self.beacon_event(level, event),

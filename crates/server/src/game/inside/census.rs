@@ -37,6 +37,7 @@ impl Game {
         let current = self.shared.world.levels[level].block(pos);
         match state.block().inside_rule() {
             InsideRule::PressurePlate if current == state && plate_signal(state) == 0 => {
+                if self.cancelled_physical(source.uuid, level, pos, state) { return; }
                 let occupants = self.occupants(level);
                 let source = self.online_source(source);
                 self.shared.world.levels[level].step_on_plate(pos, state, &occupants, source);
@@ -45,7 +46,11 @@ impl Game {
                 let occupants = self.occupants(level);
                 self.shared.world.levels[level].check_button(state, pos, &occupants);
             }
-            InsideRule::Tripwire => self.shared.world.levels[level].step_on_wire(pos, state),
+            InsideRule::Tripwire if current == state && !is_true(state, POWERED)
+                && !self.shared.world.levels[level].has_scheduled_tick(pos, state.block()) => {
+                if self.cancelled_physical(source.uuid, level, pos, state) { return; }
+                self.shared.world.levels[level].step_on_wire(pos, state);
+            }
             InsideRule::DetectorRail => {
                 self.prepare_occupants(level);
                 self.shared.world.levels[level].step_on_detector(pos, state);

@@ -189,7 +189,9 @@ impl PlayListener {
         state.only_renaming = priced.only_renaming;
         let broadcast = priced.broadcast;
         self.set_product(priced.result);
-        if broadcast {
+        if acting.shared.inventory_hooks.anvil {
+            acting.anvil = Some(self.active_menu_id());
+        } else if broadcast {
             self.broadcast_open_menu(acting);
         }
     }

@@ -45,6 +45,7 @@ pub use hoglin_view::{after_hoglin_brain, after_zoglin_brain, ambient_voice, hur
 pub use piglin::{BARTERING_TABLE, Piglin, can_replace as piglin_can_replace, is_safe_armor as piglin_safe_armor, seat as piglin_seat};
 pub use piglin_brain::make_piglin_brain;
 pub use piglin_items::{
+    pickup_count as piglin_pickup_count,
     drop_inventory as drop_piglin_inventory, finalize as finalize_piglin,
     interact as piglin_interact, is_piglin, pick_up as piglin_pick_up,
     wants_to_pick_up as piglin_wants_to_pick_up,

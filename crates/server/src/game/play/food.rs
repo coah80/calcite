@@ -1,5 +1,10 @@
 use calcite_world::SavedPlayer;
 
+use super::PlayListener;
+use super::sight::Signal;
+use crate::game::{Game, Shared};
+use crate::messages::ConnectionId;
+use calcite_plugins::{Change, Item};
 use super::entity_data::EntityData;
 use super::vitals::heal;
 use crate::config::Play;
@@ -31,6 +36,47 @@ pub struct Food {
     saturation: f32,
     exhaustion: f32,
     tick_timer: i32,
+}
+
+impl Game {
+    pub(in crate::game) fn change_player_food(&mut self, id: ConnectionId, delta: i32, saturation: Option<f32>, item: Option<Item>) {
+        let Some(player) = self.player(id) else { return };
+        let uuid = player.uuid();
+        let old = player.food.level;
+        let proposed = (old + delta).clamp(0, MAX_FOOD);
+        let change = self.with_plugins(|vm, game| vm.food_change(game, uuid, proposed, item));
+        self.with_player(id, |player, commands, _| {
+            if !matches!(change, Change::Cancel) {
+                let new = match change { Change::Replace(n) => n, _ => proposed };
+                if let Some(saturation) = saturation {
+                    let amount = if new == proposed { saturation } else if delta > 0 {
+                        saturation * (new - old) as f32 / delta as f32
+                    } else { 0.0 };
+                    player.food.add(new - player.food.level, amount);
+                } else {
+                    player.food.set_level(new);
+                }
+            }
+            player.vitals.resend_health();
+            player.send_health(commands);
+        });
+    }
+}
+
+impl PlayListener {
+    pub(super) fn add_food(&mut self, delta: i32, saturation: Option<f32>, item: Option<&calcite_items::ItemStack>, shared: &Shared) {
+        if shared.inventory_hooks.food {
+            self.signal(Signal::Food(delta, saturation, item.and_then(Item::from_stack).map(Box::new)));
+        } else if let Some(saturation) = saturation {
+            self.food.add(delta, saturation);
+        } else {
+            self.food.set_level(self.food.level + delta);
+        }
+    }
+
+    pub(super) fn eat(&mut self, nutrition: i32, modifier: f32, shared: &Shared) {
+        self.add_food(nutrition, Some(nutrition as f32 * modifier * 2.0), None, shared);
+    }
 }
 
 impl Food {
@@ -75,11 +121,7 @@ impl Food {
         self.exhaustion = (self.exhaustion + amount).min(MAX_EXHAUSTION);
     }
 
-    pub fn eat(&mut self, food: i32, saturation_modifier: f32) {
-        self.add(food, food as f32 * saturation_modifier * 2.0);
-    }
-
-    pub fn add(&mut self, food: i32, saturation: f32) {
+    fn add(&mut self, food: i32, saturation: f32) {
         self.level = (food + self.level).clamp(0, MAX_FOOD);
         self.saturation = (saturation + self.saturation).max(0.0).min(self.level as f32);
     }
@@ -94,9 +136,9 @@ impl Food {
         }
     }
 
-    pub fn regenerate_peacefully(&mut self, tick_count: u32, regeneration: &Regeneration, max_health: f32, data: &mut EntityData) {
+    pub fn regenerate_peacefully(&mut self, tick_count: u32, regeneration: &Regeneration, max_health: f32, data: &mut EntityData) -> bool {
         if !regeneration.peaceful || !regeneration.natural {
-            return;
+            return false;
         }
         if tick_count.is_multiple_of(PEACEFUL_HEAL_TICKS) {
             if data.health() < max_health {
@@ -106,20 +148,22 @@ impl Food {
                 self.saturation += 1.0;
             }
         }
-        if tick_count.is_multiple_of(PEACEFUL_FOOD_TICKS) && self.level < MAX_FOOD {
-            self.level += 1;
-        }
+        tick_count.is_multiple_of(PEACEFUL_FOOD_TICKS) && self.needs_food()
     }
 
-    pub fn tick(&mut self, regeneration: &Regeneration, max_health: f32, data: &mut EntityData) -> bool {
+    pub fn exhaust(&mut self, regeneration: &Regeneration) -> bool {
         if self.exhaustion > EXHAUSTION_PER_POINT {
             self.exhaustion -= EXHAUSTION_PER_POINT;
             if self.saturation > 0.0 {
                 self.saturation = (self.saturation - 1.0).max(0.0);
             } else if !regeneration.peaceful {
-                self.level = (self.level - 1).max(0);
+                return self.level > 0;
             }
         }
+        false
+    }
+
+    pub fn tick(&mut self, regeneration: &Regeneration, max_health: f32, data: &mut EntityData) -> bool {
         let health = data.health();
         let hurt = health > 0.0 && health < max_health;
         if regeneration.natural && self.saturation > 0.0 && hurt && self.level >= MAX_FOOD {

@@ -95,7 +95,11 @@ impl Execution<'_>{
 
     pub(super) fn crafting_grid(&mut self,id:u128)->Result<Value>{
         let grid=self.native_container(id,CRAFTING)?;
-        let inv=self.new_object(CRAFT_GRID)?;
+        let inv = self.allocate(CRAFT_GRID, Data::Id(id))?;
+        let kind = self.enum_value(super::view::TYPE, "CRAFTING")?;
+        self.put(inv, "type", kind)?;
+        self.put(inv, "size", Value::Int(5))?;
+        self.put(inv, "menuId", Value::Int(0))?;
         self.put(inv,"inventory",grid)?;
         Ok(inv)
     }

@@ -11,7 +11,7 @@ use calcite_data::{ItemUseOnRule, ItemUseRule, item_interaction};
 use crate::game::play::equipment::slot_packet;
 use crate::game::send;
 
-const USE_COMPLETE_EVENT: u8 = 9;
+pub(super) const USE_COMPLETE_EVENT: u8 = 9;
 
 pub struct Using {
     stack: ItemStack,
@@ -104,11 +104,17 @@ impl PlayListener {
         if self.item_use.using.is_none() || !self.is_using_item() {
             return;
         }
-        send(context.commands, play::entity_event(self.entity_id, USE_COMPLETE_EVENT));
         let hand = self.used_item_hand();
         let Some(mut stack) = self.inventory.item_by_slot(hand).cloned() else {
             return;
         };
+        if context.shared.inventory_hooks.consume && stack.consumable().is_some()
+            && item_interaction(stack.item).use_rule != ItemUseRule::Spyglass
+        {
+            self.signal(Signal::Consume(hand, Box::new(stack), true));
+            return;
+        }
+        send(context.commands, play::entity_event(self.entity_id, USE_COMPLETE_EVENT));
         let held = self.finish_using_item(&mut stack, context);
         if let Some(using) = &mut self.item_use.using {
             using.stack = stack.clone();

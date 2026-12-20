@@ -14,6 +14,35 @@ pub struct PluginSlot{
 }
 
 impl PlayListener{
+    pub(in crate::game) fn active_menu_id(&self) -> i32 {
+        self.menus.active().id
+    }
+
+    pub(in crate::game) fn accepts_menu_slot(&self, id: i32, raw: i32) -> bool {
+        let menu = self.menus.active();
+        menu.id == id && (0..menu.slot_count() as i32).contains(&raw)
+    }
+
+    pub(in crate::game) fn raw_menu_slot<'a>(&'a self, shared: &'a Shared, id: i32, raw: i32) -> Option<&'a ItemStack> {
+        if !self.accepts_menu_slot(id, raw) { return None; }
+        let menu = self.menus.active();
+        let holders = self.holders(&shared.world.levels[self.level]);
+        super::shown(menu.kind, &menu.contents, &menu.owners, &holders, raw as usize)
+    }
+
+    pub(in crate::game) fn write_menu_slot(&mut self, id: i32, raw: i32, stack: Option<ItemStack>, acting: &mut Acting) -> bool {
+        if !self.accepts_menu_slot(id, raw) { return false; }
+        self.set_slot_contents(raw as usize, stack, acting);
+        if acting.anvil.is_none() {
+            self.broadcast_inventory(acting.commands, acting.shared, acting.scores.board, &mut acting.others);
+        }
+        true
+    }
+
+    pub(in crate::game) fn reject_click(&mut self, commands: &Outbox, shared: &Shared) {
+        self.menus.active_mut().reset_quick_craft();
+        self.resync_menu(commands, shared);
+    }
     pub fn reserve_inventory(&mut self)->i32{
         self.menus.next_counter()
     }
@@ -69,7 +98,8 @@ impl PlayListener{
             let mut menu=Menu::new(id,kind);
             if let MenuSpec::Merchant(offers)=spec {menu.contents.merchant.offers=Some(offers);}
             menu.contents.plugin=slots;
-            self.open_prepared_menu(menu,title,&mut acting);
+            self.install_menu(menu, &acting);
+            self.finish_open_menu(id, title, None, true, &mut acting);
             if let Some(offers)=&self.menus.active().contents.merchant.offers {
                 let mut bytes=Vec::new();
                 calcite_items::write_offers(offers,&mut bytes);
@@ -114,6 +144,7 @@ impl PlayListener{
     }
 
     pub fn resync_menu(&mut self,commands:&Outbox,shared:&Shared){
+        if self.menus.active().suppressed { return; }
         let holders=super::Holders{
             inventory:&self.inventory,
             ender:self.carried.ender_items(),

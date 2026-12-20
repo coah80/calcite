@@ -1,6 +1,7 @@
 use calcite_nbt::Tag;
 use calcite_plugins::{Inventory, Item, MenuSlot, Message, message_tag};
-use super::super::play::PluginSlot;
+use super::super::play::{Acting, Drag, MenuKind, PlayListener, PluginSlot};
+use calcite_plugins::Change;
 
 use super::super::commands::broadcast_inventory;
 use super::{Game,ConnectionId};
@@ -29,8 +30,25 @@ impl Game{
         if self.plugins.is_none()||!matches!(packet,Serverbound::ContainerClick(_)|Serverbound::ContainerClose(_)){return MenuAction::Vanilla;}
         if self.peers.get(&id).is_none_or(|peer|peer.closing.is_some()){return MenuAction::Vanilla;}
         let Some(player)=self.player(id)else{return MenuAction::Vanilla;};
-        let uuid=player.profile.id;
-        let Serverbound::ContainerClick(click)=packet else{return MenuAction::Close(uuid);};
+        let uuid = player.profile.id;
+        let active = player.active_menu_id();
+        let Serverbound::ContainerClick(click) = packet else {
+            if !matches!(packet, Serverbound::ContainerClose(menu) if *menu == active) {
+                return MenuAction::Cancel;
+            }
+            self.with_plugins(|vm, game| vm.close_container(game, uuid, active, "PLAYER"));
+            return if self.player(id).is_some_and(|p| p.active_menu_id() == active) {
+                MenuAction::Vanilla
+            } else {
+                MenuAction::Cancel
+            };
+        };
+        if click.container != active
+            || (!matches!(click.slot, -999 | -1) && !player.accepts_menu_slot(active, i32::from(click.slot)))
+        {
+            self.with_player(id, |p, commands, shared| p.reject_click(commands, shared));
+            return MenuAction::Cancel;
+        }
         let input=match click.input{
             ClickInput::Pickup=>InventoryInput::PickUp,
             ClickInput::QuickMove=>InventoryInput::Move,
@@ -42,8 +60,8 @@ impl Game{
         };
         let click=InventoryClick{id:click.container,raw:i32::from(click.slot),button:i32::from(click.button),input};
         let action=self.with_plugins(|vm,game|vm.begin_click(game,uuid,click));
-        if matches!(action,MenuAction::Cancel){
-            self.with_player(id,|player,commands,shared|player.resync_menu(commands,shared));
+        if matches!(action, MenuAction::Cancel) {
+            self.with_player(id, |player, commands, shared| player.reject_click(commands, shared));
         }
         action
     }
@@ -52,6 +70,97 @@ impl Game{
         if !matches!(action,MenuAction::Vanilla){
             self.with_plugins(|vm,game|vm.finish_click(game,action));
         }
+    }
+
+    pub(in crate::game) fn with_menu_actor<T>(&mut self, id: ConnectionId, act: impl FnOnce(&mut PlayListener, &mut Acting) -> T) -> Option<T> {
+        let mut others = Vec::new();
+        let mut followups = Vec::new();
+        let result = self.with_scored_player(id, &mut others, |player, commands, shared, scores| {
+            let mut acting = Acting::new(commands, false, shared, scores, player.level_index());
+            let result = act(player, &mut acting);
+            acting.finish(&mut followups);
+            result
+        });
+        self.broadcast_from(id, &others);
+        for followup in followups { self.follow_up(id, followup); }
+        result
+    }
+
+    pub(in crate::game) fn notify_menu_close(&mut self, id: ConnectionId, reason: &str) {
+        let Some(player) = self.player(id) else { return };
+        let (uuid, menu) = (player.uuid(), player.active_menu_id());
+        if menu != 0 {
+            self.with_plugins(|vm, game| vm.close_container(game, uuid, menu, reason));
+        }
+    }
+
+    pub(in crate::game) fn close_server_menu(&mut self, id: ConnectionId, menu: i32, reason: &str) {
+        if !self.player(id).is_some_and(|p| p.active_menu_id() == menu) { return; }
+        self.notify_menu_close(id, reason);
+        self.with_menu_actor(id, |p, acting| {
+            if p.active_menu_id() == menu { p.close_menu(acting); }
+        });
+    }
+
+    pub(in crate::game) fn open_vanilla_menu(&mut self, id: ConnectionId, kind: MenuKind, title: Tag, stat: Option<&str>) {
+        let Some(player) = self.player(id) else { return };
+        let (uuid, level, previous) = (player.uuid(), player.level_index(), player.active_menu_id());
+        self.notify_menu_close(id, "OPEN_NEW");
+        if !self.player(id).is_some_and(|p| p.active_menu_id() == previous && p.level_index() == level) { return; }
+        let Some(menu) = self.with_menu_actor(id, |p, acting| p.prepare_menu(kind, acting)) else { return };
+        let ty = kind.inventory_type(&self.shared.world.levels[level]);
+        let allowed = self.plugins.is_none() || self.with_plugins(|vm, game| {
+            vm.open_container(game, uuid, menu, ty, kind.top_size(), Message::from_tag(&title))
+        });
+        self.with_menu_actor(id, |p, acting| p.finish_open_menu(menu, &title, stat, allowed, acting));
+    }
+
+    pub(in crate::game) fn menu_drag(&mut self, id: ConnectionId, drag: Drag) {
+        let Some(player) = self.player(id).filter(|p| p.active_menu_id() == drag.menu) else { return };
+        let uuid = player.uuid();
+        let slots = drag.slots.iter().map(|(i, stack)| Some((*i as i32, Item::from_stack(stack)?))).collect::<Option<Vec<_>>>();
+        let change = if let (Some(old), Some(slots)) = (Item::from_stack(&drag.old), slots) && !slots.is_empty() {
+            let mut cursor = old.clone();
+            cursor.amount = drag.remaining;
+            self.with_plugins(|vm, game| vm.drag_items(game, uuid, drag.single, old, cursor, &slots))
+        } else {
+            Change::Cancel
+        };
+        self.with_menu_actor(id, |p, acting| p.apply_drag(drag, change, acting));
+        self.sync_viewed_chest(id);
+        self.sync_viewed_mount(id);
+    }
+
+    pub(in crate::game) fn swap_player_hands(&mut self, id: ConnectionId) {
+        let Some(uuid) = self.player(id).map(PlayListener::uuid) else { return };
+        let change = self.with_plugins(|vm, game| vm.swap_hands(game, uuid));
+        self.with_menu_actor(id, |player, acting| player.swap_hands(change, acting));
+    }
+
+    pub(in crate::game) fn prepare_anvil(&mut self, id: ConnectionId, menu: i32) {
+        if !self.pending_anvils.contains(&(id, menu)) {
+            self.pending_anvils.push((id, menu));
+        }
+        if self.plugins.is_some() {
+            self.with_plugins(|vm, game| game.prepare_anvils(vm));
+        }
+    }
+
+    pub(super) fn prepare_anvils(&mut self, vm: &mut calcite_plugins::Plugins) {
+        let mut index = 0;
+        while let Some(&(id, menu)) = self.pending_anvils.get(index) {
+            index += 1;
+            let Some(player) = self.player(id).filter(|p| p.active_menu_id() == menu) else { continue };
+            let uuid = player.uuid();
+            let result = self.menu_slot(uuid, menu, 2).unwrap_or_else(Item::empty);
+            if let Change::Replace(replacement) = vm.prepare_anvil(self, uuid, result) {
+                self.set_menu_slot(uuid, menu, 2, &replacement);
+            }
+            self.with_player(id, |p, commands, shared| {
+                if p.active_menu_id() == menu { p.resync_menu(commands, shared); }
+            });
+        }
+        self.pending_anvils.clear();
     }
 
     fn show_inventory(&mut self,uuid:u128,screen:Option<(i32,&Tag,Vec<PluginSlot>,calcite_plugins::MenuSpec)>)->bool{
@@ -128,6 +237,18 @@ impl Inventory for Game {
         let Some(id)=self.player_by_uuid(uuid)else{return false;};
         let title=message_tag(title);
         self.with_player(id,|player,commands,shared|player.retitle_menu(commands,shared,menu,&title)).unwrap_or(false)
+    }
+
+    fn menu_slot(&self, uuid: u128, menu: i32, raw: i32) -> Option<Item> {
+        let player = self.player(self.player_by_uuid(uuid)?)?;
+        Item::from_stack(player.raw_menu_slot(&self.shared, menu, raw)?)
+    }
+
+    fn set_menu_slot(&mut self, uuid: u128, menu: i32, raw: i32, item: &Item) -> bool {
+        let Some(id) = self.player_by_uuid(uuid) else { return false };
+        let stack = item.stack();
+        if stack.is_none() && !item.is_empty() { return false; }
+        self.with_menu_actor(id, |p, acting| p.write_menu_slot(menu, raw, stack, acting)).unwrap_or(false)
     }
 
     fn menu_items(&self,uuid:u128,menu:i32)->Option<Vec<Item>>{

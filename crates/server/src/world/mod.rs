@@ -318,6 +318,7 @@ pub struct LoadedEntities {
 
 pub struct World {
     pub plugin_deaths:bool,
+    pub plugin_pickups: bool,
     pub dir: PathBuf,
     pub data: LevelData,
     pub rules: GameRules,
@@ -532,6 +533,7 @@ impl World {
         let data_spawn = data.spawn.clone();
         let mut world = World {
             plugin_deaths:false,
+            plugin_pickups: false,
             sensor_range: sensor_range::SensorRange::default(),
             dir: dir.to_path_buf(),
             data,

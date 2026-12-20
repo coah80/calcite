@@ -140,6 +140,8 @@ pub trait Inventory {
     fn trade_uses(&self,player:u128,menu:i32)->Option<Vec<i32>>;
     fn retitle_inventory(&mut self,player:u128,menu:i32,title:&crate::Message)->bool;
     fn menu_items(&self,player:u128,menu:i32)->Option<Vec<Item>>;
+    fn menu_slot(&self, player: u128, menu: i32, raw: i32) -> Option<Item>;
+    fn set_menu_slot(&mut self, player: u128, menu: i32, raw: i32, item: &Item) -> bool;
     fn update_inventory(&mut self,player:u128,menu:i32,slots:&[MenuSlot],force:bool)->bool;
     fn close_inventory(&mut self,player:u128);
     fn slot_overlay(&mut self,player:u128,menu:i32,slot:i32,item:&Item);

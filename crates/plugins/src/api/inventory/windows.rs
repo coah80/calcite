@@ -5,16 +5,19 @@ use super::view::{OPEN,CLOSE};
 
 #[derive(Clone, Copy)]
 pub(in crate::api) struct Window{
-    pub(super) owner:usize,
-    pub(super) id:i32,
-    pub(super) view:Value,
-    pub(super) handle:Value,
-    pub(super) top:Value,
-    pub(super) size:i32,
+    pub(in crate::api) owner:usize,
+    pub(in crate::api) id:i32,
+    pub(in crate::api) view:Value,
+    pub(in crate::api) handle:Value,
+    pub(in crate::api) top:Value,
+    pub(in crate::api) size:i32,
 }
 
 impl Window{
     pub(in crate::api) fn roots(&self,roots:&mut Vec<Value>){roots.extend([self.view,self.handle,self.top]);}
+    pub(super) fn live(self, vm: &Plugins) -> bool {
+        vm.heap.class(self.top).ok() == Some(super::CRAFT_INVENTORY) && vm.heap.object(self.top).is_ok_and(|v| v.get("menuId").is_some())
+    }
 }
 
 impl Plugins{
@@ -29,6 +32,7 @@ impl Plugins{
         let viewers=self.bindings.windows.keys().copied().collect::<Vec<_>>();
         for uuid in viewers{
             if let Some(&window)=self.bindings.windows.get(&uuid){
+                if window.live(self) { continue; }
                 let result=self.attempt(Some(server),window.owner,"inventory update",|exec|{
                     let Some(current)=exec.server()?.menu_items(uuid,window.id)else{return exec.close_window(uuid,"PLAYER",false);};
                     if exec.sync_station(uuid,window,&current)?{return Ok(());}
@@ -50,7 +54,7 @@ impl Plugins{
 
 impl Execution<'_>{
     pub(crate) fn close_owned_inventories(&mut self,id:usize)->Result<()>{
-        let viewers=self.vm.bindings.windows.iter().filter_map(|(&uuid,window)|(window.owner==id).then_some(uuid)).collect::<Vec<_>>();
+        let viewers=self.vm.bindings.windows.iter().filter_map(|(&uuid,window)|(window.owner==id && !window.live(self.vm)).then_some(uuid)).collect::<Vec<_>>();
         for uuid in viewers{self.close_window(uuid,"PLUGIN",true)?;}
         Ok(())
     }
@@ -71,13 +75,12 @@ impl Execution<'_>{
         Ok(())
     }
 
-    pub(super) fn close_window(&mut self,uuid:u128,reason:&str,client:bool)->Result<()>{
+    pub(in crate::api) fn close_window(&mut self,uuid:u128,reason:&str,client:bool)->Result<()>{
         let current=self.vm.bindings.windows.remove(&uuid);
         let player=self.sender(Sender::Player(uuid))?;
         self.put(player,"opened",Value::Null)?;
         let entity=self.field(player,"handle");
         if entity!=Value::Null{self.put(entity,"containerMenu",self.field(entity,"inventoryMenu"))?;}
-        if client{self.server_mut()?.close_inventory(uuid);}
         if let Some(window)=current{
             let event=self.new_object(CLOSE)?;
             self.inventory_event(event,window.view)?;
@@ -89,6 +92,7 @@ impl Execution<'_>{
                 self.virtual_call(window.handle,"removed","(Lnet/minecraft/world/entity/player/Player;)V",&[entity])?;
             }
         }
+        if client && !self.vm.bindings.windows.contains_key(&uuid) { self.server_mut()?.close_inventory(uuid); }
         Ok(())
     }
 
@@ -112,6 +116,14 @@ impl Execution<'_>{
         let view=self.virtual_call(handle,"getBukkitView","()Lorg/bukkit/inventory/InventoryView;",&[])?;
         let top=self.top_inventory(view)?;
         let title=self.message(self.field(handle,"title"))?;
+        if self.vm.bindings.windows.contains_key(&uuid) { self.close_window(uuid, "OPEN_NEW", true)?; }
+        let event = self.new_object(OPEN)?;
+        self.inventory_event(event, view)?;
+        if !self.fire_checked(event)? || self.cancelled(event) {
+            self.put(entity, "containerMenu", self.field(entity, "inventoryMenu"))?;
+            return Ok(());
+        }
+        self.put(entity,"containerMenu",handle)?;
         let window=Window{owner:self.principal,id,view,top,handle,size};
         self.show_window(uuid,window,&title)
     }
@@ -171,6 +183,10 @@ impl Execution<'_>{
 
     pub(super) fn resend_window(&mut self,uuid:u128)->Result<()>{
         let Some(window)=self.vm.bindings.windows.get(&uuid).copied()else{return Ok(())};
+        if window.live(self.vm) {
+            self.server_mut()?.sync_inventory(uuid);
+            return Ok(());
+        }
         let slots=self.window_slots(uuid,window,None)?;
         self.server_mut()?.update_inventory(uuid,window.id,&slots,false);
         Ok(())

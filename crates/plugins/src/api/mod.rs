@@ -44,6 +44,7 @@ mod resource_packs;
 mod dialogs;
 mod events;
 pub use events::world as world_events;
+pub use events::player_inventory;
 mod ping;
 pub use ping::{PingQuery,PingReply,SampleEntry};
 mod login;

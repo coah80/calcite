@@ -7,6 +7,7 @@ const CLICK_TYPE:&str="org/bukkit/event/inventory/ClickType";
 const ACTION:&str="org/bukkit/event/inventory/InventoryAction";
 const SLOT_TYPE:&str="org/bukkit/event/inventory/InventoryType$SlotType";
 use crate::api::events::RESULT;
+use crate::api::player_inventory::DRAG;
 
 #[derive(Clone,Copy,PartialEq,Eq)]
 pub enum InventoryInput{PickUp,Move,Swap,Clone,Drop,Drag,Collect}
@@ -32,10 +33,17 @@ pub enum MenuAction{
     Vanilla,
     Cancel,
     Apply(Edit),
-    Close(u128),
 }
 
-fn local_slot(raw:i32,size:i32)->i32{
+pub(in crate::api) fn local_slot(raw: i32, size: i32, player_menu: bool) -> i32 {
+    if player_menu {
+        return match raw {
+            5..=8 => 44 - raw,
+            36..=44 => raw - 36,
+            45 => 40,
+            _ => raw,
+        };
+    }
     match raw-size{
         offset @ 0..=26=>offset+9,
         offset @ 27..=35=>offset-27,
@@ -43,8 +51,23 @@ fn local_slot(raw:i32,size:i32)->i32{
     }
 }
 
-fn slot_type(raw:i32,size:i32)->&'static str{
-    if raw<0{"OUTSIDE"}else if raw>=size+27{"QUICKBAR"}else{"CONTAINER"}
+pub(super) fn slot_type(raw: i32, size: i32, kind: &str) -> &'static str {
+    if raw < 0 { return "OUTSIDE"; }
+    if kind == "CRAFTING" && (5..=8).contains(&raw) { return "ARMOR"; }
+    if kind == "CRAFTER" && raw == size + 36 { return "RESULT"; }
+    if raw >= size {
+        return if raw >= if kind == "CRAFTING" { 36 } else { size + 27 } { "QUICKBAR" } else { "CONTAINER" };
+    }
+    match (kind, raw) {
+        ("CRAFTING" | "WORKBENCH", 0)
+        | ("FURNACE" | "BLAST_FURNACE" | "SMOKER" | "ANVIL" | "GRINDSTONE" | "MERCHANT" | "CARTOGRAPHY", 2)
+        | ("SMITHING" | "SMITHING_NEW" | "LOOM", 3)
+        | ("STONECUTTER", 1) => "RESULT",
+        ("FURNACE" | "BLAST_FURNACE" | "SMOKER", 1) | ("BREWING", 4) | ("BEACON", _) => "FUEL",
+        ("CRAFTING" | "WORKBENCH" | "FURNACE" | "BLAST_FURNACE" | "SMOKER" | "ANVIL"
+        | "SMITHING" | "SMITHING_NEW" | "GRINDSTONE" | "CARTOGRAPHY" | "STONECUTTER" | "LOOM" | "MERCHANT", _) => "CRAFTING",
+        _ => "CONTAINER",
+    }
 }
 
 impl InventoryClick{
@@ -88,14 +111,30 @@ impl InventoryClick{
 
 impl Plugins{
     pub fn begin_click(&mut self,server:&mut dyn Server,uuid:u128,click:InventoryClick)->MenuAction{
-        let Some(&window)=self.bindings.windows.get(&uuid)else{return MenuAction::Vanilla;};
-        if window.id!=click.id{return MenuAction::Cancel;}
-        if !((0..window.size+36).contains(&click.raw)||matches!(click.raw,-999|-1)){return MenuAction::Cancel;}
+        let window = self.bindings.windows.get(&uuid).copied();
+        if window.is_some_and(|w| w.id != click.id) { return MenuAction::Cancel; }
+        let live = window.is_none_or(|w| w.live(self));
+        if live {
+            if click.input == InventoryInput::Drag { return MenuAction::Vanilla; }
+            return self.event(server, CLICK, |exec, event| {
+                let player = exec.sender(Sender::Player(uuid))?;
+                let view = exec.current_view(player)?;
+                let size = window.map_or(5, |w| w.size);
+                if exec.fire_inventory_click(event, view, click, size)?
+                    && exec.vm.bindings.windows.get(&uuid).map(|w| w.view) == window.map(|w| w.view)
+                {
+                    Ok(MenuAction::Vanilla)
+                } else {
+                    Ok(MenuAction::Cancel)
+                }
+            });
+        }
+        let Some(window) = window else { return MenuAction::Vanilla };
+        if click.input == InventoryInput::Drag && click.button & 3 == 1 { return MenuAction::Vanilla; }
         self.attempt(Some(server),window.owner,"inventory click",|exec|exec.prepare_click(uuid,window,click)).unwrap_or(MenuAction::Cancel)
     }
 
     pub fn finish_click(&mut self,server:&mut dyn Server,action:MenuAction){
-        if let MenuAction::Close(uuid)=action{self.inventory_closed(server,uuid,"PLAYER");return;}
         let MenuAction::Apply(edit)=action else{return;};
         let Some(&window)=self.bindings.windows.get(&edit.player).filter(|w|w.id==edit.menu) else{return;};
         let Some(after)=server.menu_items(edit.player,edit.menu)else{self.inventory_closed(server,edit.player,"CANT_USE");return;};
@@ -138,38 +177,48 @@ impl Execution<'_>{
         Ok(())
     }
 
-    fn prepare_click(&mut self,id:u128,window:Window,click:InventoryClick)->Result<MenuAction>{
-        use Value::{Int,Null};
-        let Some(current)=self.server()?.menu_items(id,window.id)else{return Ok(MenuAction::Cancel);};
-        let player=self.sender(Sender::Player(id))?;
-        let bottom=self.virtual_call(player,"getInventory","()Lorg/bukkit/inventory/PlayerInventory;",&[])?;
-        let top=click.raw<window.size;
-        let local=local_slot(click.raw,window.size);
-        let stack=if top{current.get(local as usize).cloned()}else{self.server()?.item(id,local)}.unwrap_or_else(Item::empty);
-        let cursor=self.server()?.item(id,499).unwrap_or_else(Item::empty);
-        let proposal=match click.input{
-            InventoryInput::Swap=>self.server()?.item(id,click.button),
-            InventoryInput::Move if !top=>Some(stack.clone()),
-            _=>Some(cursor.clone()),
-        };
-        let event=self.new_object(CLICK)?;
-        self.inventory_event(event,window.view)?;
-        let action=click.action(&stack,&cursor,cursor.max_stack_size());
-        let kind=self.enum_value(CLICK_TYPE,click.click_type())?;
-        let action=self.enum_value(ACTION,action)?;
-        let category=self.enum_value(SLOT_TYPE,slot_type(click.raw,window.size))?;
+    fn fire_inventory_click(&mut self, event: Value, view: Value, click: InventoryClick, size: i32) -> Result<bool> {
+        use Value::Int;
+        self.inventory_event(event, view)?;
+        let id = self.id(self.field(event, "player"))?;
+        let top = self.field(event, "inventory");
+        let clicked = self.virtual_call(view, "getInventory", "(I)Lorg/bukkit/inventory/Inventory;", &[Int(click.raw)])?;
+        let local = local_slot(click.raw, size, click.id == 0);
+        let stack = self.server()?.menu_slot(id, click.id, click.raw).unwrap_or_else(Item::empty);
+        let cursor = self.server()?.item(id, 499).unwrap_or_else(Item::empty);
+        let action = click.action(&stack, &cursor, cursor.max_stack_size());
+        let kind = self.enum_value(CLICK_TYPE, click.click_type())?;
+        let action = self.enum_value(ACTION, action)?;
+        let category = slot_type(click.raw, size, self.text(self.field(top, "type")).unwrap_or("CHEST"));
+        let category = self.enum_value(SLOT_TYPE, category)?;
         self.put(event,"raw",Int(click.raw))?;
         self.put(event,"local",Int(local))?;
         self.put(event,"button",Int(if click.input==InventoryInput::Swap{click.button}else{-1}))?;
         self.put(event,"click",kind)?;
         self.put(event,"action",action)?;
         self.put(event,"slotType",category)?;
-        self.put(event,"clicked",if click.raw<0{Null}else if top{window.top}else{bottom})?;
-        let allow=self.fire_checked(event)?&&!self.cancelled(event);
+        self.put(event,"clicked",clicked)?;
+        Ok(self.fire_checked(event)? && !self.cancelled(event))
+    }
+
+    fn prepare_click(&mut self,id:u128,window:Window,click:InventoryClick)->Result<MenuAction>{
+        let Some(current)=self.server()?.menu_items(id,window.id)else{return Ok(MenuAction::Cancel);};
+        let allow = if click.input == InventoryInput::Drag {
+            true
+        } else {
+            let event = self.new_object(CLICK)?;
+            self.fire_inventory_click(event, window.view, click, window.size)?
+        };
         if self.vm.bindings.windows.get(&id).is_none_or(|w|w.view!=window.view){return Ok(MenuAction::Cancel);}
+        let proposal = match click.input {
+            InventoryInput::Swap => self.server()?.item(id, click.button),
+            InventoryInput::Move if click.raw >= window.size => self.server()?.menu_slot(id, window.id, click.raw),
+            _ => self.server()?.item(id, 499),
+        };
         let before=self.window_slots(id,window,proposal.as_ref())?;
         let changed=current.iter().ne(before.iter().map(|s|&s.item));
         if !self.server_mut()?.update_inventory(id,window.id,&before,false)||!allow||changed{return Ok(MenuAction::Cancel);}
+        if click.input == InventoryInput::Drag && click.button & 3 != 2 { return Ok(MenuAction::Vanilla); }
         let server=self.server()?;
         let inventory=(0..=40).chain([499]).map(|i|(i,server.item(id,i).unwrap_or_else(Item::empty))).collect();
         Ok(MenuAction::Apply(Edit{player:id,menu:window.id,before,inventory}))
@@ -191,7 +240,9 @@ impl Execution<'_>{
                 _=>return Ok(None),
             }));
         }
-        if class!=CLICK{return Ok(None);}
+        if class != CLICK && !(class == DRAG && matches!(m.name, "getResult" | "setResult" | "setCancelled")) {
+            return Ok(None);
+        }
         Ok(Some(match m.name{
             "getClick"=>self.field(this,"click"),
             "getAction"=>self.field(this,"action"),
@@ -205,10 +256,10 @@ impl Execution<'_>{
                 if m.name=="getCursor"{self.read_slot(id,499,true)?}else{self.write_slot(id,499,first()?)?;Null}
             }
             "getCurrentItem"|"setCurrentItem"=>{
-                let inv=self.field(this,"clicked");
-                let index=self.field(this,"local");
-                if inv==Null{Null}else if m.name=="getCurrentItem"{self.virtual_call(inv,"getItem","(I)Lorg/bukkit/inventory/ItemStack;",&[index])?}
-                else{self.virtual_call(inv,"setItem","(ILorg/bukkit/inventory/ItemStack;)V",&[index,first()?])?}
+                let view=self.field(this,"view");
+                let raw=self.field(this,"raw");
+                if m.name=="getCurrentItem"{self.virtual_call(view,"getItem","(I)Lorg/bukkit/inventory/ItemStack;",&[raw])?}
+                else{self.virtual_call(view,"setItem","(ILorg/bukkit/inventory/ItemStack;)V",&[raw,first()?])?}
             }
             "getResult"=>if self.cancelled(this){self.enum_value(RESULT,"DENY")?}else if self.field(this,"allowed").truth(){self.enum_value(RESULT,"ALLOW")?}else{self.enum_value(RESULT,"DEFAULT")?},
             "setResult"|"setCancelled"=>{

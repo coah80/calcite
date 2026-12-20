@@ -44,6 +44,7 @@ pub enum Effect {
     Drop(calcite_items::ItemStack),
     Jump(Vec<i32>),
     DropAt(calcite_items::ItemStack, [f64; 3]),
+    TryPickup(i32),
     PickedUp(i32, i32),
     ThrownPickup(i32),
     Discard,

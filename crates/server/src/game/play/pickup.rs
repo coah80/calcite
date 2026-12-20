@@ -10,7 +10,8 @@ use super::scores::Scores;
 use super::{PlayListener, SPECTATOR};
 use crate::game::entities::arrow::{self, ArrowKind, Pickup};
 use crate::game::entities::{Behavior, Reach};
-use crate::game::send;
+use crate::game::{Game, send};
+use crate::messages::ConnectionId;
 use crate::game::shared::Shared;
 use crate::game::sounds::{LEVEL_UP, LEVEL_UP_PITCH, PlacedSound, sound_packet};
 
@@ -40,7 +41,44 @@ fn discard_taken(id: i32, reach: &mut Reach, toucher: &mut Toucher) {
     toucher.scores.to_others.extend(packets);
 }
 
+impl Game {
+    pub(in crate::game) fn allow_player_pickup(&mut self, id: ConnectionId, level: usize, target: i32) -> bool {
+        let Some(player) = self.player(id).filter(|p| p.level == level && p.is_alive() && p.game_mode != SPECTATOR) else { return false };
+        let Some(entity) = self.entities[level].get(target).filter(|e| !e.removed) else { return false };
+        let uuid = player.uuid();
+        let allowed = match &entity.behavior {
+            Behavior::Item(item) => {
+                let remaining = if player.has_infinite_materials() { 0 } else { player.inventory.pickup_remaining(&item.stack) };
+                if remaining >= item.stack.count { return false; }
+                let item = entity.uuid;
+                !self.with_plugins(|vm, game| vm.cancel_pickup(game, uuid, true, item, remaining, None))
+            }
+            Behavior::Arrow(state) => {
+                if !player.has_infinite_materials() && player.inventory.pickup_remaining(&state.item) != 0 { return false; }
+                let arrow = entity.uuid;
+                let Some(drop) = crate::game::block_drops::item_entity(&self.shared, entity.body.position, None, state.item.clone(), 0) else { return false };
+                let item = drop.uuid;
+                let Some(handle) = self.admit_entity(level, drop, None) else { return false };
+                let cancel = self.with_plugins(|vm, game| vm.cancel_pickup(game, uuid, true, item, 0, Some(arrow)));
+                calcite_plugins::Worlds::finish_spawn(self, level, handle, item, false);
+                !cancel
+            }
+            _ => false,
+        };
+        allowed && self.player(id).is_some_and(|p| p.level == level && p.is_alive() && p.game_mode != SPECTATOR)
+    }
+}
+
 impl PlayListener {
+    pub(in crate::game) fn resume_pickup(&mut self, id: i32, commands: &Outbox, shared: &Shared, scores: &mut Scores, announcements: &mut Vec<Broadcast>, reach: &mut Reach) {
+        let mut toucher = Toucher { commands, shared, scores, announcements };
+        match reach.entities.get(id).filter(|e| !e.removed).map(|e| &e.behavior) {
+            Some(Behavior::Item(_)) => self.touch_item(id, reach, &mut toucher),
+            Some(Behavior::Arrow(_)) => self.touch_arrow(id, reach, &mut toucher),
+            _ => {}
+        }
+    }
+
     pub(in crate::game) fn place_for_touch(&mut self, position: [f64; 3]) -> [f64; 3] {
         self.movement.body.put_quietly(position)
     }
@@ -92,25 +130,29 @@ impl PlayListener {
         if item.pickup_delay != 0 || item.target.is_some_and(|target| target != self.profile.id) {
             return;
         }
+        if let Some(pending) = &mut reach.pickups {
+            pending.push(id);
+            return;
+        }
         let original = item.stack.count;
         let kind = item.stack.item;
         let thrower = item.thrower;
         let whole = item.stack.clone();
-        if !self.add_item(&mut item.stack) {
-            return;
-        }
+        self.add_item(&mut item.stack);
+        let taken = original - item.stack.count;
+        if taken <= 0 { return; }
         let emptied = item.stack.is_empty();
         if !emptied {
             item.shrunk_in_place(&mut entity.data);
         }
         let left = if emptied { whole } else { item.stack.clone() };
-        reach.send_to_trackers(id, &play::take_item_entity(id, self.entity_id, original));
+        reach.send_to_trackers(id, &play::take_item_entity(id, self.entity_id, taken));
         self.broadcast_inventory(toucher.commands, toucher.shared, toucher.scores.board, toucher.announcements);
         reach.announce(self.entity_id, toucher.announcements.drain(..));
         if emptied {
             discard_taken(id, reach, toucher);
         }
-        self.award_named_stat(PICKED_UP, super::item_name(kind), original, toucher.commands, toucher.scores);
+        self.award_named_stat(PICKED_UP, super::item_name(kind), taken, toucher.commands, toucher.scores);
         if let Some(thrower) = thrower {
             self.signal(super::sight::Signal::ThrownPickup(Box::new((left, thrower))));
         }
@@ -132,14 +174,13 @@ impl PlayListener {
         if !(arrow::in_ground(&entity.data) || entity.no_physics) || state.shake > 0 {
             return;
         }
-        let picked = match state.pickup {
-            Pickup::Disallowed => false,
-            Pickup::Allowed => self.add_item(&mut state.item.clone()),
-            Pickup::CreativeOnly => self.has_infinite_materials(),
-        } || (trident && entity.no_physics && owned && self.add_item(&mut state.item.clone()));
-        if !picked {
+        let creative = matches!(state.pickup, Pickup::CreativeOnly) && self.has_infinite_materials();
+        if !(creative || matches!(state.pickup, Pickup::Allowed) || (trident && entity.no_physics && owned)) { return; }
+        if let Some(pending) = &mut reach.pickups {
+            pending.push(id);
             return;
         }
+        if !creative && !self.add_item(&mut state.item.clone()) { return; }
         reach.send_to_trackers(id, &play::take_item_entity(id, self.entity_id, 1));
         self.broadcast_inventory(toucher.commands, toucher.shared, toucher.scores.board, toucher.announcements);
         discard_taken(id, reach, toucher);

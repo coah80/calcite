@@ -340,7 +340,7 @@ impl PlayListener {
             self.award_named_stat(CUSTOM_STAT, stat, 1, commands, scores);
         }
         if let Some((nutrition, saturation)) = outcome.eats {
-            self.food.eat(nutrition, saturation);
+            self.eat(nutrition, saturation, shared);
         }
         if outcome.consumes_held && !self.abilities.instabuild()
             && let Some(mut stack) = self.inventory.item_by_slot(slot).cloned()

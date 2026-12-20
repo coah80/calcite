@@ -86,6 +86,8 @@ impl Game {
         self.shared.combat_hooks=vm.combat_hooks();
         self.shared.world.plugin_deaths=self.shared.combat_hooks.death;
         self.shared.block_hooks=vm.block_hooks();
+        self.shared.inventory_hooks = vm.inventory_hooks();
+        self.shared.world.plugin_pickups = self.shared.inventory_hooks.mob_pickup;
         for level in &mut self.shared.world.levels { level.plugin_events.watch(vm); }
         self.shared.status.watch(vm.handles_ping());
         self.shared.live.channel_listeners.store(vm.has_channel_listeners(),std::sync::atomic::Ordering::Release);
@@ -104,7 +106,9 @@ impl Game {
     pub(super) fn disable_plugins(&mut self) {
         self.shared.combat_hooks=Default::default();
         self.shared.world.plugin_deaths=false;
+        self.shared.world.plugin_pickups = false;
         self.shared.block_hooks=Default::default();
+        self.shared.inventory_hooks = Default::default();
         self.shared.status.watch(false);
         self.shared.live.channel_listeners.store(false,std::sync::atomic::Ordering::Release);
         if let Some(mut plugins) = self.plugins.take() {
@@ -116,6 +120,7 @@ impl Game {
         let Some(mut plugins) = self.plugins.take() else { return T::default() };
         let result = call(&mut plugins, self);
         if !self.pending_deaths.is_empty(){self.plugin_deaths(&mut plugins);}
+        if !self.pending_anvils.is_empty() { self.prepare_anvils(&mut plugins); }
         for uuid in plugins.take_command_updates(){
             if let Some(id)=self.player_by_uuid(uuid){self.update_commands(&mut plugins,id,true);}
         }

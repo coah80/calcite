@@ -95,6 +95,7 @@ impl Game {
                     self.shared.world.levels[level].pop_resource(pos, stack);
                     self.spawn_block_drops(level);
                 }
+                Effect::TryPickup(item) => self.try_mob_pickup(level, id, item, false),
                 Effect::PickedUp(item, count) => self.take_picked_up(level, item, id, count),
                 Effect::ThrownPickup(item) => self.trigger_thrown_pickup(level, item, id),
                 Effect::Sound(sound, source) => self.play_footstep(level, &sound, source, None),
@@ -195,7 +196,7 @@ impl Game {
                 Effect::SummonVexes(summons) => self.summon_vexes(level, id, &summons),
                 Effect::LaunchFirework(stack, position) => self.launch_celebration_firework(level, id, &stack, position),
                 Effect::RaidEvent(event) => self.apply_raid_event(level, id, event),
-                Effect::PickUpBanner(item) => self.pick_up_raid_banner(level, id, item),
+                Effect::PickUpBanner(item) => self.try_mob_pickup(level, id, item, true),
                 Effect::Fangs(volley) => self.spawn_fangs(level, id, *volley),
                 Effect::Wololo(sheep) => self.wololo(level, sheep),
                 Effect::Hiss(cat) => self.cat_hisses(level, cat),
@@ -572,6 +573,34 @@ impl Game {
         }
     }
 
+    fn try_mob_pickup(&mut self, level: usize, id: i32, item: i32, banner: bool) {
+        if self.shared.world.plugin_pickups {
+            let Some(mob) = self.entities[level].get(id).filter(|e| !e.removed) else { return };
+            let Some(drop) = self.entities[level].get(item).filter(|e| !e.removed) else { return };
+            let Behavior::Item(state) = &drop.behavior else { return };
+            let remaining = if banner {
+                0
+            } else {
+                let Some(remaining) = mob::pickup_remaining(mob, &state.stack, &self.shared.world) else { return };
+                remaining
+            };
+            let (collector, target) = (mob.uuid, drop.uuid);
+            if self.with_plugins(|vm, game| vm.cancel_pickup(game, collector, false, target, remaining, None)) { return; }
+        }
+        let Some(drop) = self.entities[level].get(item).filter(|e| !e.removed) else { return };
+        let Behavior::Item(state) = &drop.behavior else { return };
+        let stack = state.stack.clone();
+        let Some(entity) = self.entities[level].get_mut(id).filter(|e| !e.removed) else { return };
+        let mut effects = Vec::new();
+        if banner {
+            mob::pick_up_banner(entity, item, &stack, &self.shared.world.levels[level], &mut effects);
+        } else {
+            mob::pick_up_item(entity, item, &stack, &self.shared.world, level, &mut effects);
+        }
+        let position = entity.body.position;
+        self.apply_entity_effects(level, id, position, effects);
+    }
+
     fn take_picked_up(&mut self, level: usize, item: i32, collector: i32, count: i32) {
         self.send_to_entity_trackers(level, item, &play::take_item_entity(item, collector, count));
         let Some(entity) = self.entities[level].get_mut(item) else {
@@ -583,6 +612,8 @@ impl Game {
         state.stack.count -= count;
         if state.stack.is_empty() {
             self.discard_entity(level, item);
+        } else {
+            state.shrunk_in_place(&mut entity.data);
         }
     }
 

@@ -99,6 +99,9 @@ impl PlayListener {
             ItemUseOnRule::Brush => self.start_brushing(stack, slot, shared),
             ItemUseOnRule::Pass => Used::Pass,
         };
+        if matches!(used, Used::Consume) && shared.inventory_hooks.consume && stack.consumable().is_some() {
+            return used;
+        }
         if used.consumes() {
             if item_interaction(before.item).use_on == ItemUseOnRule::SpawnEgg {
                 self.signal(super::sight::Signal::UsedAfterSpawn(before.item));

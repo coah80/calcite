@@ -12,7 +12,7 @@ use super::super::scores::Scores;
 use super::super::sight::Signal;
 use super::super::{PlayListener, SPECTATOR};
 use super::layout::{Kind, Storage};
-use super::{Acting, Menu};
+use super::{Acting, Menu, Outgoing};
 use crate::game::sounds::range;
 use crate::game::{Shared, send};
 use crate::world::Level;
@@ -106,36 +106,80 @@ impl PlayListener {
         level.entity_chest(id).is_some_and(|chest| !chest.removed && self.within_interaction_range(&chest.bounds, eye, STILL_VALID_BUFFER))
     }
 
-    pub(in super::super) fn open_menu(&mut self, kind: Kind, title: &Tag, acting: &mut Acting) {
-        if self.menus.open.is_some() {
-            self.close_menu(acting);
+    pub(in super::super) fn open_menu(&mut self, kind: Kind, title: &Tag, stat: Option<&'static str>, acting: &mut Acting) {
+        if acting.shared.inventory_hooks.menus {
+            acting.defer(Outgoing::OpenMenu(kind, title.clone(), stat));
+            return;
         }
-        let id = self.menus.next_counter();
-        self.open_prepared_menu(Menu::new(id, kind), title, acting);
+        let id = self.prepare_menu(kind, acting);
+        self.finish_open_menu(id, title, stat, true, acting);
     }
 
-    pub(super) fn open_prepared_menu(&mut self, mut menu: Menu, title: &Tag, acting: &mut Acting) {
-        let kind = menu.kind;
-        self.start_open(kind, acting);
-        send(acting.commands, play::open_screen(menu.id, kind.menu_type(), title));
+    pub(in crate::game) fn prepare_menu(&mut self, kind: Kind, acting: &mut Acting) -> i32 {
+        if self.menus.open.is_some() { self.close_menu(acting); }
+        let id = self.menus.next_counter();
+        self.install_menu(Menu::new(id, kind), acting);
+        id
+    }
+
+    pub(super) fn install_menu(&mut self, mut menu: Menu, acting: &Acting) {
         let level = acting.world_level();
-        menu.owners = kind.owner_positions().into_iter().filter_map(|pos| level.block_entity(pos).map(|entity| (pos, entity.serial))).collect();
+        menu.owners = menu.kind.owner_positions().into_iter().filter_map(|pos| level.block_entity(pos).map(|entity| (pos, entity.serial))).collect();
+        menu.suppressed = true;
         self.menus.open = Some(menu);
         self.station_opened();
-        let mut announcements = Vec::new();
-        let board = &*acting.scores.board;
-        self.broadcast_full_menu(acting.commands, acting.shared, board, &mut announcements);
-        acting.others.extend(announcements);
+    }
+
+    pub(in crate::game) fn finish_open_menu(&mut self, id: i32, title: &Tag, stat: Option<&str>, allowed: bool, acting: &mut Acting) {
+        let Some(menu) = self.menus.open.as_mut().filter(|m| m.id == id) else { return };
+        if !allowed {
+            self.menus.open = None;
+            return;
+        }
+        menu.suppressed = false;
+        let kind = menu.kind;
+        let packet = if let Kind::Mount { id: mount, columns, .. } = kind {
+            play::mount_screen_open(id, columns as i32, mount)
+        } else {
+            self.start_open(kind, acting);
+            play::open_screen(id, kind.menu_type(), title)
+        };
+        send(acting.commands, packet);
+        self.broadcast_full_menu(acting.commands, acting.shared, acting.scores.board, &mut acting.others);
+        if let Kind::Merchant(villager) = kind
+            && self.menus.active().contents.merchant.offers.is_none()
+            && let Some(trader) = acting.world_level().trader(villager).filter(|trader| !trader.offers.is_empty())
+        {
+            send(acting.commands, super::merchant::offers_packet(id, trader));
+        }
+        if let Some(stat) = stat {
+            self.award_custom_stat(stat, acting.commands, acting.scores);
+            if matches!(kind, Kind::Chest { .. } | Kind::ShulkerBox(_)) {
+                self.signal(Signal::AngerPiglins(true));
+            }
+        }
     }
 
     pub(in super::super) fn refuse_menu(&mut self, acting: &mut Acting) {
         if self.menus.open.is_some() {
-            self.close_menu(acting);
+            self.request_close("OPEN_NEW", acting);
         }
         self.menus.next_counter();
     }
 
-    pub(in super::super) fn close_menu(&mut self, acting: &mut Acting) {
+    fn request_close(&mut self, reason: &'static str, acting: &mut Acting) {
+        if acting.shared.inventory_hooks.menus {
+            acting.defer(Outgoing::CloseMenu(self.menus.active().id, reason));
+        } else {
+            self.close_menu(acting);
+        }
+    }
+
+    pub(in crate::game) fn close_menu(&mut self, acting: &mut Acting) {
+        if self.menus.active().suppressed {
+            self.menus.open = None;
+            return;
+        }
         send(acting.commands, play::container_close_screen(self.menus.active().id));
         self.do_close_container(acting);
     }
@@ -217,7 +261,13 @@ impl PlayListener {
             return;
         }
         let mut acting = Acting::new(commands, false, shared, scores, self.level);
-        self.close_menu(&mut acting);
+        let menu = self.menus.active();
+        let missing = |[x, _, z]: Pos| acting.world_level().loaded_chunk(x >> 4, z >> 4).is_none();
+        let unloaded = match menu.kind {
+            Kind::Crafting(pos) | Kind::Station { pos, .. } => missing(pos),
+            _ => menu.owners.iter().any(|&(pos, _)| missing(pos)),
+        };
+        self.request_close(if unloaded { "UNLOADED" } else { "CANT_USE" }, &mut acting);
         acting.finish(followups);
     }
 

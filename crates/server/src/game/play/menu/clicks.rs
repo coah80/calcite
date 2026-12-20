@@ -3,7 +3,7 @@ use calcite_protocol::play::{ClickInput, ContainerClick};
 
 use super::super::{CREATIVE, PlayListener, SPECTATOR};
 use super::layout::{Kind, Rule};
-use super::{Acting, Station, present};
+use super::{Acting, Outgoing, Station, present};
 use crate::world::maps::post_process;
 
 const OUTSIDE: i16 = -999;
@@ -16,6 +16,14 @@ const QUICK_CRAFT_START: i32 = 0;
 const QUICK_CRAFT_CONTINUE: i32 = 1;
 const QUICK_CRAFT_END: i32 = 2;
 const QUICK_CRAFT_CLONE: i32 = 2;
+
+pub struct Drag {
+    pub menu: i32,
+    pub single: bool,
+    pub old: ItemStack,
+    pub remaining: i32,
+    pub slots: Vec<(usize, ItemStack)>,
+}
 
 fn click_thrown(thrown: &str) -> String {
     format!("net.minecraft.ReportedException: Container click\nCaused by: {thrown}")
@@ -47,6 +55,7 @@ impl PlayListener {
             return;
         }
         self.menus.active_mut().suppressed = false;
+        if acting.pending_click() || acting.anvil.is_some() { return; }
         self.receive_remote(&click.changed, &click.carried);
         let mut announcements = Vec::new();
         let board = &*acting.scores.board;
@@ -135,15 +144,6 @@ impl PlayListener {
             _ => {}
         }
         Ok(())
-    }
-
-    fn drop_carried(&mut self, all: bool, acting: &mut Acting) {
-        let Some(mut carried) = self.menus.carried().cloned() else {
-            return;
-        };
-        let dropped = if all { carried.split(carried.count) } else { carried.split(1) };
-        self.menus.set_carried(Some(carried));
-        self.drop_stack(dropped, true, true, acting);
     }
 
     fn quick_move_all(&mut self, index: usize, acting: &mut Acting) {
@@ -246,7 +246,7 @@ impl PlayListener {
                         self.on_take(index, &mut target, acting);
                         let infinite = self.infinite_materials();
                         if !self.inventory.add(&mut target, infinite) {
-                            self.drop_stack(target, true, true, acting);
+                            self.drop_overflow(target, acting);
                         }
                     } else {
                         self.inventory.set(button, Some(target.clone()));
@@ -354,12 +354,14 @@ impl PlayListener {
         if slots.is_empty() {
             return Ok(());
         }
-        if slots.len() == 1 {
+        let watched = acting.shared.inventory_hooks.drag;
+        if slots.len() == 1 && !watched {
             let slot = slots[0] as i16;
             self.menus.active_mut().reset_quick_craft();
             return self.do_click(slot, kind as i8, ClickInput::Pickup, acting);
         }
         slots.sort_unstable();
+        let mut proposed = watched.then(|| Vec::with_capacity(slots.len()));
         let mut remaining = carried.count;
         for &index in &slots {
             if !can_quick_replace(self.menu_item(acting, index), &carried, true)
@@ -372,10 +374,47 @@ impl PlayListener {
             let max = carried.max_stack_size().min(self.slot_max_stack_size(index, &carried));
             let placed = (place_count(slots.len(), kind, &carried) + existing).min(max);
             remaining -= placed - existing;
-            self.set_by_player(index, Some(carried.copy_with_count(placed)), acting);
+            let stack = carried.copy_with_count(placed);
+            if let Some(proposed) = &mut proposed {
+                proposed.push((index, stack));
+            } else {
+                self.set_by_player(index, Some(stack), acting);
+            }
         }
-        self.menus.set_carried(Some(carried.copy_with_count(remaining)));
+        if let Some(slots) = proposed {
+            acting.defer(Outgoing::Drag(Drag {
+                menu: self.active_menu_id(),
+                single: kind == 1,
+                old: carried,
+                remaining,
+                slots,
+            }));
+        } else {
+            self.menus.set_carried(Some(carried.copy_with_count(remaining)));
+        }
         Ok(())
+    }
+
+    pub(in crate::game) fn apply_drag(&mut self, drag: Drag, change: calcite_plugins::Change<calcite_plugins::Item>, acting: &mut Acting) {
+        use calcite_plugins::Change;
+        if self.active_menu_id() != drag.menu { return; }
+        let cursor = match change {
+            Change::Cancel => None,
+            Change::Keep => Some(present(Some(drag.old.copy_with_count(drag.remaining)))),
+            Change::Replace(item) if item.is_empty() => Some(None),
+            Change::Replace(item) => item.stack().map(Some),
+        };
+        if let Some(cursor) = cursor {
+            for (index, stack) in drag.slots {
+                self.set_by_player(index, Some(stack), acting);
+            }
+            self.menus.set_carried(cursor);
+        } else {
+            self.menus.set_carried(Some(drag.old));
+        }
+        if acting.anvil.is_none() {
+            self.broadcast_full_menu(acting.commands, acting.shared, acting.scores.board, &mut acting.others);
+        }
     }
 }
 

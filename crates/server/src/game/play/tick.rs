@@ -264,8 +264,9 @@ impl PlayListener {
         if !ai {
             return Halfway { regeneration, before_travel, ai, paused: false };
         }
-        self.food
-            .regenerate_peacefully(self.timers.age, &regeneration, self.max_health(), &mut self.entity_data);
+        if self.food.regenerate_peacefully(self.timers.age, &regeneration, self.max_health(), &mut self.entity_data) {
+            self.add_food(1, None, None, shared);
+        }
         self.tick_inventory(&mut shared.world, reach.carriers);
         self.update_fall_flying(commands, shared, scores);
         let airborne = self.game_mode == SPECTATOR || self.vehicle.is_some();
@@ -339,6 +340,9 @@ impl PlayListener {
         }
         self.update_pose(shared);
         self.close_invalid_menu(commands, shared, scores, followups);
+        if self.food.exhaust(regeneration) {
+            self.add_food(-1, None, None, shared);
+        }
         if self.food.tick(regeneration, self.max_health(), &mut self.entity_data) {
             self.starve(&mut Arena { commands, shared, scores });
         }

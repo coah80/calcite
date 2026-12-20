@@ -1,5 +1,6 @@
 pub(super) mod chat;
 mod movement;
+pub mod player_inventory;
 pub mod world;
 mod entity_use;
 use entity_use::{ATTACK,MANIPULATE};
@@ -154,6 +155,7 @@ fn event_key(class:&str)->&str{
         BY_ENTITY|BY_BLOCK=>DAMAGE,
         PLAYER_DEATH=>DEATH,
         AT=>INTERACT,
+        player_inventory::ARROW=>player_inventory::PLAYER_PICKUP,
         world::LIVING_TARGET => world::TARGET,
         world::SPAWN => world::ENTITY_SPAWN,
         _=>class,
@@ -166,6 +168,9 @@ fn priority(name: &str) -> i32 {
 
 pub(super) fn assignable(name: &str, target: &str) -> bool {
     match target {
+        "org/bukkit/event/Cancellable" if player_inventory::cancellable(name) => true,
+        "org/bukkit/event/Cancellable" if name == player_inventory::BREAK => false,
+        player_inventory::PLAYER_PICKUP => name == player_inventory::ARROW,
         world::TARGET => name == world::LIVING_TARGET,
         world::ENTITY_SPAWN => matches!(name, world::SPAWN | world::LAUNCH),
         world::PISTON => matches!(name, world::EXTEND | world::RETRACT),
@@ -611,6 +616,9 @@ impl Execution<'_> {
     pub(super) fn event_api(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
         use Value::Null;
         let first = || arg(args, 0);
+        if let Some(value) = self.player_inventory_api(m, this, args)? {
+            return Ok(Some(value));
+        }
         if world::cancellable(m.class) && let Some(value) = self.world_event_api(m, this, args)? {
             return Ok(Some(value));
         }

@@ -22,7 +22,6 @@ use crate::world::containers::Opening;
 use crate::world::cooking::cooking_kind;
 use crate::world::interaction::{NotPorted, block_center, chest_connected_direction, is_true};
 
-const CUSTOM: &str = "minecraft:custom";
 const CHEST_ROWS: usize = 3;
 const DOUBLE_CHEST_ROWS: usize = 6;
 const DOUBLE_CHEST_TITLE: &str = "container.chestDouble";
@@ -243,7 +242,6 @@ impl PlayListener {
                 center: block_center(pos),
             };
             self.open_provided(&provider, commands, shared, scores, followups);
-            self.signal(Signal::AngerPiglins(true));
             return Some(Used::Success { to_self: false });
         }
         if rule == UseRule::Lectern && !is_true(state, HAS_BOOK) {
@@ -273,11 +271,13 @@ impl PlayListener {
         }
         match self.locked_out(&shared.world.levels[self.level], &provider) {
             Err(NotPorted) => return Some(Used::Fail),
-            Ok(true) => self.refuse_locked(&provider, commands, shared, scores, followups),
+            Ok(true) => {
+                self.refuse_locked(&provider, commands, shared, scores, followups);
+                if matches!(rule, UseRule::Chest | UseRule::Barrel | UseRule::ShulkerBox) {
+                    self.signal(Signal::AngerPiglins(true));
+                }
+            }
             Ok(false) => self.open_provided(&provider, commands, shared, scores, followups),
-        }
-        if matches!(rule, UseRule::Chest | UseRule::Barrel | UseRule::ShulkerBox) {
-            self.signal(Signal::AngerPiglins(true));
         }
         Some(Used::Success { to_self: false })
     }
@@ -298,7 +298,7 @@ impl PlayListener {
         if !provider.looted.is_empty() {
             self.refuse_spectator(&mut acting);
         } else {
-            self.open_menu(provider.kind, &provider.title, &mut acting);
+            self.open_menu(provider.kind, &provider.title, None, &mut acting);
         }
         acting.finish(followups);
         Used::Consume
@@ -320,10 +320,7 @@ impl PlayListener {
     ) {
         let mut acting = Acting::new(commands, false, shared, scores, self.level);
         self.unpack_for_player(&provider.looted, &mut acting);
-        self.open_menu(provider.kind, &provider.title, &mut acting);
-        if let Some(stat) = provider.stat {
-            self.award_named_stat(CUSTOM, stat, 1, acting.commands, acting.scores);
-        }
+        self.open_menu(provider.kind, &provider.title, provider.stat, &mut acting);
         acting.finish(followups);
     }
 

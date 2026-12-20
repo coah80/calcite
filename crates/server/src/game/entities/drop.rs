@@ -78,6 +78,21 @@ impl Game {
         }
     }
 
+    pub(in crate::game) fn player_drop(&mut self, giver: ConnectionId, drop: crate::game::play::PlayerDrop) {
+        let Some(Listener::Play(player)) = self.peers.get_mut(&giver).map(|peer| &mut peer.listener) else { return };
+        let (level, uuid) = (player.level_index(), player.uuid());
+        let thrown = Dropped::Thrown { delta: throw_movement(player), from_hand: true };
+        let Some(entity) = dropped_item(player, &self.shared, drop.stack.clone(), thrown) else { return };
+        let item = entity.uuid;
+        let Some(id) = self.admit_entity(level, entity, None) else { return };
+        let allowed = !self.with_plugins(|vm, game| vm.cancel_drop(game, uuid, item))
+            && self.entities[level].get(id).is_some_and(|e| !e.removed);
+        let accepted = self.with_menu_actor(giver, |p, acting| {
+            p.finish_player_drop(drop, allowed && p.level_index() == level, acting)
+        }).unwrap_or(false);
+        calcite_plugins::Worlds::finish_spawn(self, level, id, item, accepted);
+    }
+
     pub(in crate::game) fn drop_from_player(&mut self, giver: ConnectionId, stack: ItemStack, dropped: Dropped) {
         let Some(Listener::Play(player)) = self.peers.get_mut(&giver).map(|peer| &mut peer.listener) else {
             return;

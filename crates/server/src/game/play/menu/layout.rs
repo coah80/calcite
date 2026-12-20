@@ -139,6 +139,44 @@ impl Storage {
 }
 
 impl Kind {
+    pub(in crate::game) fn inventory_type(self, level: &crate::world::Level) -> &'static str {
+        match self {
+            Kind::Inventory => "CRAFTING",
+            Kind::Crafting(_) => "WORKBENCH",
+            Kind::Chest { storage: Storage::Ender(_), .. } => "ENDER_CHEST",
+            Kind::Chest { jukebox: Some(_), .. } => "JUKEBOX",
+            Kind::Chest { storage: Storage::Block(pos), .. } if level.block(pos).block().name() == "minecraft:barrel" => "BARREL",
+            Kind::Chest { .. } | Kind::Mount { .. } => "CHEST",
+            Kind::ShulkerBox(_) => "SHULKER_BOX",
+            Kind::Dispenser(pos) if level.block(pos).block().name() == "minecraft:dropper" => "DROPPER",
+            Kind::Dispenser(_) => "DISPENSER",
+            Kind::Hopper(_) | Kind::HopperCart(_) => "HOPPER",
+            Kind::Brewing(_) => "BREWING",
+            Kind::Furnace { cooking, .. } => match cooking {
+                CookingKind::Blasting => "BLAST_FURNACE",
+                CookingKind::Smoking => "SMOKER",
+                CookingKind::Smelting | CookingKind::Campfire => "FURNACE",
+            },
+            Kind::Station { station, .. } => match station {
+                Station::Anvil => "ANVIL",
+                Station::Stonecutter => "STONECUTTER",
+                Station::Loom => "LOOM",
+                Station::Cartography => "CARTOGRAPHY",
+                Station::Smithing => "SMITHING",
+                Station::Grindstone => "GRINDSTONE",
+                Station::Enchanting => "ENCHANTING",
+                Station::Beacon => "BEACON",
+            },
+            Kind::Lectern(_) => "LECTERN",
+            Kind::Crafter(_) => "CRAFTER",
+            Kind::Merchant(_) => "MERCHANT",
+        }
+    }
+
+    pub(in crate::game) fn top_size(self) -> i32 {
+        if self.crafts() { self.input_count() as i32 + 1 } else { self.container_size() as i32 }
+    }
+
     pub fn slot_count(self) -> usize {
         match self {
             Kind::Inventory => INVENTORY_SLOTS,

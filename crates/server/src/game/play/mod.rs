@@ -208,7 +208,8 @@ use equipment::Equipment;
 use food::Food;
 use interaction::{Interaction, digs};
 use inventory::Inventory;
-use menu::{Acting, Menus};
+use menu::Menus;
+pub(in crate::game) use menu::{Acting, Drag, Kind as MenuKind, PlayerDrop};
 pub use menu::{GearChange, MountScreen, Outgoing, PluginSlot};
 use movement::{Moved, Movement, Step};
 pub(in crate::game) use pose::Pose;
@@ -609,8 +610,7 @@ impl PlayListener {
                 Ok(Moved::Stayed)
             }
             Serverbound::Punch => {
-                self.punch(now);
-                self.reset_attack_strength();
+                self.punch(now, shared);
                 Ok(Moved::Stayed)
             }
             Serverbound::Action(request) if digs(request.action) => {

@@ -28,6 +28,7 @@ pub struct DigStart {
     pub direction: Direction,
     pub state: BlockState,
     pub sequence: i32,
+    pub instant: Option<bool>,
 }
 
 pub struct Digging {
@@ -110,8 +111,8 @@ impl PlayListener {
             return false;
         }
         let state = level.block(pos);
-        let dig=DigStart {pos,direction,state,sequence};
-        if shared.block_hooks.interacting||self.can_attack_block(&dig,shared){
+        let dig = DigStart { pos, direction, state, sequence, instant: None };
+        if shared.block_hooks.interacting || shared.inventory_hooks.damage || self.can_attack_block(&dig, shared) {
             followups.push(Followup::DigStart(dig));
             return true;
         }
@@ -126,6 +127,9 @@ impl PlayListener {
     pub fn resume_destroying(&mut self, dig: &DigStart, commands: &Outbox, shared: &mut Shared, scores: &mut Scores, decision:calcite_plugins::Interaction) {
         if decision.item==calcite_plugins::Use::Deny||
             (decision.block==calcite_plugins::Use::Deny&&decision.item!=calcite_plugins::Use::Allow){
+            let digging = &mut self.interaction.digging;
+            if digging.delayed.is_some_and(|(pos, _)| pos == dig.pos) { digging.delayed = None; }
+            if digging.destroying && digging.pos == dig.pos { self.abort_destroying(dig.pos); }
             self.resend_block(commands,&shared.world.levels[self.level],dig.pos);
         }else{
             self.begin_dig(dig,commands,shared,scores,decision.block!=calcite_plugins::Use::Deny);
@@ -134,7 +138,7 @@ impl PlayListener {
     }
 
     fn begin_dig(&mut self,dig:&DigStart,commands:&Outbox,shared:&mut Shared,scores:&mut Scores,attack:bool){
-        if self.abilities.instabuild(){
+        if self.abilities.instabuild() && dig.instant != Some(false) {
             self.destroy_and_ack(dig.pos,commands,shared,scores);
             return;
         }
@@ -147,12 +151,13 @@ impl PlayListener {
         if attack&&!dig.state.is_air(){
             self.attack_block(dig.state, dig.pos, commands, shared, scores);
         }
-        self.dig_from(dig.pos, dig.direction, dig.state, commands, shared, scores);
+        self.dig_from(dig, commands, shared, scores);
     }
 
-    fn dig_from(&mut self, pos: Pos, direction: Direction, state: BlockState, commands: &Outbox, shared: &mut Shared, scores: &mut Scores) {
+    fn dig_from(&mut self, dig: &DigStart, commands: &Outbox, shared: &mut Shared, scores: &mut Scores) {
+        let (pos, direction, state) = (dig.pos, dig.direction, dig.state);
         let progress = if state.is_air() { 1.0 } else { self.destroy_progress(state) };
-        if !state.is_air() && progress >= 1.0 {
+        if !state.is_air() && dig.instant.unwrap_or(progress >= 1.0) {
             self.destroy_and_ack(pos, commands, shared, scores);
             return;
         }
@@ -189,7 +194,7 @@ impl PlayListener {
         scores: &mut Scores,
     ) {
         let digging = &self.interaction.digging;
-        if pos != digging.pos {
+        if !digging.destroying || pos != digging.pos {
             return;
         }
         let ticks = digging.game_ticks - digging.progress_start;

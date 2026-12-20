@@ -8,6 +8,7 @@ pub(super) enum Storage{
     Player{uuid:u128,base:i32},
     Block(BlockInventory),
     Local(Value,i32),
+    Menu { uuid: u128, id: i32, size: i32 },
 }
 
 impl Storage{
@@ -17,6 +18,7 @@ impl Storage{
             Self::Player{..}=>27,
             Self::Block(container)=>container.len() as i32,
             Self::Local(_,size)=>size,
+            Self::Menu { size, .. } => size,
         }
     }
 
@@ -38,12 +40,21 @@ impl Storage{
                 }else{Ok(Value::Null)}
             }
             Self::Local(object,_)=>Ok(exec.vm.heap.values(object)?[slot as usize]),
+            Self::Menu { uuid, id, .. } => {
+                let Some(item) = exec.server()?.menu_slot(uuid, id, slot) else { return Ok(Value::Null) };
+                let value = exec.item_value(item)?;
+                exec.link_stack(value, inventory, slot)
+            }
         }
     }
 
     fn write(self,exec:&mut Execution<'_>,slot:i32,value:Value)->Result<()>{
         match self{
             Self::Player{uuid,base}=>exec.write_slot(uuid,base+slot,value),
+            Self::Menu { uuid, id, .. } => {
+                let item = exec.optional_item(value)?;
+                exec.server_mut()?.set_menu_slot(uuid, id, slot, &item).then_some(()).ok_or_else(invalid_slot)
+            }
             Self::Block(container)=>{
                 let item=exec.optional_item(value)?;
                 exec.server_mut()?.set_container_item(container,slot as usize,&item).then_some(()).ok_or_else(invalid_slot)
@@ -63,6 +74,7 @@ impl Storage{
     fn item(self,exec:&mut Execution<'_>,slot:i32)->Result<Option<Item>>{
         let item=match self{
             Self::Player{uuid,base}=>exec.server()?.item(uuid,base+slot),
+            Self::Menu { uuid, id, .. } => exec.server()?.menu_slot(uuid, id, slot),
             Self::Block(container)=>exec.server_mut()?.container_item(container,slot as usize,true),
             Self::Local(object,_)=>{
                 let value=exec.vm.heap.values(object)?[slot as usize];
@@ -107,7 +119,7 @@ impl Storage{
 }
 
 impl Execution<'_>{
-    fn optional_item(&self,value:Value)->Result<Item>{
+    pub(in crate::api) fn optional_item(&self,value:Value)->Result<Item>{
         if value==Value::Null{Ok(Item::empty())}else{Ok(self.item_data(value)?.clone())}
     }
 
@@ -145,6 +157,8 @@ impl Execution<'_>{
         let current=if let Data::Container(container)=&self.object(source)?.data{
             let container=**container;
             self.server_mut()?.container_item(container,slot as usize,true)
+        } else if let Value::Int(menu) = self.field(source, "menuId") {
+            self.server()?.menu_slot(self.id(source)?, menu, slot)
         }else{self.server()?.item(self.id(source)?,slot)};
         let Some(current)=current else{return self.put(handle,"source",Value::Null);};
         let saved=self.item_data(handle)?;
@@ -166,6 +180,10 @@ impl Execution<'_>{
             let slot=slot as usize;
             self.server_mut()?.container_item(container,slot,true).as_ref()!=Some(self.item_data(value)?)||
                 self.server_mut()?.set_container_item(container,slot,item)
+        } else if let Value::Int(menu) = self.field(source, "menuId") {
+            let uuid = self.id(source)?;
+            self.server()?.menu_slot(uuid, menu, slot).as_ref() != Some(self.item_data(value)?)
+                || self.server_mut()?.set_menu_slot(uuid, menu, slot, item)
         }else{
             let id=self.id(source)?;
             self.server()?.item(id,slot).as_ref()!=Some(self.item_data(value)?)||self.server_mut()?.set_item(id,slot,item)
@@ -177,6 +195,9 @@ impl Execution<'_>{
         Ok(match &self.object(this)?.data{
             Data::Container(container)=>Storage::Block(**container),
             Data::Values(values)=>Storage::Local(this,values.len() as i32),
+            Data::Id(uuid) if self.field(this, "menuId") != Value::Null => Storage::Menu {
+                uuid: *uuid, id: self.field(this, "menuId").int()?, size: self.field(this, "size").int()?,
+            },
             Data::Id(uuid)=>Storage::Player{uuid:*uuid,base:self.field(this,"base").int().unwrap_or(0)},
             _=>return Err(invalid_slot())
         })
@@ -281,7 +302,8 @@ impl Execution<'_>{
                     let block=self.block_object(world,container.first)?;
                     self.snapshot(block,super::super::worlds::SNAPSHOT)?
                 }
-                Storage::Local(..)=>self.field(this,"holder")
+                Storage::Menu { id: 0, uuid, .. } => self.sender(Sender::Player(uuid))?,
+                Storage::Menu { .. } | Storage::Local(..)=>self.field(this,"holder")
             }
             "getLocation"=>match storage{
                 Storage::Player{uuid,..}=>{

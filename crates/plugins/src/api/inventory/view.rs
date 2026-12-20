@@ -1,13 +1,14 @@
 use super::{PLAYER,INVENTORY,PLAYER_INVENTORY,native::CRAFT_GRID};
+use crate::api::player_inventory::{ANVIL, DRAG};
 use crate::java::arg;
 use crate::vm::{Execution,Member,Result,Value};
 
 pub(super) const VIEW:&str="org/bukkit/inventory/InventoryView";
 pub(super) const CRAFT_VIEW:&str="org/bukkit/craftbukkit/inventory/CraftInventoryView";
-pub(super) const TYPE:&str="org/bukkit/event/inventory/InventoryType";
-pub(super) const OPEN:&str="org/bukkit/event/inventory/InventoryOpenEvent";
-pub(super) const CLOSE:&str="org/bukkit/event/inventory/InventoryCloseEvent";
-pub(super) const CLICK:&str="org/bukkit/event/inventory/InventoryClickEvent";
+pub(in crate::api) const TYPE:&str="org/bukkit/event/inventory/InventoryType";
+pub(in crate::api) const OPEN:&str="org/bukkit/event/inventory/InventoryOpenEvent";
+pub(in crate::api) const CLOSE:&str="org/bukkit/event/inventory/InventoryCloseEvent";
+pub(in crate::api) const CLICK:&str="org/bukkit/event/inventory/InventoryClickEvent";
 pub(in crate::api) const CUSTOM:&str="org/bukkit/craftbukkit/inventory/CraftInventoryCustom";
 pub(in crate::api) const MINECRAFT_INVENTORY:&str="org/bukkit/craftbukkit/inventory/CraftInventoryCustom$MinecraftInventory";
 
@@ -48,7 +49,7 @@ pub(super) fn inventory_type(name:&str)->(i32,&'static str,&'static str,Option<&
 }
 
 pub(super) fn recognized(name:&str)->bool{
-    matches!(name,VIEW|CRAFT_VIEW|CUSTOM|MINECRAFT_INVENTORY|OPEN|CLOSE|CLICK)
+    matches!(name,VIEW|CRAFT_VIEW|CUSTOM|MINECRAFT_INVENTORY|OPEN|CLOSE|CLICK|DRAG|ANVIL)
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
@@ -56,9 +57,10 @@ pub(super) fn assignable(name:&str,target:&str)->bool{
         VIEW=>name==CRAFT_VIEW,
         "net/minecraft/world/Container"=>name==MINECRAFT_INVENTORY,
         INVENTORY|"org/bukkit/craftbukkit/inventory/CraftInventory"=>name==CUSTOM,
-        "org/bukkit/event/inventory/InventoryEvent"=>matches!(name,OPEN|CLOSE|CLICK),
-        "org/bukkit/event/Cancellable"=>matches!(name,OPEN|CLICK),
-        "org/bukkit/event/inventory/InventoryInteractEvent"=>name==CLICK,
+        "org/bukkit/event/inventory/InventoryEvent"=>matches!(name,OPEN|CLOSE|CLICK|DRAG|ANVIL),
+        "org/bukkit/event/inventory/PrepareInventoryResultEvent"=>name==ANVIL,
+        "org/bukkit/event/Cancellable"=>matches!(name,OPEN|CLICK|DRAG),
+        "org/bukkit/event/inventory/InventoryInteractEvent"=>matches!(name, CLICK | DRAG),
         _=>false,
     }
 }
@@ -84,7 +86,7 @@ impl Execution<'_>{
         self.string(message.serialize_legacy('§',true,true))
     }
 
-    pub(super) fn build_view(&mut self, player:Value,top:Value,title:Value)->Result<Value>{
+    pub(in crate::api) fn build_view(&mut self, player:Value,top:Value,title:Value)->Result<Value>{
         let kind=self.text(self.field(top,"type")).unwrap_or_default();
         let view=self.new_object(super::stations::view_class(kind))?;
         let bottom=self.virtual_call(player,"getInventory","()Lorg/bukkit/inventory/PlayerInventory;",&[])?;
@@ -95,12 +97,12 @@ impl Execution<'_>{
         Ok(view)
     }
 
-    pub(super) fn current_view(&mut self,player:Value)->Result<Value>{
+    pub(in crate::api) fn current_view(&mut self,player:Value)->Result<Value>{
         let opened=self.field(player,"opened");
         if opened!=Value::Null{return Ok(opened);}
         let cached=self.field(player,"defaultView");
         if cached!=Value::Null{return Ok(cached);}
-        let top=self.crafting_grid(self.id(player)?)?;
+        let top = self.crafting_grid(self.id(player)?)?;
         let title=self.string("Crafting")?;
         let view=self.build_view(player,top,title)?;
         self.put(player,"defaultView",view)?;
@@ -111,7 +113,7 @@ impl Execution<'_>{
         self.virtual_call(view,"getTopInventory","()Lorg/bukkit/inventory/Inventory;",&[])
     }
 
-    pub(super) fn inventory_event(&mut self,event:Value,view:Value)->Result<()>{
+    pub(in crate::api) fn inventory_event(&mut self,event:Value,view:Value)->Result<()>{
         let player=self.virtual_call(view,"getPlayer","()Lorg/bukkit/entity/HumanEntity;",&[])?;
         let top=self.top_inventory(view)?;
         self.put(event,"view",view)?;
@@ -142,8 +144,12 @@ impl Execution<'_>{
                 self.create_typed_inventory(first()?,arg(args,1)?,args.get(2).copied())?
             }
             (PLAYER,"openInventory") if m.descriptor.starts_with("(Lorg/bukkit/inventory/Inventory;")=>self.open_window(this,first()?)?,
-            (PLAYER,"closeInventory")=>{self.close_window(self.id(this)?,"PLUGIN",true)?;Null}
-            (CUSTOM|INVENTORY|PLAYER_INVENTORY,"getViewers")=>{
+            (PLAYER,"closeInventory")=>{
+                let reason = args.first().map(|&v|self.text(v)).transpose()?.unwrap_or("PLUGIN").to_owned();
+                self.close_window(self.id(this)?, &reason, true)?;
+                Null
+            }
+            (CUSTOM|INVENTORY|PLAYER_INVENTORY|super::CRAFT_INVENTORY,"getViewers")=>{
                 let owner=self.id(this).ok();
                 let mut ids=self.vm.bindings.windows.iter().filter_map(|(&id,w)|{
                     let same=owner.is_some()&&self.id(w.top).ok()==owner&&self.field(w.top,"base")==self.field(this,"base");
@@ -162,6 +168,40 @@ impl Execution<'_>{
             (CRAFT_VIEW,"getTopInventory")=>self.field(this,"top"),
             (CRAFT_VIEW,"getBottomInventory")=>self.field(this,"bottom"),
             (CRAFT_VIEW,"getPlayer")=>self.field(this,"player"),
+            (CRAFT_VIEW,"close")=>{
+                let uuid = self.id(self.field(this, "player"))?;
+                if self.vm.bindings.windows.get(&uuid).is_some_and(|window| window.view == this) {
+                    self.close_window(uuid, "PLUGIN", true)?;
+                }
+                Null
+            }
+            (CRAFT_VIEW,"convertSlot"|"countSlots"|"getInventory"|"getSlotType"|"getItem"|"setItem")=>{
+                let top = self.field(this, "top");
+                let size = self.virtual_call(top, "getSize", "()I", &[])?.int()?;
+                let kind = self.text(self.field(top, "type")).unwrap_or("CHEST");
+                let count = match kind { "CRAFTING" => 46, "LECTERN" => 1, "CRAFTER" => size+37, _ => size+36 };
+                if m.name == "countSlots" { return Ok(Some(Int(count))); }
+                let raw = first()?.int()?;
+                let slot = super::click::local_slot(raw, size, kind == "CRAFTING");
+                let preview = kind == "CRAFTER" && raw == size + 36;
+                let inv = if preview || !(0..count).contains(&raw) { Null } else if raw < size { top } else { self.field(this, "bottom") };
+                match m.name {
+                    "convertSlot" => Int(slot),
+                    "getSlotType" => self.enum_value("org/bukkit/event/inventory/InventoryType$SlotType", super::click::slot_type(raw, size, kind))?,
+                    "getInventory" => inv,
+                    "getItem" if preview => {
+                        let uuid = self.id(top)?;
+                        let menu = self.field(top, "menuId").int()?;
+                        match self.server()?.menu_slot(uuid, menu, raw) {
+                            Some(item) => self.item_value(item)?,
+                            None => Null,
+                        }
+                    }
+                    _ if inv == Null => Null,
+                    "getItem" => self.virtual_call(inv, "getItem", "(I)Lorg/bukkit/inventory/ItemStack;", &[Int(slot)])?,
+                    _ => self.virtual_call(inv, "setItem", "(ILorg/bukkit/inventory/ItemStack;)V", &[Int(slot), arg(args,1)?])?,
+                }
+            }
             (CRAFT_VIEW,"getType")=>self.virtual_call(self.field(this,"top"),"getType","()Lorg/bukkit/event/inventory/InventoryType;",&[])?,
             (CRAFT_VIEW,"getTitle"|"getOriginalTitle"|"title")=>{
                 let title=self.field(this,"title");

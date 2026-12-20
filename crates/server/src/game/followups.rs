@@ -64,6 +64,12 @@ impl Game {
                                 let _ = peer.commands.send(command);
                             }
                         }
+                        Outgoing::OpenMenu(kind, title, stat) => self.open_vanilla_menu(origin, kind, title, stat),
+                        Outgoing::CloseMenu(menu, reason) => self.close_server_menu(origin, menu, reason),
+                        Outgoing::Drag(drag) => self.menu_drag(origin, drag),
+                        Outgoing::SwapHands => self.swap_player_hands(origin),
+                        Outgoing::PrepareAnvil(menu) => self.prepare_anvil(origin, menu),
+                        Outgoing::PlayerDrop(drop) => self.player_drop(origin, drop),
                         Outgoing::Drop(drop) => {
                             let thrown = Dropped::Thrown {
                                 delta: drop.delta,
@@ -80,7 +86,7 @@ impl Game {
                 }
             }
             Followup::UseItemOn { request, now } => self.use_item_on(origin, &request, now),
-            Followup::DigStart(dig) => self.hit_block_then_dig(origin, &dig),
+            Followup::DigStart(mut dig) => self.hit_block_then_dig(origin, &mut dig),
             Followup::UseItem { request, now } => self.use_item(origin, &request, now),
             Followup::PickBlock(pos, include_data) => self.pick_block(origin, pos, include_data),
             Followup::Respawn { now } => self.respawn(origin, now),

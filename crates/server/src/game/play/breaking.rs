@@ -60,6 +60,10 @@ pub(in crate::game) fn has_enchantment_tagged(tool: &ItemStack, tag: &str) -> bo
 }
 
 impl PlayListener {
+    pub(in crate::game) fn instant_damage(&mut self, state: BlockState) -> bool {
+        self.abilities.instabuild() || self.destroy_progress(state) >= 1.0
+    }
+
     pub(in crate::game) fn finish_break(
         &mut self,
         pos:Pos,

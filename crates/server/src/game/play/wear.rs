@@ -48,6 +48,9 @@ impl PlayListener {
             return None;
         }
         let broken = stack.clone();
+        if arena.shared.inventory_hooks.broken {
+            self.signal(Signal::BrokenItem(Box::new(broken.copy_with_count(1))));
+        }
         stack.count -= 1;
         Some(broken)
     }

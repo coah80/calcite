@@ -41,7 +41,8 @@ impl Game {
         let search_rank = self.entities[level].search_rank(entity);
         let chest = EntityChest { items: mount_items(entity), bounds: entity.bounding_box(), position: entity.body.position, removed: !mount_alive(entity), loot: None, mount: Some(mount), search_rank };
         self.shared.world.levels[level].lend_entity_chest(id, chest);
-        let screen = MountScreen { id, columns: columns(entity), inventory: mount.inventory };
+        let title = entity.display_name(self.scoreboard.team_of(&calcite_java::uuid::uuid_to_string(entity.uuid)));
+        let screen = MountScreen { id, columns: columns(entity), inventory: mount.inventory, title };
         let mut others = Vec::new();
         let mut followups = Vec::new();
         if let Some(peer) = self.peers.get_mut(&origin)

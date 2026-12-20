@@ -74,7 +74,7 @@ impl Execution<'_>{
         Ok((hand,item))
     }
 
-    fn prepare_interact(&mut self,event:Value,args:&[Value])->Result<()>{
+    pub(super) fn prepare_interact(&mut self,event:Value,args:&[Value])->Result<()>{
         for (i,key) in ["player","action","item","block","face","hand","cursor"].into_iter().enumerate(){
             let value=if let Some(&value)=args.get(i){value}else if key=="hand"{self.enum_value(SLOT,"HAND")?}else{Value::Null};
             self.put(event,key,value)?;
@@ -86,7 +86,7 @@ impl Execution<'_>{
         self.put(event,"itemUse",item)
     }
 
-    fn event_use(&self,event:Value,key:&str)->Result<Use>{
+    pub(super) fn event_use(&self,event:Value,key:&str)->Result<Use>{
         match self.text(self.field(event,key))?{
             "ALLOW"=>Ok(Use::Allow),
             "DEFAULT"=>Ok(Use::Default),

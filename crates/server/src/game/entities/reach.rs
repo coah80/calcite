@@ -59,6 +59,7 @@ pub struct Reach<'a> {
     pub carriers: &'a [MapCarrier],
     pub obstacles: &'a [crate::physics::Aabb],
     pub online: &'a [u128],
+    pub pickups: Option<Vec<i32>>,
 }
 
 impl Reach<'_> {

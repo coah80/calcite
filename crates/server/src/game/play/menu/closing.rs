@@ -8,7 +8,7 @@ use super::super::sight::Signal;
 use super::super::{CREATIVE, PlayListener, SPECTATOR};
 use super::layout::Kind;
 use super::stations::Station;
-use super::{Acting, Menu, encoded};
+use super::{Acting, Menu, Outgoing, encoded};
 use crate::game::{Shared, send};
 
 const STAB_TOLERANCE: i32 = 5;
@@ -105,6 +105,28 @@ impl PlayListener {
         Ok(())
     }
 
+    pub(in crate::game) fn swap_hands(&mut self, change: calcite_plugins::Change<(calcite_plugins::Item, calcite_plugins::Item)>, acting: &mut Acting) {
+        use EquipmentSlot::{MainHand, OffHand};
+        use calcite_plugins::Change;
+        let (main, off) = match change {
+            Change::Cancel => {
+                self.send_all_inventory_data(acting.commands, acting.shared);
+                if self.menus.open.is_some() { self.resync_menu(acting.commands, acting.shared); }
+                return;
+            }
+            Change::Keep => (self.inventory.item_by_slot(OffHand).cloned(), self.inventory.item_by_slot(MainHand).cloned()),
+            Change::Replace((main, off)) => (main.stack(), off.stack()),
+        };
+        for (slot, stack) in [(OffHand, off), (MainHand, main)] {
+            let old = self.inventory.set_item_by_slot(slot, stack);
+            let new = self.inventory.item_by_slot(slot).cloned();
+            self.on_equip_item(slot, old.as_ref(), new.as_ref(), acting);
+        }
+        self.stop_using_item();
+        self.broadcast_inventory_menu(acting);
+        if self.menus.open.is_some() { self.broadcast_open_menu(acting); }
+    }
+
     pub(in super::super) fn item_action(&mut self, request: &ActionRequest, now: u64, acting: &mut Acting) {
         if !self.movement.client_loaded() {
             return;
@@ -114,12 +136,11 @@ impl PlayListener {
             self.drop_selected(request.action == ItemAction::DropAllItems, acting);
         }
         if request.action == ItemAction::SwapItemWithOffhand && self.game_mode != SPECTATOR {
-            let main = self.inventory.item_by_slot(EquipmentSlot::MainHand).cloned();
-            let offhand = self.inventory.set_item_by_slot(EquipmentSlot::OffHand, main.clone());
-            self.on_equip_item(EquipmentSlot::OffHand, offhand.as_ref(), main.as_ref(), acting);
-            let replaced = self.inventory.set_item_by_slot(EquipmentSlot::MainHand, offhand.clone());
-            self.on_equip_item(EquipmentSlot::MainHand, replaced.as_ref(), offhand.as_ref(), acting);
-            self.stop_using_item();
+            if acting.shared.inventory_hooks.swap {
+                acting.defer(Outgoing::SwapHands);
+            } else {
+                self.swap_hands(calcite_plugins::Change::Keep, acting);
+            }
         }
         if request.action == ItemAction::Stab && self.game_mode != SPECTATOR {
             let weapon = self.weapon();

@@ -1,12 +1,12 @@
 use crate::outbox::Outbox;
 use calcite_items::{EquipmentSlot, ItemStack};
-use calcite_protocol::play::{self, Sound};
+use calcite_protocol::play::Sound;
 use calcite_random::RandomSource;
 
 use super::super::{PlayListener, equip_sound_on};
 use super::super::advancements::Broadcast;
 use super::layout::{Kind, gear_index};
-use super::{Acting, GearChange, Menu, present};
+use super::{Acting, GearChange, present};
 
 use super::super::chatting::Followup;
 use super::super::scores::Scores;
@@ -25,6 +25,7 @@ pub struct MountScreen {
     pub id: i32,
     pub columns: usize,
     pub inventory: u32,
+    pub title: calcite_nbt::Tag,
 }
 
 fn same(old: Option<&ItemStack>, new: Option<&ItemStack>) -> bool {
@@ -49,17 +50,8 @@ impl PlayListener {
     }
 
     fn open_mount_menu(&mut self, screen: &MountScreen, acting: &mut Acting) {
-        if self.menus.open.is_some() {
-            self.close_menu(acting);
-        }
-        let id = self.menus.next_counter();
-        send(acting.commands, play::mount_screen_open(id, screen.columns as i32, screen.id));
         let kind = Kind::Mount { id: screen.id, columns: screen.columns, inventory: screen.inventory };
-        self.menus.open = Some(Menu::new(id, kind));
-        let mut announcements = Vec::new();
-        let board = &*acting.scores.board;
-        self.broadcast_full_menu(acting.commands, acting.shared, board, &mut announcements);
-        acting.others.extend(announcements);
+        self.open_menu(kind, &screen.title, None, acting);
     }
 
     pub(super) fn mount_still_valid(&self, shared: &Shared, id: i32, inventory: u32) -> bool {

@@ -198,7 +198,6 @@ impl Game {
                 });
                 player.set_colliders(Vec::new());
                 player.set_store_facts(StoreFacts::default());
-                self.after_menu_packet(menu);
                 match handled {
                     Handled::Moved(delta) => self.player_moved(id, delta, &mut others),
                     Handled::Done | Handled::Kicked(_) => self.flush_signals(id),
@@ -216,6 +215,7 @@ impl Game {
                         break;
                     }
                 }
+                self.after_menu_packet(menu);
                 let failed = failed || self.player_mut(id).is_some_and(PlayListener::take_packet_failure);
                 if let Handled::Kicked(reason) = handled {
                     self.disconnect(id, reason);

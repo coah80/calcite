@@ -199,6 +199,7 @@ fn listed_variants(ty: &str) -> Option<&'static [&'static str]> {
         "org/bukkit/event/inventory/InventoryAction"=>&["NOTHING","PICKUP_ALL","PICKUP_SOME","PICKUP_HALF","PICKUP_ONE","PLACE_ALL","PLACE_SOME","PLACE_ONE","SWAP_WITH_CURSOR","DROP_ALL_CURSOR","DROP_ONE_CURSOR","DROP_ALL_SLOT","DROP_ONE_SLOT","MOVE_TO_OTHER_INVENTORY","HOTBAR_MOVE_AND_READD","HOTBAR_SWAP","CLONE_STACK","COLLECT_TO_CURSOR","UNKNOWN","PICKUP_FROM_BUNDLE","PICKUP_ALL_INTO_BUNDLE","PICKUP_SOME_INTO_BUNDLE","PLACE_FROM_BUNDLE","PLACE_ALL_INTO_BUNDLE","PLACE_SOME_INTO_BUNDLE"],
         "org/bukkit/event/inventory/InventoryCloseEvent$Reason"=>&["UNKNOWN","TELEPORT","CANT_USE","UNLOADED","OPEN_NEW","PLAYER","DISCONNECT","DEATH","PLUGIN"],
         "org/bukkit/event/inventory/InventoryType$SlotType"=>&["RESULT","CRAFTING","ARMOR","CONTAINER","QUICKBAR","OUTSIDE","FUEL"],
+        "org/bukkit/event/inventory/DragType"=>&["SINGLE","EVEN"],
         "net/minecraft/world/inventory/Slot$Section"=>&["CONTAINER","INVENTORY","HOTBAR","EQUIPMENT"],
         "net/minecraft/world/inventory/ContainerInput"=>&["PICKUP","QUICK_MOVE","SWAP","CLONE","THROW","QUICK_CRAFT","PICKUP_ALL"],
         super::login::ASYNC_RESULT|super::login::RESULT|super::login::OLD_RESULT=>&["ALLOWED","KICK_FULL","KICK_BANNED","KICK_WHITELIST","KICK_OTHER"],

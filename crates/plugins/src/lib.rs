@@ -1,5 +1,6 @@
 mod api;
 pub use api::world_events;
+pub use api::player_inventory;
 mod combat;
 pub use combat::{Health,HealthChange,Combat,CombatHooks,Damage,DamageModifier,DamageOrigin,HitStyle,Death,PlayerDeath,RespawnState};
 mod archive;
