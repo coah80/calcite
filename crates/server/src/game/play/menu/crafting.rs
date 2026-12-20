@@ -32,6 +32,8 @@ fn recompute(menu: &mut Menu, recipe_book: &RecipeBook, shared: &Shared, command
             .or_else(|| crafting::find(&grid, &mut *maps))
     };
     let mut result = None;
+    menu.contents.recipe_used = None;
+    menu.contents.recipe_set = None;
     if let Some(recipe) = found
         && recipe_allowed(recipe, recipe_book, shared)
     {
@@ -51,6 +53,43 @@ pub(super) fn used_items(stacks: &[Option<ItemStack>]) -> Vec<ItemStack> {
 }
 
 impl PlayListener {
+    pub(in crate::game) fn plugin_crafting_menu(&self) -> (i32, usize) {
+        let menu = self.menus.open.as_ref().filter(|m| m.kind.crafts()).unwrap_or(&self.menus.inventory);
+        (menu.id, menu.contents.craft.len())
+    }
+
+    pub(in crate::game) fn plugin_crafting_item(&self, id: i32, index: usize) -> Option<Option<&ItemStack>> {
+        let menu = if id == super::INVENTORY_MENU { &self.menus.inventory } else {
+            self.menus.open.as_ref().filter(|m| m.id == id && m.kind.crafts())?
+        };
+        if index == RESULT_SLOT { return Some(menu.contents.result.as_ref()); }
+        Some(menu.contents.craft.get(index - CRAFT_START)?.as_ref())
+    }
+
+    pub(in crate::game) fn edit_crafting(&mut self, id: i32, change: calcite_plugins::CraftingEdit, commands: &Outbox, shared: &Shared) -> bool {
+        let menu = if id == super::INVENTORY_MENU { &mut self.menus.inventory } else {
+            let Some(menu) = self.menus.open.as_mut().filter(|m| m.id == id && m.kind.crafts()) else { return false };
+            menu
+        };
+        match change {
+            calcite_plugins::CraftingEdit::Matrix(mut values) => {
+                if values.len() > menu.contents.craft.len() { return false; }
+                values.resize_with(menu.contents.craft.len(), || None);
+                menu.contents.craft = values;
+            }
+            calcite_plugins::CraftingEdit::Slot(RESULT_SLOT, stack) => {
+                menu.contents.result = stack;
+                return true;
+            }
+            calcite_plugins::CraftingEdit::Slot(index, stack) => {
+                let Some(slot) = menu.contents.craft.get_mut(index - CRAFT_START) else { return false };
+                *slot = stack;
+            }
+        }
+        recompute(menu, &self.recipe_book, shared, commands, None);
+        true
+    }
+
     pub fn crafting_changed(&mut self, commands: &Outbox, shared: &Shared) {
         recompute(&mut self.menus.inventory, &self.recipe_book, shared, commands, None);
     }

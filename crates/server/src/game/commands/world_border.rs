@@ -73,7 +73,7 @@ fn set_size(game: &mut Game, context: &Ctx, distance: f64, ticks: i64) -> Result
         let packet = play::set_border_size(border.lerp_target());
         (packet, Text::translatable("commands.worldborder.set.immediate", vec![formatted]))
     };
-    game.broadcast_in_level(level, &packet);
+    game.broadcast_border(level, &packet);
     game.send_success(&context.source, || message.into_tag(), true);
     Ok((distance - current) as i32)
 }
@@ -90,7 +90,7 @@ fn center(game: &mut Game, context: &Ctx) -> Result<i32, CommandError> {
         return Err(failure("commands.worldborder.set.failed.far", vec![Tag::Double(ABSOLUTE_MAX_SIZE)]));
     }
     border.set_center(x, z);
-    game.broadcast_in_level(level, &play::set_border_center(x, z));
+    game.broadcast_border(level, &play::set_border_center(x, z));
     let arguments = vec![Tag::String(format_fixed(x, 2)), Tag::String(format_fixed(z, 2))];
     game.send_success(
         &context.source,
@@ -150,7 +150,7 @@ fn warning_distance(game: &mut Game, context: &Ctx) -> Result<i32, CommandError>
         return Err(failure("commands.worldborder.warning.distance.failed", Vec::new()));
     }
     border.set_warning_blocks(distance);
-    game.broadcast_in_level(level, &play::set_border_warning_distance(distance));
+    game.broadcast_border(level, &play::set_border_warning_distance(distance));
     game.send_success(
         &context.source,
         || Text::translatable("commands.worldborder.warning.distance.success", vec![Tag::Int(distance)]).into_tag(),
@@ -167,7 +167,7 @@ fn warning_time(game: &mut Game, context: &Ctx) -> Result<i32, CommandError> {
         return Err(failure("commands.worldborder.warning.time.failed", Vec::new()));
     }
     border.set_warning_time(ticks);
-    game.broadcast_in_level(level, &play::set_border_warning_delay(ticks));
+    game.broadcast_border(level, &play::set_border_warning_delay(ticks));
     game.send_success(
         &context.source,
         || Text::translatable("commands.worldborder.warning.time.success", vec![seconds(i64::from(ticks))]).into_tag(),

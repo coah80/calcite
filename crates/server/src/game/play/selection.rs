@@ -122,6 +122,25 @@ impl PlayListener {
             .map(|slot| self.inventory.item_by_slot(slot).filter(|stack| stack.count > 0).map_or(0, |stack| stack.item))
     }
 
+    pub(in crate::game) fn select_held_slot(&mut self, slot: i16) -> bool {
+        if !(0..super::HOTBAR_SIZE).contains(&slot) { return false; }
+        if i32::from(slot) != self.inventory.selected_slot() && self.used_item_hand() == calcite_items::EquipmentSlot::MainHand {
+            self.stop_using_item();
+        }
+        self.inventory.select(slot)
+    }
+
+    pub(in crate::game) fn send_book(&self, commands: &crate::outbox::Outbox, book: &calcite_items::ItemStack) {
+        use calcite_protocol::play;
+        use crate::game::send;
+        let slot = self.inventory.selected_slot();
+        send(commands, play::bundle_delimiter());
+        send(commands, play::set_player_inventory(slot, &super::menu::encoded(Some(book))));
+        send(commands, play::open_book(super::MAIN_HAND));
+        send(commands, play::set_player_inventory(slot, &super::menu::encoded(self.inventory.get(slot as usize))));
+        send(commands, play::bundle_delimiter());
+    }
+
     pub fn selected_hotbar_slot(&self) -> u8 {
         self.inventory.selected_slot() as u8
     }

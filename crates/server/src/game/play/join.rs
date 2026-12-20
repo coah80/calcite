@@ -236,7 +236,7 @@ pub fn place_new_player(
     };
     let own_info = play::player_info_add(&[own_entry]).expect("player names are short");
     send(commands, own_info.clone());
-    send_level_info(commands, shared, spawn.level, Default::default(),None,None);
+    send_level_info(commands, shared, spawn.level, Default::default(), None, None, None);
     let distance = view_distance(information.view_distance, properties.view_distance);
     let mut chunks = ChunkView::new(&shared.settings.play);
     let center = chunk_of(spawn.position);
@@ -257,6 +257,7 @@ pub fn place_new_player(
         compass_target: None,
         player_time: Default::default(),
         player_rain: None,
+        personal_border: None,
         affects_spawning: true,
         list_name: None,
         list_order: 0,
@@ -297,6 +298,10 @@ pub fn place_new_player(
         chatting: Chatting::new(connection),
         suggestions: SuggestionRequests::default(),
         hidden_entities: Default::default(),
+        visible_by_default: true,
+        persistent: true,
+        collidable: true,
+        can_pick_up_items: true,
         plugin_commands: Default::default(),
         command_access: None,
         debug_subscriptions: Vec::new(),

@@ -100,6 +100,10 @@ pub fn ignite(entity: &mut Entity, position: [f64; 3], stack: &ItemStack) {
     let x = entity.random.triangle(0.0, WOBBLE);
     let z = entity.random.triangle(0.0, WOBBLE);
     entity.body.delta = [x, RISE, z];
+    set_lifetime(entity, stack);
+}
+
+pub(in crate::game) fn set_lifetime(entity: &mut Entity, stack: &ItemStack) {
     let tuning = rocket();
     let flights = 1 + stack.fireworks().map_or(0, |fireworks| fireworks.flight_duration);
     let [first, second] = tuning.lifetime_rolls;

@@ -14,6 +14,35 @@ pub(super) fn illegal(what: impl Into<String>) -> Fault {
     Fault::new("java/lang/IllegalArgumentException", what)
 }
 
+fn cross([x, y, z]: [f64; 3], [ox, oy, oz]: [f64; 3]) -> [f64; 3] {
+    [y*oz - oy*z, z*ox - oz*x, x*oy - ox*y]
+}
+
+fn vector_angle(a: [f64; 3], b: [f64; 3]) -> f32 {
+    let dot = (0..3).map(|i| a[i]*b[i]).sum::<f64>();
+    let length = |v: [f64; 3]| v.iter().map(|n| n*n).sum::<f64>().sqrt();
+    (dot / (length(a)*length(b))).clamp(-1., 1.).acos() as f32
+}
+
+fn rotate([x, y, z]: [f64; 3], axis: u8, angle: f64) -> [f64; 3] {
+    let (sin, cos) = angle.sin_cos();
+    match axis {
+        b'X' => [x, cos*y - sin*z, sin*y + cos*z],
+        b'Y' => [cos*x + sin*z, y, -sin*x + cos*z],
+        _ => [cos*x - sin*y, sin*x + cos*y, z],
+    }
+}
+
+fn rotate_axis([x, y, z]: [f64; 3], [ax, ay, az]: [f64; 3], angle: f64) -> [f64; 3] {
+    let (sin, cos) = angle.sin_cos();
+    let dot = x*ax + y*ay + z*az;
+    [
+        ax*dot*(1. - cos) + x*cos + (-az*y + ay*z)*sin,
+        ay*dot*(1. - cos) + y*cos + (az*x - ax*z)*sin,
+        az*dot*(1. - cos) + z*cos + (-ay*x + ax*y)*sin,
+    ]
+}
+
 impl Execution<'_> {
     pub(crate) fn position_key(&self,value:Value)->Option<[u64;6]>{
         let class=self.vm.heap.class(value).ok()?;
@@ -218,6 +247,34 @@ impl Execution<'_> {
                 let target = if m.name.starts_with("to") { let loc=self.location(this)?;self.location_object(loc,None)? } else { this };
                 self.set_coordinates(target, position)?;
                 target
+            }
+            "crossProduct" | "getCrossProduct" | "midpoint" | "getMidpoint" | "rotateAroundX" | "rotateAroundY" | "rotateAroundZ" |
+            "rotateAroundAxis" | "rotateAroundNonUnitAxis" | "angle" if class == VECTOR => {
+                let a = self.coordinates(this)?;
+                let position = match m.name {
+                    "rotateAroundX" | "rotateAroundY" | "rotateAroundZ" => rotate(a, m.name.as_bytes()[m.name.len()-1], first()?.number()?),
+                    name => {
+                        let operand = first()?;
+                        if operand == Null { return Err(illegal("vector cannot be null")); }
+                        let mut b = self.coordinates(operand)?;
+                        match name {
+                            "angle" => return Ok(Some(Float(vector_angle(a, b)))),
+                            "crossProduct" | "getCrossProduct" => cross(a, b),
+                            "midpoint" | "getMidpoint" => [0,1,2].map(|i| (a[i]+b[i]) / 2.),
+                            _ => {
+                                if name == "rotateAroundAxis" {
+                                    let squared = b.iter().map(|n| n*n).sum::<f64>();
+                                    if (squared - 1.).abs() >= 1e-6 {
+                                        let length = squared.sqrt();
+                                        b = b.map(|n| n / length);
+                                    }
+                                }
+                                rotate_axis(a, b, arg(args,1)?.number()?)
+                            }
+                        }
+                    }
+                };
+                if m.name.starts_with("get") { self.vector(position)? } else { self.set_coordinates(this, position)?; this }
             }
             "checkFinite" => {
                 if !self.coordinates(this)?.into_iter().all(f64::is_finite) { return Err(illegal("non-finite coordinates")); }

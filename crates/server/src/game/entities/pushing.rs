@@ -212,6 +212,7 @@ pub fn pushable(entity: &Entity, world: &World, level: usize) -> bool {
 }
 
 fn pushability(entity: &Entity) -> Pushability {
+    if !entity.collidable { return Pushability::Fixed(false); }
     match &entity.behavior {
         Behavior::Mob(_) => match mob::overridden_pushable(entity) {
             Some(pushable) => Pushability::Fixed(pushable),

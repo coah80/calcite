@@ -1,5 +1,9 @@
 use calcite_nbt::{Compound,Tag};
-use crate::{Message,message_tag};
+use crate::{Item, Message, message_tag};
+use crate::api::location::illegal;
+
+pub(in crate::api) const BOOK: &str = "net/kyori/adventure/inventory/Book";
+pub(in crate::api) const BOOK_BUILDER: &str = "net/kyori/adventure/inventory/Book$Builder";
 use crate::java::arg;
 use crate::vm::{Execution,Fault,Member,Result,Value};
 
@@ -23,6 +27,65 @@ fn raw(entry:&Tag)->Option<&Tag>{
 }
 
 impl Execution<'_>{
+    pub(in crate::api) fn adventure_book(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
+        let first = || arg(args, 0);
+        let value = match m.name {
+            "book" | "builder" if this == Value::Null => {
+                let book = self.new_object(if args.is_empty() { BOOK_BUILDER } else { BOOK })?;
+                let (title, author) = if args.is_empty() {
+                    let empty = self.component(Message::literal(""))?;
+                    (empty, empty)
+                } else { (first()?, arg(args, 1)?) };
+                self.put(book, "title", title)?;
+                self.put(book, "author", author)?;
+                let pages = if let Some(&pages) = args.get(2) { self.iterable_items(pages)? } else { Vec::new() };
+                let pages = self.list(pages)?;
+                self.put(book, "pages", pages)?;
+                book
+            }
+            "build" => self.copy_object(this, BOOK)?,
+            "toBuilder" => self.copy_object(this, BOOK_BUILDER)?,
+            "title" | "author" | "pages" if args.is_empty() => self.field(this, m.name),
+            "title" | "author" | "pages" | "addPage" | "addPages" => {
+                let target = if m.class == BOOK { self.copy_object(this, BOOK)? } else { this };
+                if matches!(m.name, "title" | "author") {
+                    self.put(target, m.name, first()?)?;
+                } else {
+                    let mut pages = if m.name == "pages" { Vec::new() } else {
+                        self.iterable_items(self.field(this, "pages"))?
+                    };
+                    if m.name == "addPage" { pages.push(first()?); }
+                    else { pages.extend(self.iterable_items(first()?)?); }
+                    let pages = self.list(pages)?;
+                    self.put(target, "pages", pages)?;
+                }
+                target
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(value))
+    }
+
+    pub(in crate::api) fn book_to_open(&mut self, value: Value) -> Result<calcite_items::ItemStack> {
+        let stack = if matches!(self.vm.heap.class(value), Ok(BOOK | BOOK_BUILDER)) {
+            let mut book = Compound::new();
+            book.insert("title".into(), filterable(Tag::String(String::new())));
+            book.insert("author".into(), Tag::String(String::new()));
+            let pages = self.iterable_items(self.field(value, "pages"))?;
+            let pages = pages.into_iter().map(|v| Ok(filterable(message_tag(&self.message(v)?))))
+                .collect::<Result<Vec<_>>>()?;
+            book.insert("pages".into(), Tag::List(pages));
+            let mut components = Compound::new();
+            components.insert(WRITTEN.into(), Tag::Compound(book));
+            let mut item = Item { kind: "minecraft:written_book".into(), amount: 1, encoded: Vec::new() };
+            item.set_components(&components)?;
+            item.stack()
+        } else {
+            self.item_data(value)?.stack()
+        };
+        stack.filter(|s| s.component(WRITTEN).is_some()).ok_or_else(|| illegal("missing written book content"))
+    }
+
     fn page_text(&mut self,page:&Tag,written:bool)->Result<Value>{
         match raw(page){
             Some(Tag::String(text)) if !written=>self.string(text),

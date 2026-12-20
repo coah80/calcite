@@ -66,6 +66,7 @@ mod hanging;
 mod leash_bind;
 mod lectern;
 mod level_info;
+pub(in crate::game) use level_info::border_packet;
 mod lunging;
 mod locks;
 mod kept_keys;
@@ -184,7 +185,6 @@ pub use wear::{Wear, break_event};
 use calcite_data::FluidType;
 use crate::outbox::Outbox;
 use calcite_data::game_rule_ids::SPECTATORS_GENERATE_CHUNKS;
-use calcite_items::EquipmentSlot;
 use calcite_java::character::utf16_len;
 use calcite_protocol::Component;
 use calcite_protocol::configuration::ClientInformation;
@@ -273,6 +273,7 @@ pub struct PlayListener {
     pub(in crate::game) compass_target: Option<calcite_plugins::Location>,
     pub(in crate::game) player_time: calcite_plugins::PlayerTime,
     pub(in crate::game) player_rain: Option<bool>,
+    pub(in crate::game) personal_border: Option<Box<calcite_world::WorldBorder>>,
     pub(in crate::game) affects_spawning: bool,
     pub(in crate::game) list_name: Option<Box<calcite_nbt::Tag>>,
     pub(in crate::game) list_order: i32,
@@ -313,6 +314,10 @@ pub struct PlayListener {
     suggestions: SuggestionRequests,
     pub(super) hidden_entities: super::plugins::HiddenEntities,
     pub(super) resource_packs: super::plugins::ResourcePacks,
+    pub(super) visible_by_default: bool,
+    pub(super) persistent: bool,
+    pub(super) collidable: bool,
+    pub(super) can_pick_up_items: bool,
     pub(super) plugin_commands: calcite_protocol::play::CommandChanges,
     pub(super) command_access: Option<std::sync::Arc<[Option<bool>]>>,
     debug_subscriptions: Vec<i32>,
@@ -486,11 +491,7 @@ impl PlayListener {
                 Ok(Moved::Stayed)
             }
             Serverbound::SetCarriedItem(slot) => {
-                let changes = i32::from(slot) != self.inventory.selected_slot();
-                if (0..HOTBAR_SIZE).contains(&slot) && changes && self.used_item_hand() == EquipmentSlot::MainHand {
-                    self.stop_using_item();
-                }
-                if self.inventory.select(slot) {
+                if self.select_held_slot(slot) {
                     self.last_action = now;
                 } else {
                     log::warn(&format!(

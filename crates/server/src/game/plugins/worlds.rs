@@ -71,7 +71,7 @@ impl Game{
         plugin_target(uuid, self.player_by_uuid(uuid), &self.entities)
     }
 
-    fn plugin_level_at(&mut self,index:usize,pos:[i32;3])->Option<&mut crate::world::Level>{
+    pub(super) fn plugin_level_at(&mut self,index:usize,pos:[i32;3])->Option<&mut crate::world::Level>{
         let level=self.shared.world.levels.get_mut(index)?;
         if !level.is_in_world_bounds(pos){return None;}
         level.load_chunk_at(pos);
@@ -82,7 +82,7 @@ impl Game{
         self.player_by_uuid(uuid).map(Target::Player).or_else(||self.target_by_uuid(uuid))
     }
 
-    fn hold_plugin_chunk(&mut self,index:usize,(x,z):(i32,i32))->bool{
+    pub(super) fn hold_plugin_chunk(&mut self,index:usize,(x,z):(i32,i32))->bool{
         self.shared.world.levels[index].load_now((x,z),crate::world::chunk_map::ChunkStatus::Full);
         self.mark_ready_chunks();
         self.run_chunk_reports();

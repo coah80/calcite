@@ -17,6 +17,11 @@ const SIGN:&str="org/bukkit/block/data/type/Sign";
 const WALL_HANGING:&str="org/bukkit/block/data/type/WallHangingSign";
 const HANGING:&str="org/bukkit/block/data/type/HangingSign";
 const ROTATABLE:&str="org/bukkit/block/data/Rotatable";
+const LEGACY_DIRECTIONAL: &str = "org/bukkit/material/Directional";
+const MATERIAL_DATA: &str = "org/bukkit/material/MaterialData";
+const LIT_DIRECTIONAL: &str = "org/bukkit/craftbukkit/block/data/CraftLitDirectional";
+const POWERABLE:&str="org/bukkit/block/data/Powerable";
+const POWERED_DIRECTIONAL:&str="org/bukkit/craftbukkit/block/data/CraftPoweredDirectional";
 const DIRECTIONAL:&str="org/bukkit/block/data/Directional";
 const WATERLOGGED:&str="org/bukkit/block/data/Waterlogged";
 const ATTACHABLE:&str="org/bukkit/block/data/Attachable";
@@ -25,13 +30,16 @@ const FACE:&str=super::worlds::FACE;
 const ROTATIONS:[&str;16]=["SOUTH","SOUTH_SOUTH_WEST","SOUTH_WEST","WEST_SOUTH_WEST","WEST","WEST_NORTH_WEST","NORTH_WEST","NORTH_NORTH_WEST","NORTH","NORTH_NORTH_EAST","NORTH_EAST","EAST_NORTH_EAST","EAST","EAST_SOUTH_EAST","SOUTH_EAST","SOUTH_SOUTH_EAST"];
 
 pub(super) fn native(name:&str)->bool{
-    matches!(name,CRAFT|DRIPSTONE|BLOCK_DATA|LIGHTABLE|WALL_SIGN|SIGN|WALL_HANGING|HANGING|DIRECTIONAL|ROTATABLE|WATERLOGGED|ATTACHABLE)
+    matches!(name,CRAFT|DRIPSTONE|BLOCK_DATA|LIGHTABLE|WALL_SIGN|SIGN|WALL_HANGING|HANGING|DIRECTIONAL|ROTATABLE|WATERLOGGED|ATTACHABLE|POWERABLE|POWERED_DIRECTIONAL|LIT_DIRECTIONAL|LEGACY_DIRECTIONAL|MATERIAL_DATA)
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
     match target{
         BLOCK_DATA|CRAFT=>native(name),
-        DIRECTIONAL=>matches!(name,WALL_SIGN|WALL_HANGING),
+        MATERIAL_DATA => native(name),
+        DIRECTIONAL | LEGACY_DIRECTIONAL => matches!(name,DIRECTIONAL|WALL_SIGN|WALL_HANGING|POWERED_DIRECTIONAL|LIT_DIRECTIONAL),
+        LIGHTABLE => name == LIT_DIRECTIONAL,
+        POWERABLE=>name==POWERED_DIRECTIONAL,
         ROTATABLE=>matches!(name,SIGN|HANGING),
         WATERLOGGED=>matches!(name,DRIPSTONE|WALL_SIGN|WALL_HANGING|SIGN|HANGING),
         ATTACHABLE=>name==HANGING,
@@ -41,6 +49,9 @@ pub(super) fn assignable(name:&str,target:&str)->bool{
 
 fn class(state:&BlockState)->&'static str{
     let kind=state.kind;
+    let has = |key: &str| state.properties.iter().any(|(k, _)| *k == key);
+    if has("powered") { return if has("facing") { POWERED_DIRECTIONAL } else { POWERABLE }; }
+    if has("lit") && has("facing") { return LIT_DIRECTIONAL; }
     if kind=="minecraft:pointed_dripstone"{return DRIPSTONE;}
     if kind.ends_with("_wall_hanging_sign"){return WALL_HANGING;}
     if kind.ends_with("_hanging_sign"){return HANGING;}
@@ -137,7 +148,7 @@ impl Execution<'_>{
                     let id=self.state_id(this)?;
                     self.native_state(calcite_data::BlockState::from_id(id).ok_or_else(||illegal("invalid block state"))?)?
                 }
-                "getMaterial"=>{let state=self.resolve_block(self.text(this)?)?;self.material(state.kind)?}
+                "getMaterial" | "getItemType"=>{let state=self.resolve_block(self.text(this)?)?;self.material(state.kind)?}
                 "getAsString"=>self.string(self.text(this)?.to_owned())?,
                 "createBlockState"=>self.unplaced_snapshot(this)?,
                 "getSoundGroup"=>{let id=self.state_id(this)?;self.sound_group(id)?}
@@ -151,8 +162,8 @@ impl Execution<'_>{
                 "isSolid"=>self.field(this,"solid"),
                 "matches"=>(self.text(this)?==self.text(first()?)?).into(),
                 "clone"=>self.copy_object(this,&class.to_owned())?,
-                "setLit"|"isLit"|"setWaterlogged"|"isWaterlogged"|"setAttached"|"isAttached"=>{
-                    let key=if m.name.ends_with("Lit"){"lit"}else if m.name.ends_with("Attached"){"attached"}else{"waterlogged"};
+                "setLit"|"isLit"|"setWaterlogged"|"isWaterlogged"|"setAttached"|"isAttached"|"setPowered"|"isPowered"=>{
+                    let key=if m.name.ends_with("Lit"){"lit"}else if m.name.ends_with("Attached"){"attached"}else if m.name.ends_with("Powered"){"powered"}else{"waterlogged"};
                     let value=args.first().map(|v|if v.truth(){"true"}else{"false"});
                     self.block_property(this,key,value)?
                 }
@@ -172,7 +183,7 @@ impl Execution<'_>{
                     let faces=property.values().iter().map(|s|self.enum_value(FACE,&s.to_ascii_uppercase())).collect::<Result<_>>()?;
                     self.set(faces)?
                 }
-                "setFacing"|"setVerticalDirection"|"setThickness"=>{
+                "setFacing"|"setFacingDirection"|"setVerticalDirection"|"setThickness"=>{
                     let key=match m.name{
                         "setThickness"=>"thickness",
                         "setVerticalDirection"=>"vertical_direction",

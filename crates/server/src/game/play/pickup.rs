@@ -100,8 +100,8 @@ impl PlayListener {
         for id in reach.entities.search(&area) {
             match reach.entities.get(id).map(|entity| (&entity.behavior, entity.removed)) {
                 Some((Behavior::Orb(_), _)) => orbs.push(id),
-                Some((Behavior::Item(_), false)) => self.touch_item(id, reach, toucher),
-                Some((Behavior::Arrow(_), false)) => self.touch_arrow(id, reach, toucher),
+                Some((Behavior::Item(_), false)) if self.can_pick_up_items => self.touch_item(id, reach, toucher),
+                Some((Behavior::Arrow(_), false)) if self.can_pick_up_items => self.touch_arrow(id, reach, toucher),
                 Some((Behavior::Mob(_), false)) if reach.entities.get(id).is_some_and(crate::game::entities::mob::is_pufferfish) => {
                     self.signal(super::sight::Signal::PufferTouch(id, self.movement.body.position));
                 }

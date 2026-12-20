@@ -40,7 +40,7 @@ pub use pearl::{PEARL_TICKET_RADIUS, pearl_ticket_due};
 pub use potion::{Splash, box_distance_squared, brew, splash_area, splash_scale, splashed, with_effect_added, within_splash};
 pub use rocket::{Rocket, RocketBlast};
 pub use spit::tick as tick_spit;
-pub use throws::{Throw, burst, check as check_throws, dispensed_of, rocket as rocket_tuning, throw_of};
+pub use throws::{Throw, burst, check as check_throws, dispensed_of, rocket as rocket_tuning, throw_for_entity, throw_of};
 
 const GRAVITY: f64 = 0.03;
 const HEAVY_GRAVITY: f64 = 0.07;

@@ -205,6 +205,10 @@ impl Game {
     }
 
     pub(in crate::game) fn explode(&mut self, level: usize, explosion: Explosion) {
+        self.explode_with_source_policy(level, explosion, true);
+    }
+
+    pub(in crate::game) fn explode_with_source_policy(&mut self, level: usize, explosion: Explosion, exclude_source: bool) {
         self.post_explode_event(level, &explosion);
         let cause = self.explosion_cause(level, explosion.owner);
         let direct = explosion.source.as_ref().map(|source| self.source_culprit(source));
@@ -241,7 +245,7 @@ impl Game {
             cause: indirect,
         };
         let mut positions = self.shared.world.levels[level].exploded_positions(&blast);
-        self.hurt_by_explosion(level, &blast, explosion.source.as_ref(), (&damage, harm));
+        self.hurt_by_explosion(level, &blast, explosion.source.as_ref(), exclude_source, (&damage, harm));
         let mut blast = blast;
         if blast.interacts_with_blocks() {
             self.plugin_explosion(level, &mut blast, explosion.source.as_ref(), &mut positions);

@@ -114,10 +114,28 @@ pub enum CookingKind {
 }
 
 #[derive(Clone)]
+pub struct StationInput {
+    pub items: Ingredient,
+    pub exact: Option<(Arc<[CraftedStack]>, StackTest)>,
+}
+
+impl From<Ingredient> for StationInput {
+    fn from(items: Ingredient) -> Self {
+        Self { items, exact: None }
+    }
+}
+
+impl StationInput {
+    pub fn matches(&self, item: u32, stack: &dyn Any) -> bool {
+        self.items.contains(&item) && self.exact.as_ref().is_none_or(|(_, test)| test(stack))
+    }
+}
+
+#[derive(Clone)]
 pub struct CookingRecipe {
     pub recipe: u16,
     pub kind: CookingKind,
-    pub input: Ingredient,
+    pub input: StationInput,
     pub result: CraftedStack,
     pub time: i32,
     pub experience: f32,
@@ -132,17 +150,19 @@ pub enum SmithingResult {
 #[derive(Clone)]
 pub struct SmithingRecipe {
     pub recipe: u16,
-    pub template: Option<Ingredient>,
-    pub base: Ingredient,
-    pub addition: Option<Ingredient>,
+    pub template: Option<StationInput>,
+    pub base: StationInput,
+    pub addition: Option<StationInput>,
     pub result: SmithingResult,
+    pub copy_components: bool,
 }
 
 #[derive(Clone)]
 pub struct StonecutterRecipe {
     pub recipe: u16,
-    pub input: Ingredient,
+    pub input: StationInput,
     pub result: CraftedStack,
+    pub entry: Box<[u8]>,
 }
 
 #[derive(Clone)]
@@ -164,6 +184,7 @@ pub struct RecipeData {
     pub stonecutter: Vec<StonecutterRecipe>,
     pub brewing: Vec<BrewingRecipe>,
     pub property_sets: Vec<(&'static str, Box<[u32]>)>,
+    pub base_property_sets: Vec<(&'static str, Box<[u32]>)>,
     pub display_bytes: Vec<u8>,
     pub display_offsets: Vec<u32>,
     pub display_ranges: Vec<(u32, u32)>,
@@ -171,15 +192,45 @@ pub struct RecipeData {
     pub by_name: HashMap<Arc<str>, u16>,
 }
 
+fn write_varint(out: &mut Vec<u8>, value: i32) {
+    let mut value = value as u32;
+    while value >= 0x80 {
+        out.push(value as u8 | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
+}
+
+fn cooking_set(kind: CookingKind) -> &'static str {
+    match kind {
+        CookingKind::Smelting => "minecraft:furnace_input",
+        CookingKind::Blasting => "minecraft:blast_furnace_input",
+        CookingKind::Smoking => "minecraft:smoker_input",
+        CookingKind::Campfire => "minecraft:campfire_input",
+    }
+}
+
+fn cutting_entry(input: &[u32], result: &CraftedStack) -> Box<[u8]> {
+    let mut out = Vec::new();
+    write_varint(&mut out, input.len() as i32 + 1);
+    for &item in input {
+        write_varint(&mut out, item as i32);
+    }
+    write_varint(&mut out, crate::entry_id("minecraft:slot_display", "minecraft:item_stack").expect("item_stack is a vanilla slot display") as i32);
+    write_varint(&mut out, result.item as i32);
+    write_varint(&mut out, result.count);
+    out.extend_from_slice(&result.patch);
+    out.into()
+}
+
+fn insert_by_recipe<T>(list: &mut Vec<T>, entry: T, recipe: impl Fn(&T) -> u16) {
+    let id = recipe(&entry);
+    let index = list.partition_point(|known| recipe(known) < id);
+    list.insert(index, entry);
+}
+
 impl RecipeData {
-    pub fn add_crafting(name: &str, rule: CraftingRule) -> bool {
-        match &rule {
-            CraftingRule::Shapeless { ingredients, .. } if (1..=9).contains(&ingredients.len()) => {}
-            CraftingRule::Shaped { width, height, slots, .. }
-                if (1..=3).contains(width) && (1..=3).contains(height)
-                    && slots.len() == width * height && slots.iter().any(Option::is_some) => {}
-            _ => return false,
-        }
+    fn define(name: &str, rule: CraftingRule, station: impl FnOnce(&mut RecipeData, u16)) -> bool {
         let mut lock = CURRENT.write().expect("the recipe data lock is never poisoned");
         let Some(current) = lock.as_mut() else { return false };
         if current.by_name.contains_key(name) {
@@ -189,7 +240,7 @@ impl RecipeData {
         let index = data.recipes.iter().position(|r| r.name.is_empty()).unwrap_or(data.recipes.len());
         if index >= u16::MAX as usize { return false; }
         let name = Arc::<str>::from(name);
-        let end = data.recipes.last().map_or(0, |r| r.displays.end);
+        let end = data.recipes.get(index).or(data.recipes.last()).map_or(0, |r| r.displays.end);
         data.by_name.insert(name.clone(), index as u16);
         let definition = RecipeDefinition { name, special: true, show_notification: false, displays: end..end };
         if index == data.recipes.len() {
@@ -199,21 +250,105 @@ impl RecipeData {
             data.recipes[index] = definition;
             data.rules[index] = rule;
         }
+        station(data, index as u16);
         true
     }
 
-    pub fn remove_crafting(name: &str) -> bool {
+    pub fn add_crafting(name: &str, rule: CraftingRule) -> bool {
+        match &rule {
+            CraftingRule::Shapeless { ingredients, .. } if (1..=9).contains(&ingredients.len()) => {}
+            CraftingRule::Shaped { width, height, slots, .. }
+                if (1..=3).contains(width) && (1..=3).contains(height)
+                    && slots.len() == width * height && slots.iter().any(Option::is_some) => {}
+            _ => return false,
+        }
+        Self::define(name, rule, |_, _| {})
+    }
+
+    pub fn add_cooking(name: &str, kind: CookingKind, input: StationInput, result: CraftedStack, time: i32, experience: f32) -> bool {
+        !input.items.is_empty()
+            && Self::define(name, CraftingRule::None, |data, recipe| {
+                insert_by_recipe(&mut data.cooking, CookingRecipe { recipe, kind, input, result, time, experience }, |cooking| cooking.recipe);
+                data.sync();
+            })
+    }
+
+    pub fn add_stonecutting(name: &str, input: StationInput, result: CraftedStack) -> bool {
+        !input.items.is_empty()
+            && Self::define(name, CraftingRule::None, |data, recipe| {
+                let entry = cutting_entry(&input.items, &result);
+                insert_by_recipe(&mut data.stonecutter, StonecutterRecipe { recipe, input, result, entry }, |cutting| cutting.recipe);
+                data.sync();
+            })
+    }
+
+    pub fn add_smithing(name: &str, template: Option<StationInput>, base: StationInput, addition: Option<StationInput>, result: SmithingResult, copy_components: bool) -> bool {
+        let empty = |ingredient: &Option<StationInput>| ingredient.as_ref().is_some_and(|input| input.items.is_empty());
+        !base.items.is_empty() && !empty(&template) && !empty(&addition)
+            && Self::define(name, CraftingRule::None, |data, recipe| {
+                insert_by_recipe(&mut data.smithing, SmithingRecipe { recipe, template, base, addition, result, copy_components }, |smithing| smithing.recipe);
+                data.sync();
+            })
+    }
+
+    pub fn remove(name: &str) -> bool {
         let mut lock = CURRENT.write().expect("the recipe data lock is never poisoned");
         let Some(current) = lock.as_mut() else { return false };
         let Some(id) = current.id_of(name) else { return false };
-        if !current.recipe(id).special || !matches!(current.rule(id), CraftingRule::Shapeless { .. } | CraftingRule::Shaped { .. }) {
+        let crafting = matches!(current.rule(id), CraftingRule::Shapeless { .. } | CraftingRule::Shaped { .. });
+        let station = current.cooking_recipe(id).is_some() || current.stonecutter_recipe(id).is_some() || current.smithing_recipe(id).is_some();
+        if !current.recipe(id).special || !crafting && !station {
             return false;
         }
         let data = Arc::make_mut(current);
         data.by_name.remove(name);
         data.recipes[id as usize].name = Arc::from("");
         data.rules[id as usize] = CraftingRule::None;
+        if station {
+            data.cooking.retain(|cooking| cooking.recipe != id);
+            data.stonecutter.retain(|cutting| cutting.recipe != id);
+            data.smithing.retain(|smithing| smithing.recipe != id);
+            data.sync();
+        }
         true
+    }
+
+    pub fn sync(&mut self) {
+        let mut sets = Vec::with_capacity(self.base_property_sets.len());
+        for (key, base) in &self.base_property_sets {
+            let mut items = base.to_vec();
+            for cooking in self.cooking.iter().filter(|cooking| cooking_set(cooking.kind) == *key && self.recipe(cooking.recipe).special) {
+                items.extend_from_slice(&cooking.input.items);
+            }
+            for smithing in self.smithing.iter().filter(|smithing| self.recipe(smithing.recipe).special) {
+                let ingredient = match *key {
+                    "minecraft:smithing_base" => Some(&smithing.base),
+                    "minecraft:smithing_template" => smithing.template.as_ref(),
+                    "minecraft:smithing_addition" => smithing.addition.as_ref(),
+                    _ => None,
+                };
+                if let Some(input) = ingredient { items.extend_from_slice(&input.items); }
+            }
+            items.sort_unstable();
+            items.dedup();
+            sets.push((*key, items.into_boxed_slice()));
+        }
+        let mut out = Vec::new();
+        write_varint(&mut out, sets.len() as i32);
+        for (key, items) in &sets {
+            write_varint(&mut out, key.len() as i32);
+            out.extend_from_slice(key.as_bytes());
+            write_varint(&mut out, items.len() as i32);
+            for &item in items.iter() {
+                write_varint(&mut out, item as i32);
+            }
+        }
+        write_varint(&mut out, self.stonecutter.len() as i32);
+        for cutting in &self.stonecutter {
+            out.extend_from_slice(&cutting.entry);
+        }
+        self.property_sets = sets;
+        self.update_recipes = out;
     }
 
     pub fn id_of(&self, name: &str) -> Option<u16> {
@@ -266,10 +401,10 @@ impl RecipeData {
         self.recipes.get(recipe).filter(|definition| definition.displays.contains(&display)).map(|_| recipe as u16)
     }
 
-    pub fn smelted(&self, item: u32) -> Option<&CraftedStack> {
+    pub fn smelted(&self, item: u32, stack: &dyn Any) -> Option<&CraftedStack> {
         self.cooking
             .iter()
-            .find(|recipe| recipe.kind == CookingKind::Smelting && recipe.input.contains(&item))
+            .find(|recipe| recipe.kind == CookingKind::Smelting && recipe.input.matches(item, stack))
             .map(|recipe| &recipe.result)
     }
 }

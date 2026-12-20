@@ -136,7 +136,7 @@ pub fn land(entity: &mut Entity, store: &Entities, (world, level): (&World, usiz
     let [dx, _, dz] = entity.body.delta;
     let mut landed = projectile_land(entity, &landing.hit, &world.levels[level]);
     let owner_living = owner.is_some_and(|owner| airspace.living(owner));
-    let kindles = !owner.is_some_and(|owner| airspace.mob(owner)) || world.rules.boolean(MOB_GRIEFING);
+    let kindles = entity.incendiary.unwrap_or(true) && (!owner.is_some_and(|owner| airspace.mob(owner)) || world.rules.boolean(MOB_GRIEFING));
     for impact in projectile::impacts(entity, &landing, owner_living) {
         effects.push(match impact {
             Impact::Strike { target, damage_type, amount } => Effect::Strike(Box::new(Strike {
@@ -196,7 +196,7 @@ fn fireblast(entity: &Entity, owner: Option<u128>, griefing: bool) -> Explosion 
     Explosion {
         center: entity.body.position,
         radius: power,
-        fire: griefing,
+        fire: entity.incendiary.unwrap_or(true) && griefing,
         interaction: Interaction::Mob,
         calculator: Calculator::Default,
         source: Some(Source::of(entity)),
@@ -213,7 +213,7 @@ fn skull_blast(entity: &Entity, owner: Option<u128>) -> Explosion {
     Explosion {
         center: entity.body.position,
         radius: SKULL_BLAST_RADIUS,
-        fire: false,
+        fire: entity.incendiary.unwrap_or(false),
         interaction: Interaction::Mob,
         calculator: if dangerous { Calculator::DangerousSkull } else { Calculator::Default },
         source: Some(Source::of(entity)),
@@ -230,7 +230,7 @@ fn wind_burst(entity: &Entity, center: [f64; 3], owner: Option<u128>) -> Explosi
     Explosion {
         center,
         radius: burst.radius,
-        fire: false,
+        fire: entity.incendiary.unwrap_or(false),
         interaction: Interaction::Trigger,
         calculator: Calculator::WindCharge,
         source: Some(Source::of(entity)),

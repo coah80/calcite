@@ -99,6 +99,9 @@ pub struct Entity {
     pub custom_data: Option<Tag>,
     pub plugin_values: Option<Box<Compound>>,
     pub persistent: bool,
+    pub visible_by_default: bool,
+    pub collidable: bool,
+    pub incendiary: Option<bool>,
     uuid_key: UuidKey,
     uuid_text: Box<str>,
     pub custom_name: Option<Component>,
@@ -161,6 +164,9 @@ impl Entity {
             custom_data: None,
             plugin_values: None,
             persistent: true,
+            visible_by_default: true,
+            collidable: true,
+            incendiary: None,
             custom_name: None,
             name_settled: false,
             no_physics: false,
@@ -296,6 +302,10 @@ impl Entity {
 
     pub fn interpolates_in_steps(&self) -> bool {
         matches!(self.behavior, Behavior::Mob(_)) && !super::mob::is_shulker(self)
+    }
+
+    pub fn set_gravity(&mut self, enabled: bool) {
+        self.data.set(NO_GRAVITY, calcite_protocol::play::EntityValue::Bool(!enabled));
     }
 
     pub fn no_gravity(&self) -> bool {

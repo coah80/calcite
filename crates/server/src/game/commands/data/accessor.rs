@@ -66,6 +66,16 @@ impl Game {
         true
     }
 
+    pub(in crate::game) fn edit_entity_nbt(&mut self, target: Target, edit: impl FnOnce(&mut Compound) -> bool) -> bool {
+        let mut unchanged = false;
+        let result = self.change_data(&Accessor::Entity(target), (None, false), false, |data| {
+            let Tag::Compound(tag) = data else { return Ok(0) };
+            unchanged = !edit(tag);
+            Ok(i32::from(!unchanged))
+        });
+        unchanged || result.is_ok()
+    }
+
     pub(in super::super) fn accessor(&self, context: &Ctx, name: &str) -> Result<Accessor, CommandError> {
         match context.argument(name).map(|argument| &argument.value) {
             Some(Value::Entity(selector)) => Ok(Accessor::Entity(self.get_entity(selector, &context.source)?)),

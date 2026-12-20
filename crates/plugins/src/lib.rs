@@ -11,6 +11,10 @@ pub use attributes::{Attribute, AttributeModifier, AttributeUpdate, Attributes};
 mod channel;
 pub use channel::{LoginAction, PacketChannel};
 mod packets;
+mod entity_data;
+pub use entity_data::{ArrowSetting, EntityData, EntityEdit, EntitySetting};
+mod gameplay;
+pub use gameplay::{Blast, BorderChange, BreakOptions, CooldownGroup, Gameplay, PlayerBorder};
 pub mod scoreboard;
 pub mod bossbars;
 pub use packets::{EntityPacket, PositionMoveRotation, MetadataValue, MetadataField, ProfileEntry};
@@ -33,7 +37,7 @@ pub use api::{Respawn,Motion,ChatInput,ChatOutput,PingQuery,PingReply,SampleEntr
 pub use players::{ClientOptions,PotionEffect,PlayerState,PlayerTime,PlayerUpdate,Players};
 pub use calcite_physics::{Aabb,BlockHitResult,ClipBlock,ClipFluid};
 pub use world::{Biome,DataHolder,TileFormat,Weather,GameRule,ChunkSnapshot,BlockEntity,BlockInventory,BlockSpec,BlockState,EntitySpawn, EntityFlag, DisplayTransformation, Entity, Projectile, ProjectileChange, World, WorldCreation, WorldEnvironment, WorldType, Worlds, Border, Location, Sound};
-pub use items::{Inventory, Item, MenuSlot, MenuSpec};
+pub use items::{CraftingEdit, Inventory, Item, MenuSlot, MenuSpec};
 pub use manifest::{has_plugins,Platform};
 pub use calcite_java_core::ProfileProperty;
 pub use message::{Message, Style, message_tag};
@@ -184,7 +188,7 @@ pub struct ServerSettings<'a> {
     pub generate_structures: bool,
 }
 
-pub trait Server: Smp + Combat + Attributes + Inventory + Worlds + Profiles + Players + scoreboard::Scoreboards + bossbars::BossBars {
+pub trait Server: Smp + Combat + Attributes + Inventory + Worlds + Profiles + Players + EntityData + Gameplay + scoreboard::Scoreboards + bossbars::BossBars {
     fn accept_local(&self, token: u128, remote: std::net::SocketAddr, stream: tokio::io::DuplexStream) -> std::io::Result<std::sync::Arc<PacketChannel>>;
     fn next_entity_id(&mut self) -> i32;
     fn encode_entity_packet(&self, packet: EntityPacket) -> Option<Vec<u8>>;
@@ -208,6 +212,7 @@ pub trait Server: Smp + Combat + Attributes + Inventory + Worlds + Profiles + Pl
     fn set_spawn_radius(&mut self,radius:i32);
     fn online_mode(&self) -> bool;
     fn reload_data(&mut self)->bool;
+    fn resend_recipes(&self);
     fn save_players(&self);
     fn shutdown(&mut self);
     fn is_stopping(&self)->bool;

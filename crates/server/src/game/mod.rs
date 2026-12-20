@@ -530,7 +530,7 @@ impl Game {
         let others: Vec<_> = in_game
             .iter()
             .filter_map(|other| match &self.peers[other].listener {
-                Listener::Play(player) => Some(player.entry()),
+                Listener::Play(player) if player.visible_by_default => Some(player.entry()),
                 _ => None,
             })
             .collect();
@@ -637,14 +637,6 @@ impl Game {
     fn broadcast(&self, packet: &[u8]) {
         for (id, _) in self.in_game() {
             send(&self.peers[&id].commands, packet.to_vec());
-        }
-    }
-
-    fn broadcast_in_level(&self, level: usize, packet: &[u8]) {
-        for (id, player) in self.in_game() {
-            if player.level_index() == level {
-                send(&self.peers[&id].commands, packet.to_vec());
-            }
         }
     }
 }

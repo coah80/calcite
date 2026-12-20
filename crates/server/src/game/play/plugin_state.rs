@@ -29,8 +29,20 @@ impl PlayListener {
         }
     }
 
+    pub(in crate::game) fn plugin_gravity(&mut self, enabled: Option<bool>) -> bool {
+        if let Some(enabled) = enabled {
+            self.movement.body.set_no_gravity(!enabled);
+            self.entity_data.set_no_gravity(!enabled);
+        }
+        !self.movement.body.no_gravity()
+    }
+
     pub(in crate::game) fn plugin_location(&self)->calcite_plugins::Location{
         calcite_plugins::Location{world:self.level_index(),position:self.position(),rotation:self.rotation()}
+    }
+
+    pub(in crate::game) fn projectile_motion(&self) -> ([f64; 3], bool) {
+        (self.movement.known_movement(), self.movement.body.on_ground)
     }
 
     pub(in crate::game) fn plugin_accepts_moves(&self)->bool{

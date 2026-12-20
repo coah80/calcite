@@ -16,20 +16,12 @@ const FLAGS:[(&str,&str,&str,&str,bool);5]=[
     ("can_be_sheared","canBeSheared","canBeSheared","setCanBeSheared",false),
 ];
 
-fn slot_name(slot:&str)->Option<&'static str>{
-    Some(match slot{
-        "mainhand"=>"HAND","offhand"=>"OFF_HAND","head"=>"HEAD","chest"=>"CHEST",
-        "legs"=>"LEGS","feet"=>"FEET","body"=>"BODY","saddle"=>"SADDLE",
-        _=>return None,
-    })
+fn slot_name(slot: &str) -> Option<&'static str> {
+    super::equipment::SLOTS.iter().find(|(_, value)| value.name() == slot).map(|(name, _)| *name)
 }
 
-fn slot_id(slot:&str)->Option<&'static str>{
-    Some(match slot{
-        "HAND"=>"mainhand","OFF_HAND"=>"offhand","HEAD"=>"head","CHEST"=>"chest",
-        "LEGS"=>"legs","FEET"=>"feet","BODY"=>"body","SADDLE"=>"saddle",
-        _=>return None,
-    })
+fn slot_id(slot: &str) -> Option<&'static str> {
+    super::equipment::slot(slot).map(|value| value.name())
 }
 
 fn sound_id(tag:Option<&Tag>)->Option<&str>{

@@ -15,6 +15,7 @@ use crate::vm::{Data, Execution, Fault, Member, Result, Value, reference_type};
 pub(super) const COMMANDS: &str = "io/papermc/paper/command/brigadier/Commands";
 pub(super) const PERMISSION_PREDICATE:&str="net/minecraft/server/permissions/PermissionProviderCheck";
 const MESSAGE_SERIALIZER:&str="io/papermc/paper/command/brigadier/MessageComponentSerializer";
+const PAPER_BRIGADIER:&str="io/papermc/paper/brigadier/PaperBrigadier";
 const BASIC: &str = "io/papermc/paper/command/brigadier/BasicCommand";
 pub(crate) const VANILLA_WRAPPER:&str="org/bukkit/craftbukkit/command/VanillaCommandWrapper";
 pub(crate) const NATIVE_SOURCE:&str="net/minecraft/commands/CommandSourceStack";
@@ -133,7 +134,7 @@ fn block_state_length(input:&str)->(usize,usize){
 }
 
 pub(super) fn native(class: &str) -> bool {
-    class==registry::INFOS||exceptions::native(class)||coordinates::native(class)||selectors::native(class)||matches!(class, MESSAGE_SERIALIZER | CUSTOM_ARGUMENT | CONVERTED_ARGUMENT | NAMESPACED_KEY | RESOURCE_ARGUMENT | TIME_ARGUMENT | ITEM_STACK | BLOCK_STATE | COLOR_ARGUMENT
+    class==registry::INFOS||exceptions::native(class)||coordinates::native(class)||selectors::native(class)||matches!(class, MESSAGE_SERIALIZER | PAPER_BRIGADIER | CUSTOM_ARGUMENT | CONVERTED_ARGUMENT | NAMESPACED_KEY | RESOURCE_ARGUMENT | TIME_ARGUMENT | ITEM_STACK | BLOCK_STATE | COLOR_ARGUMENT
         | WORLD_ARGUMENT | COMPONENT_ARGUMENT | KEYWORD_ARGUMENT | SIGNED_ARGUMENT | RANGE_ARGUMENT | TYPED_KEY_ARGUMENT | SIGNED_RESOLVER | DOUBLE_RANGE | INTEGER_RANGE | VANILLA_WRAPPER|NATIVE_SOURCE| COMMANDS | BASIC | SOURCE | LITERAL | REQUIRED | BUILDER | COMMAND | LITERAL_NODE
         | ARGUMENT_NODE | CONTEXT | RANGE | PARSED | SYNTAX | EXCEPTIONS | SIMPLE_EXCEPTION | PARSE_BOX | PARSE_RESULT | PARSE_CONTEXT | CONTEXT_CHAIN
         | dispatcher::DISPATCHER | dispatcher::ROOT_NODE | dispatcher::MIRROR_ROOT | dispatcher::RESULTS | reader::READER
@@ -189,6 +190,8 @@ impl Execution<'_> {
         }
         let source = self.new_object(NATIVE_SOURCE)?;
         self.put(source, "sender", sender)?;
+        let executor = if self.vm.heap.class(sender)? == super::commands::PROXIED { self.field(sender, "callee") } else { sender };
+        if self.is_entity_class(self.vm.heap.class(executor)?) { self.put(source,"executor",executor)?; }
         Ok(source)
     }
 
@@ -377,11 +380,11 @@ impl Execution<'_> {
                 (i32::from(level)>=self.field(this,"value").int()?).into()
             }
             (MESSAGE_SERIALIZER,"message")=>self.named(MESSAGE_SERIALIZER,"message")?,
-            (MESSAGE_SERIALIZER,"serialize")=>{
+            (MESSAGE_SERIALIZER,"serialize")|(PAPER_BRIGADIER,"message")=>{
                 let message=self.message(first()?)?;
                 self.allocate(super::inventory::NATIVE_COMPONENT,Data::Rich(Box::new(message)))?
             }
-            (MESSAGE_SERIALIZER,"deserialize")=>{
+            (MESSAGE_SERIALIZER,"deserialize")|(PAPER_BRIGADIER,"componentFromMessage")=>{
                 let raw=first()?;
                 let message=if self.vm.heap.class(raw)?==super::inventory::NATIVE_COMPONENT{self.message(raw)?}
                     else{
@@ -669,18 +672,21 @@ impl Execution<'_> {
             }
             (SOURCE|NATIVE_SOURCE, "getSender"|"getBukkitSender") => self.field(this,"sender"),
             (SOURCE | NATIVE_SOURCE, "getExecutor") | (NATIVE_SOURCE, "getEntity" | "getPlayer" | "isPlayer") => {
-                let sender = self.field(this, "sender");
-                let player = self.vm.heap.class(sender)? == PLAYER;
+                let executor = self.field(this, "executor");
+                let player = self.vm.heap.class(executor).ok() == Some(PLAYER);
                 match m.name {
                     "isPlayer" => player.into(),
-                    _ if !player => Null,
-                    "getExecutor" => sender,
-                    _ => self.native_player(sender)?,
+                    "getExecutor" => executor,
+                    _ if executor == Null || m.name == "getPlayer" && !player => Null,
+                    _ => self.entity_handle(executor)?,
                 }
             }
             (SOURCE|NATIVE_SOURCE, "getLocation") => {
                 let sender = self.field(this,"sender");
-                let loc = if self.vm.heap.class(sender)? == PLAYER {
+                let location = self.field(sender,"location");
+                let loc = if self.vm.heap.class(sender)? == super::commands::PROXIED {
+                    Some(self.location(location)?)
+                } else if self.vm.heap.class(sender)? == PLAYER {
                     self.server()?.location(self.id(sender)?)
                 } else { self.server()?.world(0).map(|w| w.spawn) };
                 self.location_object(loc.ok_or_else(Fault::null)?,None)?

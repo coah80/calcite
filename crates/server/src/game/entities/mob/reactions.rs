@@ -29,20 +29,24 @@ pub fn make_baby(entity: &mut Entity) {
     if hostile::is_cube(entity) {
         hostile::set_cube_size(entity, 1, true, &mut Vec::new());
     }
+    set_baby(entity, true);
+}
+
+pub fn set_baby(entity: &mut Entity, baby: bool) -> bool {
     let Entity { behavior, data, kind, .. } = entity;
-    let Behavior::Mob(mob) = behavior else {
-        return;
-    };
+    let Behavior::Mob(mob) = behavior else { return false };
     match &mut mob.kind {
-        MobKind::Zombie(zombie) => zombie.set_baby(data, &mut mob.living, true),
-        MobKind::Nether(super::nether::Nether::Piglin(piglin)) => piglin.set_baby(true, data, &mut mob.living.attributes),
-        MobKind::Nether(super::nether::Nether::Zoglin(zoglin)) => zoglin.set_baby(true, data, &mut mob.living.attributes),
+        MobKind::Zombie(zombie) => zombie.set_baby(data, &mut mob.living, baby),
+        MobKind::Nether(super::nether::Nether::Piglin(piglin)) => piglin.set_baby(baby, data, &mut mob.living.attributes),
+        MobKind::Nether(super::nether::Nether::Zoglin(zoglin)) => zoglin.set_baby(baby, data, &mut mob.living.attributes),
         other => {
-            if let Some(ageable) = other.ageable_mut() {
-                ageable.set_age(data, super::ageable::baby_start_age(*kind));
-            }
+            let Some(ageable) = other.ageable_mut() else { return false };
+            if ageable.never_baby && baby { return false; }
+            let age = if baby { super::ageable::baby_start_age(*kind) } else { 0 };
+            ageable.set_age(data, age);
         }
     }
+    true
 }
 
 pub fn set_axolotl_variant(data: &mut SynchedData, id: i32) {

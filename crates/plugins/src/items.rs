@@ -129,7 +129,15 @@ pub enum MenuSpec {
     Merchant(Vec<calcite_items::MerchantOffer>),
 }
 
+pub enum CraftingEdit {
+    Matrix(Vec<Option<ItemStack>>),
+    Slot(usize, Option<ItemStack>),
+}
+
 pub trait Inventory {
+    fn crafting_menu(&self, player: u128) -> Option<(i32, usize)>;
+    fn crafting_item(&self, player: u128, menu: i32, slot: usize) -> Option<Item>;
+    fn edit_crafting(&mut self, player: u128, menu: i32, change: CraftingEdit) -> bool;
     fn potion_contents(&self,item:&Item)->(i32,Vec<crate::PotionEffect>);
     fn damage_item(&mut self,owner:Option<u128>,item:&Item,amount:i32)->Option<Item>;
     fn parse_predicate(&self,input:&str,block:bool)->Result<usize,String>;

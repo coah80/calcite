@@ -1,5 +1,7 @@
 use super::{PLAYER, location::{LOCATION, VECTOR, BLOCK_VECTOR, CHUNK, BLOCK, CRAFT_BLOCK, illegal}};
 mod chunks;
+mod actions;
+pub(super) mod spawner;
 mod creator;
 pub(super) use chunks::ChunkQueue;
 use super::signs;
@@ -15,10 +17,12 @@ pub(super) const PALETTES:&str="net/minecraft/world/level/chunk/PalettedContaine
 pub(super) const LEVEL: &str = "net/minecraft/server/level/ServerLevel";
 const WORLD_DATA: &str = "net/minecraft/world/level/storage/WorldData";
 pub(super) const WORLD_API: &str = "org/bukkit/World";
-const BORDER: &str = "org/bukkit/WorldBorder";
+pub(super) const BORDER: &str = "org/bukkit/WorldBorder";
 const NATIVE_BORDER:&str="net/minecraft/world/level/border/WorldBorder";
 pub(super) const SNAPSHOT:&str="org/bukkit/block/BlockState";
-const TILE:&str="org/bukkit/block/TileState";
+pub(super) const TILE:&str="org/bukkit/block/TileState";
+pub(super) const BASE_SPAWNER: &str = "org/bukkit/spawner/BaseSpawner";
+pub(super) const SPAWNER: &str = "org/bukkit/spawner/Spawner";
 use super::inventory::containers::{CONTAINER,container_class,is_container,known_container};
 const ENV: &str = "org/bukkit/World$Environment";
 
@@ -26,6 +30,8 @@ pub(super) fn assignable(name: &str, target: &str) -> bool {
     if name==CRAFT_BLOCK&&matches!(target,BLOCK|"org/bukkit/metadata/Metadatable"|"org/bukkit/Translatable"){return true;}
     if name==LEVEL&&matches!(target,ACCESSOR|"net/minecraft/world/level/BlockGetter"|"net/minecraft/world/level/LevelReader"|"net/minecraft/world/level/LevelWriter"){return true;}
     if signs::assignable(name,target){return true;}
+    if name==spawner::SPAWNER && matches!(target,TILE|SNAPSHOT|BASE_SPAWNER|SPAWNER){return true;}
+    if name==SPAWNER && target==BASE_SPAWNER{return true;}
     if target==SNAPSHOT{return name==TILE||is_container(name);}
     if target=="org/bukkit/block/Furnace"&&matches!(name,"org/bukkit/block/Smoker"|"org/bukkit/block/BlastFurnace"){return true;}
     if matches!(target,CONTAINER|TILE|"org/bukkit/inventory/InventoryHolder"|"org/bukkit/inventory/BlockInventoryHolder"){return is_container(name);}
@@ -140,6 +146,7 @@ impl Execution<'_> {
         let index = self.level_index(this)?;
         let world = self.server()?.world(index).ok_or_else(|| illegal("world unloaded"))?;
         let result = match m.name {
+            "strikeLightning"|"strikeLightningEffect"|"createExplosion"=>self.world_action(index,m,args)?,
             "getHandle" => self.native_level(index)?,
             "save"=>{self.request_world_save(index,this)?;Null}
             "getGameRules"|"isGameRule"|"getGameRuleValue"|"getGameRuleDefault"|"setGameRule"|"setGameRuleValue"=>return self.rule_api(m,this,args),
@@ -398,10 +405,15 @@ impl Execution<'_> {
         let pos=self.position_from(&[block])?;
         let class=if class==SNAPSHOT{self.server_mut()?.block_entity(index,pos).map_or(SNAPSHOT,tile_class)}else{class};
         let state=self.visible_block(index,pos)?.ok_or_else(||illegal("invalid block location"))?;
-        let class=if class==CONTAINER{container_class(state.kind)}else if class==TILE{signs::sign_class(state.kind).unwrap_or(class)}else{class};
+        let class=if state.kind==spawner::BLOCK {spawner::SPAWNER}
+            else if class==CONTAINER{container_class(state.kind)}else if class==TILE{signs::sign_class(state.kind).unwrap_or(class)}else{class};
         let snapshot=self.copy_object(block,class)?;
         if signs::is_sign(class){self.capture_sign(snapshot,index,pos)?;}
-        if class==TILE||is_container(class)||signs::is_sign(class){self.capture_tile_values(snapshot,index,pos)?;}
+        if class==spawner::SPAWNER {
+            let data=self.server_mut()?.tile_data(index,pos,crate::TileFormat::Custom).ok_or_else(||illegal("missing spawner"))?;
+            self.read_spawner(snapshot,&data)?;
+        }
+        if class!=SNAPSHOT {self.capture_tile_values(snapshot,index,pos)?;}
         if is_container(class){self.capture_inventory(snapshot)?;}
         let data=self.block_data(state)?;
         self.put(snapshot,"snapshot",data)?;
@@ -411,9 +423,11 @@ impl Execution<'_> {
     pub(super) fn unplaced_snapshot(&mut self,data:Value)->Result<Value>{
         let state=calcite_data::BlockState::from_id(self.state_id(data)?).ok_or_else(||illegal("invalid block state"))?;
         let kind=state.block().name();
-        let class=if !state.has_block_entity(){SNAPSHOT}
+        let class=if kind==spawner::BLOCK {spawner::SPAWNER}
+            else if !state.has_block_entity(){SNAPSHOT}
             else{signs::sign_class(kind).or_else(||known_container(kind)).unwrap_or(TILE)};
         let snapshot=self.new_object(class)?;
+        if class==spawner::SPAWNER { self.read_spawner(snapshot,&calcite_nbt::Compound::new())?; }
         self.set_coordinates(snapshot,[0.;3])?;
         let copy=self.copy_object(data,&self.vm.heap.class(data)?.to_owned())?;
         self.put(snapshot,"snapshot",copy)?;
@@ -427,8 +441,8 @@ impl Execution<'_> {
                 let state=self.resolve_block(self.text(block)?)?;
                 self.material(state.kind)?
             }
-            "getBlockData"=>self.copy_object(block,&self.vm.heap.class(block)?.to_owned())?,
-            "setBlockData"|"setType"=>{
+            "getBlockData" | "getData"=>self.copy_object(block,&self.vm.heap.class(block)?.to_owned())?,
+            "setBlockData"|"setData"|"setType"=>{
                 let input=arg(args,0)?;
                 let state=if m.name=="setType"{self.resolve_block(&super::inventory::material_id(self.text(input)?))?}
                     else{self.resolve_block(self.text(input)?)?};
@@ -448,7 +462,7 @@ impl Execution<'_> {
                 let state=self.resolve_block(self.text(block)?)?;
                 let allowed=args.first().is_some_and(|v|v.truth())||self.server_mut()?.block(level,pos).is_some_and(|b|b.kind==state.kind);
                 let same=self.server_mut()?.block(level,pos).is_some_and(|b|b.id==state.id);
-                (allowed&&(same||self.server_mut()?.set_block(level,pos,state.id,args.get(1).is_none_or(|v|v.truth()),None))&&self.apply_inventory(this)?&&self.apply_sign(this,level,pos)?&&self.apply_tile_values(this,level,pos)?).into()
+                (allowed&&(same||self.server_mut()?.set_block(level,pos,state.id,args.get(1).is_none_or(|v|v.truth()),None))&&self.apply_inventory(this)?&&self.apply_sign(this,level,pos)?&&self.apply_spawner(this,level,pos)?&&self.apply_tile_values(this,level,pos)?).into()
             }
             _=>return self.location_api(m,this,args)
         };
@@ -471,6 +485,24 @@ impl Execution<'_> {
             "getBlockSoundGroup"=>{
                 let state=self.visible_block(index,pos)?.ok_or_else(||illegal("invalid block position"))?;
                 self.sound_group(state.id)?
+            }
+            "breakNaturally" => {
+                self.charge(2048)?;
+                let (tool, flags) = if m.arguments().next() == Some("Lorg/bukkit/inventory/ItemStack;") {
+                    let tool = arg(args, 0)?;
+                    let stack = if tool == Value::Null { None } else {
+                        let item = self.item_data(tool)?;
+                        Some(if item.is_empty() { calcite_items::ItemStack::new(0, 0, Default::default()) }
+                            else { item.stack().ok_or_else(|| illegal("invalid tool"))? })
+                    };
+                    (stack, &args[1..])
+                } else { (None, args) };
+                let options = crate::BreakOptions {
+                    effect: flags.first().is_some_and(|v| v.truth()),
+                    experience: flags.get(1).is_some_and(|v| v.truth()),
+                    force_effect: flags.get(2).is_some_and(|v| v.truth()),
+                };
+                self.server_mut()?.break_naturally(index, pos, tool.as_ref(), options).into()
             }
             "getDrops"=>{
                 self.charge(2048)?;
@@ -597,12 +629,17 @@ impl Execution<'_> {
     fn border(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
         use Value::{Double,Int};
         let world = self.field(this,"world");
-        let index = self.level_index(world)?;
-        let border = self.server()?.world(index).ok_or_else(|| illegal("world unloaded"))?.border;
+        let index = if world==Value::Null{0}else{self.level_index(world)?};
+        let border = self.border_values(this)?;
+        if m.name.starts_with("set") || m.name == "changeSize" {return self.border_set(this,border,m,args);}
         let [x,z] = border.center;
         let result = match m.name {
             "getWorld" => world,
-            "getCenter" => self.location_object(Location { world: index, position: [x,0.,z], rotation:[0.,0.] },None)?,
+            "getCenter" => {
+                let center=self.location_object(Location { world: index, position: [x,0.,z], rotation:[0.,0.] },None)?;
+                if world==Value::Null{self.put(center,"world",Value::Null)?;}
+                center
+            }
             "getCenterX"=>Double(x),
             "getCenterZ"=>Double(z),
             "getMinX"|"getMaxX"|"getMinZ"|"getMaxZ"=>{
@@ -614,10 +651,14 @@ impl Execution<'_> {
             "getDamageAmount" => Double(border.damage),
             "getDamageBuffer" => Double(border.buffer),
             "getWarningDistance" => Int(border.warning_distance),
-            "getWarningTime" => Int(border.warning_time),
+            "getWarningTime" if m.class != NATIVE_BORDER => Int(border.warning_time / 20),
+            "getWarningTime" | "getWarningTimeTicks" => Int(border.warning_time),
+            "getMaxSize" => Double(59_999_968.),
+            "getMaxCenterCoordinate" => Double(29_999_984.),
+            "isVirtual" => (world == Value::Null).into(),
             "isInside" => {
                 let p = self.location(arg(args,0)?)?;
-                (p.world == index && (p.position[0]-x).abs() < border.size/2. && (p.position[2]-z).abs() < border.size/2.).into()
+                ((world==Value::Null||p.world == index) && (p.position[0]-x).abs() < border.size/2. && (p.position[2]-z).abs() < border.size/2.).into()
             }
             _ => return Ok(None),
         };
@@ -629,6 +670,8 @@ impl Execution<'_> {
         let class = self.vm.heap.class(this).unwrap_or(m.class);
         let class = if matches!(m.class,LOCATION|VECTOR|BLOCK_VECTOR){m.class}else if self.is_entity_class(class) { PLAYER } else { class };
         let result = match (class,m.name) {
+            (_,"createWorldBorder") if server=>self.new_object(BORDER)?,
+            (PLAYER,"getWorldBorder"|"setWorldBorder")=>self.personal_border(this,args)?,
             (super::MINECRAFT_SERVER,"getServerDirectory")=>{
                 self.allocate("java/nio/file/Path",Data::Text(std::env::current_dir()?.to_string_lossy().into_owned()))?
             }
@@ -723,6 +766,7 @@ impl Execution<'_> {
             (WORLD,_) => return self.world_api(m,this,args),
             (LOCATION | VECTOR | BLOCK_VECTOR,_) => return self.location_api(m,this,args),
             (signs::SIGN_SIDE,_)=>return self.sign_api(m,this,args),
+            (spawner::SPAWNER,_)=>return self.spawner_api(m,this,args),
             (class,_) if signs::is_sign(class)=>{
                 if let Some(value)=self.sign_api(m,this,args)?{return Ok(Some(value));}
                 return self.snapshot_api(m,this,args)

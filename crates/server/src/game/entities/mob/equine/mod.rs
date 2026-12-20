@@ -42,6 +42,11 @@ pub use zombie_rider::FRESH_STEED_VIEW;
 pub use mount::{mount_alive, mount_facts, mount_items, set_mount_gear, set_mount_items};
 pub use riding::{controller, handle_start_jump};
 pub use steed::{Steed, tamed};
+
+pub(super) fn set_tamed(steed: &mut Steed, data: &mut crate::game::entities::data::SynchedData, tame: bool) {
+    if !tame { steed.owner = None; }
+    steed::set_flag(data, steed::TAME, tame);
+}
 pub use view::{SteedCtx, can_mate, shares_partners};
 pub use spawning::finalize;
 pub use coat::{coat_name, set_coat};

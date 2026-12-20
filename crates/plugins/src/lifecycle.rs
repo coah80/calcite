@@ -444,7 +444,7 @@ impl Execution<'_> {
             if let Some(server) = self.server.as_deref_mut() {
                 server.release_hidden(id);
             }
-            self.vm.bindings.remove(id);
+            if self.vm.bindings.remove(id)&&let Some(server)=self.server.as_deref(){server.resend_recipes();}
         }
         result
     }

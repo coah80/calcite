@@ -282,6 +282,7 @@ struct Handlers {
 pub struct Commands {
     pub tree: Tree<Parser>,
     handlers: Vec<Handlers>,
+    plugin_node: usize,
     suggesters: Vec<Option<Suggester>>,
 }
 
@@ -394,8 +395,10 @@ impl Commands {
                 executor: executors[id],
             })
             .collect();
-        let mut commands = Commands { tree, handlers, suggesters };
+        let mut commands = Commands { tree, handlers, suggesters, plugin_node: 0 };
         experiment_rules::add(&mut commands);
+        commands.plugin_node = commands.handlers.len();
+        commands.handlers.push(Handlers { executor: Some(execute_plugin), ..Handlers::default() });
         Ok(commands)
     }
 
@@ -445,6 +448,11 @@ fn node_paths() -> (Vec<usize>, Vec<String>) {
     (parents, paths)
 }
 
+fn execute_plugin(game: &mut Game, context: &Ctx) -> Result<i32, CommandError> {
+    let line = context.range.get(&context.input);
+    Ok(i32::from(game.plugin_command(&context.source, line)))
+}
+
 pub fn trim_slash(command: &str) -> &str {
     command.strip_prefix('/').unwrap_or(command)
 }
@@ -489,7 +497,25 @@ impl Game {
                 std::sync::Arc::make_mut(access)[root]=Some(allowed);
             }
         }
-        parse_command(source, command, self.plugins.is_some())
+        let mut parse = parse_command(source, command, self.plugins.is_some());
+        if let Some(plugins) = &self.plugins && let Some(mut nested) = parse.context.child.as_deref_mut() {
+            loop {
+                if nested.root == calcite_brigadier::ROOT
+                    && let Some(label) = command[nested.range.start..].split_whitespace().next()
+                    && plugins.has_command(label)
+                {
+                    nested.command = Some(COMMANDS.plugin_node);
+                    nested.child = None;
+                    nested.range.end = command.len();
+                    parse.reader.set_cursor(command.len());
+                    parse.errors.clear();
+                    break;
+                }
+                let Some(next) = nested.child.as_deref_mut() else { break };
+                nested = next;
+            }
+        }
+        parse
     }
 
     pub(in crate::game) fn perform_prefixed_command(&mut self, source: Source, command: &str) {
@@ -503,7 +529,7 @@ impl Game {
 
     pub(in crate::game) fn perform_parsed(&mut self, parse: Parse, command: &str) {
         let source = Rc::clone(&parse.context.source);
-        if self.plugin_command(source.origin, command) {
+        if self.plugin_command(&source, command) {
             return;
         }
         match finish_parsing(&parse, command) {

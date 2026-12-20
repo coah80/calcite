@@ -551,10 +551,10 @@ fn refresh_sight(sight: &Sight, (level, entity, tracked): (usize, i32, &mut Trac
         },
         Owner::Entity => None,
     };
-    let (position, carrying) = match player {
-        Some(player) => (Subject::position(player), false),
+    let (position, carrying, visible_by_default) = match player {
+        Some(player) => (Subject::position(player), false, player.visible_by_default),
         None => match entities[level].spot_in_slot(entity, tracked.slot) {
-            Some(spot) => (spot.position, spot.carrying),
+            Some(spot) => (spot.position, spot.carrying, spot.visible_by_default),
             None => return,
         },
     };
@@ -573,7 +573,7 @@ fn refresh_sight(sight: &Sight, (level, entity, tracked): (usize, i32, &mut Trac
         Some(player) => shown_to(&player.live(), watcher),
         None => !watcher.removed,
     };
-    let visible = near && shown && !sight.watching.hidden_entities.contains(entity)
+    let visible = near && shown && sight.watching.hidden_entities.visible(entity, visible_by_default)
         && sight.watching.tracks_chunk(chunk_of(position));
     let commands = sight.commands;
     match (visible, seen) {

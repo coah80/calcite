@@ -170,6 +170,10 @@ impl EntityData {
 
     pub fn glowing_tag(&self)->bool{self.glowing_tag}
 
+    pub(super) fn set_no_gravity(&mut self, value: bool) {
+        self.no_gravity.set(value);
+    }
+
     pub fn set_glowing_tag(&mut self,on:bool){
         self.glowing_tag=on;
         self.mark_effects_dirty();

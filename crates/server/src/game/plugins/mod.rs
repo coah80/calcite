@@ -21,6 +21,8 @@ mod movement;
 mod worlds;
 pub(super) use worlds::describe_block;
 mod snapshot;
+mod entity_data;
+mod gameplay;
 
 use std::path::Path;
 use std::rc::Rc;
@@ -242,10 +244,13 @@ impl Game {
         }
     }
 
-    pub(super) fn plugin_command(&mut self, origin: Origin, command: &str) -> bool {
+    pub(super) fn plugin_command(&mut self, source: &super::commands::CommandSource, command: &str) -> bool {
         self.with_plugins(|plugins, game| {
-            let Some(from)=game.plugin_sender(origin) else { return false };
-            plugins.command(game, from, command)
+            let Some(from) = game.plugin_sender(source.origin) else { return false };
+            let target = source.entity.and_then(|target| game.view(target)).map(|view| view.uuid())
+                .filter(|&id| from != Sender::Player(id))
+                .map(|id| (id, calcite_plugins::Location { world:source.level, position:source.position, rotation:source.rotation }));
+            plugins.command(game, from, command, target)
         })
     }
 }
@@ -269,6 +274,7 @@ impl Server for Game {
         let selected=self.packs.discover_new();
         self.reload_resources(selected)
     }
+    fn resend_recipes(&self){self.send_reloaded_recipes();}
     fn next_entity_id(&mut self) -> i32 { self.shared.next_entity_id() }
 
     fn encode_entity_packet(&self, packet: calcite_plugins::EntityPacket) -> Option<Vec<u8>> {

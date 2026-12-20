@@ -97,7 +97,7 @@ fn start(furnace: &mut Furnace) -> Step {
 }
 
 fn cookable<'a>(furnace: &mut Furnace, kind: CookingKind, data: &'a RecipeData, step: &Step) -> Option<(&'a CookingRecipe, ItemStack)> {
-    let ingredient = furnace.items[INPUT].as_ref().map(|input| input.item);
+    let ingredient = furnace.items[INPUT].as_ref();
     if !step.is_lit && (furnace.items[FUEL].is_none() || ingredient.is_none()) {
         if furnace.cooking_timer > 0 {
             furnace.cooking_timer = (furnace.cooking_timer - BURN_COOL_SPEED).clamp(0, furnace.cooking_total_time.max(0));
@@ -159,7 +159,7 @@ fn furnace_at(level: &mut Level, pos: Pos) -> Option<(CookingKind, &mut Furnace)
 }
 
 fn total_time_for_input(furnace: &mut Furnace, kind: CookingKind) -> i32 {
-    let Some(item) = furnace.items[INPUT].as_ref().map(|input| input.item) else {
+    let Some(item) = furnace.items[INPUT].as_ref() else {
         return DEFAULT_COOKING_TIME;
     };
     let data = recipes();

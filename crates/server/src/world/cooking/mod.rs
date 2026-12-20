@@ -66,15 +66,15 @@ pub fn cooking_recipe<'a>(data: &'a RecipeData, name: &str) -> Option<&'a Cookin
     data.id_of(name).and_then(|id| data.cooking_recipe(id))
 }
 
-pub fn matches(recipe: &CookingRecipe, item: u32) -> bool {
-    recipe.input.contains(&item)
+pub fn matches(recipe: &CookingRecipe, input: &ItemStack) -> bool {
+    recipe.input.matches(input.item, input)
 }
 
-pub fn find_recipe<'a>(data: &'a RecipeData, kind: CookingKind, item: u32, hint: Option<&str>) -> Option<&'a CookingRecipe> {
-    if let Some(hinted) = hint.and_then(|hint| cooking_recipe(data, hint)).filter(|recipe| recipe.kind == kind && matches(recipe, item)) {
+pub fn find_recipe<'a>(data: &'a RecipeData, kind: CookingKind, input: &ItemStack, hint: Option<&str>) -> Option<&'a CookingRecipe> {
+    if let Some(hinted) = hint.and_then(|hint| cooking_recipe(data, hint)).filter(|recipe| recipe.kind == kind && matches(recipe, input)) {
         return Some(hinted);
     }
-    data.cooking.iter().find(|recipe| recipe.kind == kind && matches(recipe, item))
+    data.cooking.iter().find(|recipe| recipe.kind == kind && matches(recipe, input))
 }
 
 pub fn crafted(result: &CraftedStack) -> ItemStack {

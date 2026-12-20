@@ -104,6 +104,36 @@ impl Execution<'_>{
         self.spawn_configured(loc,&kind,data,reason.as_deref().unwrap_or("CUSTOM"),consumer)
     }
 
+    pub(super) fn launch_projectile(&mut self, this: Value, m: Member<'_>, args: &[Value]) -> Result<Value> {
+        let class = self.text(arg(args, 0)?)?;
+        let kind = self.vm.classes.entities.projectile_type(class).ok_or_else(|| illegal("unknown projectile class"))?;
+        let velocity = match args.get(1) {
+            Some(value) if *value != Value::Null && m.arguments().nth(1) == Some("Lorg/bukkit/util/Vector;") => {
+                let delta = self.coordinates(*value)?;
+                if !delta.into_iter().all(f64::is_finite) { return Err(illegal("projectile velocity must be finite")); }
+                Some(delta)
+            }
+            _ => None,
+        };
+        self.charge(8192)?;
+        let shooter = self.id(this)?;
+        let id = self.server_mut()?.launch_projectile(shooter, kind, velocity).ok_or_else(|| illegal(format!("cannot launch {kind}")))?;
+        let entity = self.entity_value(id)?;
+        self.spawn_callbacks(entity, m, args)
+    }
+
+    fn spawn_callbacks(&mut self, entity: Value, m: Member<'_>, args: &[Value]) -> Result<Value> {
+        for (param,&callback) in m.arguments().zip(args).skip(1){
+            if callback!=Value::Null&&matches!(param,"Ljava/util/function/Consumer;"|"Lorg/bukkit/util/Consumer;"){
+                if let Err(error)=self.virtual_call(callback,"accept","(Ljava/lang/Object;)V",&[entity]){
+                    self.discard_entity(self.id(entity)?)?;
+                    return Err(error);
+                }
+            }
+        }
+        Ok(entity)
+    }
+
     pub(super) fn dropped_entity(&mut self,m:Member<'_>,this:Value,args:&[Value])->Result<Option<Value>>{
         let id=self.id(this)?;
         match m.name{

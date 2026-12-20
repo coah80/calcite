@@ -169,6 +169,10 @@ pub fn check() -> Result<(), String> {
     parse(BUILT_IN).map(|_| ()).map_err(|error| format!("data/projectiles.toml: {error}"))
 }
 
+pub fn throw_for_entity(entity: usize) -> Option<&'static Throw> {
+    THROWS.throws.iter().find(|throw| throw.entity == entity)
+}
+
 pub fn throw_of(item: u32) -> Option<&'static Throw> {
     THROWS.throws.iter().find(|throw| throw.item == item)
 }

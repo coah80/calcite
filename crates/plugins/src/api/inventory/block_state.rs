@@ -4,6 +4,7 @@ use calcite_nbt::{Compound,Tag};
 
 use super::{containers::{container_type,CONTAINER},set_tag,view};
 use crate::Item;
+use crate::api::worlds::spawner;
 use crate::java::arg;
 use crate::vm::{Data,Execution,Fault,Member,Result,Value};
 
@@ -44,7 +45,7 @@ impl Execution<'_>{
     pub(super) fn item_block_state(&mut self,m:Member<'_>,this:Value,args:&[Value],data:&mut Compound)->Result<Value>{
         let item=self.item_data(this)?.clone();
         if item.kind=="minecraft:shield"{return self.shield_state(m,this,args,data);}
-        let (class,kind)=container_type(&item.kind);
+        let (class,kind)=if item.kind==spawner::BLOCK {(spawner::SPAWNER,"SPAWNER")} else {container_type(&item.kind)};
         if class==CONTAINER{return Err(Fault::missing(&m));}
         let mut tile=data.compound(TILE).cloned().unwrap_or_default();
         match m.name{
@@ -55,17 +56,19 @@ impl Execution<'_>{
                 self.put(state,"snapshot",block)?;
                 let values=self.standalone_data(&tile.compound(PERSISTENT).cloned().unwrap_or_default())?;
                 self.put(state,"persistentValues",values)?;
-                self.stored_inventory(state,kind,&item)?;
+                if class==spawner::SPAWNER {self.read_spawner(state,&tile)?;}
+                else {self.stored_inventory(state,kind,&item)?;}
                 Ok(state)
             }
             _=>{
                 let state=arg(args,0)?;
                 if self.vm.heap.class(state)?!=class{return Err(invalid());}
-                self.store_inventory(state,this,data)?;
+                if class==spawner::SPAWNER {self.write_spawner(state,&mut tile)?;}
+                else {self.store_inventory(state,this,data)?;}
                 let values=self.persistent_values(self.field(state,"persistentValues"))?;
                 set_tag(&mut tile,PERSISTENT,(!values.is_empty()).then_some(Tag::Compound(values)));
                 if !tile.is_empty(){
-                    let name=if kind=="SHULKER_BOX"{"minecraft:shulker_box"}else{&item.kind};
+                    let name=match kind {"SHULKER_BOX"=>"minecraft:shulker_box", "SPAWNER"=>"minecraft:mob_spawner",_=>&item.kind};
                     tile.insert("id".into(),Tag::String(name.into()));
                     set_tag(data,TILE,Some(Tag::Compound(tile)));
                 }

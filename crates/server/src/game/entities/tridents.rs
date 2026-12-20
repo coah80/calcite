@@ -28,6 +28,7 @@ impl Game {
         let owner = state.owner;
         let weapon = state.item.clone();
         let fired_from = state.weapon.clone();
+        let knockback = state.knockback;
         let motion = [entity.body.delta[0], entity.body.delta[2]];
         let burning = (entity.fire_ticks > 0).then_some(entity.body.delta);
         arrow::state(entity).dealt_damage = true;
@@ -42,7 +43,7 @@ impl Game {
         let hurt = self.hurt_member(level, strike.target, &source, damage.unwrap_or(BASE_DAMAGE));
         if hurt {
             self.post_attack_with_item(level, strike.target, &source, Some(Weapon::Fired(&weapon, id)), true);
-            self.knock_back_by_arrow(level, strike.target, motion, (&source, fired_from.as_ref()));
+            self.knock_back_by_arrow(level, strike.target, motion, knockback, (&source, fired_from.as_ref()));
         }
         if !self.receives_side_effects(level, strike.target, hurt) {
             return;

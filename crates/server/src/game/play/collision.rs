@@ -16,7 +16,7 @@ const CRAMMING_DAMAGE: f32 = 6.0;
 impl PlayListener {
     pub fn pushable(&self, shared: &Shared) -> bool {
         let place = Place { world: &shared.world, level: self.level, size: self.dimensions(shared) };
-        self.is_alive() && !self.is_spectator() && !self.movement.body.gripping(&place, self.bearing().grip())
+        self.collidable && self.is_alive() && !self.is_spectator() && !self.movement.body.gripping(&place, self.bearing().grip())
     }
 
     pub fn set_colliders(&mut self, colliders: Vec<crate::physics::Aabb>) {
@@ -62,7 +62,7 @@ impl PlayListener {
 
     pub(super) fn push_entities(&mut self, arena: &mut Arena, reach: &mut Reach) {
         let shared = arena.shared;
-        if !shared.tick_rate.runs_normally() {
+        if !self.collidable || !shared.tick_rate.runs_normally() {
             return;
         }
         let pushed = {

@@ -12,6 +12,7 @@ use calcite_protocol::play::EntityValue;
 
 use super::voice::{Voice, sound_id};
 use crate::game::entities::data::{INVISIBLE_FLAG, NO_GRAVITY, SynchedData};
+use crate::game::entities::entity::Entity;
 use crate::physics::Dimensions;
 pub use hurt::hurt;
 pub use swap::interact;
@@ -28,6 +29,7 @@ const SMALL_SCALE: f32 = 0.5;
 const SMALL_EYE_HEIGHT: f32 = 0.9875;
 const MARKER_DIMENSIONS: Dimensions = Dimensions { width: 0.0, height: 0.0, eye_height: 0.0 };
 const POSE: &str = "Pose";
+const TICK_OVERRIDE: &str = "Paper.CanTickOverride";
 const POSES: [(&str, u8, [f32; 3]); 6] = [
     ("Head", ARMOR_STAND_DATA_HEAD_POSE, [0.0, 0.0, 0.0]),
     ("Body", ARMOR_STAND_DATA_BODY_POSE, [0.0, 0.0, 0.0]),
@@ -43,9 +45,30 @@ pub struct ArmorStand {
     invisible: bool,
     disabled_slots: i32,
     pub last_hit: i64,
+    immobile: bool,
+    tick_override: Option<bool>,
+}
+
+pub fn stand_mut(entity: &mut Entity) -> Option<&mut ArmorStand> {
+    match &mut super::state_mut(entity)?.kind {
+        super::MobKind::ArmorStand(stand) => Some(stand),
+        _ => None,
+    }
 }
 
 impl ArmorStand {
+    pub fn can_move(&self) -> bool {
+        !self.immobile
+    }
+
+    pub fn set_can_move(&mut self, can_move: bool) {
+        self.immobile = !can_move;
+    }
+
+    pub fn can_tick(&self) -> bool {
+        self.tick_override.unwrap_or(true)
+    }
+
     pub fn small(&self) -> bool {
         self.flags & SMALL != 0
     }
@@ -109,6 +132,9 @@ impl ArmorStand {
             put("Marker", flag(true));
         }
         put(POSE, save_pose(data));
+        if let Some(ticks) = self.tick_override {
+            put(TICK_OVERRIDE, flag(ticks));
+        }
     }
 
     pub fn load(&mut self, tag: &Compound, data: &mut SynchedData, no_physics: &mut bool) {
@@ -119,6 +145,9 @@ impl ArmorStand {
         self.disabled_slots = tag.int("DisabledSlots").unwrap_or(0);
         self.set_flag(data, NO_BASE_PLATE, boolean("NoBasePlate"));
         self.set_flag(data, MARKER, boolean("Marker"));
+        if let Some(ticks) = tag.boolean(TICK_OVERRIDE) {
+            self.tick_override = Some(ticks);
+        }
         *no_physics = !self.has_physics(data);
         if let Some(pose) = tag.compound(POSE).and_then(read_pose) {
             for ((_, slot, _), rotations) in POSES.iter().zip(pose) {

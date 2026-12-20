@@ -26,18 +26,16 @@ fn record(name:&str,details:&BanDetails)->Ban {
 impl Profiles for Game {
     fn can_see(&self, viewer: u128, subject: u128) -> bool {
         let Some(viewer) = self.player_by_uuid(viewer).and_then(|id| self.player(id)) else { return true };
-        if viewer.hidden_entities.is_empty() { return true; }
-        self.target_by_uuid(subject).and_then(|target| self.view(target))
-            .is_none_or(|view| !viewer.hidden_entities.contains(view.entity_id()))
+        viewer.profile.id == subject || self.subject_visibility(subject)
+            .is_none_or(|(entity, default)| viewer.hidden_entities.visible(entity, default))
     }
 
     fn set_hidden(&mut self, viewer: u128, subject: u128, owner: usize, hidden: bool) -> bool {
         if viewer == subject { return false; }
         let Some(id) = self.player_by_uuid(viewer) else { return false };
-        let Some(view) = self.target_by_uuid(subject).and_then(|target| self.view(target)) else { return false };
-        let entity = view.entity_id();
+        let Some((entity, default)) = self.subject_visibility(subject) else { return false };
         let Some(player) = self.player_mut(id) else { return false };
-        if !player.hidden_entities.change(entity, subject, owner, hidden) { return false; }
+        if !player.hidden_entities.change(entity, subject, owner, hidden == default) { return false; }
         self.refresh_visibility(id, subject, hidden);
         true
     }
@@ -48,7 +46,9 @@ impl Profiles for Game {
         for id in players {
             let Some(player) = self.player_mut(id) else { continue };
             for subject in player.hidden_entities.release(owner) {
-                self.refresh_visibility(id, subject, false);
+                if let Some((_, visible)) = self.subject_visibility(subject) {
+                    self.refresh_visibility(id, subject, !visible);
+                }
             }
         }
     }
@@ -92,12 +92,13 @@ impl Profiles for Game {
         player.profile.properties=properties;
         let level=player.level_index();
         let entity=player.entity_id();
+        let default=player.visible_by_default;
         let viewers=self.sights[level].reset_viewers(entity);
         let remove=play::remove_entities(&[entity]);
         for viewer in &viewers {send(&self.peers[viewer].commands,remove.clone());}
         let forget=play::player_info_remove(&[id]);
         for (viewer,player) in self.in_game(){
-            if player.hidden_entities.contains(entity){continue;}
+            if player.entity_id() != entity && !player.hidden_entities.visible(entity, default) { continue; }
             send(&self.peers[&viewer].commands,forget.clone());
             send(&self.peers[&viewer].commands,add.clone());
         }

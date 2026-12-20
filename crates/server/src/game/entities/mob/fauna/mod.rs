@@ -111,6 +111,37 @@ pub enum Fauna {
     Panda(panda::Panda),
 }
 
+pub fn tame(entity: &mut crate::game::entities::Entity, change: Option<bool>) -> Option<bool> {
+    let crate::game::entities::Behavior::Mob(mob) = &mut entity.behavior else { return None };
+    if let MobKind::Equine(horse) = &mut mob.kind {
+        if let Some(tame) = change { super::equine::set_tamed(&mut horse.steed, &mut entity.data, tame); }
+        return Some(super::equine::tamed(&entity.data));
+    }
+    mob.kind.pet()?;
+    if let Some(tame) = change {
+        if !tame { set_pet_owner(&mut entity.data, None); }
+        match mob.kind {
+            MobKind::Fauna(Fauna::Wolf(_)) => wolf::set_tame(&mut entity.data, &mut mob.living, tame),
+            MobKind::Fauna(Fauna::Cat(_)) => cat::set_tame(entity, tame),
+            _ => set_tame_flag(&mut entity.data, tame),
+        }
+    }
+    Some(is_tame(&entity.data))
+}
+
+pub fn wolf_anger(entity: &mut crate::game::entities::Entity, now: i64, change: Option<bool>) -> Option<bool> {
+    if !matches!(super::state(entity)?.kind, MobKind::Fauna(Fauna::Wolf(_))) { return None; }
+    match change {
+        Some(true) => {
+            let duration = anger::anger_ticks(&mut entity.random);
+            anger::set_end_time(&mut entity.data, wolf::ANGER_SLOT, now + duration);
+        }
+        Some(false) => temper::stop_being_angry(entity, wolf::ANGER_SLOT),
+        None => {}
+    }
+    Some(wolf::angry(&entity.data, now))
+}
+
 impl Fauna {
     pub fn create(name: &str) -> Option<Fauna> {
         match name {

@@ -104,7 +104,7 @@ fn explosion(entity: &Entity) -> Explosion {
     Explosion {
         center: [x, y + height * CENTER_HEIGHT, z],
         radius: tnt.explosion_power,
-        fire: false,
+        fire: entity.incendiary.unwrap_or(false),
         interaction: Interaction::Tnt,
         calculator: if tnt.used_portal { Calculator::UsedPortal } else { Calculator::Default },
         source: Some(Source::of(entity)),

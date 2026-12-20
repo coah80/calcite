@@ -9,7 +9,7 @@ const NOT_SELECTED: i32 = -1;
 const TAKE_RESULT: &str = "minecraft:ui.stonecutter.take_result";
 
 pub(super) fn accepts(stack: &ItemStack) -> bool {
-    recipes().stonecutter.iter().any(|recipe| recipe.input.contains(&stack.item))
+    recipes().stonecutter.iter().any(|recipe| recipe.input.matches(stack.item, stack))
 }
 
 fn recipes_for(stack: Option<&ItemStack>) -> Vec<usize> {
@@ -20,7 +20,7 @@ fn recipes_for(stack: Option<&ItemStack>) -> Vec<usize> {
         .stonecutter
         .iter()
         .enumerate()
-        .filter(|(_, recipe)| recipe.input.contains(&stack.item))
+        .filter(|(_, recipe)| recipe.input.items.contains(&stack.item))
         .map(|(index, _)| index)
         .collect()
 }
@@ -30,6 +30,8 @@ impl PlayListener {
         let input = self.input(0).cloned();
         let item = input.as_ref().map(|stack| stack.item);
         if item == self.state().input_item {
+            let selected = self.state().selected;
+            if selected != NOT_SELECTED { self.setup_cut(selected); }
             return;
         }
         self.state().input_item = item;
@@ -46,8 +48,9 @@ impl PlayListener {
             Some(choice) => {
                 let data = self.menus.active().contents.recipe_set.clone().unwrap_or_else(recipes);
                 let recipe = &data.stonecutter[choice];
-                self.state().recipe = Some(recipe.recipe);
-                self.set_product(created(&recipe.result));
+                let matches = self.input(0).is_some_and(|stack| recipe.input.matches(stack.item, stack));
+                self.state().recipe = matches.then_some(recipe.recipe);
+                self.set_product(if matches { created(&recipe.result) } else { None });
             }
             None => {
                 self.set_product(None);

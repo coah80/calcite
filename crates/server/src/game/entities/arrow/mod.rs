@@ -101,7 +101,7 @@ pub enum Pickup {
 }
 
 impl Pickup {
-    fn of(ordinal: i8) -> Pickup {
+    pub(in crate::game) fn of(ordinal: i8) -> Pickup {
         match ordinal {
             1 => Pickup::Allowed,
             2 => Pickup::CreativeOnly,
@@ -109,7 +109,7 @@ impl Pickup {
         }
     }
 
-    fn ordinal(self) -> i8 {
+    pub(in crate::game) fn ordinal(self) -> i8 {
         match self {
             Pickup::Disallowed => 0,
             Pickup::Allowed => 1,
@@ -133,6 +133,7 @@ pub struct ArrowState {
     pub hit_sound: String,
     pub item: ItemStack,
     pub weapon: Option<ItemStack>,
+    pub knockback: Option<i32>,
     pub glowing_duration: i32,
     pub pierced: Vec<Member>,
     pub last_deflected_by: Option<Member>,
@@ -161,6 +162,7 @@ impl ArrowState {
             hit_sound: kind.default_hit_sound(),
             item: kind.default_item(),
             weapon: None,
+            knockback: None,
             glowing_duration: SPECTRAL_DURATION,
             pierced: Vec::new(),
             last_deflected_by: None,
@@ -226,6 +228,7 @@ impl ArrowState {
         let item = input.read("item", ItemStack::decode_reported).unwrap_or_else(|| self.kind.default_item());
         self.set_item(data, &item);
         self.weapon = input.read("weapon", ItemStack::decode_reported);
+        self.knockback = input.tag.int("Bukkit.KnockbackStrength");
         match self.kind {
             ArrowKind::Spectral => self.glowing_duration = input.int_or("Duration", SPECTRAL_DURATION),
             ArrowKind::Trident => self.dealt_damage = input.boolean_or("DealtDamage", false),
@@ -252,6 +255,7 @@ impl ArrowState {
         put("damage", Tag::Double(self.base_damage));
         put("crit", Tag::Byte(i8::from(is_crit(data))));
         put("PierceLevel", Tag::Byte(pierce_level(data) as i8));
+        if let Some(strength) = self.knockback { put("Bukkit.KnockbackStrength", Tag::Int(strength)); }
         put("SoundEvent", Tag::String(self.hit_sound.clone()));
         put("item", self.item.encode());
         if let Some(weapon) = &self.weapon {

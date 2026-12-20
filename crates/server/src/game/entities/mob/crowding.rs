@@ -12,6 +12,7 @@ const CRAMMING_DAMAGE: f32 = 6.0;
 const MINECART_REACH: f64 = 0.2;
 
 pub fn push_entities(entity: &mut Entity, crowd: &Crowd, players: &[PlayerGlimpse], effects: &mut Vec<Effect>) {
+    if !entity.collidable { return; }
     if super::armor_stand(entity).is_some() {
         push_minecarts(entity, crowd, effects);
         return;

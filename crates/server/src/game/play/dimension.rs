@@ -92,7 +92,8 @@ impl PlayListener {
         }
         self.stop_using_item();
         send(commands, self.abilities.packet());
-        send_level_info(commands, shared, self.level, self.player_time,self.player_rain,self.compass_target);
+        send_level_info(commands, shared, self.level, self.player_time, self.player_rain,
+            self.compass_target, self.personal_border.as_deref());
         let content = self.inventory_content_packet(shared);
         send(commands, content);
         send(commands, play::set_held_slot(self.inventory.selected_slot()));

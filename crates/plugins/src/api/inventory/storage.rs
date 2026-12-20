@@ -284,6 +284,13 @@ impl Execution<'_>{
                 cursor
             }
             "getHeldItemSlot" if storage.main()=>Int(hand),
+            "setHeldItemSlot" if storage.main()=>{
+                let Storage::Player{uuid,..}=storage else{return Ok(None)};
+                let slot=arg(args,0)?.int()?;
+                if !(0..9).contains(&slot){return Err(crate::api::location::illegal("Slot is not between 0 and 8 inclusive"));}
+                if !self.server_mut()?.set_held_slot(uuid,slot){return Err(crate::api::location::illegal("player unavailable"));}
+                Null
+            }
             "getMaxStackSize"=>Int(limit),
             "setMaxStackSize"=>{
                 let n=arg(args,0)?.int()?;

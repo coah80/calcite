@@ -1,4 +1,4 @@
-use super::{PLAYER,INVENTORY,PLAYER_INVENTORY,native::CRAFT_GRID};
+use super::{PLAYER,INVENTORY,PLAYER_INVENTORY,invalid_slot,native::CRAFT_GRID};
 use crate::api::player_inventory::{ANVIL, DRAG};
 use crate::java::arg;
 use crate::vm::{Execution,Member,Result,Value};
@@ -100,11 +100,14 @@ impl Execution<'_>{
     pub(in crate::api) fn current_view(&mut self,player:Value)->Result<Value>{
         let opened=self.field(player,"opened");
         if opened!=Value::Null{return Ok(opened);}
+        let id = self.id(player)?;
+        let (menu, size) = self.server()?.crafting_menu(id).ok_or_else(invalid_slot)?;
         let cached=self.field(player,"defaultView");
-        if cached!=Value::Null{return Ok(cached);}
-        let top = self.crafting_grid(self.id(player)?)?;
+        if cached!=Value::Null && self.field(cached,"menu")==Value::Int(menu) {return Ok(cached);}
+        let top=self.crafting_grid(id,menu,size)?;
         let title=self.string("Crafting")?;
         let view=self.build_view(player,top,title)?;
+        self.put(view,"menu",Value::Int(menu))?;
         self.put(player,"defaultView",view)?;
         Ok(view)
     }
@@ -162,7 +165,7 @@ impl Execution<'_>{
             (PLAYER,"getOpenInventory")=>self.current_view(this)?,
             (PLAYER,"getItemOnCursor")=>self.read_slot(self.id(this)?,499,true)?,
             (PLAYER,"setItemOnCursor")=>{self.write_slot(self.id(this)?,499,first()?)?;Null}
-            (CRAFT_GRID,"getType")=>self.enum_value(TYPE,"CRAFTING")?,
+            (CRAFT_GRID,"getType")=>self.enum_value(TYPE,if self.field(this,"menu")==Int(0){"CRAFTING"}else{"WORKBENCH"})?,
             (PLAYER_INVENTORY,"getType")=>self.enum_value(TYPE,"PLAYER")?,
             (INVENTORY,"getType") if self.field(this,"base")==Int(200)=>self.enum_value(TYPE,"ENDER_CHEST")?,
             (CRAFT_VIEW,"getTopInventory")=>self.field(this,"top"),

@@ -9,6 +9,7 @@ pub(in crate::api) const MAIN: &str="net/minecraft/world/entity/player/Inventory
 const ENDER: &str="net/minecraft/world/inventory/PlayerEnderChestContainer";
 const MENU: &str="net/minecraft/world/inventory/InventoryMenu";
 const CRAFTING: &str="net/minecraft/world/inventory/CraftingContainer";
+const CRAFTING_API: &str = "org/bukkit/inventory/CraftingInventory";
 const CONTAINER: &str="net/minecraft/world/Container";
 pub(in crate::api) const NMS_STACK: &str="net/minecraft/world/item/ItemStack";
 const CONTENTS: &str="net/minecraft/core/NonNullList";
@@ -19,7 +20,7 @@ const CHAT: &str="org/bukkit/craftbukkit/util/CraftChatMessage";
 pub(in crate::api) const COMPONENT: &str="net/minecraft/network/chat/Component";
 
 pub(super) fn recognized(ty:&str)->bool{
-    matches!(ty,NMS_PLAYER|HUMAN|MAIN|ENDER|MENU|CRAFTING|CONTAINER|NMS_STACK|CONTENTS|CRAFT_STACK|CRAFT|CRAFT_GRID|CHAT|COMPONENT)
+    matches!(ty,NMS_PLAYER|HUMAN|MAIN|ENDER|MENU|CRAFTING|CONTAINER|NMS_STACK|CONTENTS|CRAFT_STACK|CRAFT|CRAFT_GRID|CRAFTING_API|CHAT|COMPONENT)
 }
 
 pub(super) fn assignable(name:&str,target:&str)->bool{
@@ -27,7 +28,8 @@ pub(super) fn assignable(name:&str,target:&str)->bool{
         NMS_PLAYER=>matches!(target,HUMAN|"net/minecraft/world/entity/LivingEntity"|"net/minecraft/world/entity/Entity"),
         MAIN|ENDER|CRAFTING=>target==CONTAINER,
         MENU=>target=="net/minecraft/world/inventory/AbstractContainerMenu",
-        CRAFT_GRID=>matches!(target,CRAFT|INVENTORY|"org/bukkit/inventory/CraftingInventory"),
+        CRAFT_GRID=>matches!(target,CRAFT|INVENTORY|CRAFTING_API),
+        CRAFTING_API=>target==INVENTORY,
         CRAFT=>target==INVENTORY,
         CRAFT_STACK=>target==STACK,
         CONTENTS=>matches!(target,"java/util/List"|"java/util/Collection"|"java/lang/Iterable"|"java/util/AbstractList"),
@@ -93,15 +95,61 @@ impl Execution<'_>{
         Ok(container)
     }
 
-    pub(super) fn crafting_grid(&mut self,id:u128)->Result<Value>{
+    pub(super) fn crafting_grid(&mut self,id:u128,menu:i32,size:usize)->Result<Value>{
         let grid=self.native_container(id,CRAFTING)?;
         let inv = self.allocate(CRAFT_GRID, Data::Id(id))?;
         let kind = self.enum_value(super::view::TYPE, "CRAFTING")?;
         self.put(inv, "type", kind)?;
-        self.put(inv, "size", Value::Int(5))?;
-        self.put(inv, "menuId", Value::Int(0))?;
+        self.put(inv, "size", Value::Int(size as i32 + 1))?;
+        self.put(inv, "menuId", Value::Int(menu))?;
+        self.put(inv, "menu", Value::Int(menu))?;
+        self.put(inv, "matrixSize", Value::Int(size as i32))?;
         self.put(inv,"inventory",grid)?;
         Ok(inv)
+    }
+
+    fn crafting_stack(&self, value: Value) -> Result<Option<calcite_items::ItemStack>> {
+        if value == Value::Null { return Ok(None); }
+        let item = self.item_data(value)?;
+        if item.is_empty() { return Ok(None); }
+        item.stack().map(Some).ok_or_else(invalid_slot)
+    }
+
+    fn crafting_api(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Value> {
+        let id = self.id(self.field(this,"inventory"))?;
+        let menu = self.field(this,"menu").int()?;
+        let size = self.field(this,"matrixSize").int()? as usize;
+        let index = || -> Result<usize> {
+            if m.name.ends_with("Result") { return Ok(0); }
+            let index=arg(args,0)?.int()? as usize;
+            (index<=size).then_some(index).ok_or_else(invalid_slot)
+        };
+        let edit = match m.name {
+            "getSize" => return Ok(Value::Int(size as i32 + 1)),
+            "getMatrix" => {
+                let mut items = Vec::with_capacity(size);
+                for i in 1..=size {
+                    let item = self.server()?.crafting_item(id,menu,i).ok_or_else(invalid_slot)?;
+                    items.push(self.item_value(item)?);
+                }
+                return self.allocate(STACKS,Data::Values(items));
+            }
+            "getItem" | "getResult" => {
+                let item = self.server()?.crafting_item(id,menu,index()?).ok_or_else(invalid_slot)?;
+                if item.is_empty() { return Ok(Value::Null); }
+                return self.item_value(item);
+            }
+            "setMatrix" => {
+                let values = self.vm.heap.values(arg(args,0)?)?;
+                if values.len() > size { return Err(crate::api::location::illegal(format!("expected at most {size} crafting ingredients"))); }
+                let mut items = Vec::with_capacity(values.len());
+                for &value in values.iter() { items.push(self.crafting_stack(value)?); }
+                crate::CraftingEdit::Matrix(items)
+            }
+            _ => crate::CraftingEdit::Slot(index()?,self.crafting_stack(arg(args,args.len()-1)?)?),
+        };
+        if !self.server_mut()?.edit_crafting(id,menu,edit) { return Err(invalid_slot()); }
+        Ok(Value::Null)
     }
 
     fn container_method(&mut self,m:Member<'_>,this:Value,args:&[Value],range:std::ops::Range<i32>)->Result<Option<Value>>{
@@ -280,6 +328,7 @@ impl Execution<'_>{
                 self.put(this,"inventory",first()?)?;
                 Null
             }
+            (CRAFT_GRID, "getSize"|"getMatrix"|"setMatrix"|"getItem"|"setItem"|"getResult"|"setResult") => self.crafting_api(m,this,args)?,
             _ if matches!(class,CRAFT|CRAFT_GRID)||m.class==CRAFT=>{
                 let inventory=self.field(this,"inventory");
                 match m.name{

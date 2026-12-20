@@ -14,7 +14,10 @@ const WRITTEN_BOOK_CONTENT: &str = "minecraft:written_book_content";
 
 impl Game {
     pub(super) fn resolved_book(&self, id: ConnectionId, hand: i32) -> Option<ResolvedBook> {
-        let book = self.player(id)?.unresolved_book(hand)?;
+        self.resolve_player_book(id, self.player(id)?.unresolved_book(hand)?)
+    }
+
+    pub(super) fn resolve_player_book(&self, id: ConnectionId, book: UnresolvedBook) -> Option<ResolvedBook> {
         let source = self.player_source(id)?;
         let pages: Option<Vec<Value>> = book.pages().iter().map(|page| self.resolve_page(&source, page)).collect();
         Some(match pages {

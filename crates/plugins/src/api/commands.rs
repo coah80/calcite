@@ -12,6 +12,7 @@ use crate::{Plugins, Sender, Server};
 
 pub(crate) const FORMATTED: &str = "org/bukkit/command/FormattedCommandAlias";
 pub(crate) const PLUGIN_COMMAND: &str = "org/bukkit/command/PluginCommand";
+pub(super) const PROXIED: &str = "org/bukkit/command/ProxiedCommandSender";
 const PLUGINS: [&str;4] = ["plugins","pl","bukkit:plugins","bukkit:pl"];
 const PERFORMANCE: [(&str, &str, &str); 2] = [
     ("tps", "bukkit:tps", "bukkit.command.tps"),
@@ -34,8 +35,12 @@ impl Plugins {
         }
     }
 
-    pub fn command(&mut self, server: &mut dyn Server, sender: Sender, line: &str) -> bool {
-        let changed = self.command_event(server, sender, line);
+    pub fn has_command(&self, label: &str) -> bool {
+        self.bindings.commands.contains_key(&label.to_ascii_lowercase())
+    }
+
+    pub fn command(&mut self, server: &mut dyn Server, sender: Sender, line: &str, target: Option<(u128, crate::Location)>) -> bool {
+        let changed = if target.is_none() { self.command_event(server, sender, line) } else { crate::Change::Keep };
         let line = match &changed {
             crate::Change::Cancel => return true,
             crate::Change::Replace(replacement) => replacement.as_str(),
@@ -75,7 +80,18 @@ impl Plugins {
             return false;
         };
         if self.attempt(Some(server), cmd.owner, &format!("/{label}"), |exec| {
-            exec.run_command(sender, line, cmd, None)
+            let supplied = if let Some((id, location)) = target {
+                let caller = exec.sender(sender)?;
+                let callee = exec.entity_value(id)?;
+                if callee == Value::Null { return Err(Fault::invalid("command executor unavailable")); }
+                let wrapper = exec.new_object(PROXIED)?;
+                let location = exec.location_object(location, None)?;
+                exec.put(wrapper, "caller", caller)?;
+                exec.put(wrapper, "callee", callee)?;
+                exec.put(wrapper, "location", location)?;
+                Some(wrapper)
+            } else { None };
+            exec.run_command(sender, line, cmd, supplied)
         }).is_none() {
             server.send(sender, &format!("Plugin command /{label} failed. See the server log for details."));
         }
@@ -180,6 +196,7 @@ impl Execution<'_> {
 
     pub(crate) fn as_sender(&self, value: Value) -> Option<Sender> {
         Some(match self.vm.heap.class(value).ok()? {
+            PROXIED => return self.as_sender(self.field(value,"caller")),
             CONSOLE => Sender::Console,
             REMOTE => Sender::Remote,
             PLAYER|super::proxy::players::V_PLAYER|super::proxy::players::B_PLAYER => Sender::Player(self.id(value).ok()?),
@@ -262,6 +279,14 @@ impl Execution<'_> {
     ) -> Result<Option<Value>> {
         use Value::{Int, Null};
         let first = || arg(args, 0);
+        if self.vm.heap.class(this).ok() == Some(PROXIED) {
+            match m.name {
+                "getCaller" => return Ok(Some(self.field(this, "caller"))),
+                "getCallee" => return Ok(Some(self.field(this, "callee"))),
+                "getName" | "name" => return self.virtual_call(self.field(this,"callee"),m.name,m.descriptor,args).map(Some),
+                _ => {}
+            }
+        }
         if let Some(value)=self.command_map(m,this,args,server)?{return Ok(Some(value));}
         let result = match m.name {
             "syncCommands" if server => {

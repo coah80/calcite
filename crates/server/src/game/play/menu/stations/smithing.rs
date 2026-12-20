@@ -1,4 +1,4 @@
-use calcite_data::{RecipeData, SmithingRecipe, SmithingResult, recipes};
+use calcite_data::{RecipeData, SmithingRecipe, SmithingResult, StationInput, recipes};
 use calcite_items::{ItemStack, Value, decode_trim_pattern};
 
 use super::super::super::PlayListener;
@@ -16,11 +16,11 @@ pub(super) fn may_place(slot: usize, stack: &ItemStack) -> bool {
         .is_some_and(|set| recipes().property_set(set).binary_search(&stack.item).is_ok())
 }
 
-fn tests(ingredient: &[u32], stack: Option<&ItemStack>) -> bool {
-    stack.is_some_and(|stack| ingredient.contains(&stack.item))
+fn tests(ingredient: &StationInput, stack: Option<&ItemStack>) -> bool {
+    stack.is_some_and(|stack| ingredient.matches(stack.item, stack))
 }
 
-fn tests_optional(ingredient: Option<&[u32]>, stack: Option<&ItemStack>) -> bool {
+fn tests_optional(ingredient: Option<&StationInput>, stack: Option<&ItemStack>) -> bool {
     match ingredient {
         Some(ingredient) => tests(ingredient, stack),
         None => stack.is_none(),
@@ -29,16 +29,17 @@ fn tests_optional(ingredient: Option<&[u32]>, stack: Option<&ItemStack>) -> bool
 
 fn find<'a>(data: &'a RecipeData, inputs: &[Option<ItemStack>]) -> Option<&'a SmithingRecipe> {
     data.smithing.iter().find(|recipe| {
-        tests_optional(recipe.template.as_deref(), inputs[0].as_ref())
+        tests_optional(recipe.template.as_ref(), inputs[0].as_ref())
             && tests(&recipe.base, inputs[1].as_ref())
-            && tests_optional(recipe.addition.as_deref(), inputs[2].as_ref())
+            && tests_optional(recipe.addition.as_ref(), inputs[2].as_ref())
     })
 }
 
 fn assemble(recipe: &SmithingRecipe, inputs: &[Option<ItemStack>]) -> Option<ItemStack> {
     let base = inputs[1].as_ref()?;
     match &recipe.result {
-        SmithingResult::Transform(result) => with_original(result, base, 0),
+        SmithingResult::Transform(result) if recipe.copy_components => with_original(result, base, 0),
+        SmithingResult::Transform(result) => crate::world::cooking::created(result),
         SmithingResult::Trim(pattern) => {
             let material = inputs[2].as_ref()?.component(PROVIDES_TRIM_MATERIAL)?.clone();
             let pattern = decode_trim_pattern(pattern).into_result().ok()?;
@@ -46,7 +47,7 @@ fn assemble(recipe: &SmithingRecipe, inputs: &[Option<ItemStack>]) -> Option<Ite
             if base.component(TRIM) == Some(&trim) {
                 return None;
             }
-            let mut trimmed = base.copy_with_count(1);
+            let mut trimmed = if recipe.copy_components { base.copy_with_count(1) } else { ItemStack::new(base.item, 1, Default::default()) };
             trimmed.set_component(TRIM, trim);
             Some(trimmed)
         }

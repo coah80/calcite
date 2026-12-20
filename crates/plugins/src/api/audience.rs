@@ -1,5 +1,6 @@
 use super::adventure::pointers::{POINTER,POINTERED};
 use super::worlds::WORLD;
+use super::inventory::book::{BOOK, BOOK_BUILDER};
 use crate::java::arg;
 use crate::vm::{Execution,Fault,Member,Result,Value};
 use crate::{Message,Sender,Title};
@@ -16,9 +17,9 @@ const TITLE:&str="net/kyori/adventure/title/Title";
 const TIMES:&str="net/kyori/adventure/title/Title$Times";
 
 pub(super) fn applies(m:Member<'_>)->bool{
-    matches!(m.class,PLAYER_SPIGOT|AUDIENCE|FORWARDING|FORWARDING_SINGLE|PROVIDER|BUKKIT_AUDIENCES|BUNGEE_AUDIENCES|TITLE|TIMES)
+    matches!(m.class,BOOK|BOOK_BUILDER|PLAYER_SPIGOT|AUDIENCE|FORWARDING|FORWARDING_SINGLE|PROVIDER|BUKKIT_AUDIENCES|BUNGEE_AUDIENCES|TITLE|TIMES)
         ||matches!(m.class,AUDIENCE|POINTERED)&&matches!(m.name,"get"|"getOrDefault"|"getOrDefaultFrom")
-        ||matches!(m.name,"spigot"|"sendTitle"|"showTitle"|"clearTitle"|"resetTitle"|"sendActionBar"|"showBossBar"|"hideBossBar"|"activeBossBars"|"sendMessage"|"sendRichMessage"|"sendRawMessage"|"sendPlainMessage"|"broadcastMessage"|"broadcast"|"showDialog"|"closeDialog")
+        ||matches!(m.name,"spigot"|"sendTitle"|"showTitle"|"hideTitle"|"clearTitle"|"openBook"|"stopSound"|"stopAllSounds"|"resetTitle"|"sendActionBar"|"showBossBar"|"hideBossBar"|"activeBossBars"|"sendMessage"|"sendRichMessage"|"sendRawMessage"|"sendPlainMessage"|"broadcastMessage"|"broadcast"|"showDialog"|"closeDialog")
 }
 
 impl Execution<'_>{
@@ -98,7 +99,7 @@ impl Execution<'_>{
     }
 
     fn title_value(&mut self,name:&str,args:&[Value])->Result<Title>{
-        if name=="clearTitle"||name=="resetTitle"{return Ok(Title::Clear{reset:name=="resetTitle"});}
+        if matches!(name,"clearTitle"|"hideTitle"|"resetTitle"){return Ok(Title::Clear{reset:name=="resetTitle"});}
         let (title,subtitle,times)=if name=="showTitle"{
             let object=arg(args,0)?;
             let animation=self.field(object,"times");
@@ -138,6 +139,17 @@ impl Execution<'_>{
         use Value::Null;
         let first=||arg(args,0);
         let result=match (m.class,m.name){
+            (BOOK | BOOK_BUILDER, _) => return self.adventure_book(m, this, args),
+            (_, "openBook") => {
+                let Some(recipients) = self.audience_members(this, server)? else { return Ok(None) };
+                let book = self.book_to_open(first()?)?;
+                for recipient in recipients {
+                    if let Sender::Player(id) = recipient && !self.server()?.open_book(id, &book) {
+                        return Err(Fault::new("java/lang/IllegalStateException", "book could not be opened"));
+                    }
+                }
+                Null
+            }
             (PLAYER_SPIGOT,"getLocale")=>self.virtual_call(self.field(this,"sender"),"getLocale","()Ljava/lang/String;",&[])?,
             (_,"spigot") if self.as_sender(this).is_some()=>{
                 let kind=if matches!(self.as_sender(this),Some(Sender::Player(_))){PLAYER_SPIGOT}else{SENDER_SPIGOT};
@@ -183,7 +195,22 @@ impl Execution<'_>{
                 let Some(recipients)=self.audience_members(this,server)? else{return Ok(None);};
                 self.audience_bars(recipients,m.name,args)?
             }
-            (_,"showTitle"|"sendTitle"|"clearTitle"|"resetTitle")=>{
+            (_,"stopSound"|"stopAllSounds")=>{
+                let (name,source)=self.sound_stop(args)?;
+                let stop = |exec: &Self, id| {
+                    exec.server()?.stop_sound(id, name.as_deref(), source).then_some(())
+                        .ok_or_else(|| Fault::new("java/lang/IllegalStateException", "sound stop failed"))
+                };
+                if self.is_entity_class(self.vm.heap.class(this).unwrap_or_default()) {
+                    stop(self, self.id(this)?)?;
+                } else if let Some(recipients) = self.audience_members(this, server)? {
+                    for recipient in recipients {
+                        if let Sender::Player(id) = recipient { stop(self, id)?; }
+                    }
+                } else { return Ok(None) }
+                Null
+            }
+            (_,"showTitle"|"sendTitle"|"clearTitle"|"resetTitle"|"hideTitle")=>{
                 let Some(recipients)=self.audience_members(this,server)? else{return Ok(None);};
                 let title=self.title_value(m.name,args)?;
                 for recipient in recipients{

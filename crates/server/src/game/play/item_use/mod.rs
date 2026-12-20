@@ -341,7 +341,11 @@ impl PlayListener {
         }
     }
 
-    pub(in crate::game::play) fn add_cooldown(&mut self, group: String, ticks: i32) -> Vec<u8> {
+    pub(in crate::game) fn remaining_cooldown(&self, group: String) -> i32 {
+        self.item_use.cooldowns.remaining(group)
+    }
+
+    pub(in crate::game) fn add_cooldown(&mut self, group: String, ticks: i32) -> Vec<u8> {
         self.item_use.cooldowns.add(group, ticks)
     }
 

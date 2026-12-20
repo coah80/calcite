@@ -87,6 +87,9 @@ impl Paused {
 }
 
 pub fn tick(entity: &mut Entity, crowd: &Crowd, (players, keepers, strays): (&[PlayerGlimpse], &[Keeper], &[PlayerGlimpse]), level_random: &mut LegacyRandom) -> (Vec<Effect>, Option<Paused>) {
+    if super::armor_stand(entity).is_some_and(|stand| !stand.can_tick()) {
+        return (Vec::new(), None);
+    }
     let (store, world, level) = (crowd.store, crowd.world, crowd.level);
     let mut effects = Vec::new();
     let around = super::hostile::WardenSurroundings { store, players, world, level, warden: entity.uuid };
@@ -318,7 +321,7 @@ fn track_drowning(entity: &mut Entity, effects: &mut Vec<Effect>) {
 
 fn effective_ai(entity: &Entity) -> bool {
     match &super::state(entity).expect("only mobs tick as mobs").kind {
-        MobKind::ArmorStand(stand) => stand.has_physics(&entity.data),
+        MobKind::ArmorStand(stand) => stand.has_physics(&entity.data) && stand.can_move(),
         MobKind::Mannequin(_) => !super::mannequin::Mannequin::immovable(&entity.data),
         _ => !no_ai(&entity.data),
     }

@@ -241,7 +241,7 @@ pub fn tnt_blast(entity: &mut Entity, speed_squared: f64, tnt_explodes: bool, ef
     effects.push(Effect::Explode(Box::new(Explosion {
         center: entity.body.position,
         radius,
-        fire: false,
+        fire: entity.incendiary.unwrap_or(false),
         interaction: Interaction::Tnt,
         calculator: if fuse.primed() { Calculator::PrimedCart } else { Calculator::Default },
         source: Some(Source::of(entity)),

@@ -282,6 +282,23 @@ impl Inventory for Game {
         }
     }
 
+    fn crafting_menu(&self, uuid: u128) -> Option<(i32, usize)> {
+        Some(self.player(self.player_by_uuid(uuid)?)?.plugin_crafting_menu())
+    }
+
+    fn crafting_item(&self, uuid: u128, menu:i32, slot:usize) -> Option<Item> {
+        match self.player(self.player_by_uuid(uuid)?)?.plugin_crafting_item(menu,slot)? {
+            Some(stack) => Item::from_stack(stack), None => Some(Item::empty()),
+        }
+    }
+
+    fn edit_crafting(&mut self, uuid: u128, menu:i32, change:calcite_plugins::CraftingEdit) -> bool {
+        let Some(id) = self.player_by_uuid(uuid) else { return false };
+        if !self.with_player(id, |player, commands, shared| player.edit_crafting(menu,change,commands,shared)).unwrap_or(false) { return false; }
+        broadcast_inventory(self,id);
+        true
+    }
+
     fn selected_slot(&self, uuid: u128) -> i32 {
         self.player_by_uuid(uuid).and_then(|id| self.player(id)).map_or(0, |p| i32::from(p.selected_hotbar_slot()))
     }
@@ -298,6 +315,9 @@ impl Inventory for Game {
         let Some(player) = self.player_mut(id) else { return false };
         let stack = item.stack();
         if !item.is_empty() && stack.is_none() { return false; }
+        if (500..=503).contains(&slot) {
+            return self.edit_crafting(uuid,0,calcite_plugins::CraftingEdit::Slot((slot-499) as usize,stack));
+        }
         player.replace_slot_item(slot, stack);
         broadcast_inventory(self, id);
         true

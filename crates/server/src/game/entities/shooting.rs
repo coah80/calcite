@@ -223,6 +223,7 @@ impl Game {
             return;
         }
         let pierce = arrow::pierce_level(&entity.data);
+        let knockback = arrow::state_of(entity).knockback;
         let burning = entity.fire_ticks > 0;
         let owner = arrow::state_of(entity).owner;
         let silent = entity.data.boolean(SILENT);
@@ -268,7 +269,7 @@ impl Game {
         if self.hurt_member(level, strike.target, &source, damage as f32) {
             let effect_source = self.effect_source(level, id, owner);
             let fired = weapon.as_ref().map(|weapon| Weapon::Fired(weapon, id));
-            self.after_arrow_hurt(level, strike.target, (pierce == 0, motion), (effects, effect_source), (&source, fired));
+            self.after_arrow_hurt(level, strike.target, (pierce == 0, motion, knockback), (effects, effect_source), (&source, fired));
             self.signal_arrow_hit(level, strike.target, owner, silent);
             let weapon = self.entities[level].get(id).and_then(|entity| arrow::state_of(entity).weapon.clone());
             self.award_arrow_kills(level, id, strike.target, (owner, weapon.as_ref()));
@@ -295,7 +296,7 @@ impl Game {
         &mut self,
         level: usize,
         target: Member,
-        (counts, motion): (bool, [f64; 2]),
+        (counts, motion, knockback): (bool, [f64; 2], Option<i32>),
         (effects, effect_source): (Vec<EffectInstance>, Target),
         (source, weapon): (&DamageSource, Option<Weapon>),
     ) {
@@ -319,14 +320,14 @@ impl Game {
         let stack = weapon.as_ref().map(|weapon| match weapon {
             Weapon::Held(stack) | Weapon::Fired(stack, _) => *stack,
         });
-        self.knock_back_by_arrow(level, target, motion, (source, stack));
+        self.knock_back_by_arrow(level, target, motion, knockback, (source, stack));
         self.post_attack_with_item(level, target, source, weapon, false);
         for effect in effects {
             self.add_member_effect(level, target, effect, Some(effect_source));
         }
     }
 
-    pub(super) fn knock_back_by_arrow(&mut self, level: usize, target: Member, motion: [f64; 2], (source, weapon): (&DamageSource, Option<&ItemStack>)) {
+    pub(super) fn knock_back_by_arrow(&mut self, level: usize, target: Member, motion: [f64; 2], strength: Option<i32>, (source, weapon): (&DamageSource, Option<&ItemStack>)) {
         let resistance = match target {
             Member::Player(connection) => self.player(connection).map(|player| player.attributes().value(KNOCKBACK_RESISTANCE)),
             Member::Entity(id) => self.entities[level].get(id).and_then(|entity| match &entity.behavior {
@@ -337,9 +338,14 @@ impl Game {
         let (Some(resistance), Some(weapon)) = (resistance, weapon) else {
             return;
         };
-        let reads = weapon_reads_loot(weapon, &[KNOCKBACK]);
-        let knockback = self.with_struck(level, target, (source, reads), |struck, random| f64::from(struck.weapon_value(random, (weapon, KNOCKBACK), 0.0)));
-        let scale = knockback.unwrap_or(0.0) * KNOCKBACK_SCALE * (1.0 - resistance).max(0.0);
+        let knockback = match strength {
+            Some(value) => f64::from(value),
+            None => {
+                let reads = weapon_reads_loot(weapon, &[KNOCKBACK]);
+                self.with_struck(level, target, (source, reads), |struck, random| f64::from(struck.weapon_value(random, (weapon, KNOCKBACK), 0.0))).unwrap_or(0.0)
+            }
+        };
+        let scale = knockback * KNOCKBACK_SCALE * (1.0 - resistance).max(0.0);
         let length = (motion[0] * motion[0] + motion[1] * motion[1]).sqrt();
         if scale <= 0.0 || length < f64::from(1.0e-5_f32) {
             return;

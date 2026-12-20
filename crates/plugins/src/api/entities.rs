@@ -3,8 +3,13 @@ mod spawn;
 mod snapshot;
 mod merchants;
 pub(super) use merchants::OFFER;
+pub(super) use display::TRANSFORMATION;
 pub(super) use snapshot::{FACTORY,SNAPSHOT};
 mod projectile;
+mod runtime;
+mod variants;
+mod display;
+mod armor_stand;
 pub(crate) use types::EntityTypes;
 
 use super::{PLAYER, worlds::WORLD};
@@ -22,6 +27,18 @@ pub(super) fn is_entity(class: &str) -> bool {
 }
 
 impl Execution<'_> {
+    fn entity_tags(&self, id: u128) -> Result<calcite_nbt::Compound> {
+        self.server()?.entity_snapshot(id).ok_or_else(runtime::unavailable)
+    }
+
+    fn edit_entity(&mut self, id: u128, edit: crate::EntityEdit<'_>) -> Result<Value> {
+        self.server_mut()?.edit_entity(id, edit).then_some(Value::Null).ok_or_else(runtime::unavailable)
+    }
+
+    fn set_entity_tag(&mut self, id: u128, key: &str, tag: calcite_nbt::Tag) -> Result<Value> {
+        self.edit_entity(id, crate::EntityEdit::Set(key, tag))
+    }
+
     fn entity_object(&mut self, entity: Entity) -> Result<Value> {
         if entity.kind == "minecraft:player" { return self.sender(Sender::Player(entity.uuid)); }
         if let Some(&value) = self.vm.heap.entities.get(&entity.uuid) { return Ok(value); }
@@ -121,6 +138,9 @@ impl Execution<'_> {
     pub(super) fn entities(&mut self, m: Member<'_>, this: Value, args: &[Value], server: bool) -> Result<Option<Value>> {
         use Value::{Int, Null};
         let first = || arg(args, 0);
+        if let Some(value) = self.runtime_entity(m,this,args)? { return Ok(Some(value)); }
+        if let Some(value) = self.display_entity_api(m, this, args)? { return Ok(Some(value)); }
+        if let Some(value) = self.armor_stand_api(m, this, args)? { return Ok(Some(value)); }
         let class = self.vm.heap.class(this).unwrap_or_default();
         if m.class == BRIGHTNESS {
             return self.brightness_api(m, this, args);
@@ -186,7 +206,7 @@ impl Execution<'_> {
             return self.merchant_api(m,this);
         }
         if !self.is_entity_class(class) || !matches!(m.name, "getEntityId" | "getType" | "isDead" | "isValid" | "getUniqueId"
-            | "getCustomName" | "isLeashed" | "isTamed" | "isSilent" | "isAdult" | "getAge"
+            | "getCustomName" | "isLeashed" | "isSilent" | "getAge"
             | "getHandle" | "remove" | "getName" | "getVehicle" | "isInsideVehicle" | "getPassengers" | "getPassenger" | "isEmpty"
             | "leaveVehicle" | "addPassenger" | "removePassenger" | "eject" | "getScoreboardTags" | "addScoreboardTag" | "removeScoreboardTag"
             | "isGlowing" | "setGlowing" | "isInvisible" | "setInvisible"
@@ -222,7 +242,7 @@ impl Execution<'_> {
             });
         };
         let result = match m.name {
-            "getCustomName"|"isLeashed"|"isTamed"|"isSilent"|"isAdult"|"getAge"=>{
+            "getCustomName"|"isLeashed"|"isSilent"|"getAge"=>{
                 let Some(data)=self.server()?.entity_snapshot(id) else{return Ok(None)};
                 match m.name {
                     "getCustomName"=>match data.get("CustomName") {
@@ -230,10 +250,8 @@ impl Execution<'_> {
                         None=>Null,
                     },
                     "isLeashed"=>data.contains_key("leash").into(),
-                    "isTamed"=>data.contains_key("Owner").into(),
                     "isSilent"=>data.boolean("Silent").unwrap_or(false).into(),
-                    "getAge"=>Int(data.int("Age").unwrap_or(0)),
-                    _=>(data.int("Age").unwrap_or(0)>=0 && !data.boolean("IsBaby").unwrap_or(false)).into(),
+                    _=>Int(data.int("Age").unwrap_or(0)),
                 }
             }
             "isGlowing"=>entity.glowing.into(),

@@ -46,7 +46,7 @@ pub(crate) fn interfaces(class: &str) -> Option<&'static [&'static str]> {
         PERMISSIBLE => &[OPERATOR],
         OPERATOR => &[],
         super::CONSOLE => &[SENDER, "org/bukkit/conversations/Conversable"],
-        super::REMOTE => &[SENDER],
+        super::REMOTE | super::commands::PROXIED => &[SENDER],
         super::audience::AUDIENCE => &["net/kyori/adventure/pointer/Pointered"],
         _ => return None,
     })

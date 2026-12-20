@@ -4,6 +4,7 @@ use crate::Sound;
 use crate::java::arg;
 use crate::vm::{ Execution, Fault, Member, Result, Value};
 
+pub(super) const STOP:&str="net/kyori/adventure/sound/SoundStop";
 pub(super) const SOUND_GROUP:&str="org/bukkit/SoundGroup";
 pub(super) const EMITTER:&str="net/kyori/adventure/sound/Sound$Emitter";
 pub(super) const SOUND_BUILDER:&str="net/kyori/adventure/sound/Sound$Builder";
@@ -204,6 +205,28 @@ impl Execution<'_> {
         }
     }
 
+    pub(super) fn sound_stop(&mut self,args:&[Value])->Result<(Option<String>,Option<i32>)>{
+        use Value::Null;
+        let Some(&first)=args.first() else{return Ok((None,None))};
+        let class = self.vm.heap.class(first)?;
+        let default_channel = (!matches!(class, STOP | ADVENTURE_SOUND)).then_some(0);
+        let (sound,source)=match class{
+            STOP|ADVENTURE_SOUND=>(self.field(first,"name"),self.field(first,"source")),
+            SOURCE|ADVENTURE_SOURCE=>(Null,first),
+            _=>(self.sound_key(first)?,args.get(1).copied().unwrap_or(Null)),
+        };
+        let name=if sound==Null{None}else{
+            let key=self.text(sound)?;
+            Some(if key.contains(':'){key.to_owned()}else{format!("minecraft:{key}")})
+        };
+        let channel = if source != Null {
+            Some(channel(self.text(source)?))
+        } else {
+            default_channel
+        };
+        Ok((name, channel))
+    }
+
     fn sound_key(&mut self,value:Value)->Result<Value>{
         let value=if self.is_instance(value,"java/util/function/Supplier")?{
             self.virtual_call(value,"get","()Ljava/lang/Object;",&[])?
@@ -218,6 +241,21 @@ impl Execution<'_> {
     pub(super) fn effects(&mut self, m: Member<'_>, this: Value, args: &[Value]) -> Result<Option<Value>> {
         use Value::{Int, Null};
         let first = || arg(args, 0);
+        if m.class==STOP || m.class==ADVENTURE_SOUND&&m.name=="asStop"{
+            if matches!(m.name,"sound"|"source")&&this!=Null{return Ok(Some(self.field(this,if m.name=="sound"{"name"}else{"source"})));}
+            let (name,source)=match m.name{
+                "all"=>(Null,Null),
+                "named"=>(self.sound_key(first()?)?,Null),
+                "source"=>(Null,first()?),
+                "namedOnSource"=>(self.sound_key(first()?)?,arg(args,1)?),
+                "asStop"=>(self.field(this,"name"),self.field(this,"source")),
+                _=>return Ok(None),
+            };
+            let stop=self.new_object(STOP)?;
+            self.put(stop,"name",name)?;
+            self.put(stop,"source",source)?;
+            return Ok(Some(stop));
+        }
         if m.class==SOUND_GROUP{return self.group_sound(m,this);}
         if m.class==EMITTER&&m.name=="self"{return Ok(Some(self.named(EMITTER,"self")?));}
         if m.class==SOUND_BUILDER||self.vm.heap.class(this).ok()==Some(SOUND_BUILDER){

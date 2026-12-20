@@ -53,11 +53,19 @@ impl Cooldowns {
         (remaining / duration).java_clamp(0.0, 1.0)
     }
 
+    pub(super) fn remaining(&self, group: String) -> i32 {
+        self.entries.get(&Group(group)).map_or(0, |entry| entry.end.saturating_sub(self.tick_count).max(0))
+    }
+
     pub fn add(&mut self, group: String, ticks: i32) -> Vec<u8> {
         let packet = play::cooldown(&group, ticks);
+        if ticks == 0 {
+            self.entries.remove(&Group(group));
+            return packet;
+        }
         let instance = Instance {
             start: self.tick_count,
-            end: self.tick_count + ticks,
+            end: self.tick_count.saturating_add(ticks),
         };
         self.entries.insert(Group(group), instance);
         packet

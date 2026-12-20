@@ -136,7 +136,8 @@ impl PlayListener {
             send(commands, packet);
         }
         send(commands, self.carried.post_effects_packet());
-        send_level_info(commands, shared, self.level, self.player_time,self.player_rain,self.compass_target);
+        send_level_info(commands, shared, self.level, self.player_time, self.player_rain,
+            self.compass_target, self.personal_border.as_deref());
         send_permission_level(commands, self.entity_id, shared.players.op_level(self.profile.id), &self.plugin_commands);
     }
 

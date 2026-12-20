@@ -63,15 +63,16 @@ impl Pet {
         if let Some(owner) = owner(data) {
             put(OWNER, Tag::from_uuid(owner));
         }
+        if is_tame(data) && owner(data).is_none() { put("Tame", Tag::Byte(1)); }
         put(SITTING, Tag::Byte(i8::from(self.ordered_to_sit)));
     }
 
     pub fn load(&mut self, tag: &Compound, data: &mut SynchedData) -> bool {
         let owner = uuid_of(tag.get(OWNER));
         set_owner(data, owner);
-        set_tame_flag(data, owner.is_some());
+        set_tame_flag(data, owner.is_some() || tag.boolean("Tame").unwrap_or(false));
         self.ordered_to_sit = tag.boolean(SITTING).unwrap_or(false);
         set_in_sitting_pose(data, self.ordered_to_sit);
-        owner.is_some()
+        is_tame(data)
     }
 }

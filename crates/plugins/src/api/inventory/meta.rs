@@ -12,6 +12,8 @@ const REPAIR:&str="org/bukkit/inventory/meta/Repairable";
 const DAMAGEABLE:&str="org/bukkit/inventory/meta/Damageable";
 const BANNER_META:&str="org/bukkit/inventory/meta/BannerMeta";
 const BLOCK_META:&str="org/bukkit/inventory/meta/BlockStateMeta";
+const EGG_META: &str = "org/bukkit/inventory/meta/SpawnEggMeta";
+const ENTITY_DATA: &str = "minecraft:entity_data";
 const BOOK_META:&str="org/bukkit/inventory/meta/BookMeta";
 const SKULL_META:&str="org/bukkit/inventory/meta/SkullMeta";
 const INSTRUMENT_META:&str="org/bukkit/inventory/meta/MusicInstrumentMeta";
@@ -35,12 +37,13 @@ const FIRE:&str="#minecraft:is_fire";
 
 pub(super) fn is_meta(class:&str)->bool{
     if super::meta_extra::is_extra(class){return true;}
-    matches!(class,super::CRAFT_META|firework::ROCKET|firework::STAR|META|DAMAGEABLE|REPAIR|BLOCK_META|BANNER_META|BOOK_META|SKULL_META|POTION_META|INSTRUMENT_META|LEATHER_META|ARMOR_META|STORAGE_META|MAP_META)
+    matches!(class,super::CRAFT_META|firework::ROCKET|firework::STAR|META|DAMAGEABLE|REPAIR|BLOCK_META|EGG_META|BANNER_META|BOOK_META|SKULL_META|POTION_META|INSTRUMENT_META|LEATHER_META|ARMOR_META|STORAGE_META|MAP_META)
 }
 
 fn meta_class(item:&Item)->&'static str{
     match item.kind.strip_prefix("minecraft:").unwrap_or(&item.kind){
         "shield"|"spawner"=>BLOCK_META,
+        name if name.ends_with("_spawn_egg") => EGG_META,
         name if super::containers::container_class(name)!=super::containers::CONTAINER=>BLOCK_META,
         name if name.ends_with("_banner")=>BANNER_META,
         "firework_star"=>firework::STAR,
@@ -102,7 +105,7 @@ impl Execution<'_>{
         self.meta_value(item)
     }
 
-    fn meta_value(&mut self,item:Item)->Result<Value>{
+    pub(in crate::api) fn meta_value(&mut self,item:Item)->Result<Value>{
         if item.kind=="minecraft:air"{return Ok(Value::Null);}
         self.allocate(meta_class(&item),Data::Item(Box::new(item)))
     }
@@ -246,6 +249,28 @@ impl Execution<'_>{
             "equalsCommon"=>{
                 let other=first()?;
                 (other!=Null&&self.item_data(other)?.components()?==data).into()
+            }
+            "getSpawnedType" | "getCustomSpawnedType" if self.vm.heap.class(this)? == EGG_META => {
+                let custom = data.compound(ENTITY_DATA).and_then(|tag| tag.string("id"));
+                let key = if custom.is_some() || m.name == "getCustomSpawnedType" { custom } else {
+                    let stack = self.item_data(this)?.stack().ok_or_else(|| invalid("invalid spawn egg"))?;
+                    match stack.component(ENTITY_DATA).map(|value| value.field(0)) {
+                        Some(calcite_items::Value::Reference(id)) => Some(calcite_data::entity_types()[*id as usize].name),
+                        _ => None,
+                    }
+                };
+                match key { Some(key) => self.registry_entry(crate::api::entities::ENTITY_TYPE,key)?, None => Null }
+            }
+            "setSpawnedType" | "setCustomSpawnedType" if self.vm.heap.class(this)? == EGG_META => {
+                let ty = first()?;
+                let tag = if ty == Null { None } else {
+                    let mut entity = data.compound(ENTITY_DATA).cloned().unwrap_or_default();
+                    entity.insert("id".into(),Tag::String(self.spawned_type_key(ty)?.into()));
+                    Some(Tag::Compound(entity))
+                };
+                set_tag(&mut data,ENTITY_DATA,tag);
+                save=true;
+                Null
             }
             "setInstrument"=>{
                 let instrument=first()?;

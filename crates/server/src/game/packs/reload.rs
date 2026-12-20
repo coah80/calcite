@@ -101,6 +101,14 @@ impl Game {
         load_reloadable_resources(&resources, previous, &self.compilation_source(), (false, SERVER_THREAD))
     }
 
+    pub(in crate::game) fn send_reloaded_recipes(&self) {
+        for (id, player) in self.in_game() {
+            for packet in player.reloaded_recipes() {
+                send(&self.peers[&id].commands, packet);
+            }
+        }
+    }
+
     pub(in crate::game) fn install_resources(&mut self, loaded: LoadedResources) {
         self.shared.world.templates.lock().set_pack_files(loaded.structures);
         self.functions.replace_library(loaded.library);
@@ -145,11 +153,7 @@ impl Game {
             }
             Err(error) => log::error(&format!("Failed to encode the tags: {error:?}")),
         }
-        for (id, player) in self.in_game() {
-            for packet in player.reloaded_recipes() {
-                send(&self.peers[&id].commands, packet);
-            }
-        }
+        self.send_reloaded_recipes();
         self.install_resources(loaded);
         self.with_plugins(|plugins, game| plugins.server_load(game, true));
         true

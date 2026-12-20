@@ -15,6 +15,7 @@ const EMPTY: Aabb = Aabb { min: [f64::INFINITY; 3], max: [f64::NEG_INFINITY; 3] 
 pub struct Spot {
     pub position: [f64; 3],
     pub carrying: bool,
+    pub visible_by_default: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -177,7 +178,7 @@ impl Entities {
             return Some(spot);
         }
         let entity = self.members.get(&id)?;
-        let spot = Spot { position: entity.body.position, carrying: !entity.passengers.is_empty() };
+        let spot = Spot { position: entity.body.position, carrying: !entity.passengers.is_empty(), visible_by_default: entity.visible_by_default };
         if let Some(cell) = cell.filter(|_| entity.slot == slot) {
             cell.set(Some((id, spot)));
         }

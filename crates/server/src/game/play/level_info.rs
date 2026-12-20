@@ -65,23 +65,26 @@ pub(super) fn compass_packet(world:&World,target:Option<calcite_plugins::Locatio
     spawn_position(target.as_ref().unwrap_or(&world.respawn_data))
 }
 
-pub fn send_level_info(commands: &Outbox, shared: &Shared, level: usize, time:PlayerTime,rain:Option<bool>,compass:Option<calcite_plugins::Location>) {
-    let world = &shared.world;
-    let border = &world.levels[level].border;
+pub(in crate::game) fn border_packet(border: &calcite_world::WorldBorder) -> Vec<u8> {
     let (center_x, center_z) = border.center();
-    send(
-        commands,
-        play::initialize_border(&Border {
-            center_x,
-            center_z,
-            size: border.size(),
-            lerp_target: border.lerp_target(),
-            lerp_time: border.lerp_time(),
-            absolute_max_size: border.absolute_max_size(),
-            warning_blocks: border.warning_blocks(),
-            warning_time: border.warning_time(),
-        }),
-    );
+    play::initialize_border(&Border {
+        center_x,
+        center_z,
+        size: border.size(),
+        lerp_target: border.lerp_target(),
+        lerp_time: border.lerp_time(),
+        absolute_max_size: border.absolute_max_size(),
+        warning_blocks: border.warning_blocks(),
+        warning_time: border.warning_time(),
+    })
+}
+
+pub fn send_level_info(
+    commands: &Outbox, shared: &Shared, level: usize, time: PlayerTime, rain: Option<bool>,
+    compass: Option<calcite_plugins::Location>, personal_border: Option<&calcite_world::WorldBorder>,
+) {
+    let world = &shared.world;
+    send(commands, border_packet(personal_border.unwrap_or(&world.levels[level].border)));
     send_time(commands,shared,level,time);
     send(commands, compass_packet(world,compass));
     super::super::weather::send_weather(commands,world,level,rain,true);

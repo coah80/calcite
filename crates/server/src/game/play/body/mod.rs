@@ -302,6 +302,10 @@ impl Body {
         self.set_x_rot(if relatives.has_x_rot() { current_x_rot + x_rot } else { x_rot });
     }
 
+    pub(super) fn set_no_gravity(&mut self, value: bool) {
+        self.no_gravity = value;
+    }
+
     fn set_y_rot(&mut self, y_rot: f32) {
         if y_rot.is_finite() {
             self.rotation[0] = y_rot;

@@ -278,6 +278,7 @@ impl PlayListener {
     }
 
     pub fn save(&self, shared: &Shared, attached: &Attached) {
+        if !self.persistent { return; }
         let uuid = uuid_to_string(self.profile.id);
         let world = &shared.world;
         match save_player(&world.dir, &uuid, &self.snapshot(shared, attached, &|_| true)) {

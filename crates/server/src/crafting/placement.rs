@@ -29,19 +29,19 @@ pub fn placement_info(data: &RecipeData, id: u16) -> Option<Placement> {
 
 fn placement(data: &RecipeData, id: u16) -> Option<Placement> {
     if let Some(cooking) = data.cooking_recipe(id) {
-        return Some(listed(vec![cooking.input.clone()], Family::Cooking));
+        return Some(listed(vec![cooking.input.items.clone()], Family::Cooking));
     }
     if let Some(cutting) = data.stonecutter_recipe(id) {
-        return Some(listed(vec![cutting.input.clone()], Family::Other));
+        return Some(listed(vec![cutting.input.items.clone()], Family::Other));
     }
     if let Some(smithing) = data.smithing_recipe(id) {
-        let parts = [smithing.template.clone(), Some(smithing.base.clone()), smithing.addition.clone()];
+        let parts = [smithing.template.as_ref(), Some(&smithing.base), smithing.addition.as_ref()];
         let mut ingredients = Vec::new();
         let slots = parts
             .into_iter()
             .map(|part| {
                 part.map(|ingredient| {
-                    ingredients.push(ingredient);
+                    ingredients.push(ingredient.items.clone());
                     ingredients.len() - 1
                 })
             })

@@ -3,10 +3,9 @@ use std::sync::Arc;
 use calcite_data::{
     BrewingRecipe, CookingRecipe, CraftingRule, RecipeData, RecipeDefinition, SmithingRecipe, StonecutterRecipe, entry_id,
 };
-use calcite_protocol::{write_utf, write_varint};
+use calcite_protocol::write_varint;
 
 use crate::display::{self, Slot, holder_set};
-use crate::parts::Source;
 use crate::recipe::{Decoded, Station};
 
 const PROPERTY_SETS: [&str; 9] = [
@@ -87,30 +86,11 @@ fn property_set(recipes: &[(String, Decoded)], key: &str) -> Vec<u32> {
     items
 }
 
-fn update_recipes(sets: &[(&'static str, Vec<u32>)], cutting: &[(&Source, &StonecutterRecipe)]) -> Vec<u8> {
-    let mut out = Vec::new();
-    write_varint(&mut out, sets.len() as i32);
-    for (key, items) in sets {
-        write_utf(&mut out, key, 32767).expect("property set names fit a string");
-        write_varint(&mut out, items.len() as i32);
-        for &item in items {
-            write_varint(&mut out, item as i32);
-        }
-    }
-    write_varint(&mut out, cutting.len() as i32);
-    for (input, recipe) in cutting {
-        holder_set(&mut out, input);
-        display::slot(&mut out, &Slot::Stack(recipe.result.clone()));
-    }
-    out
-}
-
 pub fn finalize(recipes: Vec<(String, Decoded)>) -> Finalized {
     let mut data = RecipeData::default();
     let mut warnings = Vec::new();
     let mut displays = Displays { offsets: vec![0], ..Displays::default() };
     let sets: Vec<(&'static str, Vec<u32>)> = PROPERTY_SETS.iter().map(|key| (*key, property_set(&recipes, key))).collect();
-    let mut cutting_inputs = Vec::new();
     for (index, (name, recipe)) in recipes.into_iter().enumerate() {
         let id = index as u16;
         let name: Arc<str> = Arc::from(name.as_str());
@@ -124,21 +104,22 @@ pub fn finalize(recipes: Vec<(String, Decoded)>) -> Finalized {
         if let Station::Stonecutting { input, result } = &recipe.station
             && placeable
         {
-            data.stonecutter.push(StonecutterRecipe { recipe: id, input: input.items.clone(), result: result.clone() });
-            cutting_inputs.push(input.clone());
+            let mut entry = Vec::new();
+            holder_set(&mut entry, input);
+            display::slot(&mut entry, &Slot::Stack(result.clone()));
+            data.stonecutter.push(StonecutterRecipe { recipe: id, input: input.items.clone().into(), result: result.clone(), entry: entry.into() });
         }
         let rule = station_parts(&mut data, id, recipe.station);
         data.rules.push(rule);
     }
-    let cutting: Vec<(&Source, &StonecutterRecipe)> = cutting_inputs.iter().zip(data.stonecutter.iter()).collect();
-    data.update_recipes = update_recipes(&sets, &cutting);
-    data.property_sets = sets
+    data.base_property_sets = sets
         .into_iter()
         .map(|(key, mut items)| {
             items.sort_unstable();
             (key, items.into_boxed_slice())
         })
         .collect();
+    data.sync();
     data.display_bytes = displays.bytes;
     data.display_offsets = displays.offsets;
     data.display_ranges = displays.ranges;
@@ -148,8 +129,10 @@ pub fn finalize(recipes: Vec<(String, Decoded)>) -> Finalized {
 fn station_parts(data: &mut RecipeData, recipe: u16, station: Station) -> CraftingRule {
     match station {
         Station::Crafting(rule) => return rule,
-        Station::Cooking { kind, input, result, time, experience } => data.cooking.push(CookingRecipe { recipe, kind, input, result, time, experience }),
-        Station::Smithing { template, base, addition, result } => data.smithing.push(SmithingRecipe { recipe, template, base, addition, result }),
+        Station::Cooking { kind, input, result, time, experience } => data.cooking.push(CookingRecipe { recipe, kind, input: input.into(), result, time, experience }),
+        Station::Smithing { template, base, addition, result } => data.smithing.push(SmithingRecipe {
+            recipe, template: template.map(Into::into), base: base.into(), addition: addition.map(Into::into), result, copy_components: true,
+        }),
         Station::Brewing { input, input_test, reagent, reagent_test, result } => {
             data.brewing.push(BrewingRecipe { recipe, input, input_test, reagent, reagent_test, result })
         }

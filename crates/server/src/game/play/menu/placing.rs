@@ -203,7 +203,7 @@ impl PlayListener {
         match menu.kind {
             Kind::Furnace { .. } => {
                 let input = self.menu_item(acting, FURNACE_INPUT);
-                recipes().cooking_recipe(recipe).zip(input).is_some_and(|(cooking, input)| matches(cooking, input.item))
+                recipes().cooking_recipe(recipe).zip(input).is_some_and(|(cooking, input)| matches(cooking, input))
             }
             kind => {
                 let size = kind.grid_size();

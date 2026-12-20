@@ -24,7 +24,7 @@ fn cook(campfire: &mut Campfire, hint: &mut Option<Arc<str>>) -> (bool, Vec<Item
         campfire.progress[slot] += 1;
         if campfire.progress[slot] >= campfire.total[slot] {
             let data = recipes();
-            let found = find_recipe(&data, CookingKind::Campfire, stack.item, hint.as_deref());
+            let found = find_recipe(&data, CookingKind::Campfire, &stack, hint.as_deref());
             if let Some(recipe) = found {
                 *hint = Some(data.recipe(recipe.recipe).name.clone());
             }
@@ -74,7 +74,7 @@ impl Level {
         let Some(slot) = campfire.food.items.iter().position(|item| item.as_ref().is_none_or(ItemStack::is_empty)) else {
             return false;
         };
-        let Some(time) = find_recipe(&recipes(), CookingKind::Campfire, food.item, None).map(|recipe| recipe.time) else {
+        let Some(time) = find_recipe(&recipes(), CookingKind::Campfire, food, None).map(|recipe| recipe.time) else {
             return false;
         };
         campfire.total[slot] = time;

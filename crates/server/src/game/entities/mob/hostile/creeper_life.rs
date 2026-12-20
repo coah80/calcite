@@ -68,7 +68,7 @@ fn explode(entity: &mut Entity, radius: f32, effects: &mut Vec<Effect>) {
     effects.push(Effect::Explode(Box::new(Explosion {
         center: entity.body.position,
         radius,
-        fire: false,
+        fire: entity.incendiary.unwrap_or(false),
         interaction: Interaction::Mob,
         calculator: Calculator::Default,
         source: Some(Source::of(entity)),

@@ -1,7 +1,8 @@
 mod firework;
 mod model;
 mod equippable;
-mod book;
+pub(super) mod equipment;
+pub(super) mod book;
 mod modifiers;
 mod enchants;
 mod tool;
@@ -55,14 +56,10 @@ pub(super) use crate::items::material_id;
 pub(super) use firework::EFFECT as FIREWORK;
 
 pub(super) fn slot_index(name: &str, hand: i32) -> Option<i32> {
-    Some(match name {
-        "ItemInMainHand" | "ItemInHand" | "HAND" | "MAINHAND" => hand,
-        "ItemInOffHand" | "OFF_HAND" | "OFFHAND" => 40,
-        "Helmet" | "HEAD" => 39,
-        "Chestplate" | "CHEST" => 38,
-        "Leggings" | "LEGS" => 37,
-        "Boots" | "FEET" => 36,
-        _ => return None,
+    use calcite_items::EquipmentSlot::*;
+    Some(match equipment::slot(name)? {
+        MainHand => hand, OffHand => 40, Head => 39, Chest => 38, Legs => 37, Feet => 36,
+        Body | Saddle => return None,
     })
 }
 
@@ -79,7 +76,7 @@ pub fn assignable(name: &str, target: &str) -> bool {
 
 pub(super) fn native(name:&str)->bool {
     if stations::native(name){return true;}
-    matches!(name,flags::DISPLAY|flags::BUILDER)||model::native(name)||components::native(name)||containers::is_container(name)||view::recognized(name)||menu::recognized(name)||native::recognized(name) || matches!(name,magic::MAGIC|STACK|INVENTORY|PLAYER_INVENTORY|MATERIAL|banner::BANNER|banner::PATTERN|firework::BUILDER|firework::EFFECT|meta::FACTORY|potion::DATA|equippable::COMPONENT)
+    matches!(name,flags::DISPLAY|flags::BUILDER)||model::native(name)||components::native(name)||containers::is_container(name)||view::recognized(name)||menu::recognized(name)||native::recognized(name) || matches!(name,magic::MAGIC|STACK|INVENTORY|PLAYER_INVENTORY|equipment::EQUIPMENT|MATERIAL|banner::BANNER|banner::PATTERN|firework::BUILDER|firework::EFFECT|meta::FACTORY|potion::DATA|equippable::COMPONENT)
         || meta::is_meta(name)||persistent::native(name)
 }
 
@@ -347,6 +344,11 @@ impl Execution<'_> {
                 self.put(inv, "base", Int(if ender { 200 } else { 0 }))?;
                 return Ok(Some(inv));
             }
+            ty if m.name == "getEquipment" && self.vm.classes.entities.assignable(ty, "org/bukkit/entity/LivingEntity") => {
+                return self.allocate(equipment::EQUIPMENT, Data::Id(self.id(this)?)).map(Some);
+            }
+            equipment::EQUIPMENT => return self.equipment_api(m,this,args),
+            PLAYER_INVENTORY if m.name.ends_with("DropChance") => return self.equipment_api(m,this,args),
             PLAYER if matches!(m.name, "getItemInHand" | "setItemInHand" | "updateInventory") => (),
             PLAYER_INVENTORY | INVENTORY | view::CUSTOM => (),
             _ if m.class == STACK => return self.item_api(m, this, args),

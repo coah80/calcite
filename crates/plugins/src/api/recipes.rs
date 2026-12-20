@@ -2,7 +2,7 @@ use super::location::illegal;
 use crate::java::arg;
 use crate::Item;
 use crate::vm::{Data, Execution, Member, Result, Value};
-use calcite_data::{CraftedStack, CraftingRule, Ingredient, RecipeData};
+use calcite_data::{CraftedStack, CraftingRule, Ingredient, RecipeData, SmithingResult, StationInput};
 use calcite_items::ItemStack;
 
 pub(super) const SHAPED: &str = "org/bukkit/inventory/ShapedRecipe";
@@ -16,12 +16,25 @@ pub(crate) const ITERATOR: &str = "org/bukkit/craftbukkit/inventory/RecipeIterat
 pub(super) const CRAFTING: &str = "org/bukkit/inventory/CraftingRecipe";
 const CATEGORY: &str = "org/bukkit/inventory/recipe/CraftingBookCategory";
 
+mod cooking;
 mod offers;
 pub(super) mod smithing;
 
 pub(super) fn native(class: &str) -> bool {
     matches!(class, SHAPED | SHAPELESS | RECIPE | CRAFTING | CHOICE | MATERIAL_CHOICE | EXACT_CHOICE | ITERATOR | super::entities::OFFER)
-        || smithing::native(class)
+        || smithing::native(class) || cooking::native(class)
+}
+
+pub(super) fn assignable(name: &str, target: &str) -> bool {
+    let keyed=matches!(name,SHAPED|SHAPELESS|smithing::TRANSFORM|smithing::TRIM|smithing::SMITHING|cooking::STONECUTTING)||cooking::cooking_class(name);
+    match target {
+        RECIPE => keyed||name==super::entities::OFFER,
+        "org/bukkit/Keyed" => keyed,
+        CRAFTING => matches!(name,SHAPED|SHAPELESS),
+        smithing::SMITHING => matches!(name,smithing::TRANSFORM|smithing::TRIM),
+        cooking::COOKING => cooking::cooking_class(name),
+        _ => false,
+    }
 }
 
 impl Execution<'_> {
@@ -39,9 +52,7 @@ impl Execution<'_> {
         if item.is_some_and(|id| id != result.item) {
             return Ok(Value::Null);
         }
-        let patch = ItemStack::wire_patch(&result.patch).map_err(|_| illegal("invalid recipe patch"))?;
-        let stack = ItemStack::new(result.item, result.count, patch);
-        let output = self.item_value(Item::from_stack(&stack).ok_or_else(|| illegal("invalid recipe result"))?)?;
+        let output = self.crafted_value(result)?;
         let recipe = self.new_object(class)?;
         let ingredients = match rule {
             CraftingRule::Shaped { slots, width, .. } => {
@@ -78,6 +89,85 @@ impl Execution<'_> {
         Ok(recipe)
     }
 
+    fn crafted_value(&mut self, result: &CraftedStack) -> Result<Value> {
+        let patch = ItemStack::wire_patch(&result.patch).map_err(|_| illegal("invalid recipe patch"))?;
+        let stack = ItemStack::new(result.item, result.count, patch);
+        self.item_value(Item::from_stack(&stack).ok_or_else(|| illegal("invalid recipe result"))?)
+    }
+
+    fn crafted_stack(&mut self, item: Value) -> Result<CraftedStack> {
+        let stack = self.item_data(item)?.stack().ok_or_else(|| illegal("invalid recipe result"))?;
+        self.recipe_stack(&stack)
+    }
+
+    fn recipe_stack(&mut self, stack: &ItemStack) -> Result<CraftedStack> {
+        let patch = calcite_items::wire_patch_bytes(&stack.patch).into_boxed_slice();
+        self.charge(patch.len() + 9)?;
+        Ok(CraftedStack { item: stack.item, count: stack.count, patch })
+    }
+
+    fn station_input(&mut self, choice: Value) -> Result<StationInput> {
+        if self.vm.heap.class(choice)? != EXACT_CHOICE {
+            return Ok(self.recipe_ingredient(choice)?.into());
+        }
+        let values = self.vm.heap.values(choice)?.to_vec();
+        let mut stacks = Vec::with_capacity(values.len());
+        let mut choices = Vec::with_capacity(values.len());
+        let mut items = Vec::with_capacity(values.len());
+        for value in values {
+            let stack = self.item_data(value)?.stack().ok_or_else(|| illegal("invalid exact ingredient"))?;
+            items.push(stack.item);
+            choices.push(self.recipe_stack(&stack)?);
+            stacks.push(stack);
+        }
+        items.sort_unstable();
+        items.dedup();
+        let test: calcite_data::StackTest = std::sync::Arc::new(move |input| {
+            input.downcast_ref::<ItemStack>().is_some_and(|stack| stacks.iter().any(|choice| choice.same_item_same_components(stack)))
+        });
+        Ok(StationInput { items: items.into(), exact: Some((choices.into(), test)) })
+    }
+
+    fn station_choice(&mut self, input: &StationInput) -> Result<Value> {
+        let Some((choices, _)) = &input.exact else { return self.material_choice(&input.items) };
+        let stacks = choices.iter().map(|stack| self.crafted_value(stack)).collect::<Result<_>>()?;
+        self.allocate(EXACT_CHOICE, Data::Values(stacks))
+    }
+
+    fn exact_with_data(&self, choice: Value) -> Result<bool> {
+        Ok(self.vm.heap.class(choice).ok()==Some(EXACT_CHOICE)
+            && self.vm.heap.values(choice)?.iter().any(|&stack|self.item_data(stack).is_ok_and(|item|!item.encoded.is_empty())))
+    }
+
+    fn resend_recipes(&self) {
+        if let Some(server)=self.server.as_deref(){server.resend_recipes();}
+    }
+
+    fn add_station(&mut self, recipe: Value) -> Result<Option<bool>> {
+        if let Some(added) = self.add_cooking(recipe)? {
+            return Ok(Some(added));
+        }
+        self.add_smithing(recipe)
+    }
+
+    fn recipe_object(&mut self, data: &RecipeData, id: u16, item: Option<u32>) -> Result<Value> {
+        let name = &data.recipe(id).name;
+        if let Some(cooking) = data.cooking_recipe(id) {
+            if item.is_some_and(|id| id != cooking.result.item) { return Ok(Value::Null); }
+            return self.cooking_object(name, cooking);
+        }
+        if let Some(cutting) = data.stonecutter_recipe(id) {
+            if item.is_some_and(|id| id != cutting.result.item) { return Ok(Value::Null); }
+            return self.stonecutting_object(name, cutting);
+        }
+        if let Some(smithing) = data.smithing_recipe(id) {
+            let result = match &smithing.result { SmithingResult::Transform(stack) => Some(stack.item), SmithingResult::Trim(_) => None };
+            if item.is_some_and(|id| Some(id) != result) { return Ok(Value::Null); }
+            return self.smithing_object(name, smithing);
+        }
+        self.crafting_recipe(name, data.rule(id), item)
+    }
+
     fn ingredient_id(&self, material: Value) -> Result<Value> {
         let id = calcite_data::entry_id("minecraft:item", &self.material_key(material)?)
             .filter(|id| *id != 0)
@@ -91,7 +181,7 @@ impl Execution<'_> {
 
     fn choice_stack(&mut self,choice:Value)->Result<Value>{
         if choice==Value::Null{return Ok(choice);}
-        let first=arg(&self.vm.heap.values(choice)?,0)?;
+        let Some(&first)=self.vm.heap.values(choice)?.first() else { return Ok(Value::Null) };
         if self.vm.heap.class(choice)?==EXACT_CHOICE {
             return self.item_value(self.item_data(first)?.clone());
         }
@@ -148,11 +238,25 @@ impl Execution<'_> {
         let first = || arg(args, 0);
         if m.class==super::entities::OFFER&&let Some(value)=self.merchant_offer_api(m,this,args)?{return Ok(Some(value));}
         if smithing::native(m.class)&&let Some(value)=self.smithing_api(m,this,args)?{return Ok(Some(value));}
+        if cooking::native(m.class)&&let Some(value)=self.cooking_api(m,this,args)?{return Ok(Some(value));}
+        if m.name=="addRecipe"&&first()?==Value::Null{return Ok(Some(false.into()));}
+        if m.name=="addRecipe"&&let Some(added)=self.add_station(first()?)?{
+            if added{
+                let key=self.text(self.field(first()?,"key"))?.to_owned();
+                self.vm.bindings.recipes.insert(key,self.principal);
+                self.resend_recipes();
+            }
+            return Ok(Some(added.into()));
+        }
         let result = match m.name {
+            "empty" if m.class==CHOICE=>self.material_choice(&[])?,
+            "clone" if matches!(m.class,EXACT_CHOICE|MATERIAL_CHOICE|CHOICE)=>self.clone_choice(this)?,
             "exactChoice" if m.class==CHOICE => {
-                let mut stacks=vec![first()?];
-                if let Some(&rest)=args.get(1){stacks.extend(self.vm.heap.values(rest)?.to_vec());}
-                let list=self.list(stacks)?;
+                let list=if let Some(&rest)=args.get(1){
+                    let mut stacks=vec![first()?];
+                    stacks.extend_from_slice(&self.vm.heap.values(rest)?);
+                    self.list(stacks)?
+                }else{first()?};
                 let choice=self.new_object(EXACT_CHOICE)?;
                 self.recipe_api(Member::new(EXACT_CHOICE,"<init>","(Ljava/util/List;)V"),choice,&[list])?;
                 choice
@@ -238,7 +342,7 @@ impl Execution<'_> {
                 let data = calcite_data::recipes();
                 let key = first()?;
                 let Some(id) = data.id_of(self.text(key)?) else { return Ok(Some(Value::Null)) };
-                self.crafting_recipe(&data.recipe(id).name, data.rule(id), None)?
+                self.recipe_object(&data, id, None)?
             }
             "getRecipesFor"|"recipeIterator" => {
                 let item=if m.name=="recipeIterator"{None}else{
@@ -247,8 +351,9 @@ impl Execution<'_> {
                 let data = calcite_data::recipes();
                 self.charge(data.rules.len())?;
                 let mut found = Vec::new();
-                for (entry, rule) in data.recipes.iter().zip(&data.rules) {
-                    let recipe = self.crafting_recipe(&entry.name, rule, item)?;
+                for (id, entry) in data.recipes.iter().enumerate() {
+                    if entry.name.is_empty() { continue; }
+                    let recipe = self.recipe_object(&data, id as u16, item)?;
                     if recipe != Value::Null {
                         found.push(recipe);
                     }
@@ -288,6 +393,7 @@ impl Execution<'_> {
             "getUses" => self.field(this, "uses"),
             "getMaxUses" => self.field(this, "maxUses"),
             "getKey" => self.field(this, "key"),
+            "getResult" if self.vm.heap.class(this)? == smithing::TRIM => self.item_value(Item::empty())?,
             "getResult" => self.item_value(self.item_data(self.field(this, "result"))?.clone())?,
             "addIngredient" if m.descriptor.contains("Lorg/bukkit/Material;")||m.descriptor.contains("Lorg/bukkit/inventory/RecipeChoice;") => {
                 let (count, material) = match args {
@@ -310,21 +416,14 @@ impl Execution<'_> {
             "addRecipe" if self.is_instance(first()?,SHAPED)?||self.is_instance(first()?,SHAPELESS)? => {
                 let recipe = first()?;
                 let key = self.text(self.field(recipe, "key"))?.to_owned();
-                let stack = self
-                    .item_data(self.field(recipe, "result"))?
-                    .stack()
-                    .ok_or_else(|| illegal("invalid recipe result"))?;
-                let patch = calcite_items::wire_patch_bytes(&stack.patch).into_boxed_slice();
-                self.charge(patch.len() + 9)?;
-                let result = CraftedStack { item: stack.item, count: stack.count, patch };
+                let result = self.crafted_stack(self.field(recipe, "result"))?;
                 let choices = self.field(recipe, "ingredients");
                 let shaped=self.is_instance(recipe,SHAPED)?;
                 let inputs=if shaped{
                     self.pairs(choices)?.iter().map(|&(_,choice)|choice).collect::<Vec<_>>()
                 }else{self.vm.heap.values(choices)?.to_vec()};
                 for choice in inputs{
-                    if self.vm.heap.class(choice).ok()==Some(EXACT_CHOICE)
-                        && self.vm.heap.values(choice)?.iter().any(|&stack|self.item_data(stack).is_ok_and(|item|!item.encoded.is_empty())){
+                    if self.exact_with_data(choice)?{
                         return Ok(Some(false.into()));
                     }
                 }
@@ -338,15 +437,20 @@ impl Execution<'_> {
                 let added = RecipeData::add_crafting(&key, rule);
                 if added {
                     self.vm.bindings.recipes.insert(key, self.principal);
+                    self.resend_recipes();
                 }
                 added.into()
             }
             "addRecipe" if self.is_instance(first()?,RECIPE)? => false.into(),
             "removeRecipe" => {
                 let key = self.text(first()?)?.to_owned();
-                (self.vm.bindings.recipes.remove(&key).is_some()
-                    && RecipeData::remove_crafting(&key))
-                .into()
+                let removed=self.vm.bindings.recipes.remove(&key).is_some()&&RecipeData::remove(&key);
+                if removed{self.resend_recipes();}
+                removed.into()
+            }
+            "updateRecipes" => {
+                self.resend_recipes();
+                Value::Null
             }
             "getCategory" if matches!(m.class,SHAPED|SHAPELESS|CRAFTING) => match self.field(this,"category"){
                 Value::Null=>self.enum_value(CATEGORY,"MISC")?,
@@ -380,7 +484,7 @@ impl Execution<'_> {
                 if recipe==Value::Null{return Err(crate::vm::Fault::new("java/lang/IllegalStateException","no current recipe"));}
                 let key=self.text(self.field(recipe,"key"))?.to_owned();
                 self.vm.bindings.recipes.remove(&key);
-                RecipeData::remove_crafting(&key);
+                if RecipeData::remove(&key){self.resend_recipes();}
                 self.put(this,"last",Value::Null)?;
                 Value::Null
             }

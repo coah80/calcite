@@ -152,6 +152,7 @@ impl PlayListener {
         if timeout.is_some() {
             return timeout;
         }
+        if let Some(border) = &mut self.personal_border { border.tick(); }
         self.chatting.tick();
         self.menus.tick();
         self.suggestions.tick();

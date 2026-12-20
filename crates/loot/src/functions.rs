@@ -250,7 +250,7 @@ fn smelt<R: LootRandom>(stack: ItemStack, use_input_count: bool, context: &LootC
         return stack;
     }
     let recipes = recipes();
-    let result = recipes.smelted(stack.item).and_then(|result| Some((ItemStack::from_wire_patch(result.item, 1, &result.patch).ok()?, result.count)));
+    let result = recipes.smelted(stack.item, &stack).and_then(|result| Some((ItemStack::from_wire_patch(result.item, 1, &result.patch).ok()?, result.count)));
     if let Some((mut result, count)) = result.filter(|(result, count)| !result.is_empty() && *count > 0) {
         let count = if use_input_count { stack.count } else { 1 }.wrapping_mul(count);
         result.count = count.min(result.max_stack_size());

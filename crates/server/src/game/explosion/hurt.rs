@@ -183,6 +183,7 @@ impl Game {
         level: usize,
         blast: &Blast,
         source: Option<&Source>,
+        exclude_source: bool,
         (damage, (damages, wind)): (&DamageSource, (bool, Option<f32>)),
     ) {
         if blast.radius < MIN_RADIUS {
@@ -196,7 +197,7 @@ impl Game {
         let griefing = self.shared.world.rules.boolean(MOB_GRIEFING);
         let blocklike = blast.affects_blocklike_entities(griefing);
         let cause = source.map(|source| self.blast_cause_facts(level, source));
-        for target in self.explosion_targets(level, &area, source, blast.center, reach) {
+        for target in self.explosion_targets(level, &area, source.filter(|_| exclude_source), blast.center, reach) {
             let ignored = match target.member {
                 Member::Entity(id) if self.entities[level].part_owner(id).is_some() => false,
                 Member::Entity(id) => self.entities[level].get(id).is_none_or(|entity| match entity.behavior {

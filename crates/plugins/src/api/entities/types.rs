@@ -106,7 +106,10 @@ impl EntityTypes{
             if lineage.contains(&"Animal"){parents.push("Breedable");}
             if matches!(ty,"WitherBoss"|"EnderDragon"){parents.push("Boss");}
             if matches!(ty,"Ghast"|"Phantom"|"HappyGhast"){parents.push("Flying");}
-            if matches!(ty,"PrimedTnt"|"MinecartTNT"|"Creeper"|"WitherSkull"){parents.push("Explosive");}
+            if matches!(ty,"PrimedTnt"|"MinecartTNT"|"Creeper"|"WitherSkull"|"LargeFireball"|"SmallFireball"|"DragonFireball"|"WindCharge"|"BreezeWindCharge"){parents.push("Explosive");}
+            if matches!(ty,"LargeFireball"|"SmallFireball"|"WitherSkull"|"DragonFireball"){parents.push("Fireball");}
+            if lineage.contains(&"AbstractHorse") || lineage.contains(&"AbstractNautilus") { parents.push("Tameable"); }
+            if lineage.contains(&"Zombie") || matches!(ty,"Piglin"|"Zoglin"){parents.push("Ageable");}
             parents.sort_unstable();
             parents.dedup();
             registry.interfaces.extend(parents.iter().copied());
@@ -119,7 +122,20 @@ impl EntityTypes{
     }
 
     pub(in crate::api) fn spawn_type(&self,name:&str)->Option<&'static str>{
-        let mut matches=self.by_key.iter().filter(|(_,def)|def.spawnable&&(def.class==name||def.implementation==name));
+        self.type_by_class(name, true)
+    }
+
+    pub(super) fn projectile_type(&self, name: &str) -> Option<&'static str> {
+        match name {
+            "org/bukkit/entity/Fireball" => Some("minecraft:fireball"),
+            "org/bukkit/entity/AbstractArrow" | "org/bukkit/entity/TippedArrow" => Some("minecraft:arrow"),
+            "org/bukkit/entity/ThrownPotion" => Some("minecraft:splash_potion"),
+            _ => self.type_by_class(name, false),
+        }
+    }
+
+    fn type_by_class(&self, name: &str, summonable: bool) -> Option<&'static str> {
+        let mut matches = self.by_key.iter().filter(|(_, def)| (!summonable || def.spawnable) && (def.class == name || def.implementation == name));
         let key=*matches.next()?.0;
         matches.next().is_none().then_some(key)
     }
@@ -180,6 +196,12 @@ impl EntityTypes{
 }
 
 impl Execution<'_>{
+    pub(in crate::api) fn spawned_type_key(&self, value: Value) -> Result<&str> {
+        let key = self.text(self.field(value,"registryKey"))?;
+        if calcite_data::entity_type_id(key).is_none() { return Err(crate::api::location::illegal("unknown spawned entity type")); }
+        Ok(key)
+    }
+
     pub(in crate::api) fn is_entity_class(&self,class:&str)->bool{
         super::is_entity(class)||self.vm.classes.entities.contains(class)||self.vm.classes.entities.craft_type(class).is_some()
     }

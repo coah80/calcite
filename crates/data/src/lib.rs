@@ -102,7 +102,7 @@ pub use network::{RegistryTags, SynchronizedRegistry, Tag};
 pub use pack_files::{FeaturePack, GameFiles, GameJar, PackFile, Stored, feature_packs, install_game_files, read_game_entry, vanilla_class, vanilla_pack_files, vanilla_structure, vanilla_structure_names};
 pub use random_ticks::{BonemealRule, PrecipitationRule, RandomTickRule, TreeGrower, tree_grower, tree_growers};
 pub use recipes::{
-    BrewingRecipe, CookingKind, CookingRecipe, CraftedStack, CraftingRule, Ingredient, RecipeData, RecipeDefinition, SmithingRecipe, SmithingResult, StackTest, StonecutterRecipe,
+    BrewingRecipe, CookingKind, CookingRecipe, CraftedStack, CraftingRule, Ingredient, RecipeData, RecipeDefinition, SmithingRecipe, SmithingResult, StackTest, StationInput, StonecutterRecipe,
     banner_color, crafting_remainder, dye_diffuse_color, firework_color, install_recipes, recipes,
 };
 pub use redstone::{ButtonClicks, Instrument, PushReaction, RedstoneRule, instrument_named, note_pitch};
