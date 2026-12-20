@@ -72,12 +72,12 @@ impl Execution<'_> {
         for (id,path) in self.classpath_entries(owner)?{
             let Some(name)=path.strip_suffix(".class")else{continue};
             if name.starts_with("META-INF/")||name=="module-info"{continue;}
+            if mode=="getClassesWithAnnotation"&&!filters.is_empty()&&!filters.iter().any(|prefix|name.starts_with(prefix)){continue;}
             let Some(bytes)=self.vm.classes.loaders[id].read(&path)?else{continue};
             total=total.saturating_add(bytes.len());
-            if total>128<<20{return Err(Fault::invalid("class graph exceeds 128 MiB"));}
+            if total>256<<20{return Err(Fault::invalid("class graph exceeds 256 MiB"));}
             self.charge(16+bytes.len()/32)?;
             if mode=="getClassesWithAnnotation"{
-                if !filters.is_empty()&&!filters.iter().any(|prefix|name.starts_with(prefix)){continue;}
                 let class=self.vm.heap.class_object(id,name)?;
                 let annotation=self.vm.heap.class_object(owner,&target)?;
                 if self.annotations_api(Member::new("java/lang/Class","isAnnotationPresent","(Ljava/lang/Class;)Z"),class,&[annotation])?.truth(){

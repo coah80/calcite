@@ -1738,8 +1738,7 @@ expect Alex (Sam » me) more
 Alex /msg Sam hi
 expect Sam (Alex » me) hi
 Sam hello world
-expect Alex player chat hello world
-expect Alex rendered chat [Sam head] Sam » hello world
+expect Alex [Sam head] Sam » hello world
 expect Sam Sam » hello world
 reject Alex <head:
 quit Alex

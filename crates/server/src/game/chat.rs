@@ -171,8 +171,7 @@ impl Game {
             if !visible(viewer) { continue; }
             let filtered = self.should_filter_message_to(sender, id);
             if let Some(text) = render(viewer) {
-                let raw = ChatTypeBinding { chat_type: None, name: binding.name.clone(), target: None };
-                self.send_chat_message(id, &message.clone().with_unsigned_content(text), &raw, filtered);
+                self.tell_player(id, &text);
             } else {
                 self.send_chat_message(id, message, binding, filtered);
             }
