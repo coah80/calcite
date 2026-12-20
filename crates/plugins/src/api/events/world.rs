@@ -282,6 +282,7 @@ impl Plugins {
 
     pub fn chunk_event(&mut self, server: &mut dyn Server, level: usize, chunk: (i32, i32), new: Option<bool>) -> bool {
         self.event(server, if new.is_some() { CHUNK_LOAD } else { CHUNK_UNLOAD }, |exec, event| {
+            exec.allow_async_work();
             exec.chunk_fields(event, level, chunk, new, true)?;
             Ok(!exec.field(event, "saveChunk").truth())
         })

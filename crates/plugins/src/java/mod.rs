@@ -1452,8 +1452,8 @@ impl Execution<'_> {
                 }
                 if m.result()=="V"{Null}else{value}
             }
-            ("org/apache/logging/log4j/util/Strings","isEmpty"|"isNotEmpty"|"isBlank"|"isNotBlank") |
             (lang3::NUMBERS | lang3::LEGACY_NUMBERS, _) => return self.number_utils(m, args),
+            ("org/apache/logging/log4j/util/Strings","isEmpty"|"isNotEmpty"|"isBlank"|"isNotBlank") |
             (lang3::STRING_UTILS|"org/apache/commons/lang/StringUtils",_)=>return self.string_utils(m,args),
             (lang3::ENUM_UTILS,_)=>return self.enum_utils(m,args),
             (lang3::EXCEPTION_UTILS,_)=>return self.exception_utils(m,args),
