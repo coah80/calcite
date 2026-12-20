@@ -22,7 +22,8 @@ const DAMAGE_SCALE: f64 = 7.0;
 
 struct Target {
     member: Member,
-    position: [f64; 3],
+    relative: f64,
+    tnt_slot: Option<u32>,
     area: Aabb,
     context: CollisionContext,
     origin: [f64; 3],
@@ -44,10 +45,9 @@ fn distance(from: [f64; 3], to: [f64; 3]) -> f64 {
     (x * x + y * y + z * z).sqrt()
 }
 
-fn damage_amount(blast: &Blast, position: [f64; 3], exposure: f32) -> f32 {
-    let double_radius = blast.radius * 2.0;
-    let power = (1.0 - distance(position, blast.center) / f64::from(double_radius)) * f64::from(exposure);
-    ((power * power + power) / 2.0 * DAMAGE_SCALE * f64::from(double_radius) + 1.0) as f32
+fn damage_amount(reach: f64, relative: f64, exposure: f32) -> f32 {
+    let power = (1.0 - relative) * f64::from(exposure);
+    ((power * power + power) / 2.0 * DAMAGE_SCALE * reach + 1.0) as f32
 }
 
 fn knockback_multiplier(wind: Option<f32>, flying: bool) -> f32 {
@@ -59,23 +59,31 @@ fn knockback_multiplier(wind: Option<f32>, flying: bool) -> f32 {
 }
 
 impl Game {
-    fn explosion_targets(&self, level: usize, area: &Aabb, source: Option<&Source>) -> Vec<Target> {
+    fn explosion_targets(&self, level: usize, area: &Aabb, source: Option<&Source>, center: [f64; 3], reach: f64) -> Vec<Target> {
         let source_id = source.map(|source| source.id);
         let mut targets = Vec::new();
-        for member in self.entities[level].members_near(area) {
-            match member {
-                Member::Player(connection) => {
-                    let Some(player) = self.player(connection) else {
-                        continue;
-                    };
+        let store = &self.entities[level];
+        store.visit_intersecting(area, |id, bounds| {
+            if Some(id) == source_id {
+                return;
+            }
+            match bounds {
+                None => {
+                    let Some(connection) = store.player_connection(id) else { return };
+                    let Some(player) = self.player(connection) else { return };
+                    let relative = distance(player.position(), center) / reach;
+                    if relative > 1.0 {
+                        return;
+                    }
                     let blasted = player.blasted(&self.shared);
-                    if blasted.spectator || Some(player.entity_id()) == source_id || !blasted.area.intersects(area) {
-                        continue;
+                    if blasted.spectator || !blasted.area.intersects(area) {
+                        return;
                     }
                     let [x, _, z] = blasted.position;
                     targets.push(Target {
-                        member,
-                        position: blasted.position,
+                        member: Member::Player(connection),
+                        relative,
+                        tnt_slot: None,
                         area: blasted.area,
                         context: player.collision_context(),
                         origin: [x, blasted.eye_y, z],
@@ -86,25 +94,24 @@ impl Game {
                         team: self.scoreboard.team_of(player.profile_name()).map(|team| team.name.clone()),
                     });
                 }
-                Member::Entity(id) => {
-                    let Some(entity) = self.entities[level].get(id) else {
-                        continue;
-                    };
-                    let size = entity.size();
-                    let entity_area = entity.bounding_box();
-                    if Some(id) == source_id || !entity_area.intersects(area) {
-                        continue;
+                Some(entity_area) => {
+                    let Some(entity) = store.get(id).filter(|entity| !entity.removed) else { return };
+                    let relative = distance(entity.body.position, center) / reach;
+                    if relative > 1.0 {
+                        return;
                     }
                     let [x, y, z] = entity.body.position;
+                    let eye = || [x, y + f64::from(entity.size().eye_height), z];
                     let (origin, knockback_resistance) = match &entity.behavior {
                         Behavior::Tnt(_) => (entity.body.position, 0.0),
-                        Behavior::Mob(mob) => ([x, y + f64::from(size.eye_height), z], mob.living.attributes.value(EXPLOSION_KNOCKBACK_RESISTANCE)),
-                        _ => ([x, y + f64::from(size.eye_height), z], 0.0),
+                        Behavior::Mob(mob) => (eye(), mob.living.attributes.value(EXPLOSION_KNOCKBACK_RESISTANCE)),
+                        _ => (eye(), 0.0),
                     };
                     let controller = self.controlling_connection(level, entity);
                     targets.push(Target {
-                        member,
-                        position: entity.body.position,
+                        member: Member::Entity(id),
+                        relative,
+                        tnt_slot: matches!(entity.behavior, Behavior::Tnt(_)).then_some(entity.slot),
                         area: entity_area,
                         context: entity.collision_context(),
                         origin,
@@ -116,11 +123,16 @@ impl Game {
                     });
                 }
             }
-        }
-        for part in self.entities[level].parts_in(area, source_id) {
+        });
+        for part in store.parts_in(area, source_id) {
+            let relative = distance(part.position, center) / reach;
+            if relative > 1.0 {
+                continue;
+            }
             targets.push(Target {
                 member: Member::Entity(part.id),
-                position: part.position,
+                relative,
+                tnt_slot: None,
                 area: part.area,
                 context: CollisionContext::of(CollidingEntity::new(), false, part.position[1], None),
                 origin: part.eye(),
@@ -144,10 +156,9 @@ impl Game {
     }
 
     fn claim_redirectable(&mut self, level: usize, id: i32, damage: &DamageSource) {
-        let Some(entity) = self.entities[level].get_mut(id) else {
-            return;
-        };
-        if matches!(entity.behavior, Behavior::Projectile(_)) && redirectable(entity.kind) {
+        if let Some(entity) = self.entities[level].unmoved_mut(id)
+            && matches!(entity.behavior, Behavior::Projectile(_)) && redirectable(entity.kind)
+        {
             let causing = damage.causing.as_ref();
             set_owner(entity, NewOwner { uuid: causing.map(|culprit| culprit.uuid), id: causing.map(|culprit| culprit.entity_id) });
         }
@@ -185,7 +196,7 @@ impl Game {
         let griefing = self.shared.world.rules.boolean(MOB_GRIEFING);
         let blocklike = blast.affects_blocklike_entities(griefing);
         let cause = source.map(|source| self.blast_cause_facts(level, source));
-        for target in self.explosion_targets(level, &area, source) {
+        for target in self.explosion_targets(level, &area, source, blast.center, reach) {
             let ignored = match target.member {
                 Member::Entity(id) if self.entities[level].part_owner(id).is_some() => false,
                 Member::Entity(id) => self.entities[level].get(id).is_none_or(|entity| match entity.behavior {
@@ -196,15 +207,15 @@ impl Game {
                 }),
                 Member::Player(_) => false,
             };
-            let relative = distance(target.position, blast.center) / reach;
-            if ignored || relative > 1.0 {
+            let relative = target.relative;
+            if ignored {
                 continue;
             }
             let direction = normalize([0, 1, 2].map(|axis| target.origin[axis] - blast.center[axis]));
             let multiplier = knockback_multiplier(wind, target.flying);
             let exposure = if !damages && multiplier == 0.0 { 0.0 } else { self.shared.world.levels[level].seen_percent(blast.center, &target.area, &target.context) };
             if damages && self.teams_allow_damage(level, source, &target) {
-                let amount = damage_amount(blast, target.position, exposure);
+                let amount = damage_amount(reach, relative, exposure);
                 self.hurt_member(level, target.member, damage, amount);
             }
             if target.pushed {
@@ -227,7 +238,16 @@ impl Game {
     fn push_from_explosion(&mut self, level: usize, target: &Target, knockback: [f64; 3]) {
         let Some(controller) = target.controller else {
             if let Member::Entity(id) = target.member {
-                self.push_entity(level, id, knockback);
+                if let Some(slot) = target.tnt_slot
+                    && self.entities[level].get(id).is_some_and(|entity| {
+                        entity.slot == slot && matches!(entity.behavior, Behavior::Tnt(_))
+                            && entity.vehicle.is_none() && entity.passengers.is_empty() && !entity.removed
+                    })
+                {
+                    self.entities[level].push(id, knockback);
+                } else {
+                    self.push_entity(level, id, knockback);
+                }
             }
             return;
         };

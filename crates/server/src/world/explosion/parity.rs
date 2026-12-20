@@ -97,8 +97,11 @@ fn run_script(script: &str) -> Vec<String> {
                 if blast.interacts_with_blocks() {
                     level.shuffle_blast(&mut positions);
                     let mut drops = BlastDrops::default();
-                    for &pos in positions.iter() {
-                        level.explosion_hit(pos, &blast, &rules, &mut drops, &mut Queued);
+                    for pos in positions.iter() {
+                        let state = level.block(pos);
+                        if !state.is_air() {
+                            level.explosion_hit(pos, state, &blast, &rules, &mut drops, &mut Queued);
+                        }
                     }
                     level.pop_blast_drops(drops);
                 }

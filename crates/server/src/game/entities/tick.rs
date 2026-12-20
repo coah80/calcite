@@ -39,7 +39,9 @@ impl Game {
         self.refresh_chest_vehicles(level);
         let order = self.entities[level].tick_order();
         let mut sighted: Sighting = None;
+        let mut quiet_chunk = None;
         for id in order {
+            let previous = quiet_chunk.take();
             if let Some(connection) = self.entities[level].player_connection(id) {
                 self.profiler.push("checkDespawn");
                 self.profiler.pop();
@@ -50,7 +52,16 @@ impl Game {
             if !runs && self.entities[level].player_passengers(id) == 0 {
                 continue;
             }
-            let onlookers = self.sight(level, &mut sighted);
+            if previous.is_none() {
+                self.sight(level, &mut sighted);
+            }
+            if !self.profiler.active() && !self.shared.world.levels[level].has_reshaped()
+                && let Some(quiet) = self.tick_free_in_place(level, id, previous)
+            {
+                quiet_chunk = quiet;
+                continue;
+            }
+            let onlookers = &sighted.as_ref().expect("quiet ticks retain the same onlookers").0;
             self.profiler.push("checkDespawn");
             let rest = self.rest_idle(level, id);
             let despawns = rest.is_none()
@@ -98,6 +109,43 @@ impl Game {
         let store = &mut self.entities[level];
         store.forgotten.clear();
         store.drop_absent_from_order(|_| true);
+    }
+
+    fn tick_free_in_place(&mut self, level: usize, id: i32, previous: Option<(i32, i32)>) -> Option<Option<(i32, i32)>> {
+        let store = &self.entities[level];
+        if store.collidables() || store.tracking_pending() {
+            return None;
+        }
+        let entity = store.get(id)?;
+        if !matches!(entity.behavior, Behavior::Tnt(_) | Behavior::Item(_)) || !free(entity) {
+            return None;
+        }
+        let chunk = chunk_of(entity.body.position);
+        if previous != Some(chunk) && !self.entity_ticking(level, chunk) {
+            return Some(None);
+        }
+        if matches!(entity.behavior, Behavior::Item(_)) {
+            return self.tick_item_in_place(level, id).map(|quiet| quiet.then_some(chunk));
+        }
+        let entity = self.entities[level].unmoved_mut(id)?;
+        let before = entity.body.position;
+        prepare_free(entity);
+        let mut effects = tnt::tick(entity, &mut self.shared.world, level);
+        effects.extend(motion_effects(entity));
+        let (position, removed) = (entity.body.position, entity.removed);
+        if !removed && effects.is_empty() && before == position && super::sections::section_key(super::sections::block_of(position)) == entity.section {
+            return Some(Some(chunk));
+        }
+        self.entities[level].resettle(id);
+        self.apply_tracking_changes(level);
+        if before != position {
+            self.update_entity_waypoint(level, id);
+        }
+        let discarded = self.apply_entity_effects(level, id, position, effects);
+        if removed && !discarded {
+            self.discard_entity(level, id);
+        }
+        Some(None)
     }
 
     fn rest_idle(&mut self, level: usize, id: i32) -> Option<Rest> {
@@ -172,7 +220,7 @@ impl Game {
 
     fn tick_one(&mut self, level: usize, id: i32, sighting: &mut Sighting, riding: bool) {
         self.recompute_reshaped_paths(level);
-        if !riding && self.tick_item_in_place(level, id) {
+        if !riding && self.tick_item_in_place(level, id).is_some() {
             return;
         }
         self.restore_leash(level, id);
@@ -533,12 +581,21 @@ fn finish_paused(entity: &mut Entity, store: &mut Entities, world: &mut World, l
 }
 
 pub(super) fn tick_item(entity: &mut Entity, world: &World, level: usize, effects: &mut Vec<Effect>) -> item::Rest {
-    if calcite_ai::tracing() {
-        let ([x, y, z], [dx, dy, dz]) = (entity.body.position, entity.body.delta);
-        eprintln!("ITEMTRACE {} {} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x} {} {:016x}", entity.id, entity.tick_count, x.to_bits(), y.to_bits(), z.to_bits(), dx.to_bits(), dy.to_bits(), dz.to_bits(), entity.in_water(), entity.fluid_height(calcite_data::FluidType::is_water).to_bits());
-    }
     entity.base_tick(&world.levels[level], effects);
     item::tick_motion(entity, world, level, effects)
+}
+
+pub(super) fn free(entity: &Entity) -> bool {
+    !entity.removed && entity.vehicle.is_none() && entity.passengers.is_empty() && entity.leash.is_none() && entity.portal.is_none()
+}
+
+pub(super) fn prepare_free(entity: &mut Entity) {
+    entity.body.colliders.clear();
+    entity.loot_texts.clear();
+    entity.wetness.controller_motion = None;
+    entity.wetness.vehicle_cover = None;
+    entity.riders = Riders::default();
+    begin_tick(entity);
 }
 
 pub(super) fn begin_tick(entity: &mut Entity) {
@@ -574,6 +631,9 @@ fn tick_idle(entity: &mut Entity, min_y: i32) -> bool {
 pub fn motion_effects(entity: &mut Entity) -> Vec<Effect> {
     if matches!(entity.behavior, Behavior::Mob(_)) {
         return super::mob::motion_effects(entity);
+    }
+    if !entity.body.has_motions() {
+        return Vec::new();
     }
     let muffled = matches!(entity.behavior, Behavior::Item(_) | Behavior::Tnt(_));
     let silent = entity.silent();

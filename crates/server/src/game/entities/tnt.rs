@@ -134,8 +134,9 @@ pub fn tick(entity: &mut Entity, world: &mut World, level: usize) -> Vec<Effect>
     entity.apply_gravity(entity.gravity(GRAVITY));
     let size = entity.size();
     let physique = physique(entity);
-    let delta = entity.body.delta;
-    entity.body.move_by(&Place { world, level, size }, &physique, delta);
+    let place = Place { world, level, size };
+    let supported = super::landing::stationary_support(entity, &world.levels[level], &entity.body.area(size));
+    super::landing::move_inert(entity, &place, &physique, supported);
     entity.apply_block_effects(world, level, old_position, &mut effects);
     entity.body.delta = entity.body.delta.map(|value| value * f64::from(AIR_DRAG));
     if entity.body.on_ground {

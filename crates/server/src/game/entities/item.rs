@@ -152,8 +152,9 @@ pub fn tick_motion(entity: &mut Entity, world: &World, level: usize, effects: &m
         entity.apply_gravity(gravity);
     }
     let size = entity.size();
-    let area = entity.body.area(size).deflate(OVERLAP_MARGIN);
-    entity.no_physics = !no_collision_at(world, level, (area, entity.body.position), &entity.collision_context(), &entity.body.colliders);
+    let area = entity.body.area(size);
+    let supported = super::landing::stationary_support(entity, &world.levels[level], &area);
+    entity.no_physics = !supported && !no_collision_at(world, level, (area.deflate(OVERLAP_MARGIN), entity.body.position), &entity.collision_context(), &entity.body.colliders);
     if entity.no_physics {
         let area = entity.body.area(size);
         let [x, _, z] = entity.body.position;
@@ -167,8 +168,7 @@ pub fn tick_motion(entity: &mut Entity, world: &World, level: usize, effects: &m
     } else {
         let place = Place { world, level, size };
         let physique = physique(entity);
-        let delta = entity.body.delta;
-        entity.body.move_by(&place, &physique, delta);
+        super::landing::move_inert(entity, &place, &physique, supported);
         entity.apply_block_effects(world, level, old_position, effects);
         let mut ground_friction = AIR_DRAG;
         if entity.body.on_ground {
@@ -229,13 +229,19 @@ pub fn merge_with_neighbours(entity: &mut Entity, store: &mut Entities, discarde
         return;
     }
     let area = entity.bounding_box().inflate(MERGE_REACH);
-    let neighbours: Vec<i32> = store
-        .search(&area)
-        .into_iter()
-        .filter(|id| store.get(*id).is_some_and(mergable))
-        .collect();
+    let item = super::item_kind();
+    let mut neighbours = Vec::new();
+    store.sections.visit_wanted(&area, |kind| kind == item, |section, group, ids, slots, kinds, index, _| {
+        if store.accessible_section(section) && store.section_reaches(group, ids, slots, &area) {
+            store.each_candidate((section, group), (ids, slots), index, &area, |at| {
+                if usize::from(kinds[at]) == item && store.reaches(ids[at], slots[at], &area) {
+                    neighbours.push(ids[at]);
+                }
+            });
+        }
+    });
     for id in neighbours {
-        let Some(other) = store.get_mut(id) else {
+        let Some(other) = store.unmoved_mut(id) else {
             continue;
         };
         if !mergable(other) {
@@ -243,6 +249,7 @@ pub fn merge_with_neighbours(entity: &mut Entity, store: &mut Entities, discarde
         }
         try_to_merge(entity, other);
         if other.removed {
+            store.resettle(id);
             discarded.push(id);
         }
         if entity.removed {
@@ -278,27 +285,20 @@ pub fn physique(entity: &Entity) -> crate::game::play::body::Physique {
     super::landing::inert_physique(entity, GRAVITY, MOVEMENT_OFFSET)
 }
 
-fn ticks_in_place(entity: &Entity) -> bool {
-    let filled = matches!(&entity.behavior, Behavior::Item(item) if !item.stack.is_empty());
-    filled && !entity.removed && entity.vehicle.is_none() && entity.passengers.is_empty() && entity.leash.is_none() && entity.portal.is_none()
-}
-
 impl Game {
-    pub(super) fn tick_item_in_place(&mut self, level: usize, id: i32) -> bool {
+    pub(super) fn tick_item_in_place(&mut self, level: usize, id: i32) -> Option<bool> {
         let Game { entities, shared, .. } = self;
         let store = &mut entities[level];
-        let collidables = store.collidables();
-        let Some(entity) = store.unmoved_mut(id) else {
-            return false;
-        };
-        if collidables || !ticks_in_place(entity) {
-            return false;
+        if store.collidables() {
+            return None;
         }
-        entity.body.colliders.clear();
-        entity.wetness.controller_motion = None;
-        entity.wetness.vehicle_cover = None;
+        let entity = store.unmoved_mut(id)?;
+        if !matches!(&entity.behavior, Behavior::Item(item) if !item.stack.is_empty()) || !super::tick::free(entity) {
+            return None;
+        }
         let before = entity.body.position;
-        super::tick::begin_tick(entity);
+        let no_physics = entity.no_physics;
+        super::tick::prepare_free(entity);
         if entity.portal_cooldown > 0 {
             entity.portal_cooldown -= 1;
         }
@@ -310,6 +310,11 @@ impl Game {
             finish_tick(entity, rest.old_delta, &shared.world.levels[level], &mut effects);
         }
         let (removed, position) = (entity.removed, entity.body.position);
+        if settled && effects.is_empty() && !removed && no_physics == entity.no_physics
+            && super::sections::section_key(block_of(position)) == entity.section && !store.tracking_pending()
+        {
+            return Some(true);
+        }
         store.resettle(id);
         self.apply_tracking_changes(level);
         if position != before {
@@ -322,7 +327,7 @@ impl Game {
         if !removed && !settled {
             self.finish_item_in_place(level, id, &rest);
         }
-        true
+        Some(false)
     }
 
     fn finish_item_in_place(&mut self, level: usize, id: i32, rest: &Rest) {

@@ -397,22 +397,28 @@ impl Entities {
 
     pub fn search_with_players(&self, area: &Aabb) -> Vec<i32> {
         let mut found = Vec::new();
+        self.visit_intersecting(area, |id, _| found.push(id));
+        found
+    }
+
+    pub(in crate::game) fn visit_intersecting(&self, area: &Aabb, mut visit: impl FnMut(i32, Option<Aabb>)) {
         self.sections.visit(area, |section, group, ids, slots, index| {
             let accessible = self.accessible_section(section) && self.section_reaches(group, ids, slots, area);
             self.each_candidate((section, group), (ids, slots), index, area, |at| {
-                if slots[at] == NO_SLOT || accessible && self.reaches(ids[at], slots[at], area) {
-                    found.push(ids[at]);
+                if slots[at] == NO_SLOT {
+                    visit(ids[at], None);
+                } else if accessible && let Some(bounds) = self.reach_of(ids[at], slots[at]).filter(|bounds| bounds.intersects(area)) {
+                    visit(ids[at], Some(bounds));
                 }
             });
         });
-        found
     }
 
     pub fn search_kinds(&self, area: &Aabb, wanted: impl Fn(usize) -> bool) -> Vec<i32> {
         let mut known = vec![None; calcite_data::entity_types().len()];
         let wanted = |kind: usize| *known[kind].get_or_insert_with(|| wanted(kind));
         let mut found = Vec::new();
-        self.sections.visit_wanted(area, wanted, |section, group, ids, slots, kinds, wanted| {
+        self.sections.visit_wanted(area, wanted, |section, group, ids, slots, kinds, _, wanted| {
             let accessible = self.accessible_section(section) && self.section_reaches(group, ids, slots, area);
             for ((&id, &slot), &kind) in ids.iter().zip(slots).zip(kinds) {
                 if wanted(usize::from(kind)) && (slot == NO_SLOT || accessible && self.reaches(id, slot, area)) {

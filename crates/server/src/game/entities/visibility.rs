@@ -13,6 +13,10 @@ pub struct Visibility {
 }
 
 impl Entities {
+    pub(super) fn tracking_pending(&self) -> bool {
+        !self.visibility.changes.is_empty()
+    }
+
     pub fn sectioned() -> Entities {
         let mut store = Entities::default();
         store.visibility.accessible = Some(PosSet::default());

@@ -149,12 +149,17 @@ impl Sections {
         self.visit_listed([x_range, y_range, z_range], by_column, |key, listed| see(key, listed.group, &listed.ids, &listed.slots, &listed.index));
     }
 
-    pub fn visit_wanted(&self, area: &Aabb, mut wanted: impl FnMut(usize) -> bool, mut see: impl FnMut(i64, u32, &[i32], &[u32], &[u16], &mut dyn FnMut(usize) -> bool)) {
+    pub fn visit_wanted(
+        &self,
+        area: &Aabb,
+        mut wanted: impl FnMut(usize) -> bool,
+        mut see: impl FnMut(i64, u32, &[i32], &[u32], &[u16], &RefCell<Option<CellIndex>>, &mut dyn FnMut(usize) -> bool),
+    ) {
         let [x_range, y_range, z_range] = crate::world::entity_reach::section_reach(area);
         let by_column = z_range.end() - z_range.start() < COLUMN_LOOKUPS;
         self.visit_listed([x_range, y_range, z_range], by_column, |key, listed| {
             if listed.present.iter().any(|&(kind, _)| wanted(usize::from(kind))) {
-                see(key, listed.group, &listed.ids, &listed.slots, &listed.kinds, &mut wanted);
+                see(key, listed.group, &listed.ids, &listed.slots, &listed.kinds, &listed.index, &mut wanted);
             }
         });
     }

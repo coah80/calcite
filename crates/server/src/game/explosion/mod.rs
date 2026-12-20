@@ -14,7 +14,7 @@ use super::play::{Culprit, DamageSource};
 use super::sounds::sound_id;
 use super::{Game, send};
 use crate::world::Level;
-use crate::world::explosion::{Blast, BlastDrops, BlastRules, BlastSpawns, BlockInteraction, Calculator, Cause};
+use crate::world::explosion::{Blast, BlastDrops, BlastPositions, BlastRules, BlastSpawns, BlockInteraction, Calculator, Cause};
 use crate::world::tnt::Primed;
 use calcite_random::LegacyRandom;
 
@@ -278,18 +278,30 @@ impl Game {
         self.shared.world.levels[level].game_event(GameEvent::named(EXPLODE_EVENT), explosion.center, context);
     }
 
-    fn explode_blocks(&mut self, level: usize, blast: &Blast, positions: &mut [[i32; 3]], damage: &DamageSource) {
+    fn explode_blocks(&mut self, level: usize, blast: &Blast, positions: &mut BlastPositions, damage: &DamageSource) {
+        let place = &mut self.shared.world.levels[level];
+        place.shuffle_blast(positions);
+        if place.blast_is_air(positions) {
+            return;
+        }
         let rules = BlastRules {
             tnt_explodes: self.shared.world.rules.boolean(TNT_EXPLODES),
             block_drops: self.shared.world.rules.boolean(BLOCK_DROPS),
         };
-        self.shared.world.levels[level].shuffle_blast(positions);
         let mut drops = BlastDrops::default();
-        for &pos in positions.iter() {
+        for pos in positions.iter() {
+            let place = &self.shared.world.levels[level];
+            let state = place.block(pos);
+            if state.is_air() {
+                if place.blast_effects_pending() {
+                    self.remove_blasted_protectors(level, damage);
+                }
+                continue;
+            }
             let Game { entities, shared, .. } = self;
             let (world, ids) = shared.world_and_ids();
             let mut spawns = Spawns { awards: OrbAwards { store: &mut entities[level], ids, spawned: Vec::new() } };
-            world.levels[level].explosion_hit(pos, blast, &rules, &mut drops, &mut spawns);
+            world.levels[level].explosion_hit(pos, state, blast, &rules, &mut drops, &mut spawns);
             let spawned = spawns.awards.spawned;
             self.track_spawned(level, &spawned);
             self.remove_blasted_protectors(level, damage);

@@ -1,4 +1,6 @@
 mod blocks;
+mod positions;
+mod loot;
 mod triggers;
 #[cfg(test)]
 mod parity;
@@ -20,6 +22,7 @@ use super::tags::{BLOCK_REGISTRY, Tag};
 use crate::physics::Aabb;
 
 pub use blocks::{BlastDrops, BlastRules, BlastSpawns};
+pub use positions::BlastPositions;
 
 const GRID: i32 = 16;
 const GRID_EDGE: i32 = GRID - 1;
@@ -161,7 +164,7 @@ fn rays() -> Vec<[f64; 3]> {
                 let axis = |value: i32| f64::from(value as f32 / GRID_STEPS * 2.0 - 1.0);
                 let [dx, dy, dz] = [axis(x), axis(y), axis(z)];
                 let length = (dx * dx + dy * dy + dz * dz).sqrt();
-                rays.push([dx / length, dy / length, dz / length]);
+                rays.push([dx, dy, dz].map(|axis| axis / length * f64::from(STEP)));
             }
         }
     }
@@ -169,9 +172,8 @@ fn rays() -> Vec<[f64; 3]> {
 }
 
 impl Level {
-    pub fn exploded_positions(&mut self, blast: &Blast) -> Vec<Pos> {
+    fn trace_blast(&mut self, blast: &Blast) -> Vec<Pos> {
         let mut exploded = GrowingHashSet::default();
-        let step = f64::from(STEP);
         for direction in RAYS.iter() {
             let mut power = blast.radius * (MIN_POWER + self.random.next_float() * POWER_SPREAD);
             let mut at = blast.center;
@@ -188,7 +190,7 @@ impl Level {
                 if power > 0.0 && !spared && blast.should_block_explode(state) {
                     exploded.insert(BlockPosKey(pos));
                 }
-                at = [0, 1, 2].map(|axis| at[axis] + direction[axis] * step);
+                at = [0, 1, 2].map(|axis| at[axis] + direction[axis]);
                 power -= STEP_DECAY;
             }
         }
@@ -203,6 +205,11 @@ impl Level {
             return 0.0;
         }
         let lerp = |delta: f64, axis: usize| area.min[axis] + delta * (area.max[axis] - area.min[axis]);
+        let first = [area.min[0] + x_offset, area.min[1], area.min[2] + z_offset];
+        let last = [lerp(1.0, 0) + x_offset, lerp(1.0, 1), lerp(1.0, 2) + z_offset];
+        if self.clear_exposure(first, last, center) {
+            return 1.0;
+        }
         let (mut hits, mut count) = (0, 0);
         let mut xx = 0.0;
         while xx <= 1.0 {
@@ -211,7 +218,7 @@ impl Level {
                 let mut zz = 0.0;
                 while zz <= 1.0 {
                     let from = [lerp(xx, 0) + x_offset, lerp(yy, 1), lerp(zz, 2) + z_offset];
-                    if self.clip_colliders_for(from, center, context).miss {
+                    if self.clear_line(from, center, context) {
                         hits += 1;
                     }
                     count += 1;

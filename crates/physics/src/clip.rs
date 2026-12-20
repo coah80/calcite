@@ -49,6 +49,16 @@ pub struct ClipContext<'a> {
 }
 
 impl ClipContext<'_> {
+    pub fn clear_line(getter: &impl BlockGetter, from: [f64; 3], to: [f64; 3], collision: &CollisionContext) -> bool {
+        traverse_blocks(from, to, |pos| {
+            let state = getter.block_state(pos);
+            if collision_always_empty(state) {
+                return None;
+            }
+            collision_shape(state, getter, pos, collision).clip(from, to, pos).map(|_| ())
+        }).is_none()
+    }
+
     fn always_empty(&self, state: BlockState) -> bool {
         match self.block {
             ClipBlock::Collider => collision_always_empty(state),

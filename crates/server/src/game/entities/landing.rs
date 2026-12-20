@@ -8,9 +8,11 @@ use super::mob::RiderFall;
 use super::tick::Effect;
 use crate::game::fall_rules::{FallOn, HIT_GROUND, Impact, fall_on, hit_ground_state};
 use calcite_data::game_rule_ids::TNT_EXPLODES;
-use crate::game::play::body::{Footstep, Landing, Physique};
+use crate::game::play::body::{Footstep, Landing, Physique, Place};
+use crate::physics::Aabb;
+use crate::world::interaction::close_to_border;
 use crate::game::sounds::{NEUTRAL, sound_id};
-use crate::world::World;
+use crate::world::{Level, World};
 
 const AMBIENT: i32 = 8;
 const HONEY_SLIDE: &str = "minecraft:block.honey_block.slide";
@@ -27,6 +29,53 @@ pub fn sound_source(entity: &Entity) -> i32 {
 pub fn inert_physique(entity: &Entity, gravity: f64, movement_offset: f32) -> Physique {
     let immersion = entity.wetness.immersion(entity.fluid_jump_threshold());
     entity.physique(gravity, movement_offset).immersed(immersion, Default::default())
+}
+
+pub(super) fn stationary_support(entity: &Entity, level: &Level, area: &Aabb) -> bool {
+    let body = &entity.body;
+    if !body.on_ground || !body.vertical_collision_below || body.horizontal_collision() || !body.vertical_collision()
+        || body.delta[0] != 0.0 || body.delta[2] != 0.0 || !(-1.0..=-0.001).contains(&body.delta[1])
+        || entity.first_tick || entity.no_physics || !body.colliders.is_empty() || body.stuck != [0.0; 3]
+        || entity.in_any_fluid() || body.has_motions() || !super::tick::free(entity) || level.rewound.is_some()
+    {
+        return false;
+    }
+    let Some([x, y, z]) = body.support() else { return false };
+    if !level.is_in_world_bounds([x, y, z]) || area.min[1] != f64::from(y + 1)
+        || area.max[1] >= f64::from(y + 2) - 1.0e-6 || close_to_border(&level.border, body.position, area)
+        || !(1..=14).contains(&(x & 15)) || !(1..=14).contains(&(z & 15)) || !(1..=13).contains(&(y & 15))
+        || area.min[0] <= f64::from(x) + 1.0e-6 || area.max[0] >= f64::from(x + 1) - 1.0e-6
+        || area.min[2] <= f64::from(z) + 1.0e-6 || area.max[2] >= f64::from(z + 1) - 1.0e-6
+    {
+        return false;
+    }
+    let key = (x >> 4, z >> 4);
+    let Some(chunk) = level.loaded_chunk(key.0, key.1) else { return false };
+    let section = &chunk.sections[((y - chunk.min_y) >> 4) as usize];
+    if section.has_odd_shapes() || !level.chunk_map.has_chunk(key) {
+        return false;
+    }
+    let at = |height| chunk.block((x & 15) as usize, height, (z & 15) as usize);
+    let floor = at(y);
+    if !floor.has_cube_collision() || floor.has_fluid() || floor.has_block_entity() || floor.speed_factor() != 1.0
+        || floor.block().bounce_restitution() != 0.0 || !at(y + 1).is_air()
+    {
+        return false;
+    }
+    level.chunk_reads.peek(key, true);
+    true
+}
+
+pub(super) fn move_inert(entity: &mut Entity, place: &Place, physique: &Physique, supported: bool) {
+    let body = &mut entity.body;
+    if !supported {
+        body.move_by(place, physique, body.delta);
+        return;
+    }
+    body.follow_fall_rule(physique);
+    body.delta[1] = 0.0;
+    let [x, _, z] = body.block_position();
+    place.world.levels[place.level].touch_chunk((x >> 4, z >> 4));
 }
 
 pub fn land(entity: &mut Entity, landing: &Landing, place: &super::mob::Place, effects: &mut Vec<Effect>) {
